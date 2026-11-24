@@ -3,7 +3,7 @@ use crate::{
     fbig::FBig,
     helper_macros,
     repr::{rounded_to_repr, Context, Repr, Word},
-    round::{Round, Rounded},
+    round::{Round, Rounded, Rounding},
     utils::{digit_len, shl_digits, shl_digits_in_place, split_digits, split_digits_ref},
 };
 use core::{
@@ -165,7 +165,7 @@ pub(crate) fn cancel_zero<R: Round, const B: Word>(sig: IBig, exp: isize) -> Rep
 /// operation's sign (`−(−0)` is `+0`). Cancellation of *nonzero* operands goes through
 /// [`cancel_zero`] instead, which needs neither sign — the operands being equal and opposite
 /// already decides it.
-fn zero_sum<R: Round, const B: Word>(lhs_neg: bool, rhs_eff_neg: bool) -> Repr<B> {
+pub(crate) fn zero_sum<R: Round, const B: Word>(lhs_neg: bool, rhs_eff_neg: bool) -> Repr<B> {
     let neg = match (lhs_neg, rhs_eff_neg) {
         (true, true) => true, // x + x retains x's sign
         (false, false) => false,
@@ -185,7 +185,7 @@ impl<R: Round, const B: Word> Add for FBig<R, B> {
     fn add(self, rhs: Self) -> Self::Output {
         let context = Context::max(self.context, rhs.context);
         let sum = context.addsub_vv(self.repr, rhs.repr, Positive);
-        FBig::new(sum.value(), context)
+        context.unwrap_fp(context.finish_rounded(sum))
     }
 }
 
@@ -196,7 +196,7 @@ impl<R: Round, const B: Word> Add<&FBig<R, B>> for FBig<R, B> {
     fn add(self, rhs: &FBig<R, B>) -> Self::Output {
         let context = Context::max(self.context, rhs.context);
         let sum = context.addsub_vr(self.repr, &rhs.repr, Positive);
-        FBig::new(sum.value(), context)
+        context.unwrap_fp(context.finish_rounded(sum))
     }
 }
 
@@ -207,7 +207,7 @@ impl<R: Round, const B: Word> Add<FBig<R, B>> for &FBig<R, B> {
     fn add(self, rhs: FBig<R, B>) -> Self::Output {
         let context = Context::max(self.context, rhs.context);
         let sum = context.addsub_rv(&self.repr, rhs.repr, Positive);
-        FBig::new(sum.value(), context)
+        context.unwrap_fp(context.finish_rounded(sum))
     }
 }
 
@@ -218,7 +218,7 @@ impl<R: Round, const B: Word> Add<&FBig<R, B>> for &FBig<R, B> {
     fn add(self, rhs: &FBig<R, B>) -> Self::Output {
         let context = Context::max(self.context, rhs.context);
         let sum = context.addsub_rr(&self.repr, &rhs.repr, Positive);
-        FBig::new(sum.value(), context)
+        context.unwrap_fp(context.finish_rounded(sum))
     }
 }
 
@@ -229,7 +229,7 @@ impl<R: Round, const B: Word> Sub for FBig<R, B> {
     fn sub(self, rhs: Self) -> Self::Output {
         let context = Context::max(self.context, rhs.context);
         let sum = context.addsub_vv(self.repr, rhs.repr, Negative);
-        FBig::new(sum.value(), context)
+        context.unwrap_fp(context.finish_rounded(sum))
     }
 }
 
@@ -240,7 +240,7 @@ impl<R: Round, const B: Word> Sub<&FBig<R, B>> for FBig<R, B> {
     fn sub(self, rhs: &FBig<R, B>) -> Self::Output {
         let context = Context::max(self.context, rhs.context);
         let sum = context.addsub_vr(self.repr, &rhs.repr, Negative);
-        FBig::new(sum.value(), context)
+        context.unwrap_fp(context.finish_rounded(sum))
     }
 }
 
@@ -251,7 +251,7 @@ impl<R: Round, const B: Word> Sub<FBig<R, B>> for &FBig<R, B> {
     fn sub(self, rhs: FBig<R, B>) -> Self::Output {
         let context = Context::max(self.context, rhs.context);
         let sum = context.addsub_rv(&self.repr, rhs.repr, Negative);
-        FBig::new(sum.value(), context)
+        context.unwrap_fp(context.finish_rounded(sum))
     }
 }
 
@@ -262,7 +262,7 @@ impl<R: Round, const B: Word> Sub<&FBig<R, B>> for &FBig<R, B> {
     fn sub(self, rhs: &FBig<R, B>) -> Self::Output {
         let context = Context::max(self.context, rhs.context);
         let sum = context.addsub_rr(&self.repr, &rhs.repr, Negative);
-        FBig::new(sum.value(), context)
+        context.unwrap_fp(context.finish_rounded(sum))
     }
 }
 
@@ -313,7 +313,7 @@ impl<R: Round> Context<R> {
         // is sound: both the original fraction and the unit replacement lie strictly between
         // 0 and ½ ulp (window ≥ rnd_precision + 2 ≥ 2), so every rounding mode decides
         // identically on either.
-        let window = rnd_precision + 2;
+        let window = rnd_precision.saturating_add(2);
         if !low.0.is_zero() && low.1 > window {
             // Sound side: proving `|low.0| < B^(low.1 − window)` from bounds needs the
             // *lower* bound of log₂B on the right — an upper bound would let a low part that
@@ -404,8 +404,30 @@ impl<R: Round> Context<R> {
                 exponent = exponent.saturating_sub(1);
                 low.1 -= 1;
             }
+            // After an effective subtraction the low part can carry the sign opposite to the
+            // significand's: the exact value then lies between `significand ∓ 1` and
+            // `significand`, and `round_fract` returns its adjustment relative to
+            // `significand`. The reported `Rounding` is the adjustment to the *truncated*
+            // result — the convention of every other operation, and what the error table in
+            // `round::mode` describes — so it is shifted by the one unit that truncation
+            // toward zero removes.
+            let borrowed =
+                !significand.is_zero() && !low.0.is_zero() && significand.sign() != low.0.sign();
+            let towards = significand.sign();
             let adjust = R::round_fract::<B>(&significand, low.0, low.1);
-            Rounded::Inexact(make_repr(significand + adjust, exponent), adjust)
+            let reported = if borrowed {
+                match (towards, adjust) {
+                    // positive result: truncation is `significand − 1`
+                    (Positive, Rounding::SubOne) => Rounding::NoOp,
+                    (Positive, _) => Rounding::AddOne,
+                    // negative result: truncation is `significand + 1`
+                    (Negative, Rounding::AddOne) => Rounding::NoOp,
+                    (Negative, _) => Rounding::SubOne,
+                }
+            } else {
+                adjust
+            };
+            Rounded::Inexact(make_repr(significand + adjust, exponent), reported)
         }
     }
 
@@ -564,7 +586,7 @@ impl<R: Round> Context<R> {
             shl_digits_in_place::<B>(&mut lhs.significand, lshift);
 
             low = (rhs_sign * r, rshift);
-            (lhs.significand + rhs_sign * rhs_signif, lhs.exponent - lshift as isize)
+            (lhs.significand + rhs_sign * rhs_signif, lhs.exponent.saturating_sub(lshift as isize))
         } else {
             // otherwise directly shift lhs to required position
             /* Before:
@@ -642,7 +664,7 @@ impl<R: Round> Context<R> {
             let rhs_signif = shl_digits::<B>(&rhs.significand, lshift);
 
             low = (r, rshift);
-            (rhs_sign * rhs_signif + lhs_signif, rhs.exponent - lshift as isize)
+            (rhs_sign * rhs_signif + lhs_signif, rhs.exponent.saturating_sub(lshift as isize))
         } else {
             // otherwise directly shift rhs to required position
             let rhs_signif = shl_digits::<B>(&rhs.significand, ediff);
