@@ -781,7 +781,7 @@ fn test_div_directed_underflow() {
 
 // ---------------------------------------------------------------------------
 // Regressions for the division / remainder reports of the Hegel triage
-// (see triage/float-arith.md).
+// (from the #129 triage).
 // ---------------------------------------------------------------------------
 
 mod triage {
