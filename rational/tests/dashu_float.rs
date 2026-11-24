@@ -131,3 +131,88 @@ fn test_from_float_decimal() {
     let f = DBig::from(-3) / DBig::from(7).with_precision(10).unwrap();
     assert_eq!(RBig::simplest_from_float(&f), Some(rbig!(-3 / 7)));
 }
+
+// Fixed cases for the single-rounding rule of `to_float` (the double rounding was fixed in
+// #130); they complement the cases above, with one digit of precision and carries.
+#[test]
+fn test_to_float_rounds_once_fixed_cases() {
+    use dashu_float::FBig;
+    use dashu_ratio::Relaxed;
+
+    // 2.49 is nearer to 2 than to 3 (rounding 2.49 -> 2.5 -> 3 rounds twice)
+    assert_eq!(
+        rbig!(249 / 100).to_float::<HalfAway, 10>(1),
+        Inexact(FBig::<HalfAway, 10>::from(2), NoOp)
+    );
+    assert_eq!(
+        rbig!(249 / 100).to_float::<HalfEven, 10>(1),
+        Inexact(FBig::<HalfEven, 10>::from(2), NoOp)
+    );
+    assert_eq!(
+        rbig!(12 / 5).to_float::<HalfAway, 10>(1),
+        Inexact(FBig::<HalfAway, 10>::from(2), NoOp)
+    );
+    // 2.51 is nearer to 3 than to 2
+    assert_eq!(
+        rbig!(251 / 100).to_float::<HalfEven, 10>(1),
+        Inexact(FBig::<HalfEven, 10>::from(3), AddOne)
+    );
+    assert_eq!(
+        rbig!(-251 / 100).to_float::<HalfEven, 10>(1),
+        Inexact(FBig::<HalfEven, 10>::from(-3), SubOne)
+    );
+    // real ties
+    assert_eq!(
+        rbig!(5 / 2).to_float::<HalfEven, 10>(1),
+        Inexact(FBig::<HalfEven, 10>::from(2), NoOp)
+    );
+    assert_eq!(
+        rbig!(5 / 2).to_float::<HalfAway, 10>(1),
+        Inexact(FBig::<HalfAway, 10>::from(3), AddOne)
+    );
+    assert_eq!(
+        rbig!(7 / 2).to_float::<HalfEven, 10>(1),
+        Inexact(FBig::<HalfEven, 10>::from(4), AddOne)
+    );
+    // 2.5 lies between the one-bit numbers 2 and 4, nearer to 2
+    assert_eq!(
+        rbig!(5 / 2).to_float::<HalfAway, 2>(1),
+        Inexact(FBig::<HalfAway, 2>::from(2), NoOp)
+    );
+    assert_eq!(
+        Relaxed::from_parts(15.into(), 6u8.into()).to_float::<HalfAway, 2>(1),
+        Inexact(FBig::<HalfAway, 2>::from(2), NoOp)
+    );
+    // 14.4 and 14.6 are both nearer to 10 than to 20
+    for r in [rbig!(72 / 5), rbig!(73 / 5)] {
+        assert_eq!(r.to_float::<HalfEven, 10>(1).value(), FBig::<HalfEven, 10>::from(10));
+        assert_eq!(r.to_float::<HalfAway, 10>(1).value(), FBig::<HalfAway, 10>::from(10));
+    }
+    // 449.352941176470..., 1.2349
+    let r = rbig!(7639 / 17);
+    assert_eq!(
+        r.to_float::<HalfAway, 10>(11).value(),
+        FBig::<HalfAway, 10>::from_parts(44935294118i64.into(), -8)
+    );
+    assert_eq!(
+        r.to_float::<HalfAway, 10>(12).value(),
+        FBig::<HalfAway, 10>::from_parts(449352941176i64.into(), -9)
+    );
+    assert_eq!(
+        rbig!(12349 / 10000).to_float::<HalfEven, 10>(3).value(),
+        DBig::from_str("1.23").unwrap()
+    );
+    assert_eq!(
+        rbig!(12349 / 10000).to_float::<HalfAway, 10>(3).value(),
+        DBig::from_str("1.23").unwrap()
+    );
+    // a carry out of the last digit: 9.96 -> 10
+    assert_eq!(rbig!(996 / 100).to_float(2), Inexact(DBig::from_str("10").unwrap(), AddOne));
+    assert_eq!(
+        rbig!(996 / 100)
+            .to_float::<HalfAway, 10>(2)
+            .value()
+            .precision(),
+        2
+    );
+}
