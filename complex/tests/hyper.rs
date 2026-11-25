@@ -6,7 +6,7 @@
 mod helpers;
 use dashu_base::AbsOrd;
 use dashu_cmplx::{CBig, FBig};
-use dashu_float::round::mode;
+use dashu_float::round::mode::{self, HalfEven};
 use dashu_float::Repr;
 use helpers::within_ulps;
 
@@ -197,3 +197,4 @@ fn tanh_signed_zero() {
         assert_eq!(t.im().is_neg_zero(), im_neg, "tanh im sign for {z}");
     }
 }
+

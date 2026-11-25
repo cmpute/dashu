@@ -164,7 +164,27 @@ impl<R: ErrorBounds> Context<R> {
         } else {
             right == Ordering::Greater
         };
-        left_ok && right_ok
+        if left_ok && right_ok {
+            return true;
+        }
+        // In an odd base half an ulp has no finite expansion, so the round-to-nearest modes
+        // report a bound cut off just inside it, and an interval reaching into the sliver next
+        // to a midpoint would fail at every working precision (see the same step in
+        // `dashu-float`'s driver). Rounding is monotone: the interval is inside the preimage
+        // exactly when both of its (exact) ends round to `target`.
+        if B % 2 == 0 {
+            return false;
+        }
+        let value_lo = x.sub(value.repr(), radius.repr()).unwrap().value(); // value − radius
+        let value_hi = x.add(value.repr(), radius.repr()).unwrap().value(); // value + radius
+        let rounds_to_target = |end: &FBig<R, B>| {
+            end.clone()
+                .with_precision(target.precision())
+                .value()
+                .repr()
+                == target.repr()
+        };
+        rounds_to_target(&value_lo) && rounds_to_target(&value_hi)
     }
 }
 
