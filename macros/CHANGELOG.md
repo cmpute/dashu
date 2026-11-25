@@ -14,6 +14,13 @@
 - The docs of `static_cbig!` no longer promise unlimited precision: the number has the precision of
   its coefficients, as before.
 
+### Fix
+- A zero float literal has the precision of its digits, like any other literal and like `from_str`
+  (`dbig!(0.000)` has precision 4 and `fbig!(0)` has precision 1; they had unlimited precision).
+  Arithmetic on zero literals can therefore keep more digits: `(dbig!(0.000) + 1) / 3` is
+  `0.3333`, it was `0.3`. A zero literal is no longer neutral for the precision of a sum or a
+  product: `dbig!(0.000) + x` has precision 4 when `x` has fewer digits, with its value unchanged.
+
 ## 0.6.0
 
 ### Change
