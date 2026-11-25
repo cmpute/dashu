@@ -965,7 +965,7 @@ impl<R: ErrorBounds> Context<R> {
         // (`2/√3`), so an argument a sub-ulp below `1/2` moves the result by at most an ulp — and
         // `1/2` is not exactly representable in an odd base, so there is no exact form to compare.
         let x_orig = FBig::<R, B>::new(x.clone(), *self);
-        if x_orig.abs_cmp(&(FBig::<R, B>::ONE / 2u8)).is_eq() {
+        if x_orig.abs_cmp(&(FBig::<R, B>::ONE.with_precision(1).value() / 2u8)).is_eq() {
             let num = if x.sign() == Sign::Negative {
                 -(IBig::from(u))
             } else {
@@ -1027,7 +1027,7 @@ impl<R: ErrorBounds> Context<R> {
         }
         // The `u/6` row keeps the rounded comparison, as in `asin_unit` (bounded derivative).
         if FBig::<R, B>::new(x.clone(), *self)
-            .abs_cmp(&(FBig::<R, B>::ONE / 2u8))
+            .abs_cmp(&(FBig::<R, B>::ONE.with_precision(1).value() / 2u8))
             .is_eq()
         {
             return exact_ratio(
