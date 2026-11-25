@@ -74,7 +74,8 @@ fn test_special_results_keep_precision() {
             assert!(neg_zero.ln_1p().repr().is_neg_zero());
             assert!(neg_zero.exp_m1().repr().is_neg_zero());
             assert!(neg_zero.powi(3.into()).repr().is_neg_zero());
-            assert!(neg_zero.powf(&seven).repr().is_pos_zero());
+            // powf on a zero base keeps the sign for an odd integer exponent (F22)
+    assert!(neg_zero.powf(&seven).repr().is_neg_zero());
 
             // the limits at negative infinity
             let neg_inf = FBig::<R>::NEG_INFINITY
