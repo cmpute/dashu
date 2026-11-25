@@ -536,3 +536,43 @@ fn test_from_ratio() {
     ];
     test_cases.iter().for_each(test_all_rounding);
 }
+
+/// Next to the ends of the exponent range the ulp is still `B^(e + len − precision)` whenever
+/// that exponent exists: the sum must not be saturated half way through.
+#[test]
+fn test_ulp_near_exponent_limits() {
+    use dashu_float::{round::mode::HalfEven, Context, FBig, Repr};
+    type F = FBig<HalfEven, 10>;
+    let sig = ibig!(12345678901234567891); // 20 decimal places
+    for precision in [20usize, 25, 50, 100, 500] {
+        for e in [
+            isize::MAX - 30,
+            isize::MAX - 8,
+            isize::MAX - 1,
+            isize::MIN + 1000,
+        ] {
+            let x: F = FBig::new(Repr::new(sig.clone(), e), Context::new(precision));
+            let expected = e as i128 + 20 - precision as i128;
+            assert_eq!(x.ulp().repr(), &Repr::new(1.into(), expected as isize), "{e} {precision}");
+            assert!(x.ulp_lb() < x.ulp(), "{e} {precision}");
+        }
+    }
+    // binary, with a one-word and a multi-word significand
+    for precision in [20usize, 50, 100, 500] {
+        for bits in [1usize, 19, 64, 100] {
+            if bits > precision {
+                continue;
+            }
+            let sig = (IBig::ONE << bits) - IBig::ONE;
+            let e = isize::MAX - 3;
+            let x: FBig<Zero, 2> = FBig::new(Repr::new(sig, e), Context::new(precision));
+            let expected = e as i128 + bits as i128 - precision as i128;
+            assert_eq!(x.ulp().repr(), &Repr::new(1.into(), expected as isize));
+            assert!(x.ulp_lb() < x.ulp());
+        }
+    }
+    // an ulp below the range still saturates at the smallest exponent instead of panicking
+    let x: F = FBig::new(Repr::new(sig, isize::MIN + 2), Context::new(25));
+    assert_eq!(x.ulp().repr().exponent(), isize::MIN);
+    assert_eq!(x.ulp_lb().repr().exponent(), isize::MIN);
+}
