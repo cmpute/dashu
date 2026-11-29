@@ -28,6 +28,9 @@ tuning = ["std"]
 rand = ["rand_v010"]
 num-traits = ["num-traits_v02"]
 num-integer = ["num-integer_v01"]
+# `num_integer::Integer` is bounded by `num_traits::Num`, whose impl lives behind
+# `num-traits_v02`, so the latter must be enabled alongside
+num-integer_v01 = ["dep:num-integer_v01", "num-traits_v02"]
 rkyv = ["rkyv_v08"]
 
 [dependencies]

@@ -21,8 +21,8 @@ pub fn quotient_oracle<R: Round, const B: Word>(
     b: &Repr<B>,
 ) -> Rounded<Repr<B>> {
     let sign = a.significand().sign() * b.significand().sign();
-    let mut numer = a.significand().clone().unsigned_abs();
-    let mut denom = b.significand().clone().unsigned_abs();
+    let mut numer = a.significand().unsigned_abs();
+    let mut denom = b.significand().unsigned_abs();
     assert!(!numer.is_zero() && !denom.is_zero());
     let base = UBig::from(B);
     let mut order = numer.ilog(&base) as isize - denom.ilog(&base) as isize;

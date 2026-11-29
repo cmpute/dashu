@@ -44,7 +44,12 @@ macro_rules! impl_num_traits {
 
             #[inline]
             fn abs_sub(&self, other: &Self) -> Self {
-                Abs::abs(self - other)
+                // the positive difference: zero unless self > other
+                if self <= other {
+                    <$t>::ZERO
+                } else {
+                    self - other
+                }
             }
 
             #[inline]
@@ -74,21 +79,24 @@ macro_rules! impl_num_traits {
             }
         }
 
+        // A `usize` exponent is non-negative and maps onto the signed native `pow`; an
+        // exponent beyond `isize::MAX` would wrap into a negative one, so panic instead.
         impl num_traits::Pow<usize> for $t {
             type Output = $t;
             #[inline]
             fn pow(self, rhs: usize) -> $t {
-                // A `usize` exponent is non-negative, so it maps directly onto
-                // the `isize` signature. (A `usize` beyond `isize::MAX` wraps —
-                // an unrealistic pow exponent.)
-                <$t>::pow(&self, rhs as isize)
+                let rhs = isize::try_from(rhs)
+                    .unwrap_or_else(|_| panic!("the exponent {rhs} is too large"));
+                <$t>::pow(&self, rhs)
             }
         }
         impl num_traits::Pow<usize> for &$t {
             type Output = $t;
             #[inline]
             fn pow(self, rhs: usize) -> $t {
-                <$t>::pow(self, rhs as isize)
+                let rhs = isize::try_from(rhs)
+                    .unwrap_or_else(|_| panic!("the exponent {rhs} is too large"));
+                <$t>::pow(self, rhs)
             }
         }
 

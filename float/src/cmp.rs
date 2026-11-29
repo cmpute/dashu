@@ -3,10 +3,21 @@ use core::cmp::Ordering;
 use dashu_base::{AbsOrd, EstimatedLog2, Sign};
 use dashu_int::{IBig, UBig};
 
+// #[cfg] cannot appear inside a use tree, so the num-order imports are gated individually
+#[cfg(feature = "num-order")]
+use crate::error::FpResult;
+#[cfg(feature = "num-order")]
+use crate::repr::Context;
+#[cfg(feature = "num-order")]
+use crate::round::mode::{Down, Up};
+#[cfg(feature = "num-order")]
+use crate::utils::ilog_exact;
+#[cfg(feature = "num-order")]
+use dashu_base::{BitTest, UnsignedAbs};
+
 use crate::{
     fbig::FBig,
-    repr::Repr,
-    repr::Word,
+    repr::{Repr, Word},
     round::Round,
     utils::{shl_digits, shl_digits_in_place},
 };
@@ -306,3 +317,169 @@ macro_rules! impl_abs_ord_with_method {
 }
 impl_abs_ord_with_method!(UBig, repr_cmp_ubig);
 impl_abs_ord_with_method!(IBig, repr_cmp_ibig);
+
+#[cfg(feature = "num-order")]
+/// Up to this many combined bits of `B1^|e1|` and `B2^|e2|`, scaling to integers is fastest.
+const EXACT_POWER_BITS_THRESHOLD: u128 = 4096;
+
+#[cfg(feature = "num-order")]
+/// Try to order `ln|s1| + e1·ln(B1)` against `ln|s2| + e2·ln(B2)` from enclosures of the
+/// logarithms at a working precision of `precision` bits. Every operation is rounded
+/// outwards, so the sign of the difference is certain when the enclosure excludes zero;
+/// `None` means it does not (the numbers are equal, or closer than the precision tells
+/// apart).
+fn abs_cmp_by_log<const B1: Word, const B2: Word>(
+    lhs: &Repr<B1>,
+    rhs: &Repr<B2>,
+    precision: usize,
+) -> Option<Ordering> {
+    let (down, up) = (Context::<Down>::new(precision), Context::<Up>::new(precision));
+
+    // these directed operations cannot fail: the operands are finite and the logarithm
+    // arguments positive (`Context::unwrap_fp` is the saturating unwrapper of general use)
+    fn unwrap_directed<R: Round>(result: FpResult<FBig<R, 2>>) -> Repr<2> {
+        match result {
+            Ok(rounded) => rounded.value().into_repr(),
+            Err(_) => unreachable!(),
+        }
+    }
+
+    // the enclosure of ln|significand| + exponent · ln(base)
+    let log = |significand: &IBig, exponent: isize, base: Word| -> (Repr<2>, Repr<2>) {
+        let magnitude = Repr::<2>::new(significand.unsigned_abs().into(), 0);
+        let base = Repr::<2>::new(base.into(), 0);
+        let exponent = Repr::<2>::new(exponent.into(), 0);
+        let (base_lo, base_hi) =
+            (unwrap_directed(down.ln(&base, None)), unwrap_directed(up.ln(&base, None)));
+        // ln(base) > 0, so a negative exponent swaps the ends
+        let (scaled_lo, scaled_hi) = if exponent.sign() == Sign::Positive {
+            (
+                unwrap_directed(down.mul(&exponent, &base_lo)),
+                unwrap_directed(up.mul(&exponent, &base_hi)),
+            )
+        } else {
+            (
+                unwrap_directed(down.mul(&exponent, &base_hi)),
+                unwrap_directed(up.mul(&exponent, &base_lo)),
+            )
+        };
+        (
+            unwrap_directed(down.add(&unwrap_directed(down.ln(&magnitude, None)), &scaled_lo)),
+            unwrap_directed(up.add(&unwrap_directed(up.ln(&magnitude, None)), &scaled_hi)),
+        )
+    };
+    let (lhs_lo, lhs_hi) = log(&lhs.significand, lhs.exponent, B1);
+    let (rhs_lo, rhs_hi) = log(&rhs.significand, rhs.exponent, B2);
+
+    let diff_lo = unwrap_directed(down.sub(&lhs_lo, &rhs_hi));
+    if !diff_lo.significand.is_zero() && diff_lo.sign() == Sign::Positive {
+        return Some(Ordering::Greater);
+    }
+    let diff_hi = unwrap_directed(up.sub(&lhs_hi, &rhs_lo));
+    if !diff_hi.significand.is_zero() && diff_hi.sign() == Sign::Negative {
+        return Some(Ordering::Less);
+    }
+    None
+}
+
+#[cfg(feature = "num-order")]
+/// Compare the magnitudes of two finite nonzero numbers in different bases, in a time that
+/// does not grow with their exponents.
+pub(crate) fn abs_cmp_cross_base<const B1: Word, const B2: Word>(
+    lhs: &Repr<B1>,
+    rhs: &Repr<B2>,
+) -> Ordering {
+    fn abs_cmp_scaled<const B1: Word, const B2: Word>(lhs: &Repr<B1>, rhs: &Repr<B2>) -> Ordering {
+        let mut left: IBig = lhs.significand.clone().unsigned_abs().into();
+        let mut right: IBig = rhs.significand.clone().unsigned_abs().into();
+        if lhs.exponent < 0 {
+            shl_digits_in_place::<B1>(&mut right, lhs.exponent.unsigned_abs());
+        } else {
+            shl_digits_in_place::<B1>(&mut left, lhs.exponent as usize);
+        }
+        if rhs.exponent < 0 {
+            shl_digits_in_place::<B2>(&mut left, rhs.exponent.unsigned_abs());
+        } else {
+            shl_digits_in_place::<B2>(&mut right, rhs.exponent as usize);
+        }
+        left.cmp(&right)
+    }
+
+    let power_bits = |exponent: isize, base: Word| {
+        exponent.unsigned_abs() as u128 * (Word::BITS - base.leading_zeros()) as u128
+    };
+    let power_bits = power_bits(lhs.exponent, B1) + power_bits(rhs.exponent, B2);
+    if power_bits <= EXACT_POWER_BITS_THRESHOLD {
+        return abs_cmp_scaled(lhs, rhs);
+    }
+    let (lhs_bits, rhs_bits) = (lhs.significand.bit_len(), rhs.significand.bit_len());
+
+    // The largest `root` of which both bases are integer powers (`B1 = root^i`,
+    // `B2 = root^j`), or 0 if there is none above 1: the Euclidean algorithm on the
+    // exponents. Bases with a common root are exactly those where finitely many digits in
+    // one base imply finitely many in the other.
+    const fn common_root(a: Word, b: Word) -> Word {
+        let (mut x, mut y) = (a, b);
+        if x < 2 || y < 2 {
+            return 0;
+        }
+        loop {
+            if x < y {
+                (x, y) = (y, x);
+            }
+            if y == 1 {
+                return x;
+            }
+            if x % y != 0 {
+                return 0;
+            }
+            x /= y;
+        }
+    }
+    // Bases that are powers of one integer root: only the difference of the powers matters.
+    let root = common_root(B1, B2);
+    if root != 0 {
+        let (i, j) = (ilog_exact(B1, root) as i128, ilog_exact(B2, root) as i128);
+        // |lhs| / |rhs| = |s1| / |s2| · root^diff
+        let diff = i * lhs.exponent as i128 - j * rhs.exponent as i128;
+        // root^|diff| >= 2^|diff|, and a significand of n bits lies in [2^(n-1), 2^n)
+        if diff > rhs_bits as i128 {
+            return Ordering::Greater;
+        }
+        if -diff > lhs_bits as i128 {
+            return Ordering::Less;
+        }
+        let power = UBig::from_word(root).pow(diff.unsigned_abs() as usize);
+        let (left, right) =
+            (lhs.significand.clone().unsigned_abs(), rhs.significand.clone().unsigned_abs());
+        return if diff >= 0 {
+            (left * power).cmp(&right)
+        } else {
+            left.cmp(&(right * power))
+        };
+    }
+
+    // Otherwise the bases are multiplicatively independent, and the logarithms are compared
+    // at a growing precision. That settles every unequal pair eventually but never an equal
+    // one, so it is cut off where equality is still possible: if |s1|·B1^e1 = |s2|·B2^e2,
+    // then e1·v_p(B1) − e2·v_p(B2) = v_p(s2) − v_p(s1) for every prime p, with the right
+    // side at most m = max(bits(s1), bits(s2)); two independent primes bound |e1|, |e2| by
+    // m·log2(B), so an exponent beyond m·(bits of a word) already decides the comparison.
+    // Below that, fall back to scaling once the precision is a sizable fraction of the
+    // scaled integers (a logarithm costs many multiplications of its precision).
+    let max_bits = lhs_bits.max(rhs_bits);
+    let max_exponent = lhs.exponent.unsigned_abs().max(rhs.exponent.unsigned_abs());
+    let can_be_equal = max_exponent as u128 <= max_bits as u128 * Word::BITS as u128;
+    let precision_limit = (power_bits + max_bits as u128) / 64;
+
+    let mut precision = 96;
+    loop {
+        if let Some(order) = abs_cmp_by_log(lhs, rhs, precision) {
+            return order;
+        }
+        precision = precision.saturating_mul(2);
+        if can_be_equal && precision as u128 > precision_limit {
+            return abs_cmp_scaled(lhs, rhs);
+        }
+    }
+}
