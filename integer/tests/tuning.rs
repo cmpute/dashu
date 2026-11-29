@@ -80,6 +80,10 @@ fn check_products(shapes: &[(usize, usize)]) {
     }
 }
 
+// The second assertion of `check_squares` compares `&a * &a`, which dispatches to the
+// general multiplication kernel, against the dedicated `sqr()` kernel; the
+// `prefer_sqr_cubic` lint cannot see the intent, so it is allowed for this function.
+#[allow(prefer_sqr_cubic)]
 fn check_squares(lens: &[usize]) {
     for &p in lens {
         let (a, _) = operands(p, 1);
@@ -104,7 +108,7 @@ fn check_high_products(lens: &[usize]) {
                 let full = x * y;
                 let s = (2 * len - n) * WORD_BITS;
                 let top = &full >> s;
-                assert!(v <= top && top < &v + UBig::from(n + 2), "len = {}, n = {}", len, n);
+                assert!(v <= top && top < &v + (n + 2), "len = {}, n = {}", len, n);
                 assert_eq!(sticky, full != (&top << s), "len = {}, n = {}", len, n);
             }
         }
