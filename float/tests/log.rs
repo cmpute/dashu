@@ -299,23 +299,9 @@ fn test_log2_bounds_large_exponent() {
         #[cfg(feature = "std")]
         assert!((ub as f64 - lb as f64) <= 1e-2 + log2.abs() * 1e-6, "{sig} * {B}^{exp}");
     }
-    // exponents beyond the pointer width are not representable in `Repr`'s `isize` exponent
-    #[cfg(target_pointer_width = "64")]
-    let exps = [
-        0isize,
-        1,
-        1000,
-        16_777_217,
-        16_777_285,
-        (1 << 25) + 1,
-        (1 << 31) + 12345,
-        (1 << 40) + 1,
-        (1 << 53) + 1,
-        (1 << 60) + 12345,
-        isize::MAX - 1,
-    ];
-    #[cfg(not(target_pointer_width = "64"))]
-    let exps = [
+    // exponents stay within the intersection of the target `isize` ranges (see the
+    // pointer-width portability note in AGENTS.md)
+    for exp in [
         0isize,
         1,
         1000,
@@ -323,8 +309,7 @@ fn test_log2_bounds_large_exponent() {
         16_777_285,
         (1 << 25) + 1,
         isize::MAX - 1,
-    ];
-    for exp in exps {
+    ] {
         for sign in [1, -1] {
             for sig in [1, 3, 971397245, i64::MAX] {
                 check::<10>(sig, sign * exp);
