@@ -3,7 +3,7 @@ use core::cmp::Ordering;
 use dashu_base::{AbsOrd, EstimatedLog2, Sign};
 use dashu_int::{IBig, UBig};
 
-// the kernels below live behind the num-order gate, and so do their imports
+// #[cfg] cannot appear inside a use tree, so the num-order imports are gated individually
 #[cfg(feature = "num-order")]
 use crate::error::FpResult;
 #[cfg(feature = "num-order")]
@@ -319,20 +319,15 @@ impl_abs_ord_with_method!(UBig, repr_cmp_ubig);
 impl_abs_ord_with_method!(IBig, repr_cmp_ibig);
 
 #[cfg(feature = "num-order")]
-/// Up to this many bits of `B1^|e1|` and `B2^|e2|` together, two numbers in different bases are
-/// compared by scaling both to integers, which is the fastest way while the powers are small.
+/// Up to this many combined bits of `B1^|e1|` and `B2^|e2|`, scaling to integers is fastest.
 const EXACT_POWER_BITS_THRESHOLD: u128 = 4096;
 
 #[cfg(feature = "num-order")]
-/// Try to order the magnitudes of two finite nonzero numbers in different bases from
-/// enclosures of their logarithms at a working precision of `precision` bits:
-///
-/// `ln|s1| + e1·ln(B1)` against `ln|s2| + e2·ln(B2)`
-///
-/// Every operation is rounded outwards (the logarithm itself is correctly rounded in the
-/// directed modes), so the sign of the difference is certain when the enclosure excludes
-/// zero. `None` means that it does not: the numbers are equal, or closer than the precision
-/// tells apart.
+/// Try to order `ln|s1| + e1·ln(B1)` against `ln|s2| + e2·ln(B2)` from enclosures of the
+/// logarithms at a working precision of `precision` bits. Every operation is rounded
+/// outwards, so the sign of the difference is certain when the enclosure excludes zero;
+/// `None` means it does not (the numbers are equal, or closer than the precision tells
+/// apart).
 fn abs_cmp_by_log<const B1: Word, const B2: Word>(
     lhs: &Repr<B1>,
     rhs: &Repr<B2>,
@@ -340,11 +335,8 @@ fn abs_cmp_by_log<const B1: Word, const B2: Word>(
 ) -> Option<Ordering> {
     let (down, up) = (Context::<Down>::new(precision), Context::<Up>::new(precision));
 
-    // Unwrap a directed float operation whose result cannot fail here: the operands are
-    // finite, the arguments of the logarithms are positive, and the magnitudes are those of
-    // an `isize` times a logarithm. (This precondition is local to this function;
-    // `Context::unwrap_fp` is the shared unwrapper with the different contract of saturating
-    // a possible error.)
+    // these directed operations cannot fail: the operands are finite and the logarithm
+    // arguments positive (`Context::unwrap_fp` is the saturating unwrapper of general use)
     fn unwrap_directed<R: Round>(result: FpResult<FBig<R, 2>>) -> Repr<2> {
         match result {
             Ok(rounded) => rounded.value().into_repr(),
@@ -392,14 +384,11 @@ fn abs_cmp_by_log<const B1: Word, const B2: Word>(
 
 #[cfg(feature = "num-order")]
 /// Compare the magnitudes of two finite nonzero numbers in different bases, in a time that
-/// does not grow with their exponents (other than through the size of the exponents
-/// themselves).
+/// does not grow with their exponents.
 pub(crate) fn abs_cmp_cross_base<const B1: Word, const B2: Word>(
     lhs: &Repr<B1>,
     rhs: &Repr<B2>,
 ) -> Ordering {
-    // Compare the magnitudes by scaling them to integers. The cost is that of the powers
-    // `B1^|e1|` and `B2^|e2|`.
     fn abs_cmp_scaled<const B1: Word, const B2: Word>(lhs: &Repr<B1>, rhs: &Repr<B2>) -> Ordering {
         let mut left: IBig = lhs.significand.clone().unsigned_abs().into();
         let mut right: IBig = rhs.significand.clone().unsigned_abs().into();
@@ -416,7 +405,6 @@ pub(crate) fn abs_cmp_cross_base<const B1: Word, const B2: Word>(
         left.cmp(&right)
     }
 
-    // With small exponents, scaling to integers is the fastest.
     let power_bits = |exponent: isize, base: Word| {
         exponent.unsigned_abs() as u128 * (Word::BITS - base.leading_zeros()) as u128
     };
@@ -426,11 +414,10 @@ pub(crate) fn abs_cmp_cross_base<const B1: Word, const B2: Word>(
     }
     let (lhs_bits, rhs_bits) = (lhs.significand.bit_len(), rhs.significand.bit_len());
 
-    // The largest number of which both bases are integer powers (`B1 = root^i`,
-    // `B2 = root^j`), or 0 if there is no common root above 1: the Euclidean algorithm on
-    // the exponents, `(root^i, root^j) -> (root^(i-j), root^j)`. Two bases with a common
-    // root are exactly the pairs for which every number with finitely many digits in one
-    // base also has finitely many digits in the other, at any exponent.
+    // The largest `root` of which both bases are integer powers (`B1 = root^i`,
+    // `B2 = root^j`), or 0 if there is none above 1: the Euclidean algorithm on the
+    // exponents. Bases with a common root are exactly those where finitely many digits in
+    // one base imply finitely many in the other.
     const fn common_root(a: Word, b: Word) -> Word {
         let (mut x, mut y) = (a, b);
         if x < 2 || y < 2 {
@@ -449,8 +436,7 @@ pub(crate) fn abs_cmp_cross_base<const B1: Word, const B2: Word>(
             x /= y;
         }
     }
-    // Bases that are powers of one integer `root` (2 and 8, 4 and 8): both numbers are an
-    // integer times a power of the root, and only the difference of those powers matters.
+    // Bases that are powers of one integer root: only the difference of the powers matters.
     let root = common_root(B1, B2);
     if root != 0 {
         let (i, j) = (ilog_exact(B1, root) as i128, ilog_exact(B2, root) as i128);
@@ -474,17 +460,13 @@ pub(crate) fn abs_cmp_cross_base<const B1: Word, const B2: Word>(
     }
 
     // Otherwise the bases are multiplicatively independent, and the logarithms are compared
-    // at a growing precision. That settles every pair of unequal numbers eventually, but not
-    // two equal ones, so it is cut off where the numbers can still be equal.
-    //
-    // If |s1|·B1^e1 = |s2|·B2^e2, then e1·v_p(B1) - e2·v_p(B2) = v_p(s2) - v_p(s1) for every
-    // prime p, where the right side is at most m = max(bits(s1), bits(s2)) in magnitude. The
-    // bases being independent, there are two primes p and q for which the two equations are
-    // independent, and solving them bounds |e1| by m·(v_p(B2) + v_q(B2)) <= m·log2(B2), and
-    // |e2| likewise. So with an exponent beyond m·(bits of a word) the numbers differ, and the
-    // loop ends. Below that the powers are bounded in terms of the significands, and the
-    // comparison falls back to scaling to integers once the working precision is a sizable
-    // fraction of those integers (a logarithm costs many multiplications of its precision).
+    // at a growing precision. That settles every unequal pair eventually but never an equal
+    // one, so it is cut off where equality is still possible: if |s1|·B1^e1 = |s2|·B2^e2,
+    // then e1·v_p(B1) − e2·v_p(B2) = v_p(s2) − v_p(s1) for every prime p, with the right
+    // side at most m = max(bits(s1), bits(s2)); two independent primes bound |e1|, |e2| by
+    // m·log2(B), so an exponent beyond m·(bits of a word) already decides the comparison.
+    // Below that, fall back to scaling once the precision is a sizable fraction of the
+    // scaled integers (a logarithm costs many multiplications of its precision).
     let max_bits = lhs_bits.max(rhs_bits);
     let max_exponent = lhs.exponent.unsigned_abs().max(rhs.exponent.unsigned_abs());
     let can_be_equal = max_exponent as u128 <= max_bits as u128 * Word::BITS as u128;
