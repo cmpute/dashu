@@ -11,7 +11,7 @@ use crate::repr::Context;
 #[cfg(feature = "num-order")]
 use crate::round::mode::{Down, Up};
 #[cfg(feature = "num-order")]
-use crate::utils::{common_root, ilog_exact};
+use crate::utils::ilog_exact;
 #[cfg(feature = "num-order")]
 use dashu_base::{BitTest, UnsignedAbs};
 
@@ -430,6 +430,29 @@ pub(crate) fn abs_cmp_cross_base<const B1: Word, const B2: Word>(
     }
     let (lhs_bits, rhs_bits) = (lhs.significand.bit_len(), rhs.significand.bit_len());
 
+    // The largest number of which both bases are integer powers (`B1 = root^i`,
+    // `B2 = root^j`), or 0 if there is no common root above 1: the Euclidean algorithm on
+    // the exponents, `(root^i, root^j) -> (root^(i-j), root^j)`. Two bases with a common
+    // root are exactly the pairs for which every number with finitely many digits in one
+    // base also has finitely many digits in the other, at any exponent.
+    const fn common_root(a: Word, b: Word) -> Word {
+        let (mut x, mut y) = (a, b);
+        if x < 2 || y < 2 {
+            return 0;
+        }
+        loop {
+            if x < y {
+                (x, y) = (y, x);
+            }
+            if y == 1 {
+                return x;
+            }
+            if x % y != 0 {
+                return 0;
+            }
+            x /= y;
+        }
+    }
     // Bases that are powers of one integer `root` (2 and 8, 4 and 8): both numbers are an
     // integer times a power of the root, and only the difference of those powers matters.
     let root = common_root(B1, B2);
