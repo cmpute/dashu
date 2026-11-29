@@ -3,8 +3,6 @@
 use dashu_int::{IBig, UBig};
 use num_traits_v02::{FromPrimitive, Signed};
 
-
-
 #[test]
 fn test_abs_sub() {
     // abs_sub is the positive difference: max(a - b, 0)
@@ -33,7 +31,6 @@ fn test_abs_sub() {
 
 #[test]
 fn test_ubig_from_primitive_float_truncates() {
-
     // same results as the primitive unsigned integers: the fraction is truncated
     // towards zero, so only values at or below -1 are out of range
     for x in [

@@ -562,7 +562,7 @@ fn test_to_float_sticky_bit_below_round_bit() {
             }
         }
     }
-
+}
 #[test]
 fn test_ibig_from_float_truncates() {
     // the fractional part is dropped (rounding towards zero) regardless of the sign
@@ -671,7 +671,6 @@ fn test_to_f32_rounding_up_to_power_of_two() {
         Inexact(340282366920938463463374607431768211456.0f64, Positive)
     );
 }
-
 
 #[test]
 fn test_ubig_from_float_truncates() {
