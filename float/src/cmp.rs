@@ -376,7 +376,7 @@ fn abs_cmp_by_log<const B1: Word, const B2: Word>(
 
     // the enclosure of ln|significand| + exponent · ln(base)
     let log = |significand: &IBig, exponent: isize, base: Word| -> (Repr<2>, Repr<2>) {
-        let magnitude = Repr::<2>::new(significand.clone().unsigned_abs().into(), 0);
+        let magnitude = Repr::<2>::new(significand.unsigned_abs().into(), 0);
         let base = Repr::<2>::new(base.into(), 0);
         let exponent = Repr::<2>::new(exponent.into(), 0);
         let (base_lo, base_hi) =
