@@ -1,0 +1,19 @@
+warning: this clone copies only a reference; `unsigned_abs` on the reference clones internally
+  --> $DIR/redundant_clone.rs:13:13
+   |
+LL |     let _ = r.clone().unsigned_abs();
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: remove the `.clone()` and call `unsigned_abs` on the reference directly
+   = note: `#[warn(redundant_clone_before_unsigned_abs)]` on by default
+
+warning: this clone copies only a reference; `unsigned_abs` on the reference clones internally
+  --> $DIR/redundant_clone.rs:14:13
+   |
+LL |     let _ = (&a).clone().unsigned_abs();
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: remove the `.clone()` and call `unsigned_abs` on the reference directly
+
+warning: 2 warnings emitted
+
