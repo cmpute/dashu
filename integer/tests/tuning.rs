@@ -83,6 +83,9 @@ fn check_products(shapes: &[(usize, usize)]) {
 // The second assertion of `check_squares` compares `&a * &a`, which dispatches to the
 // general multiplication kernel, against the dedicated `sqr()` kernel; the
 // `prefer_sqr_cubic` lint cannot see the intent, so it is allowed for this function.
+// the lint exists only under the house-lint driver, hence the unknown_lints allow
+// for the plain rustc and clippy builds
+#[allow(unknown_lints)]
 #[allow(prefer_sqr_cubic)]
 fn check_squares(lens: &[usize]) {
     for &p in lens {
