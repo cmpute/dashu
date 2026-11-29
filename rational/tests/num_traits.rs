@@ -42,11 +42,14 @@ fn pow_isize_relaxed() {
 }
 
 #[test]
-fn pow_usize_unchanged() {
-    // the pre-existing unsigned Pow<usize> impl is untouched
+fn pow_usize() {
+    // ordinary exponents land on the same value as the signed path
     assert_eq!(Pow::pow(rbig!(2 / 3), 5usize), rbig!(32 / 243));
     assert_eq!(Pow::pow(&rbig!(2 / 3), 5usize), rbig!(32 / 243));
     assert_eq!(Pow::pow(rbig!(~2 / 3), 4usize), rbig!(~16 / 81));
+    assert_eq!(Pow::pow(&rbig!(2 / 3), 3usize), rbig!(8 / 27));
+    assert_eq!(Pow::pow(rbig!(~-2/3), 3usize), rbig!(~-8/27));
+    assert_eq!(Pow::pow(&rbig!(2 / 3), 0usize), rbig!(1));
 }
 
 #[test]
@@ -56,23 +59,17 @@ fn pow_isize_zero_base_negative_panics() {
 }
 
 #[test]
-fn pow_usize_beyond_isize_max() {
-    use dashu_ratio::Relaxed;
+#[should_panic(expected = "too large")]
+fn pow_usize_beyond_isize_max_rbig() {
+    // a usize exponent beyond isize::MAX cannot map onto the signed native pow;
+    // it panics instead of wrapping into a negative one (which computed 1/x^|n|)
+    let _: RBig = Pow::pow(RBig::ZERO, isize::MAX as usize + 1);
+}
 
-    // a usize exponent is never negative, even when it does not fit in an isize
-    let huge: usize = isize::MAX as usize + 1;
-    assert_eq!(Pow::pow(&RBig::ZERO, huge), RBig::ZERO);
-    assert_eq!(Pow::pow(RBig::ZERO, usize::MAX), RBig::ZERO);
-    assert_eq!(Pow::pow(&Relaxed::ZERO, huge), Relaxed::ZERO);
-    assert_eq!(Pow::pow(Relaxed::ZERO, usize::MAX), Relaxed::ZERO);
-    assert_eq!(Pow::pow(&RBig::ONE, huge), RBig::ONE);
-    assert_eq!(Pow::pow(RBig::NEG_ONE, usize::MAX), RBig::NEG_ONE);
-    assert_eq!(Pow::pow(&RBig::NEG_ONE, huge), RBig::ONE);
-    assert_eq!(Pow::pow(Relaxed::NEG_ONE, usize::MAX), Relaxed::NEG_ONE);
-    // ordinary exponents
-    assert_eq!(Pow::pow(&rbig!(2 / 3), 3usize), rbig!(8 / 27));
-    assert_eq!(Pow::pow(rbig!(~-2/3), 3usize), rbig!(~-8/27));
-    assert_eq!(Pow::pow(&rbig!(2 / 3), 0usize), rbig!(1));
+#[test]
+#[should_panic(expected = "too large")]
+fn pow_usize_beyond_isize_max_relaxed() {
+    let _: dashu_ratio::Relaxed = Pow::pow(&dashu_ratio::Relaxed::ZERO, usize::MAX);
 }
 
 #[test]

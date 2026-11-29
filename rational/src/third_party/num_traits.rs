@@ -79,6 +79,27 @@ macro_rules! impl_num_traits {
             }
         }
 
+        // A `usize` exponent is non-negative and maps onto the signed native `pow`; an
+        // exponent beyond `isize::MAX` would wrap into a negative one, so panic instead.
+        impl num_traits::Pow<usize> for $t {
+            type Output = $t;
+            #[inline]
+            fn pow(self, rhs: usize) -> $t {
+                let rhs = isize::try_from(rhs)
+                    .unwrap_or_else(|_| panic!("the exponent {rhs} is too large"));
+                <$t>::pow(&self, rhs)
+            }
+        }
+        impl num_traits::Pow<usize> for &$t {
+            type Output = $t;
+            #[inline]
+            fn pow(self, rhs: usize) -> $t {
+                let rhs = isize::try_from(rhs)
+                    .unwrap_or_else(|_| panic!("the exponent {rhs} is too large"));
+                <$t>::pow(self, rhs)
+            }
+        }
+
         // Signed-exponent power: the native pow now takes isize directly.
         impl num_traits::Pow<isize> for $t {
             type Output = $t;
@@ -98,39 +119,6 @@ macro_rules! impl_num_traits {
 }
 impl_num_traits!(RBig);
 impl_num_traits!(Relaxed);
-
-// `Pow<usize>` is written out per type: a `ty` metavariable cannot construct the tuple
-// struct in expression position inside a trait impl, and the inherent shims it would need
-// do not belong in this module. The unsigned-exponent kernel keeps exponents beyond
-// `isize::MAX` from wrapping into a negative one.
-impl num_traits::Pow<usize> for RBig {
-    type Output = RBig;
-    #[inline]
-    fn pow(self, rhs: usize) -> RBig {
-        RBig(self.0.pow_unsigned(rhs))
-    }
-}
-impl num_traits::Pow<usize> for &RBig {
-    type Output = RBig;
-    #[inline]
-    fn pow(self, rhs: usize) -> RBig {
-        RBig(self.0.pow_unsigned(rhs))
-    }
-}
-impl num_traits::Pow<usize> for Relaxed {
-    type Output = Relaxed;
-    #[inline]
-    fn pow(self, rhs: usize) -> Relaxed {
-        Relaxed(self.0.pow_unsigned(rhs))
-    }
-}
-impl num_traits::Pow<usize> for &Relaxed {
-    type Output = Relaxed;
-    #[inline]
-    fn pow(self, rhs: usize) -> Relaxed {
-        Relaxed(self.0.pow_unsigned(rhs))
-    }
-}
 
 macro_rules! impl_from_primitive_int {
     ($t:ty, $method:ident) => {

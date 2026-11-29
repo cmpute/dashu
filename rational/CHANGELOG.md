@@ -13,9 +13,9 @@
   `2^127 - 1` as a common factor matches the hash of its reduced value (the denominator inverse
   used to be taken as 1 for a zero residue without reducing the numerator first).
 - `num_traits::Signed::abs_sub` for `RBig`/`Relaxed` returns the positive difference
-  `max(a - b, 0)`, as the trait documents, instead of the magnitude `|a - b|`, and
-  `num_traits::Pow<usize>` with an exponent above `isize::MAX` computes the power instead of
-  wrongly taking the reciprocal path.
+  `max(a - b, 0)`, as the trait documents, instead of the magnitude `|a - b|`.
+- `num_traits::Pow<usize>` panics for an exponent above `isize::MAX` instead of wrapping it
+  into a negative one (which wrongly took the reciprocal path and computed a reciprocal).
 - `RBig::to_float` / `Relaxed::to_float` no longer round twice. The quotient used to be rounded to
   an integer first and to the requested precision afterwards; whenever the first rounding landed
   on, or crossed, a midpoint of the second, the two compounded into an error of one unit in the
