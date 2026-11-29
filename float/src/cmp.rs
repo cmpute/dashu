@@ -324,28 +324,6 @@ impl_abs_ord_with_method!(IBig, repr_cmp_ibig);
 const EXACT_POWER_BITS_THRESHOLD: u128 = 4096;
 
 #[cfg(feature = "num-order")]
-/// Compare the magnitudes of two finite nonzero numbers in different bases by scaling them to
-/// integers. The cost is that of the powers `B1^|e1|` and `B2^|e2|`.
-pub(crate) fn abs_cmp_scaled<const B1: Word, const B2: Word>(
-    lhs: &Repr<B1>,
-    rhs: &Repr<B2>,
-) -> Ordering {
-    let mut left: IBig = lhs.significand.clone().unsigned_abs().into();
-    let mut right: IBig = rhs.significand.clone().unsigned_abs().into();
-    if lhs.exponent < 0 {
-        shl_digits_in_place::<B1>(&mut right, lhs.exponent.unsigned_abs());
-    } else {
-        shl_digits_in_place::<B1>(&mut left, lhs.exponent as usize);
-    }
-    if rhs.exponent < 0 {
-        shl_digits_in_place::<B2>(&mut left, rhs.exponent.unsigned_abs());
-    } else {
-        shl_digits_in_place::<B2>(&mut right, rhs.exponent as usize);
-    }
-    left.cmp(&right)
-}
-
-#[cfg(feature = "num-order")]
 /// Try to order the magnitudes of two finite nonzero numbers in different bases from
 /// enclosures of their logarithms at a working precision of `precision` bits:
 ///
@@ -420,6 +398,24 @@ pub(crate) fn abs_cmp_cross_base<const B1: Word, const B2: Word>(
     lhs: &Repr<B1>,
     rhs: &Repr<B2>,
 ) -> Ordering {
+    // Compare the magnitudes by scaling them to integers. The cost is that of the powers
+    // `B1^|e1|` and `B2^|e2|`.
+    fn abs_cmp_scaled<const B1: Word, const B2: Word>(lhs: &Repr<B1>, rhs: &Repr<B2>) -> Ordering {
+        let mut left: IBig = lhs.significand.clone().unsigned_abs().into();
+        let mut right: IBig = rhs.significand.clone().unsigned_abs().into();
+        if lhs.exponent < 0 {
+            shl_digits_in_place::<B1>(&mut right, lhs.exponent.unsigned_abs());
+        } else {
+            shl_digits_in_place::<B1>(&mut left, lhs.exponent as usize);
+        }
+        if rhs.exponent < 0 {
+            shl_digits_in_place::<B2>(&mut left, rhs.exponent.unsigned_abs());
+        } else {
+            shl_digits_in_place::<B2>(&mut right, rhs.exponent as usize);
+        }
+        left.cmp(&right)
+    }
+
     // With small exponents, scaling to integers is the fastest.
     let power_bits = |exponent: isize, base: Word| {
         exponent.unsigned_abs() as u128 * (Word::BITS - base.leading_zeros()) as u128
