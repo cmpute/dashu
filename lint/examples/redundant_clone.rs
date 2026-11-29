@@ -7,7 +7,9 @@ struct Repr {
 
 fn main() {
     let a = std::hint::black_box(IBig::from(-12));
-    let repr = std::hint::black_box(Repr { significand: IBig::from(-12) });
+    let repr = std::hint::black_box(Repr {
+        significand: IBig::from(-12),
+    });
     let r = std::hint::black_box(&a);
 
     let _ = r.clone().unsigned_abs();

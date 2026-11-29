@@ -347,13 +347,24 @@ fn test_ord_same_base_large_exponent() {
     use dashu_float::round::mode::{HalfAway, Zero};
     use dashu_int::IBig;
 
-    for exp in [
+    // exponents beyond the pointer width are not representable in `Repr`'s `isize` exponent
+    #[cfg(target_pointer_width = "64")]
+    let exps = [
         1isize << 20,
         1 << 40,
         isize::MAX - 200,
         -(1 << 40),
         isize::MIN + 200,
-    ] {
+    ];
+    #[cfg(not(target_pointer_width = "64"))]
+    let exps = [
+        1isize << 10,
+        1 << 20,
+        isize::MAX - 200,
+        -(1 << 20),
+        isize::MIN + 200,
+    ];
+    for exp in exps {
         let x = dashu_float::FBig::<Zero, 2>::from_parts(IBig::from(5), exp);
         let same = dashu_float::FBig::<HalfAway, 2>::from_parts(IBig::from(5), exp);
         let more = dashu_float::FBig::<HalfAway, 2>::from_parts(IBig::from(11), exp - 1);
@@ -381,7 +392,12 @@ fn test_ord_cross_base_large_exponent() {
     type F<R, const B: dashu_int::Word> = dashu_float::FBig<R, B>;
 
     // 10^-n lies between 2^-(m + 1) and 2^-m for m = floor(n * log2(10))
-    for n in [1000isize, 1_000_000, 1_000_000_000] {
+    // (m must stay within isize, so the largest n is bounded on a 32-bit target)
+    #[cfg(target_pointer_width = "64")]
+    let ns = [1000isize, 1_000_000, 1_000_000_000];
+    #[cfg(not(target_pointer_width = "64"))]
+    let ns = [1000isize, 1_000_000, 100_000_000];
+    for n in ns {
         let m = (n as f64 * core::f64::consts::LOG2_10).floor() as isize;
         let d = DBig::from_parts(IBig::ONE, -n);
         let above = FBin::from_parts(IBig::ONE, -m);
@@ -434,18 +450,28 @@ fn test_ord_cross_base_large_exponent() {
     let m = (1e9 * 3f64.log2()).floor() as isize;
     assert_eq!(a.num_cmp(&FBin::from_parts(IBig::ONE, m)), Ordering::Greater);
     assert_eq!(a.num_cmp(&FBin::from_parts(IBig::ONE, m + 1)), Ordering::Less);
-    let b = F::<Zero, 6>::from_parts(5.into(), -1_000_000_000_000);
-    let c = F::<Zero, 12>::from_parts(5.into(), -1_000_000_000_000);
+    // exponents beyond the pointer width are not representable in `Repr`'s `isize` exponent
+    #[cfg(target_pointer_width = "64")]
+    let huge = -1_000_000_000_000isize;
+    #[cfg(not(target_pointer_width = "64"))]
+    let huge = -1_000_000_000isize;
+    let b = F::<Zero, 6>::from_parts(5.into(), huge);
+    let c = F::<Zero, 12>::from_parts(5.into(), huge);
     assert_eq!(b.num_cmp(&c), Ordering::Greater);
     assert_eq!(c.num_cmp(&b), Ordering::Less);
 
     // bases that are powers of one integer are compared exactly, equal numbers included
-    for e in [
+    // (on a 32-bit target, 3 * e must also stay within isize, so e is bounded)
+    #[cfg(target_pointer_width = "64")]
+    let exps = [
         1000isize,
         1_000_000_000_000,
         -1_000_000_000_000,
         isize::MAX / 4,
-    ] {
+    ];
+    #[cfg(not(target_pointer_width = "64"))]
+    let exps = [1000isize, 500_000_000, -500_000_000, isize::MAX / 4];
+    for e in exps {
         let two = FBin::from_parts(5.into(), 3 * e);
         let eight = F::<Zero, 8>::from_parts(5.into(), e);
         assert_eq!(two.num_cmp(&eight), Ordering::Equal, "{e}");

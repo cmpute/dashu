@@ -84,7 +84,7 @@ fn test_to_primitive_out_of_range() {
     all_none(&FBig::<Zero, 2>::from_f64(1e300).unwrap());
     all_none(&DBig::from_str("-1e300").unwrap());
     all_none(&DBig::from_parts(1.into(), isize::MAX / 8));
-    all_none(&FBig::<Zero, 2>::from_parts((-1).into(), 1 << 50));
+    all_none(&FBig::<Zero, 2>::from_parts((-1).into(), isize::MAX - 12345));
     // the infinities still convert to the float types
     assert_eq!(ToPrimitive::to_f64(&DBig::INFINITY), Some(f64::INFINITY));
     assert_eq!(ToPrimitive::to_f32(&DBig::NEG_INFINITY), Some(f32::NEG_INFINITY));

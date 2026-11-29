@@ -271,6 +271,8 @@ fn test_log2_bounds_large_exponent() {
             let (lb, ub) = DBig::from_parts(IBig::from(sig), exp).log2_bounds();
             assert!((lb as f64) < floor_log2 + 1.0, "exponent {exp}: lower {lb}");
             assert!((ub as f64) > floor_log2, "exponent {exp}: upper {ub}");
+            // the width of the bounds relies on the ulp-tight log2(10) of the std routines
+            #[cfg(feature = "std")]
             assert!(ub - lb <= 64.0);
         }
     }
@@ -291,10 +293,15 @@ fn test_log2_bounds_large_exponent() {
         let slack = log2.abs() * 1e-14;
         assert!(lb as f64 <= log2 + slack, "{sig} * {B}^{exp}: lower {lb} > {log2}");
         assert!(ub as f64 >= log2 - slack, "{sig} * {B}^{exp}: upper {ub} < {log2}");
-        // tight: within a few f32 ulps of the true value
+        // tight: within a few f32 ulps of the true value (the ulp-tight bounds of the base's
+        // logarithm only exist with the std float routines; the no-std fixed-point bounds are
+        // 1/256 wide and the exponent multiplies that width)
+        #[cfg(feature = "std")]
         assert!((ub as f64 - lb as f64) <= 1e-2 + log2.abs() * 1e-6, "{sig} * {B}^{exp}");
     }
-    for exp in [
+    // exponents beyond the pointer width are not representable in `Repr`'s `isize` exponent
+    #[cfg(target_pointer_width = "64")]
+    let exps = [
         0isize,
         1,
         1000,
@@ -306,7 +313,18 @@ fn test_log2_bounds_large_exponent() {
         (1 << 53) + 1,
         (1 << 60) + 12345,
         isize::MAX - 1,
-    ] {
+    ];
+    #[cfg(not(target_pointer_width = "64"))]
+    let exps = [
+        0isize,
+        1,
+        1000,
+        16_777_217,
+        16_777_285,
+        (1 << 25) + 1,
+        isize::MAX - 1,
+    ];
+    for exp in exps {
         for sign in [1, -1] {
             for sig in [1, 3, 971397245, i64::MAX] {
                 check::<10>(sig, sign * exp);
@@ -336,7 +354,7 @@ fn test_log2_of_infinity() {
         assert_eq!(inf.log2_est(), f32::INFINITY);
     }
     // every finite value stays below it, and the zeros keep -inf
-    let big = FBin::from_parts(1.into(), 1 << 40);
+    let big = FBin::from_parts(1.into(), isize::MAX - 1);
     assert!(big.log2_bounds().1 < f32::INFINITY);
     for zero in [FBin::ZERO, -FBin::ZERO] {
         assert_eq!(zero.log2_bounds(), (f32::NEG_INFINITY, f32::NEG_INFINITY));
