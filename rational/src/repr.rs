@@ -142,6 +142,19 @@ impl EstimatedLog2 for Repr {
     }
 
     fn log2_bounds(&self) -> (f32, f32) {
+        // Compute `a - b` rounded to the nearest float, together with the rounding error
+        // `(a - b) - result` (which is exactly representable, see the error-free
+        // transformation of a sum by Knuth and Møller). The error is NaN (and compares
+        // false with everything) when the result is not finite.
+        fn sub_with_error(a: f32, b: f32) -> (f32, f32) {
+            let b = -b;
+            let sum = a + b;
+            let a_virtual = sum - b;
+            let b_virtual = sum - a_virtual;
+            let error = (a - a_virtual) + (b - b_virtual);
+            (sum, error)
+        }
+
         let (n_lb, n_ub) = self.numerator.log2_bounds();
         let (d_lb, d_ub) = self.denominator.log2_bounds();
         // The differences of the bounds are rounded to the nearest float, which can
@@ -153,19 +166,4 @@ impl EstimatedLog2 for Repr {
             if ub_err > 0. { next_up(ub) } else { ub },
         )
     }
-}
-
-/// Compute `a - b` rounded to the nearest float, together with the rounding error
-/// `(a - b) - result` (which is exactly representable, see the error-free transformation
-/// of a sum by Knuth and Møller).
-///
-/// The error is NaN (and compares false with everything) when the result is not finite.
-#[inline]
-fn sub_with_error(a: f32, b: f32) -> (f32, f32) {
-    let b = -b;
-    let sum = a + b;
-    let a_virtual = sum - b;
-    let b_virtual = sum - a_virtual;
-    let error = (a - a_virtual) + (b - b_virtual);
-    (sum, error)
 }
