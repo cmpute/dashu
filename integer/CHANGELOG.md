@@ -86,6 +86,8 @@
   Scratch for moderately unbalanced Toom-band products drops by 1.2-2x.
 
 ### Add
+- Add `is_zero()` to `modular::Reduced` and `monty::Montgomery`. It checks the stored
+  representation, so it doesn't compute the residue.
 - 32-bit targets now have a word-crossing 20-bit packing width alongside
   the word-aligned 32-bit one, enabling two-prime NTT transforms there
   (coefficient squares ≈ 2^40 fit the two-prime product up to ~860k

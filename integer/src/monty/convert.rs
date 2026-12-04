@@ -46,6 +46,35 @@ impl Montgomery<'_> {
             }
         }
     }
+
+    /// Check whether the value is the additive identity of the ring (the residue is 0).
+    ///
+    /// To test for the multiplicative identity, compare with `ring.reduce(1)` from the same
+    /// ring. For a multi-word modulus that value costs a Montgomery reduction, so compute it
+    /// once and reuse it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_int::{monty::MontgomeryRepr, UBig};
+    /// let ring = MontgomeryRepr::new(UBig::from(101u8));
+    /// assert!(ring.reduce(0).is_zero());
+    /// assert!(ring.reduce(101).is_zero());
+    /// assert!(!ring.reduce(1).is_zero());
+    ///
+    /// // the multiplicative identity
+    /// let one = ring.reduce(1);
+    /// assert_eq!(ring.reduce(102), one);
+    /// assert_ne!(ring.reduce(2), one);
+    /// ```
+    #[inline]
+    pub fn is_zero(&self) -> bool {
+        match self.repr() {
+            MontgomeryInner::Single(raw, _) => *raw == 0,
+            MontgomeryInner::Double(raw, _) => *raw == 0,
+            MontgomeryInner::Large(raw, _) => raw.0.iter().all(|w| *w == 0),
+        }
+    }
 }
 
 /// Trait for types that can be converted into a [`Montgomery`] value by a [`MontgomeryRepr`].
@@ -161,5 +190,42 @@ impl MontgomeryRepr {
         x: T,
     ) -> Montgomery<'a> {
         x.into_monty(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{monty::repr::MontgomeryReprData, primitive::WORD_BITS_USIZE};
+
+    /// `is_zero` on each of the three representations. The moduli are chosen so that the size
+    /// class does not depend on the word size.
+    #[test]
+    fn test_is_zero() {
+        let single = MontgomeryRepr::new(UBig::from_word(101));
+        let double = MontgomeryRepr::new((UBig::ONE << (WORD_BITS_USIZE * 3 / 2)) | UBig::ONE);
+        let large = MontgomeryRepr::new((UBig::ONE << 200) | UBig::ONE);
+        assert!(matches!(single.data(), MontgomeryReprData::Single(..)));
+        assert!(matches!(double.data(), MontgomeryReprData::Double(..)));
+        assert!(matches!(large.data(), MontgomeryReprData::Large(..)));
+
+        for ring in [&single, &double, &large] {
+            let m = ring.modulus();
+            assert!(ring.reduce(0).is_zero());
+            assert!(ring.reduce(m.clone()).is_zero());
+            assert!(ring.reduce(m.clone() * 3u8).is_zero());
+            assert!(!ring.reduce(1).is_zero());
+            assert!(!ring.reduce(m - UBig::ONE).is_zero());
+        }
+
+        // A multi-word value whose low word is zero but whose higher words are not must not be
+        // mistaken for zero. It stays below the modulus.
+        let ring = match large.data() {
+            MontgomeryReprData::Large(ring) => ring,
+            _ => unreachable!(),
+        };
+        let raw = to_exact_words(&(UBig::ONE << WORD_BITS_USIZE), ring.modulus.len());
+        let x = Montgomery::from_large(MontgomeryLargeVal(raw), ring);
+        assert!(!x.is_zero());
     }
 }

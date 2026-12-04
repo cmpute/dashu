@@ -47,6 +47,33 @@ impl Reduced<'_> {
         };
         UBig(repr)
     }
+
+    /// Check whether the value is the additive identity of the ring (the residue is 0).
+    ///
+    /// To test for the multiplicative identity, compare with `ring.reduce(1)` from the same
+    /// ring.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_int::{fast_div::ConstDivisor, UBig};
+    /// let ring = ConstDivisor::new(UBig::from(100u8));
+    /// assert!(ring.reduce(0).is_zero());
+    /// assert!(ring.reduce(100).is_zero());
+    /// assert!(!ring.reduce(1).is_zero());
+    ///
+    /// // the multiplicative identity
+    /// assert_eq!(ring.reduce(101), ring.reduce(1));
+    /// assert_ne!(ring.reduce(2), ring.reduce(1));
+    /// ```
+    #[inline]
+    pub fn is_zero(&self) -> bool {
+        match self.repr() {
+            ReducedRepr::Single(raw, _) => raw.0 == 0,
+            ReducedRepr::Double(raw, _) => raw.0 == 0,
+            ReducedRepr::Large(raw, _) => raw.0.iter().all(|w| *w == 0),
+        }
+    }
 }
 
 impl ReducedWord {
@@ -200,5 +227,49 @@ impl ConstDivisor {
         x: T,
     ) -> Reduced<'a> {
         x.into_ring(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::primitive::WORD_BITS_USIZE;
+
+    /// `is_zero` on each of the three representations. The moduli are chosen so that the size
+    /// class does not depend on the word size.
+    #[test]
+    fn test_is_zero() {
+        let single = ConstDivisor::new(UBig::from_word(101));
+        let double = ConstDivisor::new((UBig::ONE << (WORD_BITS_USIZE * 3 / 2)) | UBig::ONE);
+        let large = ConstDivisor::new((UBig::ONE << 200) | UBig::ONE);
+        assert!(matches!(single.reduce(0).repr(), ReducedRepr::Single(..)));
+        assert!(matches!(double.reduce(0).repr(), ReducedRepr::Double(..)));
+        assert!(matches!(large.reduce(0).repr(), ReducedRepr::Large(..)));
+
+        for ring in [&single, &double, &large] {
+            let m = ring.value();
+            assert!(ring.reduce(0).is_zero());
+            assert!(ring.reduce(m.clone()).is_zero());
+            assert!(ring.reduce(m.clone() * 3u8).is_zero());
+            assert!(!ring.reduce(1).is_zero());
+            assert!(!ring.reduce(m - UBig::ONE).is_zero());
+        }
+
+        // A multi-word value whose low word is zero but whose higher words are not must not be
+        // mistaken for zero.
+        let x = large.reduce(UBig::ONE << 64);
+        match x.repr() {
+            ReducedRepr::Large(raw, _) => {
+                assert_eq!(raw.0[0], 0);
+                assert!(raw.0[1..].iter().any(|w| *w != 0));
+            }
+            _ => unreachable!(),
+        }
+        assert!(!x.is_zero());
+
+        // The ring modulo 1 has a single element, which is zero.
+        let ring = ConstDivisor::new(UBig::ONE);
+        assert!(ring.reduce(0).is_zero());
+        assert!(ring.reduce(1).is_zero());
     }
 }
