@@ -126,7 +126,8 @@ fn check_prime(sqrt: &dyn Fn(&UBig) -> Option<UBig>, p: &UBig) {
 }
 
 /// Known primes, with the 2-adicity of `p - 1`: the number of rounds the Tonelli–Shanks loop
-/// can take. A 2-adicity of 1 means `p ≡ 3 (mod 4)`, where the closed form is used instead.
+/// can take. A 2-adicity of 1 or 2 means `p ≡ 3 (mod 4)` or `p ≡ 5 (mod 8)`, where a closed
+/// form is used instead.
 fn large_primes() -> Vec<(UBig, usize)> {
     let hex = |s: &str| UBig::from_str_radix(s, 16).unwrap();
     vec![
@@ -178,13 +179,13 @@ fn fermat_prime_65537() {
 }
 
 /// Every residue of small composite moduli: `None` where there is no root, and otherwise
-/// `None` or a true root — never a wrong one. Most of them are ≡ 3 (mod 4), where the closed
-/// form applies.
+/// `None` or a true root — never a wrong one. The moduli cover each case the implementation
+/// distinguishes: `≡ 3 (mod 4)`, `≡ 5 (mod 8)`, and the rest.
 #[test]
 fn small_composite_moduli() {
     for n in [
-        9u64, 15, 21, 25, 27, 33, 35, 39, 45, 49, 55, 63, 65, 77, 91, 95, 111, 121, 143, 159, 183,
-        195, 215, 219, 255, 303, 323, 391, 415, 671,
+        9u64, 15, 21, 25, 27, 33, 35, 39, 45, 49, 55, 63, 65, 77, 85, 91, 95, 111, 121, 125, 133,
+        143, 159, 183, 195, 215, 219, 255, 303, 323, 391, 415, 671,
     ] {
         check_against_brute_force(
             &|a| barrett_sqrt(&ConstDivisor::new(UBig::from(n)), a),
@@ -261,7 +262,7 @@ fn large_square_modulus() {
     assert!(monty_sqrt(&MontgomeryRepr::new(n), &UBig::from(4u8)).is_none());
 }
 
-/// The two implementations agree on odd moduli.
+/// The two implementations agree on odd moduli, including one `≡ 5 (mod 8)`.
 #[test]
 fn monty_agrees_with_reduced() {
     let moduli = [
@@ -272,6 +273,7 @@ fn monty_agrees_with_reduced() {
         UBig::from(101u8),
         UBig::from(0x8000_0001u32),
         UBig::from(u64::MAX),
+        UBig::from(0x8000_0000_0000_0005u64),
         (UBig::ONE << 96) + UBig::ONE,
         (UBig::ONE << 160) + UBig::ONE,
         (UBig::ONE << 61) - UBig::ONE,

@@ -593,7 +593,7 @@ macro_rules! forward_modular_binop_to_ref_ref {
 /// `"fast_div::ConstDivisor"`. The optional `| $even_doc` adds one bullet to the documented
 /// contract, for the rings that admit an even modulus.
 ///
-/// `$target` needs `residue`, `modulus`, `pow`, `sqr`, `Clone`, `PartialEq` and the
+/// `$target` needs `residue`, `modulus`, `pow`, `sqr`, `dbl`, `Clone`, `PartialEq` and the
 /// operators `+`, `*` (also `+=`, `*=`) and unary `-`. The expansion brings the traits and
 /// `UBig` that the implementation needs into the scope of the invocation.
 macro_rules! impl_modular_sqrt {
@@ -646,7 +646,7 @@ macro_rules! impl_modular_sqrt {
             }
 
             /// The root of `self`, a unit of odd `modulus` whose Jacobi symbol is 1: a closed form
-            /// for `modulus ≡ 3 (mod 4)`, Tonelli–Shanks otherwise.
+            /// for `modulus ≡ 3 (mod 4)` and for `modulus ≡ 5 (mod 8)`, Tonelli–Shanks otherwise.
             fn odd_sqrt(&self, modulus: &UBig) -> Option<$target<'a>> {
                 let n_minus_one = modulus - UBig::ONE;
                 let s = n_minus_one.trailing_zeros().unwrap();
@@ -656,6 +656,22 @@ macro_rules! impl_modular_sqrt {
                 // modulus. No quadratic non-residue is needed.
                 if s == 1 {
                     let root = self.pow(&((&n_minus_one >> 2) + UBig::ONE));
+                    return (root.sqr() == *self).then(|| Self::smaller_root(root, modulus));
+                }
+
+                // modulus ≡ 5 (mod 8): let e = self^((modulus - 1) / 4), which is 1 or -1 for a
+                // prime modulus. The square of self^((modulus + 3) / 8) is self * e, and the
+                // square of 2 * self * (4 * self)^((modulus - 5) / 8) is -self * e, because 2 is
+                // a quadratic non-residue there. So one of the two is a root; both are verified.
+                if s == 2 {
+                    let k = &n_minus_one >> 3; // (modulus - 5) / 8
+                    let root = self.pow(&(&k + UBig::ONE));
+                    if root.sqr() == *self {
+                        return Some(Self::smaller_root(root, modulus));
+                    }
+                    let two = self.clone().dbl();
+                    let four = two.clone().dbl();
+                    let root = two * four.pow(&k);
                     return (root.sqr() == *self).then(|| Self::smaller_root(root, modulus));
                 }
 

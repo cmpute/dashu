@@ -65,6 +65,25 @@ mod tests {
         assert_eq!(ring.reduce(375).sqrt().map(|r| r.residue()), Some(UBig::from(186u8)));
     }
 
+    /// A modulus ≡ 5 (mod 8) takes a closed form with two candidates, each returned only when
+    /// it is verified. Modulo 13 the first candidate is a root of 9 but not of 4, which takes the
+    /// second: 3² = 9 and 2² = 4.
+    ///
+    /// On a composite modulus both candidates can fail: 11 has Jacobi symbol 1 modulo 45 and no
+    /// root, and 16 has the root 4 but is not found. And the ladder would fail on 34 (mod 45),
+    /// so its root comes from the closed form alone: 22² = 34.
+    #[test]
+    fn test_sqrt_modulus_5_mod_8() {
+        let ring = MontgomeryRepr::new(UBig::from(13u8));
+        assert_eq!(ring.reduce(9).sqrt().map(|r| r.residue()), Some(UBig::from(3u8)));
+        assert_eq!(ring.reduce(4).sqrt().map(|r| r.residue()), Some(UBig::from(2u8)));
+
+        let ring = MontgomeryRepr::new(UBig::from(45u8));
+        assert!(ring.reduce(11).sqrt().is_none());
+        assert!(ring.reduce(16).sqrt().is_none());
+        assert_eq!(ring.reduce(34).sqrt().map(|r| r.residue()), Some(UBig::from(22u8)));
+    }
+
     /// An element that shares a factor with the modulus gets `None`, even where it has a root:
     /// 6² = 6 (mod 15).
     #[test]
