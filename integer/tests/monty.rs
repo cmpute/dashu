@@ -139,6 +139,50 @@ fn round_trip_residue() {
 }
 
 #[test]
+fn is_zero() {
+    use dashu_int::IBig;
+    // One modulus per size class on every word size: 3 and 101 fit a word, 2^31 + 1 needs two
+    // 16-bit words, 2^64 - 1 needs two 32-bit words, 2^96 + 1 needs two 64-bit words, and
+    // 2^160 + 1 needs at least three words even with 64-bit words.
+    let k = UBig::from(0x1234_5679u32).pow(19);
+    for m in [
+        UBig::from(3u8),
+        UBig::from(101u8),
+        UBig::from(0x8000_0001u32),
+        UBig::from(u64::MAX),
+        (UBig::ONE << 96) + UBig::ONE,
+        (UBig::ONE << 160) + UBig::ONE,
+    ] {
+        let ring = MontgomeryRepr::new(m.clone());
+        let values = [
+            UBig::ZERO,
+            UBig::ONE,
+            UBig::from(2u8),
+            UBig::from(7u8),
+            &m - UBig::ONE,
+            m.clone(),
+            &m + UBig::ONE,
+            m.clone() * 2u8 + UBig::ONE,
+            &m * &k + UBig::ONE,
+        ];
+        for v in values {
+            let residue = &v % &m;
+            let x = ring.reduce(v);
+            assert_eq!(x.is_zero(), residue.is_zero(), "{x}");
+        }
+
+        // negative values wrap around
+        let m_int = IBig::from(m.clone());
+        assert!(ring.reduce(-&m_int).is_zero());
+
+        // the multiplicative identity is `ring.reduce(1)`
+        let one = ring.reduce(1);
+        assert_eq!(ring.reduce(&m + UBig::ONE), one);
+        assert_ne!(ring.reduce(2u8), one);
+    }
+}
+
+#[test]
 fn mixed_rings_panic() {
     let m1 = UBig::from(101u8);
     let m2 = UBig::from(103u8);
