@@ -21,6 +21,8 @@
   /45 divisions) are now always-on `assert_eq!` checks like Toom-3's,
   instead of debug-only assertions, so a wrong interpolation constant
   fails loudly in release builds too.
+- `MontgomeryRepr`'s `Reducer::is_zero` tests the target with `UBig::is_zero`, as
+  `ConstDivisor`'s does, instead of comparing it with `UBig::ZERO`.
 
 ### Fix
 - `num_integer::Integer` on `UBig`/`IBig`: `gcd(0, 0)` returns `0` (the identity of gcd, for
