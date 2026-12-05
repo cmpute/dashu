@@ -1,4 +1,6 @@
 use dashu_int::ops::*;
+use dashu_int::{UBig, Word};
+use proptest::prelude::*;
 
 mod helper_macros;
 
@@ -169,4 +171,168 @@ fn test_zeroth_root_panic() {
 #[should_panic]
 fn test_even_root_negative_panic() {
     let _ = ibig!(-1).nth_root(4);
+}
+
+#[test]
+fn test_cbrt_ibig() {
+    use dashu_int::IBig;
+
+    // the cubic root of a negative integer is a (negative) real number
+    assert_eq!(ibig!(-1).cbrt(), ibig!(-1));
+    assert_eq!(ibig!(-7).cbrt(), ibig!(-1));
+    assert_eq!(ibig!(-8).cbrt(), ibig!(-2));
+    assert_eq!(ibig!(-9).cbrt(), ibig!(-2));
+    for v in [-1000i64, -999, -27, -26, -2, 0, 2, 27, 1000] {
+        let x = IBig::from(v);
+        assert_eq!(x.cbrt(), x.nth_root(3));
+        assert_eq!((-&x).cbrt(), -x.cbrt());
+    }
+    let big = -(IBig::from(3).pow(300));
+    assert_eq!(big.cbrt(), -IBig::from(3).pow(100));
+    assert_eq!((big + ibig!(1)).cbrt(), -IBig::from(3).pow(100) + ibig!(1));
+}
+
+/// Check that `nth_root` is tight: r^n <= x < (r + 1)^n.
+fn check_nth_root(x: &dashu_int::UBig, n: usize) -> dashu_int::UBig {
+    let r = x.nth_root(n);
+    assert!(r.pow(n) <= *x, "root too large: n = {n}, x = {x:?}");
+    assert!((&r + ubig!(1)).pow(n) > *x, "root too small: n = {n}, x = {x:?}");
+    r
+}
+
+#[test]
+fn test_nth_root_large_order() {
+    // Roots of a few bits with a large (prime) order: these must not take a number of
+    // iterations proportional to the order.
+    assert_eq!(check_nth_root(&(ubig!(1) << 2016), 1009), ubig!(3));
+    assert_eq!(check_nth_root(&(ubig!(1) << 2016), 1008), ubig!(4));
+    assert_eq!(check_nth_root(&((ubig!(1) << 421) - ubig!(1)), 211), ubig!(3));
+    assert_eq!(check_nth_root(&((ubig!(1) << 422) + ubig!(1)), 211), ubig!(4));
+    assert_eq!(check_nth_root(&(ubig!(1) << 420), 211), ubig!(3));
+    assert_eq!(check_nth_root(&(ubig!(1) << 3000), 11).pow(11) >> 2990, ubig!(1023));
+    for n in [101usize, 211, 307, 401, 1009, 2003] {
+        assert_eq!(check_nth_root(&((ubig!(1) << (2 * n - 1)) - ubig!(1)), n), ubig!(3));
+        assert_eq!(check_nth_root(&(ubig!(1) << (2 * n - 2)), n), ubig!(3));
+        // a composite order whose cofactor leaves a root of 1 for the prime part
+        assert_eq!(check_nth_root(&((ubig!(1) << (2 * n - 1)) - ubig!(1)), 2 * n), ubig!(1));
+        assert_eq!(check_nth_root(&(ubig!(1) << (6 * n)), 6 * n), ubig!(2));
+        assert_eq!(check_nth_root(&((ubig!(1) << (6 * n)) - ubig!(1)), 6 * n), ubig!(1));
+    }
+    assert_eq!(ibig!(-1).nth_root(1009), ibig!(-1));
+    assert_eq!((-(ibig!(1) << 2016)).nth_root(1009), ibig!(-3));
+}
+
+#[test]
+fn test_nth_root_tight() {
+    // exact powers and their neighbours, for roots from a few bits to a few thousand bits
+    let bases = [
+        ubig!(2),
+        ubig!(3),
+        ubig!(10),
+        ubig!(255),
+        ubig!(256),
+        ubig!(65537),
+        ubig!(0xfedcba9876543210),
+        (ubig!(1) << 100) - ubig!(1),
+        ubig!(3).pow(150),
+        (ubig!(1) << 700) + ubig!(12345),
+        ubig!(7).pow(1100),
+    ];
+    for n in [
+        3usize, 4, 5, 6, 7, 9, 10, 11, 13, 22, 30, 35, 49, 64, 77, 101, 131, 257,
+    ] {
+        for base in &bases {
+            if dashu_base::BitTest::bit_len(base) * n > 40_000 {
+                continue;
+            }
+            let power = base.pow(n);
+            assert_eq!(check_nth_root(&power, n), *base);
+            assert_eq!(check_nth_root(&(&power + ubig!(1)), n), *base);
+            assert_eq!(check_nth_root(&(&power - ubig!(1)), n), base - ubig!(1));
+            // between two consecutive powers
+            check_nth_root(&(&power + (&power >> 3)), n);
+            check_nth_root(&(&power << (n / 2)), n);
+        }
+        for bits in [1usize, 2, 63, 64, 65, 127, 128, 129, 300, 1000] {
+            let x = ubig!(1) << bits;
+            check_nth_root(&x, n);
+            check_nth_root(&(&x - ubig!(1)), n);
+            check_nth_root(&(&x + ubig!(1)), n);
+        }
+    }
+}
+
+#[test]
+fn test_cbrt_rem_largest_remainder() {
+    // The remainder of a floored cubic root is at most 3*root^2 + 3*root, and reaches
+    // that bound right below every cube (the bound is not strict).
+    assert_eq!(7u8.cbrt_rem(), (1, 6));
+    assert_eq!(26u16.cbrt_rem(), (2, 18));
+    assert_eq!(63u32.cbrt_rem(), (3, 36));
+    assert_eq!(ubig!(7).cbrt_rem(), (ubig!(1), ubig!(6)));
+    for r in (1u64..=40).chain([1 << 20, (1 << 21) - 1]) {
+        let bound = 3 * r * r + 3 * r;
+        let n = r.pow(3) + bound; // (r + 1)^3 - 1
+        assert_eq!(n.cbrt_rem(), (r as u32, bound));
+        assert_eq!((n + 1).cbrt_rem(), (r as u32 + 1, 0));
+        assert_eq!(dashu_int::UBig::from(n).cbrt_rem(), (r.into(), bound.into()));
+    }
+    let r = ubig!(3).pow(100);
+    let bound = ubig!(3) * &r * (&r + ubig!(1));
+    assert_eq!((r.pow(3) + &bound).cbrt_rem(), (r, bound));
+}
+
+#[test]
+fn test_nth_root_newton_transform() {
+    // The power and the division of a Newton step run on the transform-based kernels for
+    // operands beyond the multiplication thresholds, where the whole step draws its scratch
+    // from a single reservation. The sizes are in words, so the same kernels are selected
+    // at every word size that has them.
+    let dense = |words: usize, step: u64| -> UBig {
+        let words: Vec<Word> = (0..words)
+            .map(|i| ((i as u64 + 1).wrapping_mul(step) as Word) | 1 << (Word::BITS - 1))
+            .collect();
+        UBig::from_words(&words)
+    };
+    for (n, words) in [(3usize, 13_000usize), (11, 9_000)] {
+        check_nth_root(&dense(words, 0x9e37_79b9_7f4a_7c15), n);
+    }
+    let base = dense(4_400, 0x2545_f491_4f6c_dd1d);
+    assert_eq!(check_nth_root(&base.pow(3), 3), base);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 128, max_shrink_iters: 1024, ..Default::default() })]
+
+    /// The root is tight for random numbers and orders: r^n <= x < (r + 1)^n.
+    #[test]
+    fn test_nth_root_prop(
+        (n, words) in (2usize..400).prop_flat_map(|n| (
+            Just(n),
+            prop::collection::vec(any::<Word>(), 0..=48),
+        )),
+    ) {
+        let x = UBig::from_words(&words);
+        check_nth_root(&x, n);
+    }
+
+    /// At and around an exact power, the root is the base or one below it.
+    #[test]
+    fn test_nth_root_power_prop(
+        (n, words) in (2usize..80).prop_flat_map(|n| (
+            Just(n),
+            prop::collection::vec(any::<Word>(), 1..=4),
+        )),
+    ) {
+        let mut words = words;
+        *words.last_mut().unwrap() |= 1; // keep the base nonzero
+        let root = UBig::from_words(&words);
+        let power = root.pow(n);
+        for delta in -1i32..=1 {
+            let offset = UBig::from(delta.unsigned_abs());
+            let x = if delta < 0 { &power - &offset } else { &power + &offset };
+            let expected = if delta < 0 { &root - UBig::ONE } else { root.clone() };
+            prop_assert_eq!(check_nth_root(&x, n), expected);
+        }
+    }
 }

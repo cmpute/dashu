@@ -3,6 +3,7 @@
 use core::ops::{Shl, Shr};
 
 use crate::{
+    error::panic_overflow,
     ibig::IBig,
     ubig::UBig,
     Sign::{self, *},
@@ -10,6 +11,11 @@ use crate::{
 
 impl UBig {
     /// Raises self to the power of `exp`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the result is too large to be represented (its bit length
+    /// cannot be counted by a [usize]).
     ///
     /// # Examples
     ///
@@ -22,12 +28,13 @@ impl UBig {
         // remove factor 2 before actual powering
         let shift = self.trailing_zeros().unwrap_or(0);
         let result = if shift != 0 {
+            let bits = exp.checked_mul(shift).unwrap_or_else(|| panic_overflow());
             self.repr()
                 .shr(shift)
                 .as_typed()
                 .pow(exp)
                 .into_typed()
-                .shl(exp * shift)
+                .shl(bits)
         } else {
             self.repr().pow(exp)
         };
@@ -37,6 +44,11 @@ impl UBig {
 
 impl IBig {
     /// Raises self to the power of `exp`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the result is too large to be represented (its bit length
+    /// cannot be counted by a [usize]).
     ///
     /// # Examples
     ///
@@ -52,11 +64,8 @@ impl IBig {
         // remove factor 2 before actual powering
         let shift = mag.trailing_zeros().unwrap_or(0);
         let result = if shift != 0 {
-            mag.shr(shift)
-                .as_typed()
-                .pow(exp)
-                .into_typed()
-                .shl(exp * shift)
+            let bits = exp.checked_mul(shift).unwrap_or_else(|| panic_overflow());
+            mag.shr(shift).as_typed().pow(exp).into_typed().shl(bits)
         } else {
             mag.pow(exp)
         };

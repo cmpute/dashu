@@ -17,6 +17,9 @@
   overflow to infinity), and the no-std `log2_bounds` for primitive floats always return an
   interval that contains the true value.
 
+- Documentation: the bound of `CubicRoot::cbrt_rem`'s remainder is stated as inclusive
+  (`rem <= 3 * root^2 + 3 * root`), as the code treats it.
+
 ## 0.6.0
 
 ### Add

@@ -110,11 +110,8 @@ impl CubicRoot for IBig {
     type Output = IBig;
     #[inline]
     fn cbrt(&self) -> IBig {
-        let (sign, mag) = self.as_sign_repr();
-        if sign == Sign::Negative {
-            panic_root_negative()
-        }
-        IBig(mag.nth_root(3).with_sign(sign))
+        // an odd root of a negative number is real
+        self.nth_root(3)
     }
 }
 
@@ -124,14 +121,24 @@ mod repr {
         add,
         arch::word::Word,
         buffer::Buffer,
-        memory::MemoryAllocation,
+        div,
+        error::panic_overflow,
+        math::{bit_len, ceil_div_usize},
+        memory::{self, MemoryAllocation},
         mul,
-        primitive::{extend_word, shrink_dword, WORD_BITS, WORD_BITS_USIZE},
+        primitive::{
+            extend_word, locate_top_word_plus_one, shrink_dword, split_dword, WORD_BITS,
+            WORD_BITS_USIZE,
+        },
         repr::{
             Repr,
             TypedReprRef::{self, *},
         },
-        root, shift, shift_ops,
+        root, shift, shift_ops, sqr,
+    };
+    use core::{
+        mem,
+        ops::{Mul, Shr},
     };
     use dashu_base::{SquareRoot, SquareRootRem};
 
@@ -286,26 +293,149 @@ mod repr {
         (repr, n)
     }
 
-    /// Newton's method for the integer nth root of a non-composite n.
+    /// The integer nth root (`n > 2`) of a positive number with more than `n` bits, by Newton's
+    /// method with precision doubling.
+    ///
+    /// The root of the leading part of the number (dropping a multiple of `n` low bits)
+    /// is computed recursively and, scaled back, gives a starting point just above the root.
+    /// From an overestimate the Newton iteration decreases monotonically until it reaches
+    /// the floor of the root, and it converges quadratically once the relative error of the
+    /// estimate is below about `1/n`. The recursion therefore always keeps more than
+    /// `log2(n)` bits of the root, and a root this short is found bit by bit instead (a far
+    /// estimate would only improve by a factor `1 - 1/n` per iteration).
     fn newton_nth_root(num: TypedReprRef<'_>, n: usize) -> Repr {
         debug_assert!(n > 2);
-        let nm1 = n - 1;
-        let mut guess = UBig::ONE << (num.bit_len() / n); // underestimate
-        let next = |x: &UBig| {
-            let y = UBig(num / x.pow(nm1).into_repr());
-            (y + x * nm1) / n
-        };
 
-        let mut fixpoint = next(&guess);
-        // first go up then go down, to ensure an underestimate
-        while fixpoint > guess {
-            guess = fixpoint;
-            fixpoint = next(&guess);
+        // 2^(root_bits - 1) <= root < 2^root_bits
+        let root_bits = (num.bit_len() - 1) / n + 1;
+        // an estimate with this many correct bits has a relative error of at most 1 / (2n)
+        let min_bits = (usize::BITS - n.leading_zeros()) as usize + 2;
+
+        if root_bits <= min_bits {
+            // bit by bit, from the top
+            let mut root = Repr::zero().into_typed().set_bit(root_bits - 1);
+            for bit in (0..root_bits - 1).rev() {
+                let candidate = root.clone().into_typed().set_bit(bit);
+                if candidate.as_typed().pow(n).as_typed() <= num {
+                    root = candidate;
+                }
+            }
+            return root;
         }
-        while fixpoint < guess {
-            guess = fixpoint;
-            fixpoint = next(&guess);
+
+        // floor(root / 2^low_bits) is the root of floor(num / 2^(low_bits * n))
+        let low_bits = root_bits - min_bits.max(root_bits - root_bits / 2);
+        let high = newton_nth_root(num.shr(low_bits * n).into_typed().as_ref(), n);
+
+        // floor(num / base^exp), the quotient taken by one Newton step. The power is built by
+        // squaring between two buffers and the division reuses the same scratch, so the whole
+        // step needs a single allocation.
+        fn div_by_pow(num: TypedReprRef<'_>, base: TypedReprRef<'_>, exp: usize) -> Repr {
+            debug_assert!(exp >= 2 && base.bit_len() > 0 && num.bit_len() > 0);
+
+            let base_bits = base.bit_len();
+            // a small base is spilled to the stack
+            let spilled: [Word; 2];
+            let base = match base {
+                RefLarge(words) => words,
+                RefSmall(dword) => {
+                    let (lo, hi) = split_dword(dword);
+                    spilled = [lo, hi];
+                    &spilled[..1 + (hi != 0) as usize]
+                }
+            };
+
+            // base^exp has at most exp * base_bits bits. A product always occupies the sum of
+            // its factors' lengths, so the buffers get one more word per factor.
+            let pow_bits = exp
+                .checked_mul(base_bits)
+                .unwrap_or_else(|| panic_overflow());
+            let pow_len = ceil_div_usize(pow_bits, WORD_BITS_USIZE);
+            let buf_len = pow_len + base.len() + 1;
+            // the dividend is padded up to the divisor, so that the quotient is 0 when base^exp
+            // exceeds the dividend
+            let lhs_len = num.len().max(pow_len) + 1;
+            let mut allocation = MemoryAllocation::new(memory::add_layout(
+                memory::array_layout::<Word>(2 * buf_len + lhs_len),
+                mul::max_layout3(
+                    // the largest squaring
+                    sqr::memory_requirement_exact(pow_len / 2 + 1),
+                    // the products by the base
+                    mul::memory_chain_budget_envelope(buf_len, base.len()),
+                    // the division, whatever the length of base^exp turns out to be
+                    mul::memory_chain_budget_envelope(pow_len, pow_len / 2),
+                ),
+            ));
+            let mut memory = allocation.memory();
+            let (mut a, mut memory) = memory.allocate_slice_fill::<Word>(buf_len, 0);
+            let (mut b, mut memory) = memory.allocate_slice_fill::<Word>(buf_len, 0);
+
+            // a = base^exp, squared left to right into the other buffer; both stay normalized
+            a[..base.len()].copy_from_slice(base);
+            let mut len = base.len();
+            for bit in (0..bit_len(exp) - 1).rev() {
+                // b = a^2
+                b[..2 * len].fill(0);
+                if len == 1 {
+                    let (lo, hi) = split_dword(extend_word(a[0]) * extend_word(a[0]));
+                    b[..2].copy_from_slice(&[lo, hi]);
+                } else {
+                    sqr::sqr(&mut b[..2 * len], &a[..len], &mut memory);
+                }
+                len = locate_top_word_plus_one(&b[..2 * len]);
+                if exp & (1 << bit) != 0 {
+                    // a = b * base
+                    a[..len + base.len()].fill(0);
+                    mul::multiply(&mut a[..len + base.len()], &b[..len], base, &mut memory);
+                    len = locate_top_word_plus_one(&a[..len + base.len()]);
+                } else {
+                    mem::swap(&mut a, &mut b);
+                }
+            }
+
+            // the words of the dividend are copied (or spilled) into the padded slice
+            let (lhs, mut memory) = match num {
+                RefLarge(words) => memory.allocate_slice_copy_fill::<Word>(lhs_len, words, 0),
+                RefSmall(dword) => {
+                    let (lhs, memory) = memory.allocate_slice_fill::<Word>(lhs_len, 0);
+                    let (lo, hi) = split_dword(dword);
+                    lhs[0] = lo;
+                    lhs[1] = hi;
+                    (lhs, memory)
+                }
+            };
+            if len == 1 {
+                // the divisor fits in a word
+                let _rem = div::div_by_word_in_place(&mut lhs[..num.len()], a[0]);
+                Repr::from_buffer(Buffer::from(&lhs[..num.len()]))
+            } else {
+                // the quotient ends up in the words above the remainder, with its carry one
+                // word further up
+                let (shift, fast_div_top) = div::normalize(&mut a[..len]);
+                let carry = div::div_rem_unshifted_in_place(
+                    &mut lhs[..lhs_len - 1],
+                    &a[..len],
+                    shift,
+                    fast_div_top,
+                    &mut memory,
+                );
+                lhs[lhs_len - 1] = carry;
+                Repr::from_buffer(Buffer::from(&lhs[len..]))
+            }
         }
-        guess.0
+
+        let (divisor, n_minus_1) = (Repr::from_unsigned(n), Repr::from_unsigned(n - 1));
+        let mut guess = high.into_typed().add_one().into_typed() << low_bits; // above the root
+        loop {
+            let x = guess.as_typed();
+            let quotient = div_by_pow(num, x, n - 1).into_typed();
+            // next = (guess * (n - 1) + num / guess^(n - 1)) / n
+            let sum = x.mul(n_minus_1.as_typed());
+            let next = (sum.as_typed() + quotient.as_ref()).into_typed() / divisor.as_typed();
+            if next.as_typed() >= x {
+                return guess;
+            }
+            guess = next;
+        }
     }
 }
