@@ -50,7 +50,7 @@ assert!(UBig::from(10u32).is_multiple_of(&UBig::from(5u32)));
 
 ## Modular arithmetic
 
-For repeated operations against a fixed modulus, precompute a `ConstDivisor` and reduce values into `Reduced`. Addition, subtraction, multiplication, exponentiation, and inversion then run against the precomputed modulus, and the result prints in `(mod N)` form.
+For repeated operations against a fixed modulus, precompute a `ConstDivisor` and reduce values into `Reduced`. Addition, subtraction, multiplication, exponentiation, square roots, and inversion then run against the precomputed modulus, and the result prints in `(mod N)` form.
 
 ```rust
 use dashu::integer::{UBig, fast_div::ConstDivisor};
@@ -60,6 +60,18 @@ let x = ring.reduce(12345);
 let y = ring.reduce(55443);
 assert_eq!(format!("{}", x - y), "6902 (mod 10000)");
 ```
+
+For a prime modulus, `.sqrt()` returns the smaller of the two square roots of a quadratic residue, and `None` for a non-residue:
+
+```rust
+use dashu::integer::{UBig, fast_div::ConstDivisor};
+
+let ring = ConstDivisor::new(UBig::from(17u8));
+assert_eq!(ring.reduce(4).sqrt().map(|r| r.residue()), Some(UBig::from(2u8))); // 13² = 4 (mod 17)
+assert!(ring.reduce(3).sqrt().is_none()); // 3 is a quadratic non-residue
+```
+
+The modulus does not have to be prime: a returned root is always a true square root, and `None` rules out a root only when the Jacobi symbol of the element is -1.
 
 ## Montgomery reducer
 
@@ -79,7 +91,7 @@ let a = ring.reduce(123);
 assert_eq!(a.pow(&(p - UBig::ONE)), ring.reduce(1)); // Fermat: a^(p-1) = 1 (mod p)
 ```
 
-`MontgomeryRepr::new(m)` requires `m` to be odd; `ring.reduce(x)` lifts `x` into Montgomery form, and the resulting `Montgomery` values support `+`, `-`, `*`, `.sqr()`, `.pow(&exp)`, and `.inv()`.
+`MontgomeryRepr::new(m)` requires `m` to be odd; `ring.reduce(x)` lifts `x` into Montgomery form, and the resulting `Montgomery` values support `+`, `-`, `*`, `.sqr()`, `.pow(&exp)`, `.sqrt()`, and `.inv()`.
 
 [Montgomery-form]: https://en.wikipedia.org/wiki/Montgomery_modular_multiplication
 

@@ -49,3 +49,4 @@ mod mul;
 mod pow;
 mod reducer;
 pub(crate) mod repr;
+mod sqrt;
