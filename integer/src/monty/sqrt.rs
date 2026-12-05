@@ -176,8 +176,10 @@ mod tests {
         assert!(non_residue(&ring.modulus(), &one).is_none());
     }
 
-    /// On a composite modulus the search for a quadratic non-residue is bounded, and a root is
-    /// returned only when it is verified: `None` instead of an endless loop (65).
+    /// On a composite modulus the algorithm can fail, but only by returning `None`. The ladder
+    /// searches for an index no further than `m`, so (n = 65, a = 2) does not loop forever; a
+    /// square has no quadratic non-residue, and the search for one recognizes that (25); and a
+    /// root is returned only when it is verified (10² = 9 mod 91).
     #[test]
     fn test_sqrt_composite_modulus() {
         let ring = MontgomeryRepr::new(UBig::from(65u8));

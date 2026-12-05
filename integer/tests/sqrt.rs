@@ -250,8 +250,9 @@ fn large_primes_sqrt() {
     }
 }
 
-/// A square has no quadratic non-residue among its units, so the search runs to its limit. It
-/// must end there, with `None`.
+/// A square has no quadratic non-residue among its units, so the search cannot succeed. It must
+/// not run on to its limit either: the modulus is recognized as a square, and `None` comes back
+/// at once.
 #[test]
 fn large_square_modulus() {
     let p = (UBig::ONE << 127) - UBig::ONE;
