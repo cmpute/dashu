@@ -5,7 +5,7 @@ use num_modular::ModularSymbols;
 
 use crate::ubig::UBig;
 
-use super::repr::{Reduced, ReducedDword, ReducedLarge, ReducedRepr, ReducedWord};
+use super::repr::Reduced;
 
 /// The largest integer examined when searching for a quadratic non-residue.
 ///
@@ -67,15 +67,6 @@ impl<'a> Reduced<'a> {
         self.odd_sqrt(&modulus)
     }
 
-    /// The multiplicative identity of the ring of `self`.
-    fn one(&self) -> Self {
-        match self.repr() {
-            ReducedRepr::Single(_, ring) => Reduced::from_single(ReducedWord::one(ring), ring),
-            ReducedRepr::Double(_, ring) => Reduced::from_double(ReducedDword::one(ring), ring),
-            ReducedRepr::Large(_, ring) => Reduced::from_large(ReducedLarge::one(ring), ring),
-        }
-    }
-
     /// The root of `self`, a unit of odd `modulus` whose Jacobi symbol is 1: a closed form for
     /// `modulus ≡ 3 (mod 4)`, Tonelli–Shanks otherwise.
     fn odd_sqrt(&self, modulus: &UBig) -> Option<Reduced<'a>> {
@@ -90,8 +81,9 @@ impl<'a> Reduced<'a> {
             return (root.sqr() == *self).then(|| smaller_root(root, modulus));
         }
 
-        // The search comes first: when it fails, there is nothing to raise to a power.
-        let one = self.one();
+        // The identity of the ring, as self^0. The search comes before the exponentiations that
+        // cost: when it fails, there is nothing to raise to a power.
+        let one = self.pow(&UBig::ZERO);
         let z = non_residue(modulus, &one)?;
 
         // modulus - 1 = q * 2^s with q odd. The order of z is divisible by 2^s for a prime
@@ -166,17 +158,17 @@ mod tests {
     #[test]
     fn test_non_residue() {
         let ring = ConstDivisor::new(UBig::from(7u8));
-        let one = ring.reduce(1).one();
+        let one = ring.reduce(1);
         assert_eq!(non_residue(&ring.value(), &one).map(|z| z.residue()), Some(UBig::from(3u8)));
 
         let ring = ConstDivisor::new(UBig::from(9u8));
-        let one = ring.reduce(1).one();
+        let one = ring.reduce(1);
         assert!(non_residue(&ring.value(), &one).is_none());
 
         // a square is recognized by its square root once the first candidates fail: no
         // candidate below 101 has a Jacobi symbol of -1 or 0 modulo 101²
         let ring = ConstDivisor::new(&UBig::from(101u8) * UBig::from(101u8));
-        let one = ring.reduce(1).one();
+        let one = ring.reduce(1);
         assert!(non_residue(&ring.value(), &one).is_none());
     }
 
@@ -209,7 +201,7 @@ mod tests {
         assert!(ring.reduce(2).sqrt().is_none());
 
         let ring = ConstDivisor::new(UBig::from(671u16));
-        let one = ring.reduce(1).one();
+        let one = ring.reduce(1);
         assert!(non_residue(&ring.value(), &one).is_none());
         assert_eq!(ring.reduce(375).sqrt().map(|r| r.residue()), Some(UBig::from(186u8)));
     }

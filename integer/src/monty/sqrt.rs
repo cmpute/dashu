@@ -1,11 +1,11 @@
 //! Modular square root in Montgomery form.
 
 use dashu_base::SquareRootRem;
-use num_modular::{ModularSymbols, Reducer};
+use num_modular::ModularSymbols;
 
 use crate::ubig::UBig;
 
-use super::repr::{Montgomery, MontgomeryInner, MontgomeryLargeVal};
+use super::repr::Montgomery;
 
 /// The largest integer examined when searching for a quadratic non-residue.
 ///
@@ -61,17 +61,6 @@ impl<'a> Montgomery<'a> {
         self.odd_sqrt(&modulus)
     }
 
-    /// The multiplicative identity of the ring of `self`, in Montgomery form.
-    fn one(&self) -> Self {
-        match self.repr() {
-            MontgomeryInner::Single(_, ring) => Montgomery::from_single(ring.0.transform(1), ring),
-            MontgomeryInner::Double(_, ring) => Montgomery::from_double(ring.0.transform(1), ring),
-            MontgomeryInner::Large(_, ring) => {
-                Montgomery::from_large(MontgomeryLargeVal::one(ring), ring)
-            }
-        }
-    }
-
     /// The root of `self`, a unit of odd `modulus` whose Jacobi symbol is 1: a closed form for
     /// `modulus ≡ 3 (mod 4)`, Tonelli–Shanks otherwise.
     fn odd_sqrt(&self, modulus: &UBig) -> Option<Montgomery<'a>> {
@@ -86,8 +75,9 @@ impl<'a> Montgomery<'a> {
             return (root.sqr() == *self).then(|| smaller_root(root, modulus));
         }
 
-        // The search comes first: when it fails, there is nothing to raise to a power.
-        let one = self.one();
+        // The identity of the ring, as self^0. The search comes before the exponentiations that
+        // cost: when it fails, there is nothing to raise to a power.
+        let one = self.pow(&UBig::ZERO);
         let z = non_residue(modulus, &one)?;
 
         // modulus - 1 = q * 2^s with q odd. The order of z is divisible by 2^s for a prime
@@ -162,17 +152,17 @@ mod tests {
     #[test]
     fn test_non_residue() {
         let ring = MontgomeryRepr::new(UBig::from(7u8));
-        let one = ring.reduce(1).one();
+        let one = ring.reduce(1);
         assert_eq!(non_residue(&ring.modulus(), &one).map(|z| z.residue()), Some(UBig::from(3u8)));
 
         let ring = MontgomeryRepr::new(UBig::from(9u8));
-        let one = ring.reduce(1).one();
+        let one = ring.reduce(1);
         assert!(non_residue(&ring.modulus(), &one).is_none());
 
         // a square is recognized by its square root once the first candidates fail: no
         // candidate below 101 has a Jacobi symbol of -1 or 0 modulo 101²
         let ring = MontgomeryRepr::new(&UBig::from(101u8) * UBig::from(101u8));
-        let one = ring.reduce(1).one();
+        let one = ring.reduce(1);
         assert!(non_residue(&ring.modulus(), &one).is_none());
     }
 
@@ -205,7 +195,7 @@ mod tests {
         assert!(ring.reduce(2).sqrt().is_none());
 
         let ring = MontgomeryRepr::new(UBig::from(671u16));
-        let one = ring.reduce(1).one();
+        let one = ring.reduce(1);
         assert!(non_residue(&ring.modulus(), &one).is_none());
         assert_eq!(ring.reduce(375).sqrt().map(|r| r.residue()), Some(UBig::from(186u8)));
     }
