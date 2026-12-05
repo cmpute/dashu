@@ -79,6 +79,56 @@ fn test_convert() {
 }
 
 #[test]
+fn test_is_zero() {
+    use dashu_int::{IBig, UBig};
+    // One modulus per size class on every word size: 2 and 101 fit a word, 2^31 + 1 needs two
+    // 16-bit words, 2^64 - 1 needs two 32-bit words, 2^96 + 1 needs two 64-bit words, and
+    // 2^160 + 1 needs at least three words even with 64-bit words.
+    let k = ubig!(_1000000000000000000000000000037);
+    for m in [
+        ubig!(2),
+        ubig!(101),
+        ubig!(0x80000001),
+        ubig!(0xffffffffffffffff),
+        (UBig::ONE << 96) + UBig::ONE,
+        (UBig::ONE << 160) + UBig::ONE,
+    ] {
+        let ring = ConstDivisor::new(m.clone());
+        let values = [
+            ubig!(0),
+            ubig!(1),
+            ubig!(2),
+            ubig!(7),
+            &m - ubig!(1),
+            m.clone(),
+            &m + ubig!(1),
+            m.clone() * 2u8 + ubig!(1),
+            &m * &k + ubig!(1),
+        ];
+        for v in values {
+            let residue = &v % &m;
+            let x = ring.reduce(v);
+            assert_eq!(x.is_zero(), residue.is_zero(), "{x}");
+        }
+
+        // negative values wrap around
+        let m_int = IBig::from(m.clone());
+        assert!(ring.reduce(-&m_int).is_zero());
+
+        // the multiplicative identity is `ring.reduce(1)`
+        let one = ring.reduce(1);
+        assert_eq!(ring.reduce(&m + ubig!(1)), one);
+        assert_ne!(ring.reduce(2), one);
+    }
+
+    // The ring modulo 1 has a single element, which is zero.
+    let ring = ConstDivisor::new(ubig!(1));
+    assert!(ring.reduce(0).is_zero());
+    assert!(ring.reduce(1).is_zero());
+    assert!(ring.reduce(-5).is_zero());
+}
+
+#[test]
 fn test_negate() {
     let ring = ConstDivisor::new(ubig!(100));
     let x = ring.reduce(-1234);

@@ -77,7 +77,7 @@ impl Reducer<UBig> for MontgomeryRepr {
     #[inline]
     fn is_zero(&self, target: &UBig) -> bool {
         // zero is its own Montgomery form
-        *target == UBig::ZERO
+        target.is_zero()
     }
 
     #[inline]
