@@ -585,69 +585,69 @@ macro_rules! forward_modular_binop_to_ref_ref {
     };
 }
 
-/// Implement the modular square root for `$target`, a modular ring element with a single
-/// lifetime parameter. [`crate::modular::Reduced`] and [`crate::monty::Montgomery`] take the same
-/// algorithm from it: the operation uses nothing but the ring arithmetic that both provide.
+/// Implement the core of the modular square root for `$target`, a modular ring element with a
+/// single lifetime parameter (e.g. `Montgomery`, `Reduced`): the root of a unit with Jacobi
+/// symbol 1 modulo an odd modulus, by a closed form or by Tonelli–Shanks. The public `sqrt`,
+/// with the contract of the type, stays in the module of `$target` and calls `odd_sqrt`.
 ///
-/// `$ring` is the path of the ring type as the documentation example names it, for example
-/// `"fast_div::ConstDivisor"`. The optional `| $even_doc` adds one bullet to the documented
-/// contract, for the rings that admit an even modulus.
-///
-/// `$target` needs `residue`, `modulus`, `pow`, `sqr`, `dbl`, `Clone`, `PartialEq` and the
-/// operators `+`, `*` (also `+=`, `*=`) and unary `-`. The expansion brings the traits and
-/// `UBig` that the implementation needs into the scope of the invocation.
-macro_rules! impl_modular_sqrt {
-    (for $target:ident, $ring:literal $(| $even_doc:literal)?) => {
-        use dashu_base::SquareRootRem;
-        use num_modular::ModularSymbols;
-
-        use $crate::ubig::UBig;
-
+/// `$target` needs `pow`, `sqr`, `dbl`, `Clone`, `PartialEq` and the operators `+`, `*` (also
+/// `+=`, `*=`). `UBig` must be in scope at the invocation.
+macro_rules! impl_modular_odd_sqrt {
+    (for $target:ident) => {
         impl<'a> $target<'a> {
-            /// Square root: a root `r` of `r² = self`, the smaller of `r` and `-r`, or `None`.
-            ///
-            /// The modulus does not have to be prime:
-            ///
-            /// - For a prime modulus the result is complete: the roots of a nonzero residue are
-            ///   exactly `r` and `-r`, so the smaller one is returned, and `None` means that
-            ///   `self` is a quadratic non-residue.
-            /// - For any other odd modulus a returned root is always a true root, but the residue
-            ///   may have roots other than `r` and `-r`. `None` rules out a root only when the
-            ///   Jacobi symbol of `self` is `-1`; otherwise no root was found.
-            $(#[doc = concat!("- ", $even_doc)])?
-            ///
-            /// The search for a quadratic non-residue is exhaustive for primes below `2^32`; a
-            /// larger prime is assumed to have one below `2^16`.
-            ///
-            /// # Examples
-            ///
-            /// ```
-            #[doc = concat!("# use dashu_int::{", $ring, ", UBig};")]
-            #[doc = concat!("let ring = dashu_int::", $ring, "::new(UBig::from(17u8));")]
-            /// // 13² = 4 (mod 17), and 2 is the smaller of the roots of 4
-            /// assert_eq!(ring.reduce(4).sqrt().map(|r| r.residue()), Some(UBig::from(2u8)));
-            /// // 3 is a quadratic non-residue modulo 17
-            /// assert!(ring.reduce(3).sqrt().is_none());
-            /// ```
-            pub fn sqrt(&self) -> Option<$target<'a>> {
-                let residue = self.residue();
-                // 0 and 1 are their own smaller root.
-                if residue <= UBig::ONE {
-                    return Some(self.clone());
-                }
-                let modulus = self.modulus();
-                // A Jacobi symbol of -1 rules out a root for every odd modulus, and 0 means that
-                // `self` shares a factor with the modulus. Only 1 goes on to the algorithm. An
-                // even modulus has no Jacobi symbol, so it ends here too.
-                if residue.checked_jacobi(&modulus) != Some(1) {
-                    return None;
-                }
-                self.odd_sqrt(&modulus)
-            }
-
             /// The root of `self`, a unit of odd `modulus` whose Jacobi symbol is 1: a closed form
             /// for `modulus ≡ 3 (mod 4)` and for `modulus ≡ 5 (mod 8)`, Tonelli–Shanks otherwise.
             fn odd_sqrt(&self, modulus: &UBig) -> Option<$target<'a>> {
+                /// The smaller of the root `root` and its negation.
+                fn smaller_root<'a>(root: $target<'a>, modulus: &UBig) -> $target<'a> {
+                    if root.residue() << 1usize > *modulus {
+                        -&root
+                    } else {
+                        root
+                    }
+                }
+
+                /// Find a quadratic non-residue modulo the odd `modulus`, as an element of the ring
+                /// of `one`.
+                ///
+                /// Returns `None` when a candidate shares a factor with the modulus (which is then
+                /// composite), when the modulus is a square (which has no non-residue at all), or
+                /// when there is none below `NON_RESIDUE_LIMIT`.
+                fn non_residue<'a>(modulus: &UBig, one: &$target<'a>) -> Option<$target<'a>> {
+                    use dashu_base::SquareRootRem;
+                    use num_modular::ModularSymbols;
+
+                    /// The largest integer examined when searching for a quadratic non-residue.
+                    ///
+                    /// The least quadratic non-residue modulo a prime `p` is below `√p + 1`, so the
+                    /// search is exhaustive for primes below `2^32`. Beyond that it bounds the work
+                    /// for a modulus that has no non-residue at all among its units, such as a
+                    /// square.
+                    const NON_RESIDUE_LIMIT: u64 = 1 << 16;
+
+                    /// The candidate at which the modulus is checked for being a square.
+                    ///
+                    /// A square has no quadratic non-residue among its units, so the search would
+                    /// always run to `NON_RESIDUE_LIMIT`. The least non-residue of a prime is
+                    /// almost always among the first few candidates, so the check — an integer
+                    /// square root — rarely runs.
+                    const SQUARE_CHECK_AT: u64 = 16;
+
+                    let mut candidate = one.clone();
+                    for z in 2..=NON_RESIDUE_LIMIT {
+                        candidate += one;
+                        match UBig::from(z).checked_jacobi(modulus) {
+                            Some(-1) => return Some(candidate),
+                            Some(0) => return None,
+                            _ => {}
+                        }
+                        if z == SQUARE_CHECK_AT && modulus.sqrt_rem().1.is_zero() {
+                            return None;
+                        }
+                    }
+                    None
+                }
+
                 let n_minus_one = modulus - UBig::ONE;
                 let s = n_minus_one.trailing_zeros().unwrap();
 
@@ -656,7 +656,7 @@ macro_rules! impl_modular_sqrt {
                 // modulus. No quadratic non-residue is needed.
                 if s == 1 {
                     let root = self.pow(&((&n_minus_one >> 2) + UBig::ONE));
-                    return (root.sqr() == *self).then(|| Self::smaller_root(root, modulus));
+                    return (root.sqr() == *self).then(|| smaller_root(root, modulus));
                 }
 
                 // modulus ≡ 5 (mod 8): let e = self^((modulus - 1) / 4), which is 1 or -1 for a
@@ -667,18 +667,18 @@ macro_rules! impl_modular_sqrt {
                     let k = &n_minus_one >> 3; // (modulus - 5) / 8
                     let root = self.pow(&(&k + UBig::ONE));
                     if root.sqr() == *self {
-                        return Some(Self::smaller_root(root, modulus));
+                        return Some(smaller_root(root, modulus));
                     }
                     let two = self.clone().dbl();
                     let four = two.clone().dbl();
                     let root = two * four.pow(&k);
-                    return (root.sqr() == *self).then(|| Self::smaller_root(root, modulus));
+                    return (root.sqr() == *self).then(|| smaller_root(root, modulus));
                 }
 
                 // The identity of the ring, as self^0. The search comes before the exponentiations
                 // that cost: when it fails, there is nothing to raise to a power.
                 let one = self.pow(&UBig::ZERO);
-                let z = Self::non_residue(modulus, &one)?;
+                let z = non_residue(modulus, &one)?;
 
                 // modulus - 1 = q * 2^s with q odd. The order of z is divisible by 2^s for a
                 // prime modulus, so c generates the subgroup in which the square root is
@@ -708,53 +708,7 @@ macro_rules! impl_modular_sqrt {
                 }
 
                 // Always true for a prime modulus; for another modulus it rejects a wrong result.
-                (r.sqr() == *self).then(|| Self::smaller_root(r, modulus))
-            }
-
-            /// The smaller of the root `root` and its negation.
-            fn smaller_root(root: $target<'a>, modulus: &UBig) -> $target<'a> {
-                if root.residue() << 1usize > *modulus {
-                    -&root
-                } else {
-                    root
-                }
-            }
-
-            /// Find a quadratic non-residue modulo the odd `modulus`, as an element of the ring
-            /// of `one`.
-            ///
-            /// Returns `None` when a candidate shares a factor with the modulus (which is then
-            /// composite), when the modulus is a square (which has no non-residue at all), or
-            /// when there is none below `NON_RESIDUE_LIMIT`.
-            fn non_residue(modulus: &UBig, one: &$target<'a>) -> Option<$target<'a>> {
-                /// The largest integer examined when searching for a quadratic non-residue.
-                ///
-                /// The least quadratic non-residue modulo a prime `p` is below `√p + 1`, so the
-                /// search is exhaustive for primes below `2^32`. Beyond that it bounds the work
-                /// for a modulus that has no non-residue at all among its units, such as a square.
-                const NON_RESIDUE_LIMIT: u64 = 1 << 16;
-
-                /// The candidate at which the modulus is checked for being a square.
-                ///
-                /// A square has no quadratic non-residue among its units, so the search would
-                /// always run to `NON_RESIDUE_LIMIT`. The least non-residue of a prime is almost
-                /// always among the first few candidates, so the check — an integer square root —
-                /// rarely runs.
-                const SQUARE_CHECK_AT: u64 = 16;
-
-                let mut candidate = one.clone();
-                for z in 2..=NON_RESIDUE_LIMIT {
-                    candidate += one;
-                    match UBig::from(z).checked_jacobi(modulus) {
-                        Some(-1) => return Some(candidate),
-                        Some(0) => return None,
-                        _ => {}
-                    }
-                    if z == SQUARE_CHECK_AT && modulus.sqrt_rem().1.is_zero() {
-                        return None;
-                    }
-                }
-                None
+                (r.sqr() == *self).then(|| smaller_root(r, modulus))
             }
         }
     };
@@ -872,4 +826,4 @@ pub(crate) use impl_binop_with_primitive;
 pub(crate) use impl_commutative_binop_with_primitive;
 pub(crate) use impl_modular_binop_ref_ref_by_clone;
 pub(crate) use impl_modular_commutative_op_for_ref;
-pub(crate) use impl_modular_sqrt;
+pub(crate) use impl_modular_odd_sqrt;

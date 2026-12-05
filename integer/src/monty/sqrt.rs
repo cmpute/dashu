@@ -1,50 +1,69 @@
 //! Modular square root in Montgomery form.
 
-use crate::{helper_macros::impl_modular_sqrt, monty::repr::Montgomery};
+use num_modular::ModularSymbols;
 
-impl_modular_sqrt!(for Montgomery, "monty::MontgomeryRepr");
+use crate::{helper_macros::impl_modular_odd_sqrt, monty::repr::Montgomery, ubig::UBig};
+
+impl<'a> Montgomery<'a> {
+    /// Square root: a root `r` of `r² = self`, the smaller of `r` and `-r`, or `None`.
+    ///
+    /// The modulus does not have to be prime:
+    ///
+    /// - For a prime modulus the result is complete: the roots of a nonzero residue are exactly
+    ///   `r` and `-r`, so the smaller one is returned, and `None` means that `self` is a
+    ///   quadratic non-residue.
+    /// - For a composite modulus a returned root is always a true root, but the residue may have
+    ///   roots other than `r` and `-r`. `None` rules out a root only when the Jacobi symbol of
+    ///   `self` is `-1`; otherwise no root was found.
+    ///
+    /// The search for a quadratic non-residue is exhaustive for primes below `2^32`; a larger
+    /// prime is assumed to have one below `2^16`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_int::{monty::MontgomeryRepr, UBig};
+    /// let ring = MontgomeryRepr::new(UBig::from(17u8));
+    /// // 13² = 4 (mod 17), and 2 is the smaller of the roots of 4
+    /// assert_eq!(ring.reduce(4).sqrt().map(|r| r.residue()), Some(UBig::from(2u8)));
+    /// // 3 is a quadratic non-residue modulo 17
+    /// assert!(ring.reduce(3).sqrt().is_none());
+    /// ```
+    pub fn sqrt(&self) -> Option<Montgomery<'a>> {
+        let residue = self.residue();
+        // 0 and 1 are their own smaller root.
+        if residue <= UBig::ONE {
+            return Some(self.clone());
+        }
+        let modulus = self.modulus();
+        // A Jacobi symbol of -1 rules out a root for every odd modulus, and 0 means that
+        // `self` shares a factor with the modulus. Only 1 goes on to the algorithm.
+        if residue.checked_jacobi(&modulus) != Some(1) {
+            return None;
+        }
+        self.odd_sqrt(&modulus)
+    }
+}
+
+impl_modular_odd_sqrt!(for Montgomery);
 
 #[cfg(test)]
 mod tests {
-    use super::Montgomery;
     use crate::{monty::MontgomeryRepr, ubig::UBig};
 
-    /// The quadratic non-residue found is the least one for a prime. For a composite modulus
-    /// the search stops at a factor.
-    #[test]
-    fn test_non_residue() {
-        let ring = MontgomeryRepr::new(UBig::from(7u8));
-        let one = ring.reduce(1);
-        assert_eq!(
-            Montgomery::non_residue(&ring.modulus(), &one).map(|z| z.residue()),
-            Some(UBig::from(3u8))
-        );
-
-        let ring = MontgomeryRepr::new(UBig::from(9u8));
-        let one = ring.reduce(1);
-        assert!(Montgomery::non_residue(&ring.modulus(), &one).is_none());
-
-        // a square is recognized by its square root once the first candidates fail: no
-        // candidate below 101 has a Jacobi symbol of -1 or 0 modulo 101²
-        let ring = MontgomeryRepr::new(&UBig::from(101u8) * UBig::from(101u8));
-        let one = ring.reduce(1);
-        assert!(Montgomery::non_residue(&ring.modulus(), &one).is_none());
-    }
-
-    /// On a composite modulus the algorithm can fail, but only by returning `None`. The ladder
-    /// searches for an index no further than `m`, so (n = 65, a = 2) does not loop forever; a
-    /// square has no quadratic non-residue, and the search for one recognizes that (25); and a
-    /// root is returned only when it is verified (10² = 9 mod 91).
+    /// On a composite modulus the algorithm can fail, but only by returning `None`.
+    ///
+    /// The ladder searches for an index no further than `m`, so (n = 65, a = 2) does not loop
+    /// forever. The search for a non-residue stops at 5, a factor of 25, so the root 2 of 4 is
+    /// not found there. A root can be found too: 10² = 9 (mod 91).
     #[test]
     fn test_sqrt_composite_modulus() {
         let ring = MontgomeryRepr::new(UBig::from(65u8));
         assert!(ring.reduce(2).sqrt().is_none());
 
-        // a square has no quadratic non-residue at all
         let ring = MontgomeryRepr::new(UBig::from(25u8));
-        assert!(ring.reduce(7).sqrt().is_none());
+        assert!(ring.reduce(4).sqrt().is_none());
 
-        // a verified root of a composite modulus: 10² = 9 (mod 91)
         let ring = MontgomeryRepr::new(UBig::from(91u8));
         assert_eq!(ring.reduce(9).sqrt().map(|r| r.residue()), Some(UBig::from(10u8)));
     }
@@ -52,16 +71,15 @@ mod tests {
     /// A modulus ≡ 3 (mod 4) takes the closed form, which needs no quadratic non-residue and is
     /// verified: 2^4 = 1 is not a root of 2 (mod 15).
     ///
-    /// The search for a non-residue would stop at the factor 11 of 671, so the root of 375 is
-    /// found by the closed form alone: 186² = 375 (mod 671).
+    /// No integer from 2 to 10 has Jacobi symbol -1 modulo 671 = 11 · 61, and 11 shares a factor
+    /// with it, so the search for a non-residue finds none and the ladder cannot run. The root of
+    /// 375 is found by the closed form alone: 186² = 375 (mod 671).
     #[test]
     fn test_sqrt_closed_form() {
         let ring = MontgomeryRepr::new(UBig::from(15u8));
         assert!(ring.reduce(2).sqrt().is_none());
 
         let ring = MontgomeryRepr::new(UBig::from(671u16));
-        let one = ring.reduce(1);
-        assert!(Montgomery::non_residue(&ring.modulus(), &one).is_none());
         assert_eq!(ring.reduce(375).sqrt().map(|r| r.residue()), Some(UBig::from(186u8)));
     }
 
