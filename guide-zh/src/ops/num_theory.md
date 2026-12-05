@@ -46,7 +46,7 @@ assert!(UBig::from(10u32).is_multiple_of(&UBig::from(5u32)));
 
 ## 模运算
 
-对于针对固定模数的重复运算，可预计算一个 `ConstDivisor` 并将值约化为 `Reduced`。加法、减法、乘法、幂运算和求逆随后基于预计算的模数运行，结果以 `(mod N)` 形式输出。
+对于针对固定模数的重复运算，可预计算一个 `ConstDivisor` 并将值约化为 `Reduced`。加法、减法、乘法、幂运算、开平方和求逆随后基于预计算的模数运行，结果以 `(mod N)` 形式输出。
 
 ```rust
 use dashu::integer::{UBig, fast_div::ConstDivisor};
@@ -56,6 +56,18 @@ let x = ring.reduce(12345);
 let y = ring.reduce(55443);
 assert_eq!(format!("{}", x - y), "6902 (mod 10000)");
 ```
+
+对于素数模数，`.sqrt()` 返回二次剩余的两个平方根中较小的那个，非剩余则返回 `None`：
+
+```rust
+use dashu::integer::{UBig, fast_div::ConstDivisor};
+
+let ring = ConstDivisor::new(UBig::from(17u8));
+assert_eq!(ring.reduce(4).sqrt().map(|r| r.residue()), Some(UBig::from(2u8))); // 13² = 4 (mod 17)
+assert!(ring.reduce(3).sqrt().is_none()); // 3 是二次非剩余
+```
+
+模数不必是素数：返回的根一定是真正的平方根；只有当元素的 Jacobi 符号为 -1 时，`None` 才表示无根。
 
 ## Montgomery 约化器
 
@@ -75,7 +87,7 @@ let a = ring.reduce(123);
 assert_eq!(a.pow(&(p - UBig::ONE)), ring.reduce(1)); // Fermat: a^(p-1) = 1 (mod p)
 ```
 
-`MontgomeryRepr::new(m)` 要求 `m` 为奇数；`ring.reduce(x)` 将 `x` 转换为 Montgomery 形式，得到的 `Montgomery` 值支持 `+`、`-`、`*`、`.sqr()`、`.pow(&exp)` 和 `.inv()`。
+`MontgomeryRepr::new(m)` 要求 `m` 为奇数；`ring.reduce(x)` 将 `x` 转换为 Montgomery 形式，得到的 `Montgomery` 值支持 `+`、`-`、`*`、`.sqr()`、`.pow(&exp)`、`.sqrt()` 和 `.inv()`。
 
 [Montgomery 形式]: https://en.wikipedia.org/wiki/Montgomery_modular_multiplication
 
