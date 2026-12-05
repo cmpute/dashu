@@ -3,23 +3,11 @@
 use core::ops::{Shl, Shr};
 
 use crate::{
-    error::panic_allocate_too_much,
+    error::panic_overflow,
     ibig::IBig,
     ubig::UBig,
     Sign::{self, *},
 };
-
-/// The number of trailing zero bits of `base^exp` for a base with `shift` of them.
-///
-/// A product that does not fit in a `usize` belongs to a power that cannot be represented
-/// (a wrapped product would silently give a wrong power instead).
-#[inline]
-fn pow_shift(exp: usize, shift: usize) -> usize {
-    match exp.checked_mul(shift) {
-        Some(bits) => bits,
-        None => panic_allocate_too_much(),
-    }
-}
 
 impl UBig {
     /// Raises self to the power of `exp`.
@@ -40,12 +28,13 @@ impl UBig {
         // remove factor 2 before actual powering
         let shift = self.trailing_zeros().unwrap_or(0);
         let result = if shift != 0 {
+            let bits = exp.checked_mul(shift).unwrap_or_else(|| panic_overflow());
             self.repr()
                 .shr(shift)
                 .as_typed()
                 .pow(exp)
                 .into_typed()
-                .shl(pow_shift(exp, shift))
+                .shl(bits)
         } else {
             self.repr().pow(exp)
         };
@@ -75,11 +64,8 @@ impl IBig {
         // remove factor 2 before actual powering
         let shift = mag.trailing_zeros().unwrap_or(0);
         let result = if shift != 0 {
-            mag.shr(shift)
-                .as_typed()
-                .pow(exp)
-                .into_typed()
-                .shl(pow_shift(exp, shift))
+            let bits = exp.checked_mul(shift).unwrap_or_else(|| panic_overflow());
+            mag.shr(shift).as_typed().pow(exp).into_typed().shl(bits)
         } else {
             mag.pow(exp)
         };

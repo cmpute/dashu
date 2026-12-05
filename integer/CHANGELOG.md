@@ -72,7 +72,8 @@
   only values at or below `-1` are out of range.
 - `UBig::from_chunks` sizes its allocation from the chunk count correctly (it used to allocate
   about 64 times too much and could run out of memory), and panics on a zero chunk size as
-  documented.
+  documented, or when the result is too large to be represented (its bit length cannot be
+  counted by a `usize`).
 - `to_f32`/`to_f64` report an honest `Exact` flag on 32-bit words (a rounded value used to be
   labelled exact).
 - `ilog` rejects a zero self and a zero base with a panic instead of returning a meaningless

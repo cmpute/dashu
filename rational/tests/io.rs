@@ -300,13 +300,13 @@ fn test_from_str_expanded_large_exponent() {
 // The count used to wrap around to zero in release builds, and the literal was read as 1.
 
 #[test]
-#[should_panic(expected = "try to allocate too much memory")]
+#[should_panic(expected = "the result is too large to be represented")]
 fn test_from_str_expanded_unrepresentable_exponent() {
     let _ = RBig::from_str_expanded(&format!("1@{}", isize::MAX / 2 + 1), 16);
 }
 
 #[test]
-#[should_panic(expected = "try to allocate too much memory")]
+#[should_panic(expected = "the result is too large to be represented")]
 fn test_from_str_expanded_unrepresentable_negative_exponent() {
     let _ = Relaxed::from_str_expanded(&format!("1@-{}", isize::MAX / 2 + 1), 16);
 }

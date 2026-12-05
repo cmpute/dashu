@@ -647,6 +647,15 @@ fn test_from_chunks_zero_bits_nonempty() {
     let _ = UBig::from_chunks([UBig::from(1u8), UBig::from(2u8)].iter(), 0);
 }
 
+// The top chunk of these sits at the bit 2 * (usize::MAX / 2 + 1), a position that does not
+// fit in a `usize`.
+
+#[test]
+#[should_panic(expected = "the result is too large to be represented")]
+fn test_from_chunks_result_too_large() {
+    let _ = UBig::from_chunks([UBig::ONE, UBig::ONE, UBig::ONE].iter(), usize::MAX / 2 + 1);
+}
+
 #[test]
 #[should_panic]
 fn test_to_chunks_zero_bits() {

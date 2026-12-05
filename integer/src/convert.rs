@@ -5,7 +5,7 @@ use crate::{
     arch::word::{DoubleWord, Word},
     buffer::Buffer,
     div,
-    error::panic_allocate_too_much,
+    error::panic_overflow,
     helper_macros::debug_assert_zero,
     ibig::IBig,
     math, mul,
@@ -396,7 +396,7 @@ impl Repr {
             // than 2^(WORD_BITS * max_len) at the bit position of the top chunk.
             let top_shift = (chunks.len() - 1)
                 .checked_mul(chunk_bits)
-                .unwrap_or_else(|| panic_allocate_too_much());
+                .unwrap_or_else(|| panic_overflow());
             let result_len = max_len + top_shift / WORD_BITS_USIZE + 1;
             let mut result = Buffer::allocate(result_len);
             result.push_zeros(result_len);
@@ -484,7 +484,8 @@ impl UBig {
     ///
     /// # Panics
     ///
-    /// Panics if chunk_bits is zero.
+    /// Panics if chunk_bits is zero, or if the result is too large to be represented (its
+    /// bit length cannot be counted by a [usize]).
     #[inline]
     pub fn from_chunks<'a, I: Iterator<Item = &'a UBig>>(chunks: I, chunk_bits: usize) -> Self {
         let chunks: Box<_> = chunks.into_iter().map(|u| u.as_words()).collect();

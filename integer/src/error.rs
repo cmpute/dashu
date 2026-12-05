@@ -20,6 +20,11 @@ pub(crate) const fn panic_negative_ubig() -> ! {
     panic!("UBig result must not be negative")
 }
 
+/// Panics when the result is too large to be represented (its bit length exceeds `usize`)
+pub(crate) const fn panic_overflow() -> ! {
+    panic!("the result is too large to be represented (overflow)")
+}
+
 /// Panics when trying to do operations on `Modulo` values from different rings.
 pub(crate) const fn panic_different_rings() -> ! {
     panic!("Modulo values from different rings")
