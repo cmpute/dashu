@@ -1,4 +1,6 @@
 use dashu_int::ops::*;
+use dashu_int::{UBig, Word};
+use proptest::prelude::*;
 
 mod helper_macros;
 
@@ -278,4 +280,59 @@ fn test_cbrt_rem_largest_remainder() {
     let r = ubig!(3).pow(100);
     let bound = ubig!(3) * &r * (&r + ubig!(1));
     assert_eq!((r.pow(3) + &bound).cbrt_rem(), (r, bound));
+}
+
+#[test]
+fn test_nth_root_newton_transform() {
+    // The power and the division of a Newton step run on the transform-based kernels for
+    // operands beyond the multiplication thresholds, where the whole step draws its scratch
+    // from a single reservation. The sizes are in words, so the same kernels are selected
+    // at every word size that has them.
+    let dense = |words: usize, step: u64| -> UBig {
+        let words: Vec<Word> = (0..words)
+            .map(|i| ((i as u64 + 1).wrapping_mul(step) as Word) | 1 << (Word::BITS - 1))
+            .collect();
+        UBig::from_words(&words)
+    };
+    for (n, words) in [(3usize, 13_000usize), (11, 9_000)] {
+        check_nth_root(&dense(words, 0x9e37_79b9_7f4a_7c15), n);
+    }
+    let base = dense(4_400, 0x2545_f491_4f6c_dd1d);
+    assert_eq!(check_nth_root(&base.pow(3), 3), base);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 128, max_shrink_iters: 1024, ..Default::default() })]
+
+    /// The root is tight for random numbers and orders: r^n <= x < (r + 1)^n.
+    #[test]
+    fn test_nth_root_prop(
+        (n, words) in (2usize..400).prop_flat_map(|n| (
+            Just(n),
+            prop::collection::vec(any::<Word>(), 0..=48),
+        )),
+    ) {
+        let x = UBig::from_words(&words);
+        check_nth_root(&x, n);
+    }
+
+    /// At and around an exact power, the root is the base or one below it.
+    #[test]
+    fn test_nth_root_power_prop(
+        (n, words) in (2usize..80).prop_flat_map(|n| (
+            Just(n),
+            prop::collection::vec(any::<Word>(), 1..=4),
+        )),
+    ) {
+        let mut words = words;
+        *words.last_mut().unwrap() |= 1; // keep the base nonzero
+        let root = UBig::from_words(&words);
+        let power = root.pow(n);
+        for delta in -1i32..=1 {
+            let offset = UBig::from(delta.unsigned_abs());
+            let x = if delta < 0 { &power - &offset } else { &power + &offset };
+            let expected = if delta < 0 { &root - UBig::ONE } else { root.clone() };
+            prop_assert_eq!(check_nth_root(&x, n), expected);
+        }
+    }
 }
