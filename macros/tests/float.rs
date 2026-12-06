@@ -63,6 +63,42 @@ fn test_static_fbig() {
     assert_eq!(*big, FBig::from_str("0x5a4653ca673768565b41f775d6947d55cf3813d1p-200").unwrap());
 }
 
+// The precision of a static float literal is the one of the literal alone, whether or not the
+// significand fits in a u32: the static holds the number the non-static macro creates.
+#[test]
+#[rustfmt::skip::macros(fbig, static_fbig)]
+fn test_static_float_precision() {
+    use dashu_macros::{static_dbig, static_fbig};
+
+    static B1: &FBig = static_fbig!(0x1234p-4);
+    static B2: &FBig = static_fbig!(0x123456789p-4);
+    static B3: &FBig = static_fbig!(-0x123456789p-4);
+    static B4: &FBig = static_fbig!(0x5a4653ca673768565b41f775d6947d55cf3813d1p-200);
+    assert_eq!(
+        (B1.precision(), B2.precision(), B3.precision(), B4.precision()),
+        (16, 36, 36, 160)
+    );
+    assert_eq!(*B1, fbig!(0x1234p-4));
+    assert_eq!(*B2, fbig!(0x123456789p-4));
+    assert_eq!(*B3, fbig!(-0x123456789p-4));
+    assert_eq!(*B4, fbig!(0x5a4653ca673768565b41f775d6947d55cf3813d1p-200));
+
+    static D1: &DBig = static_dbig!(4294967295);
+    static D2: &DBig = static_dbig!(4294967296);
+    static D3: &DBig = static_dbig!(515377520732011331036461129765621272702107522001e-100);
+    assert_eq!((D1.precision(), D2.precision(), D3.precision()), (10, 10, 48));
+    assert_eq!(*D1, dbig!(4294967295));
+    assert_eq!(*D2, dbig!(4294967296));
+    assert_eq!(*D3, dbig!(515377520732011331036461129765621272702107522001e-100));
+
+    // so a wide static operand brings its digits to the operations it takes part in
+    static D4: &DBig = static_dbig!(10000000001);
+    static D5: &DBig = static_dbig!(3);
+    let quotient = D4.clone() / D5.clone();
+    assert_eq!(quotient.precision(), 11);
+    assert_eq!(quotient, dbig!(3333333333.7));
+}
+
 #[test]
 fn test_dbig() {
     assert_eq!(dbig!(0), DBig::ZERO);
