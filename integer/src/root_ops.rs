@@ -244,7 +244,7 @@ mod repr {
             if remaining == 2 {
                 return typed.sqrt();
             }
-            root::nth_root(typed, remaining)
+            root::nth_root_newton(typed, remaining)
         }
     }
 
@@ -266,17 +266,17 @@ mod repr {
 
         // Factor 3
         while n % 3 == 0 {
-            repr = root::nth_root(repr.as_typed(), 3);
+            repr = root::nth_root_newton(repr.as_typed(), 3);
             n /= 3;
         }
         // Factor 5
         while n % 5 == 0 {
-            repr = root::nth_root(repr.as_typed(), 5);
+            repr = root::nth_root_newton(repr.as_typed(), 5);
             n /= 5;
         }
         // Factor 7
         while n % 7 == 0 {
-            repr = root::nth_root(repr.as_typed(), 7);
+            repr = root::nth_root_newton(repr.as_typed(), 7);
             n /= 7;
         }
 

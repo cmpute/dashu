@@ -259,7 +259,7 @@ pub fn memory_requirement_nth_root(bits: usize, root_bits: usize, n: usize) -> L
 // factor 1 - 1/n per iteration).
 //
 // A number that fits in a double word is handled on machine words, without allocating.
-pub fn nth_root(num: TypedReprRef<'_>, n: usize) -> Repr {
+pub fn nth_root_newton(num: TypedReprRef<'_>, n: usize) -> Repr {
     let bits = num.bit_len();
     debug_assert!(n > 2 && bits > n);
 
@@ -270,7 +270,7 @@ pub fn nth_root(num: TypedReprRef<'_>, n: usize) -> Repr {
 }
 
 // The integer nth root (n > 2) of a positive number of bits > n bits that fits in a double
-// word, found by `nth_root` on machine words only, so that nothing is allocated.
+// word, found by `nth_root_newton` on machine words only, so that nothing is allocated.
 fn nth_root_dword(num: DoubleWord, bits: usize, n: usize) -> DoubleWord {
     // base^exp, or None when it does not fit in a double word
     fn pow_checked(mut base: DoubleWord, mut exp: usize) -> Option<DoubleWord> {
@@ -325,7 +325,7 @@ fn nth_root_dword(num: DoubleWord, bits: usize, n: usize) -> DoubleWord {
 }
 
 // The integer nth root (n > 2) of a positive number of bits > n bits that does not fit in
-// a double word, found by `nth_root`.
+// a double word, found by `nth_root_newton`.
 fn nth_root_large(num: &[Word], bits: usize, n: usize) -> Repr {
     // The order is a usize, so the root of the bit-by-bit search below fits in a double
     // word, and the Newton step can take the order as machine words.
@@ -367,7 +367,7 @@ fn nth_root_large(num: &[Word], bits: usize, n: usize) -> Repr {
 
     // floor(root / 2^low_bits) is the root of floor(num / 2^(low_bits * n))
     let low_bits = root_bits - min_bits.max(root_bits - root_bits / 2);
-    let high = nth_root(shift_ops::repr::shr_large_ref(num, low_bits * n).as_typed(), n);
+    let high = nth_root_newton(shift_ops::repr::shr_large_ref(num, low_bits * n).as_typed(), n);
 
     // One reservation serves the whole iteration. Every step carves its buffers from it
     // anew: the two buffers of the power, the odd part of the estimate, the dividend and
