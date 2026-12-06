@@ -222,6 +222,54 @@ fn dbig_powf(criterion: &mut Criterion) {
     group.finish();
 }
 
+// — error function family — sweep the argument across the kernels at a fixed precision —
+macro_rules! erf_family_bench {
+    ($name:ident, $ty:ty, $precision:literal, [$($label:literal : $literal:literal),* $(,)?]) => {
+        fn $name(criterion: &mut Criterion) {
+            let mut group = criterion.benchmark_group(stringify!($name));
+            // At this precision `erf`, `erfc` and `erfcx` take the power series for 0.5 and 1.5
+            // and the same series at an elevated precision for 3 and 6; at 20 and 100 `erf` is
+            // saturated (the short-circuit) while `erfc`, `erfcx` and `erfi` take the asymptotic
+            // series, which `erfi` also takes at 20.
+            $(
+                let a: $ty = <$ty>::from_str($literal).unwrap().with_precision($precision).value();
+                group.bench_with_input(BenchmarkId::new("erf", $label), &a, |bencher, ta| {
+                    bencher.iter(|| ta.erf())
+                });
+                group.bench_with_input(BenchmarkId::new("erfc", $label), &a, |bencher, ta| {
+                    bencher.iter(|| ta.erfc())
+                });
+                group.bench_with_input(BenchmarkId::new("erfcx", $label), &a, |bencher, ta| {
+                    bencher.iter(|| ta.erfcx())
+                });
+                group.bench_with_input(BenchmarkId::new("erfi", $label), &a, |bencher, ta| {
+                    bencher.iter(|| ta.erfi())
+                });
+            )*
+            group.finish();
+        }
+    };
+}
+erf_family_bench!(
+    fbig_erf,
+    FBin,
+    64,
+    [
+        "0.5": "0x0.8",
+        "1.5": "0x1.8",
+        "3": "0x3",
+        "6": "0x6",
+        "20": "0x14",
+        "100": "0x64",
+    ]
+);
+erf_family_bench!(
+    dbig_erf,
+    DBig,
+    20,
+    ["0.5": "0.5", "1.5": "1.5", "3": "3", "6": "6", "20": "20", "100": "100"]
+);
+
 add_unary_benchmark!(fbig, fbig_exp, exp, 4, gen_fbig_exp);
 add_unary_benchmark!(fbig, fbig_ln, ln, 4, gen_fbig_ln);
 add_unary_benchmark!(dbig, dbig_exp, exp, 3, gen_dbig_exp);
@@ -231,11 +279,13 @@ criterion_group!(
     benches,
     fbig_exp,
     fbig_ln,
+    fbig_erf,
     fbig_powi,
     fbig_nth_root,
     fbig_powf,
     dbig_exp,
     dbig_ln,
+    dbig_erf,
     dbig_powi,
     dbig_nth_root,
     dbig_powf,

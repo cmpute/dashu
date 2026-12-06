@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Add
+- The error function family, correctly rounded in every mode: `Context::{erf, erfc, erfcx,
+  erfi}` and the `FBig`/`DBig` methods of the same names, forwarded by `CachedFBig`. `erfcx` is
+  the scaled complementary error function `e^{x²}·erfc(x)` — the form that stays in range when
+  `erfc` is combined with `e^{x²}`, as in the Gaussian-to-approximate-DP conversion — and `erfi`
+  the imaginary error function `−i·erf(ix)`. Special values follow C99 F.10.2: `erf(±∞) = ±1`,
+  `erfc(−∞) = 2`, `erfc(+∞) = erfcx(+∞) = +0`, `erfcx(−∞) = +∞`, `erfi(±∞) = ±∞`. A result
+  that saturates onto `1` or `2` is decided outside the Ziv loop by the mode's verdict on the
+  residual, as `tanh` does, and `erfc` keeps its true tiny value instead of flushing to zero.
+- `Context::near_two_endpoint`, that short-circuit for a result saturating onto `2` (used by
+  `erfc`), and the general verdict `Context::saturated_integer_endpoint` it shares with
+  `near_one_endpoint` (both `#[doc(hidden)]`).
+
 ## 0.6.3
 
 ### Add
