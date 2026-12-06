@@ -85,8 +85,9 @@ macro_rules! impl_from_float_for_fbig {
 
                         // The precision is inferenced from the mantissa, because the mantissa of
                         // normal float is always normalized. This will produce correct precision
-                        // for subnormal floats
-                        let bits = man.unsigned_abs().bit_len();
+                        // for subnormal floats. A zero has no mantissa bits: it counts as the
+                        // single digit `0`, like a zero from an integer.
+                        let bits = man.unsigned_abs().bit_len().max(1);
                         let context = Context::new(bits);
                         Ok(Self::new(repr, context))
                     }
@@ -1474,5 +1475,24 @@ mod tests {
         assert_eq!(b.precision(), 8);
         assert_eq!(b.repr().digits(), 8);
         assert_eq!(b.repr().significand(), &IBig::from(0xffu32));
+    }
+
+    // A zero float has no mantissa bits: it counts as the single digit `0`, like a zero from
+    // an integer (it used to get unlimited precision, which made `sin()` on it panic).
+    #[test]
+    fn try_from_float_zero_has_one_digit() {
+        type F = FBig<HalfEven, 2>;
+        for zero in [F::try_from(0.0f64).unwrap(), F::try_from(0.0f32).unwrap()] {
+            assert!(zero.repr().is_pos_zero());
+            assert_eq!(zero.precision(), 1);
+        }
+        for zero in [F::try_from(-0.0f64).unwrap(), F::try_from(-0.0f32).unwrap()] {
+            assert!(zero.repr().is_neg_zero());
+            assert_eq!(zero.precision(), 1);
+        }
+        // a nonzero float keeps the width of its mantissa
+        assert_eq!(F::try_from(f64::from_bits(1)).unwrap().precision(), 1);
+        assert_eq!(F::try_from(1.5f32).unwrap().precision(), 24);
+        assert_eq!(F::try_from(1.5f64).unwrap().precision(), 53);
     }
 }
