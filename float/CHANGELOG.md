@@ -7,6 +7,14 @@
   `const` counterpart of `from_repr` without its digit-count check. It lets the `static_fbig!` /
   `static_dbig!` macros build a static literal with the precision of the literal.
 
+### Change
+- A result no longer gets unlimited precision because of its value. An exact zero or one from a
+  transcendental function (`ln(1)`, `log2(1)`, `log10(1)`, `ln_1p(±0)`, `exp(±0)`, `exp_m1(±0)`,
+  `powi(x, 0)`, `powf(x, 0)`, `powf(1, y)`, `powf(±0, y)`, `exp_m1(-∞)`) has the precision of
+  the operand like any other result; it was the unlimited-precision constant, so the next
+  transcendental function on it panicked (`x.ln().sin()` for `x = 1`). Only an operand with unlimited
+  precision gives a result with unlimited precision.
+
 ### Fix
 - `FBig::from_parts_const` honors `min_precision` for a zero significand, as documented
   (`from_parts_const(Sign::Positive, 0, -3, Some(4))` has precision 4; the result was the
