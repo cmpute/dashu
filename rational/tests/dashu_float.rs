@@ -327,13 +327,13 @@ fn check_simplest_from_float<R: dashu_float::round::ErrorBounds, const B: dashu_
             // the numbers n/d around the float
             let n = (&exact * RBig::from(d)).floor();
             for delta in -1..=2 {
-                let n = &n + dashu_int::IBig::from(delta);
+                let n = &n + delta;
                 assert!(!rounds_to_f(&n, d), "{}: {n}/{d} is simpler", context());
             }
         }
         // same denominator: a numerator of a smaller magnitude
         let toward_zero = if r > rbig!(0) { -1 } else { 1 };
-        let n = r.numerator() + dashu_int::IBig::from(toward_zero);
+        let n = r.numerator() + toward_zero;
         assert!(!rounds_to_f(&n, den), "{}: {n}/{den} is simpler", context());
     }
 }
