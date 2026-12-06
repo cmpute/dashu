@@ -2,8 +2,9 @@
 //! across the [`fuzz::fuzz_precisions_bits`] sweep (default 50/100/500/1000 bits).
 //!
 //! Companion to `cmplx_random.rs` (which covers field arithmetic mul/div/sqr). Here: exp, log, sqrt,
-//! sin, cos, tan, asin, acos, atan, the hyperbolic sinh/cosh/sinh_cosh/tanh/asinh/acosh/atanh, and
-//! powf. rug has direct MPC methods for all of these (no gaps).
+//! sin, cos, tan, asin, acos, atan, the hyperbolic sinh/cosh/sinh_cosh/tanh/asinh/acosh/atanh,
+//! powf, and the error function family erf/erfc/erfcx/erfi (against a series reference — rug has
+//! direct MPC methods for all the others, no gaps).
 //! Reuses the shared `fuzz::cmplx` build/compare helpers (`pair`, `complex_finite`, `close_at`).
 //! `close_at` compares per-component to `CLOSE_K × 2^-prec × scale` ulps (not via f64, which would
 //! be meaningless above 53 bits). All `#[ignore]`d (manual, release-time). Inputs are modest-magnitude
@@ -593,6 +594,71 @@ proptest! {
             check!(Down, "down");
             check!(Zero, "zero");
             check!(HalfEven, "half");
+        }
+    }
+
+    /// The error function family: **directed, bit-exact against a series reference** — the
+    /// reference library has no complex error function, so the oracle is the power series of `erf`
+    /// evaluated there at a precision that covers its cancellation ([`erf_ref_bits`]), from which
+    /// `erfc = 1 − erf`, `erfcx = e^{z²}·erfc` and `erfi = −i·erf(iz)` are formed by their defining
+    /// identities at that same precision. Unlike the ×π family nothing is rounded on the way in,
+    /// so the straddle contract of `directed_eq` does apply. All six modes: this family is where
+    /// a symmetry applied to a rounded part instead of the ball would show.
+    #[test]
+    #[ignore]
+    fn cbig_erf_fuzz(zre in f64_part_erf(), zim in f64_part_erf()) {
+        use dashu::complex::CBig;
+        use dashu::float::round::mode::{Away, Down, HalfAway, HalfEven, Up, Zero};
+        for prec in fuzz::sampled_precisions_bits(fuzz::case_key(&[&zre, &zim])) {
+            let bits = erf_ref_bits(zre, zim, prec);
+            let erf = erf_ref(&rug::Complex::with_val(bits, (zre, zim)), zre, zim);
+            let erfc = rug::Complex::with_val(bits, 1) - &erf;
+            let z2 = {
+                let z = rug::Complex::with_val(bits, (zre, zim));
+                z.clone() * &z
+            };
+            let erfcx = z2.exp() * &erfc;
+            let erfi = {
+                // −i·erf(iz), and erf(iz) = a + bi reads b − ai once turned
+                let rot = erf_ref(&rug::Complex::with_val(bits, (-zim, zre)), -zim, zre);
+                rug::Complex::with_val(bits, (rot.imag().clone(), -rot.real()))
+            };
+            macro_rules! check {
+                ($mode:ty, $name:literal) => {{
+                    // the input is the exact f64 pair; the mode only rounds the result
+                    let z = CBig::<$mode, 2>::from_parts(
+                        FBig::<$mode, 2>::try_from(zre).unwrap(),
+                        FBig::<$mode, 2>::try_from(zim).unwrap(),
+                    );
+                    let ctx = dashu::complex::Context::<$mode>::new(prec as usize);
+                    macro_rules! value {
+                        ($op:ident, $hi:expr) => {{
+                            let d = ctx.$op(&z, None).unwrap().value().clone();
+                            assert!(
+                                directed_eq(&d, $hi, prec),
+                                concat!(
+                                    stringify!($op),
+                                    "[", $name, "] zre={} zim={} prec={} d={:?}"
+                                ),
+                                zre,
+                                zim,
+                                prec,
+                                d
+                            );
+                        }};
+                    }
+                    value!(erf, &erf);
+                    value!(erfc, &erfc);
+                    value!(erfcx, &erfcx);
+                    value!(erfi, &erfi);
+                }};
+            }
+            check!(Up, "up");
+            check!(Down, "down");
+            check!(Zero, "zero");
+            check!(HalfEven, "half");
+            check!(HalfAway, "halfaway");
+            check!(Away, "away");
         }
     }
 

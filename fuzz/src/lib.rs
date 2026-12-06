@@ -243,6 +243,68 @@ pub fn unit_dbig() -> impl Strategy<Value = FBig<HalfAway, 10>> {
         .prop_map(|n| FBig::from_repr(Repr::<10>::new(n.into(), -3), Context::<HalfAway>::new(0)))
 }
 
+/// The rounding direction opposite to `round` (the directed modes only; the others map to
+/// themselves).
+fn opposite(round: rug::float::Round) -> rug::float::Round {
+    match round {
+        rug::float::Round::Up => rug::float::Round::Down,
+        rug::float::Round::Down => rug::float::Round::Up,
+        r => r,
+    }
+}
+
+/// A bound of `erfi(x) = (2/√π)·Σₙ x^(2n+1)/(n!(2n+1))` from the side `round` rounds towards, at
+/// the precision of `x` — the reference of the `erfi` differentials, the reference library having
+/// no imaginary error function. The series has positive coefficients, so evaluating it with
+/// directed rounding bounds the sum from that side; the loop stops once the term ratios
+/// `x²(2n+1)/((n+1)(2n+3))` have fallen below `1/2` and a term is below `2^16` ulps of the sum,
+/// which leaves a tail below that term. With any other `round` the value is only
+/// near-correctly rounded.
+pub fn erfi_bound(x: &rug::Float, round: rug::float::Round) -> rug::Float {
+    use rug::float::Round;
+    use rug::ops::{AddAssignRound, DivAssignRound, MulAssignRound};
+    let bits = x.prec();
+    if x.is_sign_negative() {
+        // erfi is odd: the other side of erfi(−x) is a bound of erfi(x)
+        return -erfi_bound(&(-x.clone()), opposite(round));
+    }
+    let mut x2 = x.clone();
+    x2.mul_assign_round(x, round);
+    let mut term = x.clone();
+    let mut sum = x.clone();
+    let mut n: u32 = 0;
+    loop {
+        n += 1;
+        // tₙ = tₙ₋₁·x²·(2n − 1)/(n(2n + 1))
+        term.mul_assign_round(&x2, round);
+        term.mul_assign_round(2 * n - 1, round);
+        term.div_assign_round(n * (2 * n + 1), round);
+        sum.add_assign_round(&term, round);
+        // the ratios are below 1/2 once 2·x²·(2n + 1) ≤ (n + 1)(2n + 3), and not before
+        let lhs = rug::Float::with_val(bits, (n as u64 + 1) * (2 * n as u64 + 3));
+        let mut rhs = x2.clone();
+        rhs.mul_assign_round(2 * n + 1, round);
+        rhs.mul_assign_round(2, round);
+        if lhs >= rhs {
+            let unit = sum.clone() >> (bits - 16);
+            if term <= unit {
+                break;
+            }
+        }
+    }
+    // the tail, at most the last term: below one from the upper side, past the lower one
+    if round != Round::Down {
+        sum.add_assign_round(&term, round);
+    }
+    // 2/√π from the same side: π and its root from the opposite one
+    let inv = opposite(round);
+    let (mut root, _) = rug::Float::with_val_round(bits, rug::float::Constant::Pi, inv);
+    root.sqrt_round(inv);
+    sum.mul_assign_round(2, round);
+    sum.div_assign_round(&root, round);
+    sum
+}
+
 /// Shared helpers for the `CBig` vs `rug::Complex` (MPC) differentials, run across the
 /// [`fuzz_precisions_bits`](crate::fuzz_precisions_bits) sweep.
 pub mod cmplx {
@@ -265,6 +327,70 @@ pub mod cmplx {
             let mag = (sig as f64) * mant * 2f64.powi(exp);
             if neg { -mag } else { mag }
         })
+    }
+
+    /// A modest-magnitude finite `f64` (`±(1..=8) · [1,2) · 2^(-2..=0)`), shrinking toward small
+    /// values — the domain of the error-function differential. Its series reference has to resolve
+    /// terms of `e^|z|²`, which keeps `|z|` well below the other suites'.
+    pub fn f64_part_erf() -> impl Strategy<Value = f64> {
+        (1u8..=8, any::<bool>(), 0u32..1000, -2i32..=0).prop_map(|(sig, neg, frac, exp)| {
+            let mant = 1.0 + (frac as f64) / 1000.0;
+            let mag = (sig as f64) * mant * 2f64.powi(exp);
+            if neg { -mag } else { mag }
+        })
+    }
+
+    /// The reference precision of the error functions at target precision `prec`: the directed
+    /// margin of [`ref_bits`], plus the cancellation of the power series — its terms reach `e^|z|²`
+    /// while the complement `1 − erf` is as small as `e^(−Re z²)`, about `1.44·|z|²` bits each,
+    /// covered three times over.
+    pub fn erf_ref_bits(zre: f64, zim: f64, prec: u32) -> u32 {
+        let u = zre * zre + zim * zim;
+        ref_bits(prec) + (4.33 * u) as u32 + 64
+    }
+
+    /// `erf(z) = (2/√π)·z·Σₙ(−z²)ⁿ/(n!(2n+1))` at the precision of `z`, nearest — the reference of
+    /// the error-function differential, the reference library having no complex error function.
+    /// The caller picks the precision with [`erf_ref_bits`]. The series stops once the term ratios
+    /// `|z²|(2n+1)/((n+1)(2n+3))` have fallen below `1/4` and a term is below `2^(-8)` ulps of the
+    /// largest one, which leaves a tail below `2^(-6)` ulps of it — under the target precision even
+    /// after the cancellation the extra bits of [`erf_ref_bits`] were added for.
+    pub fn erf_ref(z: &rug::Complex, zre: f64, zim: f64) -> rug::Complex {
+        use rug::ops::{AddAssignRound, DivAssignRound, MulAssignRound};
+        let nearest = (rug::float::Round::Nearest, rug::float::Round::Nearest);
+        let bits = z.real().prec();
+        let u = zre * zre + zim * zim;
+        let z2 = -(z.clone() * z); // −z²
+        let mut term = rug::Complex::with_val(bits, 1);
+        let mut sum = term.clone();
+        let mut peak = rug::Float::with_val(bits, 1); // the largest |term|² so far, from |t₀|² = 1
+        let mut n: u32 = 0;
+        loop {
+            n += 1;
+            // tₙ = tₙ₋₁·(−z²)·(2n − 1)/(n(2n + 1))
+            term.mul_assign_round(&z2, nearest);
+            term.mul_assign_round(2 * n - 1, nearest);
+            term.div_assign_round(n * (2 * n + 1), nearest);
+            sum.add_assign_round(&term, nearest);
+            // |term|²: too wide for an f64 once the terms reach e^|z|²
+            let mut norm = term.clone();
+            norm.norm_mut();
+            let size = norm.real();
+            if size > &peak {
+                peak = size.clone();
+            }
+            // ratios below 1/4 once 4·|z²|·(2n + 1) ≤ (n + 1)(2n + 3)
+            let ratios_small =
+                4.0 * u * (2.0 * n as f64 + 1.0) <= (n as f64 + 1.0) * (2.0 * n as f64 + 3.0);
+            if ratios_small && size <= &(peak.clone() >> (2 * bits - 16)) {
+                break;
+            }
+        }
+        // (2/√π)·z·sum
+        let two = rug::Float::with_val(bits, 2u32);
+        let sqrt_pi = rug::Float::with_val(bits, rug::float::Constant::Pi).sqrt();
+        let c = rug::Complex::with_val(bits, (two / sqrt_pi, 0));
+        (sum * z) * c
     }
 
     /// Build a base-2 `FBig` from an `f64` at `prec` bits.

@@ -1,7 +1,8 @@
 //! Differential / fuzz tests for dashu-float's non-trig transcendentals against `rug::Float` (MPFR).
 //!
 //! Companion to `float_trig_random.rs` (which covers sin/cos/tan/atan2/asin/acos/π). Here: exp, exp_m1,
-//! ln, ln_1p, sqrt, cbrt, nth_root, hypot, atan, powf, powi, sinh, cosh, sinh_cosh, tanh, asinh, acosh, atanh.
+//! ln, ln_1p, sqrt, cbrt, nth_root, hypot, atan, powf, powi, sinh, cosh, sinh_cosh, tanh, asinh, acosh, atanh,
+//! and the error function family erf/erfc/erfcx/erfi.
 //! Proptest-driven so a mismatch shrinks to a minimal counterexample; all `#[ignore]`d (manual,
 //! release-time — they link `rug` and run long). Tolerance is [`fuzz::CLOSE_K`] (2 ulps, the
 //! shared nearest-mode budget — the complex differentials use the same constant): dashu is
@@ -11,14 +12,15 @@
 //! Run with: `cargo test --manifest-path fuzz/Cargo.toml --test float_transcendental -- --ignored --nocapture`
 
 use core::str::FromStr;
+use dashu::base::EstimatedLog2;
 use dashu::float::round::Round;
-use dashu::float::round::mode::{Down, HalfAway, HalfEven, Up, Zero};
+use dashu::float::round::mode::{Away, Down, HalfAway, HalfEven, Up, Zero};
 use dashu::float::{Context, DBig, FBig, Repr};
 use dashu::integer::IBig;
 use fuzz::{CLOSE_K, within_k_ulps};
 use proptest::prelude::*;
 use rug::Float;
-use rug::ops::Pow;
+use rug::ops::{MulAssignRound, Pow};
 
 /// MPFR working precision (bits) sufficient to hold `x` and a `prec`-digit result with margin.
 fn rug_bits(x: &Repr<10>, prec: usize) -> u32 {
@@ -26,6 +28,60 @@ fn rug_bits(x: &Repr<10>, prec: usize) -> u32 {
     let x_bits = (x_mag * 3.322).ceil() as u32 + 500;
     let p_bits = ((prec.max(100) as f64) * 3.322).ceil() as u32;
     p_bits + x_bits
+}
+
+/// The working precision of the error-function references (bits): [`rug_bits`], and beyond the
+/// cancellation of `erfc(x) ≈ e^(−x²)/(x√π)` — which is what `erf(x) = 1 − erfc(x)` and its
+/// directed roundings next to `1` hang on — by its `1.44·x²` bits, with 6% and 400 to spare.
+fn rug_bits_erf(x: &Repr<10>, prec: usize) -> u32 {
+    let x2 = 2f64.powf(2.0 * x.log2_bounds().1 as f64);
+    rug_bits(x, prec).max((1.53 * x2) as u32 + 400)
+}
+
+/// The sampled precisions of a case, and its argument in the reference library at the precision
+/// that covers them all: the approximations are evaluated once and shared, then rounded to each
+/// precision on use. (A far-out argument costs seconds per approximation there.)
+fn erf_setup(x: &DBig) -> (Vec<usize>, Float) {
+    let precs: Vec<usize> = fuzz::sampled_precisions_decimal(fuzz::case_key(&[&x])).collect();
+    let bits = precs
+        .iter()
+        .map(|&prec| rug_bits_erf(x.repr(), prec))
+        .max()
+        .unwrap_or(1);
+    let xr = rug_at(&format!("{x:e}"), bits).unwrap();
+    (precs, xr)
+}
+
+/// Dashu's mode-`R` result equals the `R`-rounding of one of the two approximations (see
+/// [`directed_eq`]); the name of the case is part of the message.
+macro_rules! directed_shared_check {
+    ($op:ident, $up:ident, $down:ident, $mode:ident, $x:ident, $prec:ident, $xs:ident) => {{
+        let d = Context::<$mode>::new($prec)
+            .$op::<10>($x.repr(), None)
+            .unwrap()
+            .value();
+        prop_assert!(
+            directed_eq::<$mode>(&d, &$up, &$down, $prec),
+            concat!(stringify!($op), " ", stringify!($mode), " x={} prec={}: dashu={}"),
+            $xs,
+            $prec,
+            d
+        );
+    }};
+}
+
+/// A bound of `erfcx(x) = e^(x²)·erfc(x)` from the side `round` rounds towards, at the precision
+/// of `xr` (the reference library has no scaled complementary error function): both factors are
+/// positive and evaluated in that direction, on `x²` bounded in it as well, so their product
+/// bounds the value.
+fn erfcx_bound(xr: &Float, round: rug::float::Round) -> Float {
+    let mut x2 = xr.clone();
+    x2.mul_assign_round(xr, round);
+    x2.exp_round(round);
+    let mut erfc = xr.clone();
+    erfc.erfc_round(round);
+    x2.mul_assign_round(&erfc, round);
+    x2
 }
 
 /// Unwrap a `FpResult<FBig>` to its `FBig` value, or skip the whole case (`return Ok(())`) on error.
@@ -43,6 +99,19 @@ macro_rules! dashu_ok {
 fn small_x() -> impl Strategy<Value = DBig> {
     (-10000i32..=10000)
         .prop_map(|n| DBig::from_repr(Repr::<10>::new(n.into(), -2), Context::<HalfAway>::new(0)))
+}
+
+/// `x ∈ [−6, 6]` as `n/1000` — where `erf` and `erfc` are not saturated yet.
+fn erf_x() -> impl Strategy<Value = DBig> {
+    (-6000i32..=6000)
+        .prop_map(|n| DBig::from_repr(Repr::<10>::new(n.into(), -3), Context::<HalfAway>::new(0)))
+}
+
+/// `x ∈ [−30, 30]` as `n/10` — wide enough for `erfi` to reach its asymptotic kernel, whose series
+/// reference takes about `2x²` terms.
+fn erfi_x() -> impl Strategy<Value = DBig> {
+    (-300i32..=300)
+        .prop_map(|n| DBig::from_repr(Repr::<10>::new(n.into(), -1), Context::<HalfAway>::new(0)))
 }
 
 /// `x ∈ (lo, lo + 100]` — for ln_1p (lo = -1) so the domain `x > -1` holds.
@@ -553,6 +622,138 @@ proptest! {
             directed_check!(cos_pi, cos_pi_round, Down, x, xr, prec, xs);
             directed_check!(cos_pi, cos_pi_round, Zero, x, xr, prec, xs);
             directed_check!(cos_pi, cos_pi_round, HalfEven, x, xr, prec, xs);
+        }
+    }
+
+    // ---- error function family: erf, erfc, erfcx, erfi ----
+    //
+    // The arguments are drawn half from [−6, 6] and half from the saturated region beyond, where
+    // `erf` and `erfc` are decided by a residual as small as `e^(−x²)`. The reference library has
+    // `erf` and `erfc`; `erfcx` and `erfi` are compared with directed bounds built from them and
+    // from the (positive-term) series of `erfi`.
+
+    /// erf(x) ≈ reference erf(x).
+    #[test]
+    #[ignore]
+    fn fbig_erf_fuzz(x in prop_oneof![erf_x(), small_x()]) {
+        let (precs, xr) = erf_setup(&x);
+        let r = xr.erf();
+        for prec in precs {
+            let ctx = Context::<HalfAway>::new(prec);
+            let d = ctx.erf::<10>(x.repr(), None).unwrap().value();
+            let r: DBig = DBig::from_str(&r.to_string_radix(10, Some(prec))).unwrap();
+            prop_assert!(within_k_ulps(&d, &r, CLOSE_K), "erf x={x:e} prec={prec}: dashu={d} rug={r}");
+        }
+    }
+
+    /// erfc(x) ≈ reference erfc(x).
+    #[test]
+    #[ignore]
+    fn fbig_erfc_fuzz(x in prop_oneof![erf_x(), small_x()]) {
+        let (precs, xr) = erf_setup(&x);
+        let r = xr.erfc();
+        for prec in precs {
+            let ctx = Context::<HalfAway>::new(prec);
+            let d = ctx.erfc::<10>(x.repr(), None).unwrap().value();
+            let r: DBig = DBig::from_str(&r.to_string_radix(10, Some(prec))).unwrap();
+            prop_assert!(within_k_ulps(&d, &r, CLOSE_K), "erfc x={x:e} prec={prec}: dashu={d} rug={r}");
+        }
+    }
+
+    /// erfcx(x) ≈ `e^(x²)·erfc(x)` (see [`erfcx_bound`]).
+    #[test]
+    #[ignore]
+    fn fbig_erfcx_fuzz(x in prop_oneof![erf_x(), small_x()]) {
+        let (precs, xr) = erf_setup(&x);
+        let r = erfcx_bound(&xr, rug::float::Round::Nearest);
+        for prec in precs {
+            let ctx = Context::<HalfAway>::new(prec);
+            let d = ctx.erfcx::<10>(x.repr(), None).unwrap().value();
+            let r: DBig = DBig::from_str(&r.to_string_radix(10, Some(prec))).unwrap();
+            prop_assert!(within_k_ulps(&d, &r, CLOSE_K), "erfcx x={x:e} prec={prec}: dashu={d} rug={r}");
+        }
+    }
+
+    /// erfi(x) ≈ the series (see [`fuzz::erfi_bound`]).
+    #[test]
+    #[ignore]
+    fn fbig_erfi_fuzz(x in prop_oneof![erf_x(), erfi_x()]) {
+        let (precs, xr) = erf_setup(&x);
+        let r = fuzz::erfi_bound(&xr, rug::float::Round::Nearest);
+        for prec in precs {
+            let ctx = Context::<HalfAway>::new(prec);
+            let d = ctx.erfi::<10>(x.repr(), None).unwrap().value();
+            let r: DBig = DBig::from_str(&r.to_string_radix(10, Some(prec))).unwrap();
+            prop_assert!(within_k_ulps(&d, &r, CLOSE_K), "erfi x={x:e} prec={prec}: dashu={d} rug={r}");
+        }
+    }
+
+    /// erf(x) and erfc(x): **directed, bit-exact vs the reference library** in all six modes —
+    /// the saturated region included, where `±1` and `2` are placed by the sign of the residual.
+    #[test]
+    #[ignore]
+    fn fbig_erf_directed_fuzz(x in prop_oneof![erf_x(), small_x()]) {
+        let xs = format!("{x:e}");
+        let (precs, xr) = erf_setup(&x);
+        let mut erf_up = xr.clone();
+        erf_up.erf_round(rug::float::Round::Up);
+        let mut erf_down = xr.clone();
+        erf_down.erf_round(rug::float::Round::Down);
+        let mut erfc_up = xr.clone();
+        erfc_up.erfc_round(rug::float::Round::Up);
+        let mut erfc_down = xr;
+        erfc_down.erfc_round(rug::float::Round::Down);
+        for prec in precs {
+            directed_shared_check!(erf, erf_up, erf_down, Up, x, prec, xs);
+            directed_shared_check!(erf, erf_up, erf_down, Down, x, prec, xs);
+            directed_shared_check!(erf, erf_up, erf_down, Zero, x, prec, xs);
+            directed_shared_check!(erf, erf_up, erf_down, HalfEven, x, prec, xs);
+            directed_shared_check!(erf, erf_up, erf_down, HalfAway, x, prec, xs);
+            directed_shared_check!(erf, erf_up, erf_down, Away, x, prec, xs);
+            directed_shared_check!(erfc, erfc_up, erfc_down, Up, x, prec, xs);
+            directed_shared_check!(erfc, erfc_up, erfc_down, Down, x, prec, xs);
+            directed_shared_check!(erfc, erfc_up, erfc_down, Zero, x, prec, xs);
+            directed_shared_check!(erfc, erfc_up, erfc_down, HalfEven, x, prec, xs);
+            directed_shared_check!(erfc, erfc_up, erfc_down, HalfAway, x, prec, xs);
+            directed_shared_check!(erfc, erfc_up, erfc_down, Away, x, prec, xs);
+        }
+    }
+
+    /// erfcx(x): **directed, bit-exact against directed bounds** in all six modes — dashu's
+    /// mode-`R` result must be the `R`-rounding of either bound of the value ([`erfcx_bound`]).
+    #[test]
+    #[ignore]
+    fn fbig_erfcx_directed_fuzz(x in prop_oneof![erf_x(), small_x()]) {
+        let xs = format!("{x:e}");
+        let (precs, xr) = erf_setup(&x);
+        let hi = erfcx_bound(&xr, rug::float::Round::Up);
+        let lo = erfcx_bound(&xr, rug::float::Round::Down);
+        for prec in precs {
+            directed_shared_check!(erfcx, hi, lo, Up, x, prec, xs);
+            directed_shared_check!(erfcx, hi, lo, Down, x, prec, xs);
+            directed_shared_check!(erfcx, hi, lo, Zero, x, prec, xs);
+            directed_shared_check!(erfcx, hi, lo, HalfEven, x, prec, xs);
+            directed_shared_check!(erfcx, hi, lo, HalfAway, x, prec, xs);
+            directed_shared_check!(erfcx, hi, lo, Away, x, prec, xs);
+        }
+    }
+
+    /// erfi(x): **directed, bit-exact against directed bounds** in all six modes, against
+    /// [`fuzz::erfi_bound`].
+    #[test]
+    #[ignore]
+    fn fbig_erfi_directed_fuzz(x in prop_oneof![erf_x(), erfi_x()]) {
+        let xs = format!("{x:e}");
+        let (precs, xr) = erf_setup(&x);
+        let hi = fuzz::erfi_bound(&xr, rug::float::Round::Up);
+        let lo = fuzz::erfi_bound(&xr, rug::float::Round::Down);
+        for prec in precs {
+            directed_shared_check!(erfi, hi, lo, Up, x, prec, xs);
+            directed_shared_check!(erfi, hi, lo, Down, x, prec, xs);
+            directed_shared_check!(erfi, hi, lo, Zero, x, prec, xs);
+            directed_shared_check!(erfi, hi, lo, HalfEven, x, prec, xs);
+            directed_shared_check!(erfi, hi, lo, HalfAway, x, prec, xs);
+            directed_shared_check!(erfi, hi, lo, Away, x, prec, xs);
         }
     }
 
