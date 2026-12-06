@@ -119,11 +119,11 @@ mod repr {
     use super::*;
     use crate::{
         add,
-        arch::word::Word,
+        arch::word::{DoubleWord, Word},
         buffer::Buffer,
         div,
         error::panic_overflow,
-        math::{bit_len, ceil_div_usize},
+        math::{bit_len, ceil_div_usize, shr_word},
         memory::{self, MemoryAllocation},
         mul,
         primitive::{
@@ -303,13 +303,81 @@ mod repr {
     /// estimate is below about `1/n`. The recursion therefore always keeps more than
     /// `log2(n)` bits of the root, and a root this short is found bit by bit instead (a far
     /// estimate would only improve by a factor `1 - 1/n` per iteration).
+    ///
+    /// A number that fits in a double word is handled on machine words, without allocating.
     fn newton_nth_root(num: TypedReprRef<'_>, n: usize) -> Repr {
-        debug_assert!(n > 2);
+        let bits = num.bit_len();
+        debug_assert!(n > 2 && bits > n);
+
+        match num {
+            RefSmall(dword) => Repr::from_dword(nth_root_dword(dword, bits, n)),
+            RefLarge(words) => nth_root_large(words, bits, n),
+        }
+    }
+
+    /// The integer nth root (`n > 2`) of a positive number of `bits > n` bits that fits in a
+    /// double word, found by [newton_nth_root] on machine words only, so that nothing is
+    /// allocated.
+    fn nth_root_dword(num: DoubleWord, bits: usize, n: usize) -> DoubleWord {
+        // base^exp, or None when it does not fit in a double word
+        fn pow_checked(mut base: DoubleWord, mut exp: usize) -> Option<DoubleWord> {
+            let mut power: DoubleWord = 1;
+            loop {
+                if exp & 1 != 0 {
+                    power = power.checked_mul(base)?;
+                }
+                exp >>= 1;
+                if exp == 0 {
+                    return Some(power);
+                }
+                base = base.checked_mul(base)?;
+            }
+        }
 
         // 2^(root_bits - 1) <= root < 2^root_bits
-        let root_bits = (num.bit_len() - 1) / n + 1;
+        let root_bits = (bits - 1) / n + 1;
         // an estimate with this many correct bits has a relative error of at most 1 / (2n)
-        let min_bits = (usize::BITS - n.leading_zeros()) as usize + 2;
+        let min_bits = bit_len(n) as usize + 2;
+
+        if root_bits <= min_bits {
+            // bit by bit, from the top
+            let mut root: DoubleWord = 1 << (root_bits - 1);
+            for bit in (0..root_bits - 1).rev() {
+                // the candidate is (its odd part) * 2^bit: only the odd part is powered, and
+                // the power is compared against the number with its low bit * n bits removed.
+                // A power that does not fit in a double word is larger than the number.
+                let candidate = root | 1 << bit;
+                let odd = candidate >> bit;
+                if pow_checked(odd, n).map_or(false, |power| power <= num >> (bit * n)) {
+                    root = candidate;
+                }
+            }
+            return root;
+        }
+
+        // floor(root / 2^low_bits) is the root of floor(num / 2^(low_bits * n))
+        let low_bits = root_bits - min_bits.max(root_bits - root_bits / 2);
+        let high = nth_root_dword(num >> (low_bits * n), bits - low_bits * n, n);
+        let mut guess = (high + 1) << low_bits; // above the root
+        loop {
+            // next = (guess * (n - 1) + num / guess^(n - 1)) / n, the quotient being 0 once
+            // the power does not fit in a double word
+            let quotient = pow_checked(guess, n - 1).map_or(0, |power| num / power);
+            let next = (guess * (n as DoubleWord - 1) + quotient) / n as DoubleWord;
+            if next >= guess {
+                return guess;
+            }
+            guess = next;
+        }
+    }
+
+    /// The integer nth root (`n > 2`) of a positive number of `bits > n` bits that does not
+    /// fit in a double word, found by [newton_nth_root].
+    fn nth_root_large(num: &[Word], bits: usize, n: usize) -> Repr {
+        // 2^(root_bits - 1) <= root < 2^root_bits
+        let root_bits = (bits - 1) / n + 1;
+        // an estimate with this many correct bits has a relative error of at most 1 / (2n)
+        let min_bits = bit_len(n) as usize + 2;
 
         if root_bits <= min_bits {
             // bit by bit, from the top
@@ -327,13 +395,8 @@ mod repr {
 
             // whether power <= num >> shift, the shifted number being read in place instead
             // of being built
-            fn le_shifted(power: TypedReprRef<'_>, num: TypedReprRef<'_>, shift: usize) -> bool {
+            fn le_shifted(power: TypedReprRef<'_>, num: &[Word], shift: usize) -> bool {
                 debug_assert!(power.bit_len() > 0);
-                let num = match num {
-                    // the shifted number still fits in a double word
-                    RefSmall(_) => return power <= num.shr(shift).as_typed(),
-                    RefLarge(words) => words,
-                };
                 // the power as words, at most two when it is inline
                 let small: [Word; 2];
                 let power: &[Word] = match power {
@@ -353,16 +416,14 @@ mod repr {
                 if power.len() != len {
                     return power.len() < len;
                 }
-                for i in (0..len).rev() {
-                    let word = if bit_shift == 0 {
-                        num[i]
-                    } else {
-                        num[i] >> bit_shift
-                            | num
-                                .get(i + 1)
-                                .map_or(0, |next| next << (WORD_BITS_USIZE - bit_shift))
-                    };
-                    if power[i] != word {
+                // the words are read from the top, each taking the bits of the word above it;
+                // a top word that shifted out entirely only hands on its bits
+                let mut carry = 0;
+                for i in (0..num.len()).rev() {
+                    let (word, next) = shr_word(num[i], bit_shift as u32);
+                    let word = word | carry;
+                    carry = next;
+                    if i < len && power[i] != word {
                         return power[i] < word;
                     }
                 }
@@ -372,30 +433,31 @@ mod repr {
 
         // floor(root / 2^low_bits) is the root of floor(num / 2^(low_bits * n))
         let low_bits = root_bits - min_bits.max(root_bits - root_bits / 2);
-        let high = newton_nth_root(num.shr(low_bits * n).into_typed().as_ref(), n);
+        let high = newton_nth_root(shift_ops::repr::shr_large_ref(num, low_bits * n).as_typed(), n);
 
         // floor(num / base^exp), the quotient taken by one Newton step. The power is built by
         // squaring between two buffers and the division reuses the same scratch, so the whole
         // step needs a single allocation.
-        fn div_by_pow(num: TypedReprRef<'_>, base: TypedReprRef<'_>, exp: usize) -> Repr {
-            debug_assert!(exp >= 2 && base.bit_len() > 0 && num.bit_len() > 0);
+        fn div_by_pow(num: &[Word], bits: usize, base: TypedReprRef<'_>, exp: usize) -> Repr {
+            debug_assert!(exp >= 2 && base.bit_len() > 0 && bits > 0);
 
             // The factor of two of the base is not powered. With base = odd * 2^trailing,
             // num / base^exp = (num >> trailing * exp) / odd^exp, so the number is truncated
             // instead, and the quotient is 0 when nothing is left of it.
+            let base_bits = base.bit_len();
             let trailing = base.trailing_zeros().unwrap();
             let pow_bits = exp
-                .checked_mul(base.bit_len())
+                .checked_mul(base_bits)
                 .unwrap_or_else(|| panic_overflow());
             let dropped = trailing * exp;
-            if dropped >= num.bit_len() {
+            if dropped >= bits {
                 return Repr::zero();
             }
             // odd^exp has at most pow_bits - dropped bits. A product always occupies the sum of
             // its factors' lengths, so the buffers get one more word per factor.
-            let base_len = ceil_div_usize(base.bit_len() - trailing, WORD_BITS_USIZE);
+            let base_len = ceil_div_usize(base_bits - trailing, WORD_BITS_USIZE);
             let pow_len = ceil_div_usize(pow_bits - dropped, WORD_BITS_USIZE);
-            let num_len = ceil_div_usize(num.bit_len() - dropped, WORD_BITS_USIZE);
+            let num_len = ceil_div_usize(bits - dropped, WORD_BITS_USIZE);
             let buf_len = pow_len + base_len + 1;
             // the buffer of the dividend covers the longer of the truncated number and the
             // upper bound of odd^exp, plus one word for the carry of the quotient
@@ -416,29 +478,18 @@ mod repr {
             let (mut b, mut memory) = memory.allocate_slice_fill::<Word>(buf_len, 0);
             let (odd, mut memory) = memory.allocate_slice_fill::<Word>(base.len(), 0);
 
-            // write src >> shift into dst, which holds the copy and is zero above it
-            fn copy_shifted(dst: &mut [Word], src: TypedReprRef<'_>, shift: usize) {
-                match src {
-                    RefSmall(dword) => {
-                        let (lo, hi) = split_dword(dword >> shift);
-                        dst[0] = lo;
-                        if hi != 0 {
-                            dst[1] = hi;
-                        }
-                    }
-                    RefLarge(words) => {
-                        let (word_shift, bit_shift) =
-                            (shift / WORD_BITS_USIZE, shift % WORD_BITS_USIZE);
-                        let words = &words[word_shift..];
-                        dst[..words.len()].copy_from_slice(words);
-                        dst[words.len()..].fill(0);
-                        let _ = shift::shr_in_place(&mut dst[..words.len()], bit_shift as u32);
+            // a = odd^exp, squared left to right into the other buffer; both stay normalized
+            match base {
+                // the odd part of an inline base, written as words
+                RefSmall(dword) => {
+                    let (lo, hi) = split_dword(dword >> trailing);
+                    odd[0] = lo;
+                    if hi != 0 {
+                        odd[1] = hi;
                     }
                 }
+                RefLarge(words) => shift::shr_words_into(odd, words, trailing),
             }
-
-            // a = odd^exp, squared left to right into the other buffer; both stay normalized
-            copy_shifted(odd, base, trailing);
             a[..base_len].copy_from_slice(&odd[..base_len]);
             let mut len = base_len;
             for bit in (0..bit_len(exp) - 1).rev() {
@@ -471,7 +522,7 @@ mod repr {
             // only sees the words up to there: the buffer is sized for the upper bound of
             // odd^exp, and zero words above the divisor would pass for a longer quotient.
             let (lhs, mut memory) = memory.allocate_slice_fill::<Word>(lhs_len, 0);
-            copy_shifted(lhs, num, dropped);
+            shift::shr_words_into(lhs, num, dropped);
             if len == 1 {
                 // the divisor fits in a word
                 let _rem = div::div_by_word_in_place(&mut lhs[..num_len], a[0]);
@@ -497,7 +548,7 @@ mod repr {
         let mut guess = high.into_typed().add_one().into_typed() << low_bits; // above the root
         loop {
             let x = guess.as_typed();
-            let quotient = div_by_pow(num, x, n - 1).into_typed();
+            let quotient = div_by_pow(num, bits, x, n - 1).into_typed();
             // next = (guess * (n - 1) + num / guess^(n - 1)) / n
             let sum = x.mul(n_minus_1.as_typed());
             let next = (sum.as_typed() + quotient.as_ref()).into_typed() / divisor.as_typed();

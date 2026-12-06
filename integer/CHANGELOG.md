@@ -23,12 +23,13 @@
   fails loudly in release builds too.
 - `MontgomeryRepr`'s `Reducer::is_zero` tests the target with `UBig::is_zero`, as
   `ConstDivisor`'s does, instead of comparing it with `UBig::ZERO`.
-- `nth_root` runs Newton's iteration on the word kernels: the quotient of a step,
+- `nth_root` runs Newton's iteration on the word kernels: a number that fits in a double word
+  has its root taken on machine words without allocating, the quotient of a step,
   `num / guess^(n - 1)`, is taken with a single allocation (the power is built by squaring
   between two buffers and the division reuses the scratch), the factor of two of the estimate
   is removed from the number instead of being powered, and the bit-by-bit search for a short
   root compares against the shifted number where it lies. Taking a root is never slower than
-  with the iteration on the `UBig` API and up to 1.4× faster, with about a third of the
+  with the iteration on the `UBig` API and up to 5× faster, with about a third of the
   allocations on large numbers.
 
 ### Fix

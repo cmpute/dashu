@@ -76,3 +76,39 @@ pub fn shr_in_place_one_word(words: &mut [Word]) -> Word {
         rem
     }
 }
+
+/// Write `value >> shift` into `words` (assumed longer than the result), which
+/// is fully overwritten. Nothing is left of the value when it is shifted out
+/// entirely.
+pub(crate) fn shr_words_into(words: &mut [Word], value: &[Word], shift: usize) {
+    let (word_shift, bit_shift) = (shift / WORD_BITS as usize, shift % WORD_BITS as usize);
+    let value = &value[word_shift.min(value.len())..];
+    debug_assert!(words.len() >= value.len());
+    words.fill(0);
+    let head = &mut words[..value.len()];
+    head.copy_from_slice(value);
+    if bit_shift > 0 {
+        shr_in_place(head, bit_shift as u32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::UBig;
+
+    #[test]
+    fn test_shr_words_into() {
+        // the low bits of the words are dropped, the high ones move down, and what is left
+        // of a fully shifted out value is all zeros
+        let value = [0x1234, 0x5678, 0x9abc, 0xdef0];
+        for shift in [0, 1, 7, 14, 15, 16, 17, 31, 32, 33, 63, 64, 65] {
+            let expected = &(UBig::from_words(&value) >> shift);
+            let expected = expected.as_words();
+            let mut out = [Word::MAX; 6];
+            shr_words_into(&mut out, &value, shift);
+            assert_eq!(out[..expected.len()], *expected, "shift = {shift}");
+            assert!(out[expected.len()..].iter().all(|&w| w == 0), "shift = {shift}");
+        }
+    }
+}
