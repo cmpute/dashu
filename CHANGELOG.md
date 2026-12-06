@@ -6,6 +6,54 @@ This changelog aggregates the releases of every dashu crate — `dashu`, `dashu-
 to; see the per-crate `CHANGELOG.md` in each subdirectory (`base/`, `integer/`, …) for
 full detail.
 
+## 0.6.3 — dashu-int / dashu-float / dashu (dashu-base / dashu-ratio 0.6.2)
+
+### Add
+- **dashu-int**: modular `sqrt()`/`is_zero()` on `Reduced`/`Montgomery` (`sqrt` is complete for
+  a prime modulus; otherwise it returns a certified root or `None`); the `high` kernels —
+  high-part products (`mul_high`/`sqr_high`) and short division (`div_high`) with certified
+  error bounds, the basis of the new float fast paths; Toom-Cook-4 balanced multiplication and
+  squaring, Toom-4x2 for 1.5:1–2.5:1 operand ratios, chunked NTT for ≥6:1 unbalanced products,
+  and volume-based NTT packing-width selection with two-prime transforms on 64- and 32-bit
+  targets.
+- **dashu-float**: `Context::div_int(numerator, denominator)` — the correctly rounded quotient
+  of an integer by a positive integer, without converting the operands to floats first.
+
+### Change
+- **dashu-int**: `nth_root` runs on the word kernels — never slower, up to 5× faster with about
+  a quarter of the allocations on large numbers; large orders peel the factors 2/3/5/7 and
+  search bit by bit.
+- **dashu-float**: `mul`/`sqr`/`cubic`/`div`/`inv` decide the rounding from a certified high
+  window of the exact result, falling back to the exact path whenever the bound cannot certify
+  it (results, rounding flags and exactness indicators unchanged; roughly half the work at
+  medium and large precisions); the exact division path bounds the dividend before dividing
+  (up to 35× faster for a far narrower divisor); short powers of ten multiply in one step.
+- **dashu-ratio**: `to_float` delegates to the float crate's division kernel (results
+  unchanged).
+
+### Fix
+- **dashu-base**: the `f32`/`f64` encoder rounds once at the result's ulp (sticky bits,
+  subnormals and results near the underflow boundary were misrounded); `abs` on primitive
+  floats normalizes `-0.0` to `+0.0` and clears a NaN's sign; `abs_cmp` no longer panics for
+  `iN::MIN`; `log2_est` no longer overflows near `u128::MAX`.
+- **dashu-int**: num-integer edge cases (`gcd`/`extended_gcd` at zero, mixed-sign `lcm`,
+  opposite-sign `div_floor` with a zero quotient, #126); `IBig::cbrt` of negative numbers;
+  `trailing_ones` past two words; NTT residue accumulation with piecewise splitting beyond the
+  supported transform size; modular scratch budgets and `gcd_ext` cofactors; `pow` wrapping
+  past `usize` bits; `try_from(f32/f64)` truncation towards zero; `from_chunks` allocation
+  sizing; string parsing (digit-less input, unsupported radix); the Toom-4x2 split-edge panic;
+  split-range scratch-envelope bounds; tuning-threshold clamping.
+- **dashu-float**: `log2_bounds` for exponents past 2^24 and of infinities; cross-base `NumOrd`
+  no longer builds the powers of the bases; add/sub with exponent gaps beyond `isize::MAX`;
+  `atan2_unit` lower diagonals; `div` overflow/underflow misjudgment near the exponent-range
+  limits; short-division error-band rescaling; short-product scaling for non-word-divisible
+  power-of-two bases; exponent saturation reports `FpError::Overflow`/`Underflow` instead of
+  panicking or wrapping.
+- **dashu-ratio**: `to_float` rounds once instead of twice (the double rounding could be off by
+  one ulp) and is up to ~100× faster for wide numerators; zero ordering in `NumOrd`;
+  `log2_bounds` outward rounding; `NumHash` of unreduced `Relaxed` values; `abs_sub`; huge
+  exponents in `Pow` and expanded-form literals.
+
 ## 0.6.2 — dashu-int / dashu-float / dashu-cmplx / dashu / dashu-python
 
 ### Add

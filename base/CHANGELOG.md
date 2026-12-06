@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.2
 
 ### Fix
 - `FloatEncoding::encode` (the `f32`/`f64` encoder) rounds the magnitude once, at the unit in the
@@ -8,15 +8,14 @@
   part in the rounding decision. It used to round a truncated significand first: a sticky bit was
   ignored for wide mantissas, results in `(2^-150, 2^-149)` were flushed to zero, subnormals were
   misrounded, and the minimum mantissa shifted past the word width.
-- `Abs::abs` on primitive floats returns `+0.0` for `-0.0` (it used to return the operand
-  unchanged, unlike IEEE `abs` and the standard `f64::abs`). A NaN stays a NaN with its
-  payload, but its sign bit is cleared now as well.
+- `Abs::abs` on primitive floats returns `+0.0` for `-0.0` and clears the sign bit of a NaN
+  (payload preserved), like IEEE `abs` and the standard `f64::abs` (it used to return the operand
+  unchanged).
 - `AbsOrd::abs_cmp` on signed integers no longer panics for `iN::MIN` (the absolute value used
   to overflow).
 - `log2_est` of a `u128` near `u128::MAX` returns a finite estimate again (the estimate used to
   overflow to infinity), and the no-std `log2_bounds` for primitive floats always return an
   interval that contains the true value.
-
 - Documentation: the bound of `CubicRoot::cbrt_rem`'s remainder is stated as inclusive
   (`rem <= 3 * root^2 + 3 * root`), as the code treats it.
 

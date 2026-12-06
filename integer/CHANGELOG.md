@@ -1,231 +1,143 @@
 # Changelog
 
-## Unreleased
+## 0.6.3
 
 ### Change
-- Use sign conversions, dedicated square/cube operations, divisibility checks, and bit tests
-  consistently with the house lints, preserving integer arithmetic behavior.
-- Bound routine randomized arithmetic tests to 10,000 bits, give GCD its own
-  size-controlled test budget, and check fixed power/log identities once per size.
-  Move the 100,000- and 1,000,000-bit campaigns to the opt-in fuzz stress suite,
-  and reuse products across arithmetic assertions.
-- Reuse the absolute difference in Toom-4 squaring and replace the Toom-4
-  and Toom-4x2 tests' LCG inputs with shared fixed word patterns.
-- Move short-division error-bound validation into integration tests, add bounded
-  proptest coverage of every normalization band edge, and keep a small internal
-  carry test beside the kernel.
-- Reuse the short-division result buffer and remove redundant normalization checks.
-- Reuse the high-product result buffer and the exact squaring kernel, and share
-  deterministic word fixtures across the integer kernel tests.
-- The exact-division guards in the Toom-4/4x2 interpolation (the /3, /6,
-  /45 divisions) are now always-on `assert_eq!` checks like Toom-3's,
-  instead of debug-only assertions, so a wrong interpolation constant
-  fails loudly in release builds too.
-- `MontgomeryRepr`'s `Reducer::is_zero` tests the target with `UBig::is_zero`, as
-  `ConstDivisor`'s does, instead of comparing it with `UBig::ZERO`.
 - `nth_root` runs Newton's iteration on the word kernels: a number that fits in a double word
-  has its root taken on machine words without allocating, each step builds the power of the
-  estimate, the quotient `num / guess^(n - 1)` and the next estimate in buffers carved from
-  a memory reservation shared by all the steps (the power is built by squaring between two
-  buffers and the division reuses the scratch), the factor of two of the estimate is removed
-  from the number instead of being powered, and the bit-by-bit search for a short root keeps
-  its candidates in machine words, settling most of them by length and comparing the rest
-  with the number through the shift and comparison kernels.
-  Taking a root is never slower than with the iteration on the `UBig` API and up to 5×
-  faster, with about a quarter of the allocations on large numbers.
+  has its root taken on machine words without allocating, all steps share one memory
+  reservation, the estimate's factor of two is peeled off the number instead of being powered,
+  and the bit-by-bit search for a short root keeps its candidates in machine words, settling
+  most of them by length and comparing the rest through the shift and comparison kernels.
+  Roots of large orders peel the factors 2, 3, 5 and 7 off the order one at a time and find a
+  root of at most `log2(n) + 2` bits bit by bit instead of iterating. Taking a root is never
+  slower than before and up to 5× faster, with about a quarter of the allocations on large
+  numbers.
+- The exact-division guards in the Toom-4/4x2 interpolation (the /3, /6, /45 divisions) are
+  always-on `assert_eq!` checks like Toom-3's, so a wrong interpolation constant fails loudly
+  in release builds too.
+- `MontgomeryRepr`'s `Reducer::is_zero` tests the target with `UBig::is_zero`, as
+  `ConstDivisor`'s does.
+- Sign conversions, dedicated square/cube operations, divisibility checks and bit tests are
+  used consistently with the house lints, preserving integer arithmetic behavior.
+- Routine randomized arithmetic tests are bounded to 10,000 bits with a size-controlled GCD
+  budget; the 100,000- and 1,000,000-bit campaigns moved to the opt-in fuzz stress suite, and
+  the kernel test fixtures were consolidated.
 
 ### Fix
-- `num_integer::Integer` on `UBig`/`IBig`: `gcd(0, 0)` returns `0` (the identity of gcd, for
-  folding over a sequence) instead of panicking, `extended_gcd(0, 0)` returns zero coefficients,
-  and `lcm` is non-negative for operands of mixed sign (it used to return a negative value).
-- num-integer: `is_multiple_of` with a zero divisor returns `self.is_zero()` instead of panicking,
-  and the `UBig` `extended_gcd` panic on coprime inputs is documented as inherent to the unsigned
-  coefficients (there is no correct value to return when a Bézout coefficient is negative).
-- The `num-integer` feature of `dashu-int` now enables `num-traits`: the `Integer` trait has
-  `Num` as a supertrait, so enabling `num-integer` alone failed to compile. CI covers the
-  feature standalone.
-- `num_traits::Signed::abs_sub` for `IBig` returns the positive difference `max(a - b, 0)`, as
+- num-integer traits on `UBig`/`IBig`: `gcd(0, 0)` and `extended_gcd(0, 0)` return the zero
+  identities instead of panicking, `lcm` is non-negative for mixed-sign operands,
+  `is_multiple_of` with a zero divisor returns `self.is_zero()`, and `div_floor` decides the
+  adjustment from the operand signs when the truncated quotient is zero (`-1 / 2` returned `0`
+  instead of `-1`, also fixing `div_mod_floor`, `div_ceil` and the ordering/rounding of
+  `num_rational::Ratio<IBig>` in `(-1, 0)` (#126)). The `UBig` `extended_gcd` panic on coprime
+  inputs is documented as inherent to the unsigned coefficients, and the `num-integer` feature
+  now enables `num-traits` (enabling `num-integer` alone failed to compile).
+- `num_traits::Signed::abs_sub` for `IBig` returns the positive difference `max(a - b, 0)` as
   the trait documents, instead of the magnitude `|a - b|`.
-- `NumOrd` between big integers and primitive floats: a zero integer now compares correctly
-  against small positive floats below 1/2 (it used to rank above them), and infinite floats are
-  ordered consistently in every direction.
-
-- `IBig::cbrt` computes the cubic root of a negative number instead of panicking (an odd
-  root of a negative number is real; the base trait never promised a panic).
+- `NumOrd` between big integers and primitive floats: a zero integer compares correctly against
+  small positive floats below 1/2 (it used to rank above them), and infinite floats are ordered
+  consistently in every direction.
+- `IBig::cbrt` computes the cubic root of a negative number instead of panicking (an odd root
+  of a negative number is real).
 - `trailing_ones` returns the correct count for values whose words are all ones beyond the
   second word (it used to index past the buffer).
-- Fix lost carries when a transform-based multiplication accumulates its per-prime residues
-  into the product: large products (beyond the plain kernels' reach) came out wrong. Operands
-  beyond the largest supported transform size are now split and multiplied piecewise instead
-  of hitting `unreachable!` (with 32-bit words this was reachable at ~2^26 words).
-- `mul_high`/`sqr_high` set the exactness (sticky) flag for the dropped low-by-middle cross
-  products: results rounded from them could be off by one ulp (visible as a wrong `DBig`
-  product).
-- `div_high` returns `None` instead of panicking (debug) or taking a wrong code path (release)
-  when the window's bit size does not fit `usize`.
-- Modular multiplication (`Reduced`, plain and Montgomery) and squaring of short residues
-  reserve enough scratch memory (short operands used to panic with an exhausted budget), and
-  `gcd_ext` reserves the full scratch for its coefficient update: it used to panic when the
-  operands share a large common factor, could drop a coefficient word, and could return
-  cofactors that do not satisfy the Bézout identity.
-- Reducing a double-word value by a `ConstDivisor` of a single normalized word no longer
-  breaks the underlying division's precondition (for moduli with the top bit set).
-- `Reducer<UBig>::check` rejects the modulus itself and non-normalized (unshifted) small
-  values for large moduli, and `add`/`dbl` reduce the sum properly: they used to return the
-  modulus instead of `0`. `Reduced::pow(0)` returns a valid residue in the ring modulo 1.
-- `nth_root` is fast for large orders: the factors 2, 3, 5 and 7 are peeled off the order
-  one at a time, and a root of at most `log2(n) + 2` bits is found bit by bit instead of by
-  Newton's iteration, which would bring a far estimate closer by a factor `1 - 1/n` per step.
+- Transform-based multiplication no longer loses carries when accumulating its per-prime
+  residues into the product, and operands beyond the largest supported transform size are split
+  and multiplied piecewise instead of hitting `unreachable!` (reachable with 32-bit words at
+  ~2^26 words).
+- `mul_high`/`sqr_high` set the exactness (sticky) flag for every dropped contribution (the
+  low-by-middle cross products and the recursive path's guard columns): rounded results could
+  be off by one ulp, and a `false` flag could accompany a non-exact window.
+- `div_high` returns `None` when the window's bit size does not fit `usize` (it used to panic
+  in debug builds and take a wrong code path in release), and its tuning clamp accepts a
+  minimum recursive window of 15, not 12 (`DASHU_THRESHOLD_DIVHIGH_SIMPLE` values of 12–14
+  could run a broken split).
+- Modular arithmetic: short-residue multiplication and squaring (`Reduced`, plain and
+  Montgomery) reserve enough scratch memory; `gcd_ext` reserves the full scratch for its
+  coefficient update (it could panic on a large common factor, drop a coefficient word, or
+  return cofactors violating the Bézout identity); reducing a double-word value by a
+  single-word normalized `ConstDivisor` no longer breaks the division's precondition;
+  `Reducer<UBig>::check` rejects the modulus itself and unnormalized values for large moduli;
+  `add`/`dbl` reduce the sum properly (they returned the modulus instead of `0`); and
+  `Reduced::pow(0)` returns a valid residue in the ring modulo 1.
 - `UBig::pow`/`IBig::pow` no longer wrap in release builds when the result's bit length
   exceeds `usize` (`16.pow(1 << 62)` used to be `1`).
 - `UBig::try_from(f32/f64)` (and `num_traits` `FromPrimitive`) truncate towards zero like the
   primitive unsigned integers: values in `(-1, 0]` convert to `0` instead of erroring, and
   only values at or below `-1` are out of range.
-- `UBig::from_chunks` sizes its allocation from the chunk count correctly (it used to allocate
-  about 64 times too much and could run out of memory), and panics on a zero chunk size as
-  documented, or when the result is too large to be represented (its bit length cannot be
-  counted by a `usize`).
+- `UBig::from_chunks` sizes its allocation from the chunk count (it used to allocate ~64× too
+  much and could run out of memory) and panics on a zero chunk size or an unrepresentable
+  result, as documented.
 - `to_f32`/`to_f64` report an honest `Exact` flag on 32-bit words (a rounded value used to be
   labelled exact).
 - `ilog` rejects a zero self and a zero base with a panic instead of returning a meaningless
   value.
-- Parsing rejects digit-less strings (a string of only underscores used to parse as `0`),
-  and `from_str_with_radix_default` returns `ParseError::UnsupportedRadix` for an
-  unsupported default radix (it used to be ignored, and a prefix could still rescue the
-  parse).
+- Parsing rejects digit-less strings (a string of only underscores used to parse as `0`), and
+  `from_str_with_radix_default` returns `ParseError::UnsupportedRadix` for an unsupported
+  default radix instead of ignoring it.
+- Exact division and divisibility checks handle zero with multi-word divisors, including
+  borrowed receivers, assignment and signed integers.
+- Toom-4x2 placement no longer panics on the structural split edge `xs = 3*ceil(ys/2) + 1`
+  with an odd smaller operand (the z3 window is clamped to the product end).
+- The scratch budgets use a split-range envelope bounding every operand split instead of
+  assuming monotonicity in the split (under 16-bit words, division could panic with "not
+  enough memory allocated"), the chunk-tail term takes the maximum of the sequential kernels
+  instead of their sum (scratch for moderately unbalanced Toom-band products drops 1.2–2×),
+  the Toom-4x2 dispatch gates avoid reservations for inactive kernels at small sizes, and
+  NTT-only helpers are excluded on 16-bit targets.
 - With the `tuning` feature, `DASHU_THRESHOLD_*` values outside the range the kernels support
   are clamped (out-of-range values used to make multiplication, squaring and
   `mul_high`/`sqr_high` panic).
-- The documented bound of `CubicRoot::cbrt_rem`'s remainder is inclusive, as the code treats
-  it.
-- Fix `num_integer::Integer::div_floor` for `IBig` when the operands have opposite signs
-  and the truncated quotient is zero: `-1 / 2` returned `0` instead of `-1`, because the
-  adjustment was decided from the quotient's sign, which is never negative for zero. The
-  operand signs now decide, as `mod_floor` already did. This also fixes `div_mod_floor`,
-  `div_ceil`, and the ordering and rounding of `num_rational::Ratio<IBig>` in `(-1, 0)` (#126).
-- Exclude NTT-only thresholds and scratch helpers on 16-bit word targets,
-  and avoid an unused mutable binding so tests compile with `-D warnings`.
-- Apply the Toom-4x2 dispatch length gates to the division/GCD scratch
-  envelope, avoiding reservations for inactive kernels at small sizes.
-- Gate the Toom-4x2 crossover benchmark on `std` so no-std unit tests compile.
-- Fix exact division and divisibility checks for zero with multi-word divisors,
-  including borrowed receivers, assignment, and signed integers. Add deterministic
-  boundary regressions and extend the exact-division fuzz test to multi-word divisors.
-- Correct the short-division example's error-bound scaling and recursive divisor comments.
-- Fix the sticky flag of `high::mul_high` / `high::sqr_high` on the recursive path: the
-  exact high block's boundary words and the cross windows' guard words land on the two
-  accumulator columns just below the window, and content there was dropped without
-  setting the flag — a `false` flag could accompany a non-exact window, violating the
-  documented contract ("a `false` flag means the value is exact"). Sparse operands with
-  word counts above the base-case threshold could trigger it; the guard columns are now
-  checked like every other dropped contribution.
-- Fix the `DASHU_THRESHOLD_DIVHIGH_SIMPLE` tuning clamp: the minimum window length for
-  the recursive split is 15 (the split constraint `k >= (n+4)/2` fails for n = 13, 14),
-  not 12 — a runtime-tuned value of 12–14 could run the recursion with a broken split.
-- Fix the differential-test bound of `high::div_high`: the exact-integer comparison
-  applied its band shifts to the wrong terms (passing only because every generated
-  input sat on the `sigma = 0` band center). The tests now cover every band edge
-  (`sigma ∈ [-2, 2]`), including the numerator down-shift normalization path that was
-  never exercised before.
-- Toom-4x2 placement could panic ("range end index out of range") on the
-  structural split edge `xs = 3*ceil(ys/2) + 1` with an odd smaller operand,
-  where the remainder pieces satisfy `s + t == n`: the nominal z3 window
-  `c[3n..5n+1]` extends past the product end there. The window is now
-  clamped (z3 provably fits in `n + s + t` words), with regression tests
-  for the edge family.
-- The multiplication scratch budget is not monotone in the operand split
-  (the Toom-4x2 band pays ~11 words per smaller-side word where a slightly
-  more balanced split of the same total pays ~4), and the division/GCD
-  memory models sampled one split and assumed monotonicity — under 16-bit
-  words this under-allocated and panicked ("not enough memory allocated")
-  on randomized division tests. The models now use a split-range envelope
-  that bounds every recursive product shape, guarded by a property test
-  sweeping all splits below each cap.
-- The chunk-tail term of the scratch budget summed the tail re-dispatch
-  with the chunk kernels' own budget; the chunk kernels and the tail run
-  sequentially over the same scratch, so the requirement is the maximum.
-  Scratch for moderately unbalanced Toom-band products drops by 1.2-2x.
+- Documentation: the bound of `CubicRoot::cbrt_rem`'s remainder is stated as inclusive
+  (`rem <= 3 * root^2 + 3 * root`), as the code treats it, and the short-division example's
+  error-bound scaling is corrected.
 
 ### Add
-- Add `sqrt()` to `modular::Reduced` and `monty::Montgomery`: a square root of the element,
-  the smaller of the root and its negation, or `None`. The modulus does not have to be prime,
-  and the algorithm always terminates. For a prime modulus the result is complete; for any
-  other odd modulus a returned root is always a true root, and `None` rules out a root only
-  when the Jacobi symbol is -1. `Reduced` answers an even modulus only for 0 and 1.
-- Add `is_zero()` to `modular::Reduced` and `monty::Montgomery`. It checks the stored
+- `sqrt()` on `modular::Reduced` and `monty::Montgomery`: a square root of the element, the
+  smaller of the root and its negation, or `None`; the algorithm always terminates. For a
+  prime modulus the answer is complete; for any other odd modulus a returned root is always
+  a true root, and `None` rules out a root only when the Jacobi symbol is -1. `Reduced`
+  answers an even modulus only for 0 and 1.
+- `is_zero()` on `modular::Reduced` and `monty::Montgomery`: it checks the stored
   representation, so it doesn't compute the residue.
-- 32-bit targets now have a word-crossing 20-bit packing width alongside
-  the word-aligned 32-bit one, enabling two-prime NTT transforms there
-  (coefficient squares ≈ 2^40 fit the two-prime product up to ~860k
-  coefficients per side). On the size buckets where the power-of-two
-  transform size does not grow (about 38% of each bucket), the two-prime
-  transform saves ~1/3 of the transform work — measured −32% per
-  multiplication at 4352–5120 words (32-bit words). Beyond the headroom
-  or where the transform would grow, the selector falls back to the
-  32-bit three-prime width automatically.
-- NTT packing-width selection is now volume-based: the candidate list on
-  64-bit targets gains 56- and 48-bit packing widths (which cross word
-  boundaries but allow a two-prime transform, roughly a third less transform
-  work), and the selector estimates per-candidate transform/pointwise/CRT
-  cost and picks the cheapest, with a 5% hysteresis margin so the
-  word-aligned fast pack path is only displaced when the win is real. On
-  most sizes the aligned 64-bit width remains optimal (the power-of-two
-  transform granularity absorbs the gain), but sizes landing just above a
-  power-of-two boundary now select two-prime 56/48-bit transforms.
-- Remove the provably dead packing widths: on 64-bit targets the 32- and
-  16-bit widths exactly double or quadruple the coefficient count (hence the
-  transform size), while the prime-count saving is only 3→2 — a score ratio
-  of ≥ 4/3 that no size can overcome; the same holds for 16/8 on 32-bit
-  targets. The candidate lists shrink to 64/56/48 (64-bit) and 32 (32-bit),
-  `B_PACK_MIN` rises accordingly, and the NTT scratch budget formula now
-  accounts for the b-hat/twiddle caches explicitly instead of relying on
-  the implicit slack of the tiny `B_PACK_MIN` — the worst-case scratch
-  allocation per NTT multiplication drops up to ~2x (e.g. 24.5 MB → 12.5 MB
-  for a 65536×4096-word product) and is never larger.
-- Heavily unbalanced products (operand ratio 6:1 or more, smaller operand at
-  least 2500 words) now use the chunked NTT path, where the smaller operand
-  is transformed once and its spectrum reused across chunks of the larger
-  operand — previously this only kicked in above the balanced NTT threshold,
-  so such shapes went through per-chunk Toom-3/Toom-4 with the smaller
-  operand re-transformed every time. The chunked NTT entry inside the NTT
-  module also moved from `a > 2b` to `a >= 3b`: with a single chunk plus a
-  short tail the per-call setup was not amortized and a single full-length
-  convolution measured ~10% faster on the (2b, 3b) interval. New tuning
-  knobs `DASHU_THRESHOLD_NTT_ASYM_MIN` / `DASHU_THRESHOLD_NTT_ASYM_RATIO`
-  (behind the `tuning` feature).
-- Toom-Cook 4x2 unbalanced multiplication for operand pairs between 1.5:1 and
-  2.5:1 (5 evaluation points at -1, 0, 1, 2 and infinity), dispatched from the
-  ratio-aware pre-check in the multiplication dispatcher when the smaller
-  operand is at least 96 words. Division and modular-arithmetic inner products
-  of these shapes benefit directly. New tuning knob
-  `DASHU_THRESHOLD_TOOM42_MIN` (behind the `tuning` feature).
-- Toom-Cook-4 balanced multiplication (`toom44`, 7 evaluation points at
-  0, ±1, ±2, 1/2 and infinity) for operands of 1000..4000 words, replacing
-  Toom-3 at the top of the pre-NTT ladder. Toom-4 squaring is added as well
-  with the same evaluation structure.
-- New tuning knobs `DASHU_THRESHOLD_TOOM4_MUL` / `DASHU_THRESHOLD_TOOM4_SQR`
-  (behind the `tuning` feature) for the Toom-3/Toom-4 crossovers.
-- Add `high::mul_high` and `high::sqr_high`: high-part (truncated) products with a
-  certified one-sided error bound and a sticky flag. Given `out_words`, they compute
-  the top words of the product such that the returned value `v` satisfies
-  `v <= (a * b) >> s < v + (out_words + 2)` (ulps of `v`'s last word), never
-  over-estimating, and report whether anything was dropped (a `false` flag means the
-  value is exact). Roughly half the work of a full product for the sizes where
-  floating-point arithmetic only needs the leading words. The windowed base case
-  reuses the double-word multiplier sweeps; larger windows compose an exact high
-  block (through the regular multiplication dispatch, so Karatsuba/Toom/NTT apply)
-  with two recursive cross windows.
-- The `high` kernels dispatch on `TypedReprRef` like the other multiplication kernels:
-  small (inline) operands take an exact double-word product path (zero certified
-  error, exact sticky flag), mixed and large operands run on normalized word slices.
-- Add `high::div_high`: short (truncated) division with a certified two-sided error
-  bound. Given `out_words = n` and a numerator/denominator pair whose quotient is
-  sized for the window, it computes the high `n + 1` words of the quotient such that
-  `q - (2n + 2) <= (numer/denom) * 2^sigma < q + (2n + 2)` (ulps of `q`'s last word,
-  `sigma` a small documented scale). Small windows are divided exactly; larger ones
-  compose an exact high block (through the regular division dispatch) with a
-  short-product cross window and a recursive short division — following Harvey &
-  Zimmermann, "Short Division of Long Integers" (ARITH-20).
+- `high::mul_high` / `high::sqr_high`: high-part (truncated) products with a certified
+  one-sided error bound and a sticky flag. Given `out_words`, the returned value `v` satisfies
+  `v <= (a * b) >> s < v + (out_words + 2)` (ulps of `v`'s last word), never over-estimating,
+  and a `false` flag means the value is exact — roughly half the work of a full product for
+  the sizes where floating-point arithmetic only needs the leading words. Small (inline)
+  operands take an exact double-word path; larger windows compose an exact high block (through
+  the regular multiplication dispatch, so Karatsuba/Toom/NTT apply) with two recursive cross
+  windows.
+- `high::div_high`: short (truncated) division with a certified two-sided error bound. Given
+  `out_words = n`, the high `n + 1` words of the quotient `q` satisfy
+  `q - (2n + 2) <= (numer/denom) * 2^sigma < q + (2n + 2)` (ulps of `q`'s last word, `sigma` a
+  small documented scale). Small windows are divided exactly; larger ones compose an exact
+  high block (through the regular division dispatch) with a short-product cross window and a
+  recursive short division — following Harvey & Zimmermann, "Short Division of Long Integers"
+  (ARITH-20).
+- Toom-Cook-4 balanced multiplication and squaring (`toom44`, 7 evaluation points at
+  0, ±1, ±2, 1/2 and infinity) for operands of 1000..4000 words, replacing Toom-3 at the top
+  of the pre-NTT ladder. New tuning knobs `DASHU_THRESHOLD_TOOM4_MUL` /
+  `DASHU_THRESHOLD_TOOM4_SQR` (behind the `tuning` feature).
+- Toom-Cook 4x2 unbalanced multiplication for operand pairs between 1.5:1 and 2.5:1 (5
+  evaluation points at -1, 0, 1, 2 and infinity), dispatched when the smaller operand is at
+  least 96 words; division and modular-arithmetic inner products of these shapes benefit
+  directly. New tuning knob `DASHU_THRESHOLD_TOOM42_MIN` (behind the `tuning` feature).
+- Chunked NTT multiplication for heavily unbalanced products (operand ratio 6:1 or more,
+  smaller operand at least 2500 words): the smaller operand is transformed once and its
+  spectrum is reused across chunks of the larger operand. The single-chunk entry moved from
+  `a > 2b` to `a >= 3b`. New tuning knobs `DASHU_THRESHOLD_NTT_ASYM_MIN` /
+  `DASHU_THRESHOLD_NTT_ASYM_RATIO` (behind the `tuning` feature).
+- Volume-based NTT packing-width selection: 64-bit targets gain word-crossing 56- and 48-bit
+  widths enabling two-prime transforms (roughly a third less transform work), the selector
+  estimates per-candidate transform/pointwise/CRT cost and picks the cheapest with a 5%
+  hysteresis margin, and the provably dead 32/16-bit (64-bit) and 16/8-bit (32-bit) widths are
+  removed. The NTT scratch budget now accounts for its caches explicitly — the worst-case
+  allocation per NTT multiplication drops up to ~2x and is never larger.
+- 32-bit targets gain a word-crossing 20-bit packing width enabling two-prime NTT transforms:
+  on size buckets where the power-of-two transform size does not grow (about 38% of each
+  bucket), −32% per multiplication measured at 4352–5120 words; beyond the headroom the
+  selector falls back to the 32-bit three-prime width automatically.
 
 ## 0.6.2
 

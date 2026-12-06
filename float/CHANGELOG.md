@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.3
 
 ### Add
 - `Context::div_int(numerator, denominator)`: the correctly rounded quotient of an integer by a
@@ -8,131 +8,74 @@
   counterpart of `Context::div`, without converting the operands to floats first.
 
 ### Fix
-- `log2_bounds` stays valid for exponents beyond 2^24. The exponent used to be converted to `f32`
-  before being multiplied by `log2(base)`, and past 2^24 that conversion alone is off by whole
-  units, so the returned interval could exclude the true logarithm (e.g.
-  `971397245e16777285` reported an exact integer upper bound below the true value). The sum is
-  now formed in `f64` and narrowed outwards with a bound on what the `f64` operations lost.
-- `log2_bounds`/`log2_est` of an infinity return `+inf`. An infinity shares the zero significand
-  of a zero and used to get the zero's answer `-inf`.
+- `log2_bounds` stays valid for exponents beyond 2^24 (the exponent was converted to `f32`
+  before being multiplied by `log2(base)`, which alone is off by whole units past 2^24, so the
+  returned interval could exclude the true logarithm). `log2_bounds`/`log2_est` of an infinity
+  return `+inf` instead of the zero answer `-inf`.
+- `NumOrd` between floats of different bases no longer builds the powers of the bases
+  (comparing `1e-1000000000` with a binary float scaled both sides by the full power of their
+  bases: 75 s and 2.8 GB); bases that are powers of one integer compare exactly through the
+  difference of the exponents. Comparisons against primitive floats order a zero and extreme
+  exponents correctly, and the same-base comparison no longer breaks for large exponents.
 - `NumHash` no longer negates an `isize::MIN` exponent (a debug panic; reachable through a
   non-canonical `Repr` with a nonzero significand at the reserved exponent).
-- `NumOrd` between floats of different bases no longer builds the powers of the bases (comparing
-  `1e-1000000000` with a binary float scaled both sides by the full power of their bases: 75 s
-  and 2.8 GB). Past a small exponent the comparison orders enclosures of the logarithms at a
-  growing precision; bases that are powers of one integer are compared exactly through the
-  difference of the exponents, and only values that can be equal fall back to scaled integers.
-- `NumOrd` against primitive floats orders a zero and extreme exponents correctly, and the
-  same-base comparison no longer breaks for large exponents.
 - `num_traits::Signed::abs_sub` for `FBig`/`DBig` returns the positive difference
   `max(a - b, 0)`, as the trait documents, instead of the magnitude `|a - b|`. The
   `num_traits::ToPrimitive` integer conversions return `None` for an infinite value instead of
   panicking.
-- Fix an exponent overflow in addition and subtraction (`Context::add`/`sub` and the
-  `+`/`-` operators): the exponents of the two operands were subtracted in `isize` to
-  align the significands, so two individually valid exponents more than `isize::MAX`
-  apart overflowed. Debug builds panicked on the subtraction; in release builds the
-  wrapped digit position could then send the alignment down a path that materializes
-  the gap and panics with an out-of-memory error. With a limited precision the
-  smaller operand is now always found to lie below the rounding window, however wide
-  the gap, and the result is the larger operand rounded with the smaller one as a
-  sticky tail. With unlimited precision the operands are still aligned exactly, so
-  the whole gap is still materialized and an extreme gap still fails with the
-  out-of-memory panic, now in debug builds as well.
-- Fix `atan2_unit` on the lower diagonals: for `|y| == |x|` with `y < 0`, the exact
-  shortcut returned the two results swapped (`(-a, a)` gave -3/8 of a turn and
-  `(-a, -a)` gave -1/8). The upper diagonals, the axes and all other inputs were
-  unaffected, as was the radian `atan2`.
-- Fix `Context::div` next to the limits of the exponent range. A quotient is representable when
-  the exponent of its normalized form lies inside the range, but the division judged that from
-  intermediate exponents: a quotient that fits was reported as an overflow or an underflow when
-  the operands' exponents differ by more than the range holds (for example a small value divided
-  by one at the very bottom), and an overflow whose dividend is wider than the precision was
-  reported as an *underflow* when the dividend's exponent was negative.
-- Keep Rust 1.85 CI compatible with the PostgreSQL integration dependencies by
-  pinning `sha2` to 0.11.0; 0.11.1 requires Rust 1.88.
-- Fix the short-division fast path of `Context::div`/`Context::inv`: the kernel's ulp
-  error was not rescaled onto the value's scale when the window is shifted up
-  (`sigma < 0`), understating the classifier's error band by up to 4× — a value past
-  the rounding midpoint but inside the true band could be classified to the wrong
-  side. The error bound is now amplified by the same shift as the window; the
-  previous over-estimate for a right shift (`sigma > 0`) is tightened at the same
-  time.
-- Fix the short-product fast paths for power-of-two bases whose per-digit bit count
-  does not divide a word size (e.g. base 8, 32, 64, 128 on 64-bit words): folding the
-  dropped words into the exponent used floor division, silently mis-scaling the result
-  whenever the dropped bit count was not a multiple of the base's bit width. The
-  remainder bits now stay on the significand as zero padding (like for base 10).
-- Fix an exponent overflow in the shared rounding step: rounding a value whose wide
-  significand shrinks to the target precision needs `exponent + shift` beyond
-  `isize::MAX`, which previously panicked in debug builds and silently wrapped the
-  exponent in release builds (reachable e.g. from `Context::mul/sqr/cubic/div/inv/add/sub`
-  or `FBig::with_precision` on values with extreme exponents). Such results now saturate
-  to the infinity sentinel — the operations above report `FpError::Overflow`, and
-  `with_precision` returns the infinity. A trailing-digit fold in `normalize` that
-  crosses the sentinel (possible when the rounded significand ends in zero digits and
-  the split exponent sits just below it) is canonicalized the same way, so
-  `with_precision` can no longer return a non-canonical representation at the
-  overflow boundary. The result-finisher now also maps results
-  that land directly on a sentinel exponent (through `normalize`'s trailing-digit
-  fold, or the add/sub alignment padding) to `FpError::Overflow`/`FpError::Underflow`
-  instead of returning a non-canonical representation; this covers the fast paths of
-  `mul/sqr/cubic/div/inv` and the shortcuts of `pow`/`powf`/`nth_root`/`hypot`/`fma`.
-- Tighten the composed error bound of the `cubic` fast path: when the second window
-  extends past the square's word length, the square's shortfall is rescaled onto a
-  finer final window than the plain `(n + 2) + (n2 + 2)` sum accounted for.
+- Addition and subtraction (`Context::add`/`sub` and the `+`/`-` operators) handle an exponent
+  gap between the operands beyond `isize::MAX`: the gap subtraction used to overflow, panicking
+  in debug builds and misaligning in release ones. With a limited precision the smaller operand
+  now always lies below the rounding window and the result is the larger operand rounded with
+  the smaller one as a sticky tail; with unlimited precision the operands are still aligned
+  exactly.
+- `atan2_unit` on the lower diagonals no longer returns the two results swapped for
+  `|y| == |x|` with `y < 0` (`(-a, a)` gave -3/8 of a turn and `(-a, -a)` gave -1/8). The
+  radian `atan2` and all other inputs were unaffected.
+- `Context::div` judges representability from the exponent of the normalized result instead of
+  intermediate ones: a quotient that fits is no longer reported as an overflow or an underflow
+  when the operands' exponents differ by more than the range holds, and an overflow whose
+  dividend is wider than the precision is no longer misreported as an *underflow*.
+- The short-division fast path of `Context::div`/`Context::inv` rescales its ulp error bound
+  onto the value's scale when the window is shifted (`sigma < 0` understated the classifier's
+  error band by up to 4×, so a value past the rounding midpoint could be classified to the
+  wrong side; the `sigma > 0` over-estimate is tightened at the same time).
+- The short-product fast paths for power-of-two bases whose per-digit bit count does not divide
+  a word size (base 8, 32, 64, 128 on 64-bit words) no longer silently mis-scale results whose
+  dropped bit count is not a multiple of the base's bit width; the remainder bits stay on the
+  significand as zero padding.
+- The shared rounding step saturates to the infinity sentinel instead of overflowing when
+  `exponent + shift` exceeds `isize::MAX` (extreme-exponent operands could panic in debug
+  builds and wrap the exponent silently in release ones): the operations report
+  `FpError::Overflow`/`FpError::Underflow`, results landing on the sentinel exponent are
+  canonicalized, and no fast path can return a non-canonical representation any more.
+- The composed error bound of the `cubic` fast path accounts for the square's shortfall when
+  the second window extends past the square's word length.
+- CI: `sha2` is pinned to 0.11.0 to keep the Rust 1.85 checks buildable with the PostgreSQL
+  integration dependencies (0.11.1 requires Rust 1.88).
 
 ### Change
+- `Context::mul`, `Context::sqr`, `Context::cubic`, `Context::div` and `Context::inv` decide
+  the rounding from a certified high window of the product or quotient (the new
+  `dashu-int::high` kernels) when the operands carry far more digits than the target
+  precision, instead of forming the full exact result first. Whenever the window's error bound
+  cannot certify the rounding, the operation falls back to the exact path, so results, rounding
+  flags and exactness indicators are unchanged. These operations skip roughly half of the work
+  at medium and large precisions (no public API change); series-based transcendentals and
+  `CachedFBig` benefit automatically.
 - The exact path of `Context::div`/`Context::inv` — now shared with `Context::div_int` — bounds
-  the dividend *before* dividing it: the quotient of a single division has exactly the precision
-  or one digit more, and the digits cut off a wide dividend take part in the rounding as sticky
-  digits. The dividend is no longer divided whole and padded afterwards (a second division), and
-  the fraction below the quotient is no longer materialized for the final comparison. Small
-  divisions are about twice as fast in base 2, and divisions by a far narrower divisor up to 35
-  times faster; no measured case got slower.
-- Primitive integers are passed to the operators of `UBig`/`IBig` directly where the result stays
-  a Dashu integer, instead of being converted first (enforced by the new
-  `redundant_big_conversion` house lint).
+  the dividend *before* dividing it, and the digits cut off a wide dividend take part in the
+  rounding as sticky digits. Small divisions are about twice as fast in base 2, and divisions
+  by a far narrower divisor up to 35 times faster; no measured case got slower.
 - Multiplying by a short power of ten (up to 10^38 on 64-bit targets) is a single small
   multiplication instead of a multiplication by 5^n and a bit shift, which speeds up every
-  base-10 operation that shifts a significand by a few digits (alignment, rounding, and the
-  padding in division).
-- Apply signs directly, avoid redundant absolute-value temporaries, and share quotient/remainder
-  work during trigonometric argument reduction; preserve the existing rounding boundaries.
-- Organize short-product and short-quotient checks into fixed regressions in
-  `tests/high.rs` and bounded property tests in `tests/high_prop.rs`, sharing exact
-  oracles and assertions through `tests/helpers.rs`. Explicitly cover precision
-  and operand-shape combinations, replacing duplicate ordinary-input sweeps. Check
-  division and reciprocal against exact integer quotient/remainder rounding, and
-  retain small internal path-selection tests. Size short-quotient fuzz inputs for
-  each radix.
-- Share short-window sizing and deterministic arithmetic fixtures, simplify short-division
-  operand preparation, and keep rounding-result helpers together. Clarify and strengthen
-  exact-boundary fallback tests, including low-precision and signed operands.
-- Share the exponent-saturation checks between the short-quotient and short-product
-  paths through the borrowed representation validator.
-- Share short-product scaling and rounding-result validation, reuse the common
-  signed-zero/overflow constructor in addition, and avoid cloning the retained
-  significand during short-product rounding.
-- `Context::div` and `Context::inv` decide the rounding from a certified high window of
-  the quotient (the new `dashu-int::high::div_high` kernel) when the operands are large
-  relative to the target precision, instead of forming the full exact quotient. The
-  quotient window carries a two-sided error bound, so unlike the product fast paths
-  every boundary case — an exact division, a midpoint tie — falls back to the exact
-  path, keeping results, rounding flags and exactness indicators identical. Division
-  and reciprocal at medium and large precisions do roughly half to two thirds of the
-  exact division's work; series-based transcendental evaluations that divide benefit
-  automatically. No public API change.
-- `Context::mul`, `Context::sqr` and `Context::cubic` now decide the rounding from a
-  certified high window of the product (the new `dashu-int::high` kernels) when the
-  operands carry far more digits than the target precision, instead of computing the
-  full exact product first. Results, rounding flags and exactness indicators are
-  unchanged — whenever the window's one-sided error bound cannot certify the rounding
-  (a measure-ε neighborhood of a rounding boundary), the operation falls back to the
-  exact product. For equal-precision operands roughly half of the multiplication work
-  is skipped at medium and large precisions; unbalanced operands (one much wider than
-  the target precision) gain much more. Transcendental functions and `CachedFBig`
-  benefit automatically through these kernels. No public API change.
+  base-10 operation that shifts a significand by a few digits.
+- Primitive integers are passed to the operators of `UBig`/`IBig` directly where the result
+  stays a Dashu integer, instead of being converted first (enforced by the
+  `redundant_big_conversion` house lint); signs are applied directly and redundant
+  absolute-value temporaries avoided in trigonometric argument reduction; and the
+  short-product/short-quotient tests were reorganized into fixed regressions and bounded
+  property tests with shared exact oracles.
 
 ## 0.6.2
 

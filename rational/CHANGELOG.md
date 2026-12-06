@@ -1,41 +1,31 @@
 # Changelog
 
-## Unreleased
+## 0.6.2
 
 ### Fix
 - `NumOrd` orders a zero rational correctly against small positive floats (a zero used to rank
-  above every positive float below 1/2, because the magnitude estimate read its empty
-  significand as the value 1).
+  above every positive float below 1/2).
 - `log2_bounds` rounds the subtraction of the numerator's and denominator's bounds outwards, so
-  the returned interval always contains the true value (the plain `f32` subtraction used to be
-  able to round a bound past the true logarithm).
+  the returned interval always contains the true value.
 - `NumHash` of a `Relaxed` value whose numerator and denominator share the hash modulus
-  `2^127 - 1` as a common factor matches the hash of its reduced value (the denominator inverse
-  used to be taken as 1 for a zero residue without reducing the numerator first).
+  `2^127 - 1` as a common factor matches the hash of its reduced value.
 - `num_traits::Signed::abs_sub` for `RBig`/`Relaxed` returns the positive difference
   `max(a - b, 0)`, as the trait documents, instead of the magnitude `|a - b|`.
 - `num_traits::Pow<usize>` panics for an exponent above `isize::MAX` instead of wrapping it
   into a negative one (which wrongly took the reciprocal path and computed a reciprocal).
-
 - Expanded-form literals (`from_str_expanded`) handle huge exponents: the exact value is built
   for any representable exponent, and an exponent whose power-of-two part cannot be counted by
   a `usize` panics (the value is too large to be represented) instead of wrapping to `1` in
-  release builds (`16^(usize::MAX / 4 + 1)` used to be read as `1`).
-- `RBig::to_float` / `Relaxed::to_float` no longer round twice. The quotient used to be rounded to
-  an integer first and to the requested precision afterwards; whenever the first rounding landed
-  on, or crossed, a midpoint of the second, the two compounded into an error of one unit in the
-  last digit (and a wrong `Rounding` flag). For example
-  `RBig::from_parts(6.into(), 11u8.into()).to_float::<HalfEven, 10>(16)` returned
-  `0.5454545454545454` instead of the correctly rounded `0.5454545454545455`. Both `HalfEven`
-  (for values just above a midpoint) and `HalfAway` — the `DBig` mode (for values just below one)
-  were affected, in every base: in a sample of random rationals with six-digit operands at 16
-  digits, 2.6% came out wrong, and the result even depended on whether the value was stored
-  reduced. The digits dropped from the quotient and the remainder now take part in a single
-  rounding step, for numerators of any width. The directed modes (`Zero`, `Away`, `Up`, `Down`)
-  were not affected.
-- `to_float` is also much faster when the numerator has far more digits than the requested
-  precision (up to about 100 times in base 2 in measurements): only the digits that can be kept
-  are divided, instead of the whole quotient.
+  release builds.
+- `RBig::to_float` / `Relaxed::to_float` round once instead of twice. The quotient used to be
+  rounded to an integer first and to the requested precision afterwards; whenever the first
+  rounding landed on, or crossed, a midpoint of the second, the two compounded into an error of
+  one unit in the last digit (and a wrong `Rounding` flag) — 2.6% of a random sample of small
+  rationals came out wrong, and the result depended on whether the value was stored reduced.
+  The digits dropped from the quotient and the remainder now take part in a single rounding
+  step; the directed modes (`Zero`, `Away`, `Up`, `Down`) were not affected. Only the digits
+  that can be kept are divided, making `to_float` up to ~100× faster when the numerator is far
+  wider than the requested precision.
 
 ### Change
 - `RBig::to_float` / `Relaxed::to_float` now delegate to the float crate's division kernel (the
