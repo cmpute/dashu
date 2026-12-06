@@ -749,7 +749,7 @@ impl<R: ErrorBounds, const B: Word> FBig<R, B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{round::Rounding, DBig};
+    use crate::DBig;
     use alloc::format;
     use alloc::string::String;
     use core::str::FromStr;
@@ -875,6 +875,7 @@ mod tests {
 
     // A saturated result `sign·(n − δ)` with `δ` below half an ulp: `n` when the mode stays,
     // otherwise its neighbor on the inner side `below`; the flag is `NoOp` or the step's direction.
+    #[cfg(any(feature = "std", feature = "tuning"))]
     fn check_endpoint(
         name: &str,
         f: &str,
@@ -884,6 +885,7 @@ mod tests {
         n: &Repr<2>,
         below: &Repr<2>,
     ) {
+        use crate::round::Rounding;
         let r = r.unwrap_or_else(|e| panic!("{name} {f}: {e:?}"));
         let got_adj = match &r {
             Inexact(_, adj) => *adj,
