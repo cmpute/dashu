@@ -271,6 +271,9 @@ impl<R: Round, const B: Word> FBig<R, B> {
     ///
     /// `NewB ^ new_precision <= B ^ old_precision`
     ///
+    /// It is never less than 1: three bits are worth less than one decimal digit, and a number
+    /// with three bits of precision still gets one digit in base 10. So a number with a finite
+    /// precision keeps a finite precision.
     /// If any rounding happens during the conversion, it follows the rounding mode specified
     /// by the generic parameter.
     ///
@@ -298,6 +301,13 @@ impl<R: Round, const B: Word> FBig<R, B> {
     ///     // conversion is exact when the new base is a power of the old base
     ///     Exact(FHex::from_str("1.234")?)
     /// );
+    ///
+    /// let b = FBin::from_str("1.10")?; // 1.5, with three bits of precision
+    /// assert_eq!(
+    ///     b.with_base::<10>(),
+    ///     // less than one decimal digit: one digit is kept, and 1.5 rounds towards zero
+    ///     Inexact(FDec::from_str("1")?, NoOp)
+    /// );
     /// # Ok::<(), ParseError>(())
     /// ```
     ///
@@ -311,7 +321,13 @@ impl<R: Round, const B: Word> FBig<R, B> {
         // if self.context.precision is zero, then precision is also zero
         let precision =
             Repr::<B>::BASE.pow(self.context.precision).log2_bounds().0 / NewB.log2_bounds().1;
-        self.with_base_and_precision(precision as usize)
+        // otherwise the result keeps at least one digit
+        let precision = if self.context.precision > 0 {
+            (precision as usize).max(1)
+        } else {
+            0
+        };
+        self.with_base_and_precision(precision)
     }
 
     /// Explicitly change the base of the float number with given precision (under the new base).
@@ -1494,5 +1510,26 @@ mod tests {
         assert_eq!(F::try_from(f64::from_bits(1)).unwrap().precision(), 1);
         assert_eq!(F::try_from(1.5f32).unwrap().precision(), 24);
         assert_eq!(F::try_from(1.5f64).unwrap().precision(), 53);
+    }
+
+    // `with_base` derives a precision of at least one digit. Three bits are worth less than one
+    // decimal digit: such a number used to get a result with unlimited precision, or a panic
+    // when the conversion was not lossless.
+    #[test]
+    fn with_base_keeps_one_digit() {
+        type FBin = FBig<Zero, 2>;
+        type FDec = FBig<Zero, 10>;
+        let context = Context::<Zero>::new(3);
+        let one = FBin::from_repr(Repr::<2>::new(1.into(), 0), context);
+        assert_eq!(one.clone().with_base::<10>().value().precision(), 1);
+        let three_halves = FBin::from_repr(Repr::<2>::new(3.into(), -1), context);
+        assert_eq!(three_halves.with_base::<10>(), Inexact(FDec::from_parts(1.into(), 0), NoOp));
+        // two bits are worth less than one octal digit, and the conversion is lossless
+        let three = FBin::from_repr(Repr::<2>::new(3.into(), 0), Context::new(2));
+        assert_eq!(three.with_base::<8>().value().precision(), 1);
+
+        // an unlimited precision is kept
+        let unlimited = FBin::from_repr(Repr::<2>::new(1.into(), 0), Context::new(0));
+        assert_eq!(unlimited.with_base::<10>().value().precision(), 0);
     }
 }

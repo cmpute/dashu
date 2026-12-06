@@ -12,11 +12,12 @@
   transcendental function (`ln(1)`, `log2(1)`, `log10(1)`, `ln_1p(±0)`, `exp(±0)`, `exp_m1(±0)`,
   `powi(x, 0)`, `powf(x, 0)`, `powf(1, y)`, `powf(±0, y)`, `exp_m1(-∞)`) has the precision of
   the operand like any other result; it was the unlimited-precision constant, so the next
-  transcendental function on it panicked (`x.ln().sin()` for `x = 1`). Rounding to an integer
-  and `fract` lower the precision by the digits they drop, but never below 1
-  (`DBig::from_str("1.234e-10")?.round()` had precision 0). Only an operand with unlimited
-  precision gives a result with unlimited precision. The rule is documented in the guide, in
-  "Where the precision of a result comes from".
+  transcendental function on it panicked (`x.ln().sin()` for `x = 1`). Rounding to an integer,
+  `fract` and the conversion to another base lower or derive the precision from the digits
+  dropped or from the old base, but never below 1 (`DBig::from_str("1.234e-10")?.round()` had
+  precision 0). Only an operand with unlimited precision gives a result with unlimited
+  precision. The rule is documented in the guide, in "Where the precision of a result comes
+  from".
 
 ### Fix
 - `FBig::from_parts_const` honors `min_precision` for a zero significand, as documented
@@ -26,6 +27,10 @@
   has precision 1 instead of unlimited precision.
 - `try_from(0.0)` and `try_from(-0.0)` from `f32`/`f64` give a zero with precision 1, like a
   zero from an integer. It had unlimited precision, so a transcendental function on it panicked.
+- `with_base` (and so `to_decimal()` and `to_binary()`) derives a precision of at least 1 digit.
+  Three bits are worth less than one decimal digit, and such a number got a result with
+  unlimited precision (`FBin::from_str("1")?.to_decimal()`), or a panic when the conversion
+  was not lossless (`FBin::from_str("1.10")?.to_decimal()`); it is rounded to one digit now.
 
 ## 0.6.3
 

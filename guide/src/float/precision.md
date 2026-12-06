@@ -137,7 +137,7 @@ constant.
 
 ```rust
 # use core::str::FromStr;
-# use dashu_float::DBig;
+# use dashu_float::{DBig, FBig, round::mode};
 let x = DBig::from_str("1.000")?; // precision 4
 let zero = x.ln(); // ln(1) is exactly 0
 assert_eq!(zero, DBig::ZERO);
@@ -147,16 +147,20 @@ assert_eq!(zero.sin().precision(), 4); // the next function has a precision to w
 let tiny = DBig::from_str("1.234e-10")?; // precision 4
 assert_eq!(tiny.round(), DBig::ZERO);
 assert_eq!(tiny.round().precision(), 1); // every digit was rounded away, one digit is kept
+
+let b = FBig::<mode::Zero, 2>::from_str("1.10")?; // 1.5, with three bits of precision
+assert_eq!(b.to_decimal().value().precision(), 1); // less than one decimal digit: one is kept
 # Ok::<(), dashu_base::ParseError>(())
 ```
 
 Rounding to an integer (`round`, `trunc`, `floor`, `ceil`) and `fract` lower the
-precision by the number of digits they drop, but never below 1. So arithmetic and
-rounding never turn a finite precision into an unlimited one. That matters because
-the precision of a result is what the *next* operation rounds to, and division and
-the transcendental functions panic on an unlimited-precision operand (see
-[Unlimited precision](#unlimited-precision)). Converting to another base derives
-the new precision from the old one by its own rule; see `with_base`.
+precision by the number of digits they drop, but never below 1. Converting to another
+base (`with_base`, `to_decimal`, `to_binary`) derives the new precision from the old
+one the same way: never below 1, so three bits still give one decimal digit. So a
+value with a finite precision never becomes a value with unlimited precision through
+an operation. That matters because the precision of a result is what the *next*
+operation rounds to, and division and the transcendental functions panic on an
+unlimited-precision operand (see [Unlimited precision](#unlimited-precision)).
 
 ## Unlimited precision
 

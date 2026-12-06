@@ -122,7 +122,7 @@ assert_eq!(a.clone().with_precision(5), Exact(DBig::from_str("2.345")?));
 
 ```rust
 # use core::str::FromStr;
-# use dashu_float::DBig;
+# use dashu_float::{DBig, FBig, round::mode};
 let x = DBig::from_str("1.000")?; // 精度 4
 let zero = x.ln(); // ln(1) 恰好为 0
 assert_eq!(zero, DBig::ZERO);
@@ -132,14 +132,17 @@ assert_eq!(zero.sin().precision(), 4); // 下一个函数有可用的精度
 let tiny = DBig::from_str("1.234e-10")?; // 精度 4
 assert_eq!(tiny.round(), DBig::ZERO);
 assert_eq!(tiny.round().precision(), 1); // 所有数位都被舍掉了，保留一位
+
+let b = FBig::<mode::Zero, 2>::from_str("1.10")?; // 1.5，三位二进制精度
+assert_eq!(b.to_decimal().value().precision(), 1); // 不足一位十进制数字：保留一位
 # Ok::<(), dashu_base::ParseError>(())
 ```
 
 舍入到整数（`round`、`trunc`、`floor`、`ceil`）和 `fract` 会把精度减去舍掉的位数，但不会低于 1。
-因此，算术和舍入永远不会把有限的精度变成无限制精度。这一点很重要，因为结果的精度决定了
-*下一次*运算舍入到多少位，而除法和超越函数遇到无限制精度的操作数会 panic（见
-[无限制精度](#无限制精度)）。换到另一个基数时，新精度按 `with_base` 自己的规则由旧精度
-推导，参见其文档。
+换到另一个基数（`with_base`、`to_decimal`、`to_binary`）同样由旧精度推导新精度，也不会低于
+1——三位二进制位数仍然对应一位十进制数字。因此，有限精度的值不会因为某个运算而变成无限制
+精度。这一点很重要，因为结果的精度决定了*下一次*运算舍入到多少位，而除法和超越函数遇到
+无限制精度的操作数会 panic（见[无限制精度](#无限制精度)）。
 
 ## 无限制精度
 
