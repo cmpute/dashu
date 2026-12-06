@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Add
+- `FBig::new(repr, context)` is public: a `const` constructor from a `Repr` and a `Context`, the
+  `const` counterpart of `from_repr` without its digit-count check. It lets the `static_fbig!` /
+  `static_dbig!` macros build a static literal with the precision of the literal.
+
 ## 0.6.3
 
 ### Add

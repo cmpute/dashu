@@ -75,9 +75,29 @@ pub struct FBig<RoundingMode: Round = mode::Zero, const BASE: Word = 2> {
 }
 
 impl<R: Round, const B: Word> FBig<R, B> {
-    /// Create a [FBig] instance from raw parts, internal use only
+    /// Create an [FBig] instance from a [Repr] and a [Context] in a `const` context.
+    ///
+    /// This is the `const` counterpart of [`from_repr`](Self::from_repr), without its digit-count
+    /// check: the precision is the one given by `context`, and it's the caller's responsibility to
+    /// keep the digits of the [Repr] within it (see the panics section of
+    /// [`from_repr`](Self::from_repr)). It's used by the `static_fbig!` / `static_dbig!` literal
+    /// macros; in most cases prefer [`from_repr`](Self::from_repr) or
+    /// [`from_repr_const`](Self::from_repr_const).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_float::DBig;
+    /// use dashu_float::{Context, Repr};
+    ///
+    /// // unlike `from_repr_const`, the precision is the one of the context
+    /// const A: DBig = DBig::new(Repr::one(), Context::new(8));
+    /// assert_eq!(A, DBig::ONE);
+    /// assert_eq!(A.precision(), 8);
+    /// assert_eq!(DBig::from_repr_const(Repr::one()).precision(), 0);
+    /// ```
     #[inline]
-    pub(crate) const fn new(repr: Repr<B>, context: Context<R>) -> Self {
+    pub const fn new(repr: Repr<B>, context: Context<R>) -> Self {
         Self { repr, context }
     }
 
@@ -109,7 +129,8 @@ impl<R: Round, const B: Word> FBig<R, B> {
     }
 
     /// Create a [FBig] instance from [Repr]. Due to the limitation of const operations,
-    /// the precision of the float is set to unlimited.
+    /// the precision of the float is set to unlimited. To keep a limited precision in a
+    /// `const` context, use [`new`](Self::new) with a [Context].
     ///
     /// # Examples
     ///
