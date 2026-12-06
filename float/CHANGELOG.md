@@ -26,6 +26,12 @@
   Three bits are worth less than one decimal digit, and such a number got a result with
   unlimited precision (`FBin::from_str("1")?.to_decimal()`), or a panic when the conversion
   was not lossless (`FBin::from_str("1.10")?.to_decimal()`); it is rounded to one digit now.
+- `FBig::from_parts_const` infers the same precision as `FBig::from_parts`: trailing zero
+  digits count, and a significand at the top of the `DoubleWord` range keeps its last digit
+  (`from_parts_const(Sign::Positive, 1230, 0, None)` has precision 4, it was 3).
+  `Repr::new_const` saturates the exponent at `isize::MAX` like `Repr::new` does (folding
+  trailing zeros next to `isize::MAX` overflowed: a panic in debug builds, a wrapped exponent
+  in release builds).
 
 ## 0.6.3
 
