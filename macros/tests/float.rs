@@ -94,6 +94,18 @@ fn test_zero_literal_precision() {
     assert_eq!(literal.to_string(), "0.3333");
 }
 
+// A negative zero literal has the precision of its digits as well, like a positive one.
+#[test]
+#[rustfmt::skip::macros(fbig, dbig, static_fbig, static_dbig)]
+fn test_negative_zero_literal_precision() {
+    use dashu_macros::{static_dbig, static_fbig};
+
+    assert_eq!(dbig!(-0.000).precision(), 4);
+    assert_eq!(fbig!(-0.0).precision(), 2);
+    assert_eq!(static_dbig!(-0.00).precision(), 3);
+    assert_eq!(static_fbig!(-0.0).precision(), 2);
+}
+
 // The precision of a static float literal is the one of the literal alone, whether or not the
 // significand fits in a u32: the static holds the number the non-static macro creates.
 #[test]
