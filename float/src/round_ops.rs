@@ -11,8 +11,7 @@ use dashu_int::{IBig, Word};
 impl<R: Round, const B: Word> FBig<R, B> {
     /// Build an integer-valued `FBig` (exponent 0) from `value` under `context`, attaching
     /// `self`'s sign when `value` is zero. This is how truncation/rounding preserve IEEE 754
-    /// signed zero: a negative value whose integer part is zero yields `-0`. Pass
-    /// `Context::new(0)` for a precision-0 result matching `FBig::ZERO`.
+    /// signed zero: a negative value whose integer part is zero yields `-0`.
     fn sign_kept_int(&self, value: IBig, context: Context<R>) -> Self {
         let repr = if value.is_zero() && self.repr.sign() == Sign::Negative {
             Repr::neg_zero()
@@ -20,6 +19,25 @@ impl<R: Round, const B: Word> FBig<R, B> {
             Repr::new(value, 0)
         };
         FBig::new(repr, context)
+    }
+
+    /// The precision left for a result once its `dropped` low digits are rounded away.
+    ///
+    /// It is never less than one digit: rounding must not turn a finite precision into an
+    /// unlimited one, since the precision of a result is what the next operation rounds to,
+    /// and division and the transcendental functions panic on an unlimited-precision operand.
+    /// A number with unlimited precision keeps it.
+    fn remaining_precision(&self, dropped: usize) -> usize {
+        match self.context.precision.saturating_sub(dropped) {
+            0 if self.context.precision > 0 => 1,
+            remaining => remaining,
+        }
+    }
+
+    /// The context of a result of which all significant digits are gone, such as the integer
+    /// part of `0.5`.
+    fn one_digit_context(&self) -> Context<R> {
+        Context::new(self.remaining_precision(usize::MAX))
     }
 
     /// Get the integral part of the float
@@ -49,12 +67,12 @@ impl<R: Round, const B: Word> FBig<R, B> {
         if self.repr.exponent >= 0 {
             return self.clone();
         } else if self.repr.smaller_than_one() {
-            return self.sign_kept_int(IBig::ZERO, Context::new(0));
+            return self.sign_kept_int(IBig::ZERO, self.one_digit_context());
         }
 
         let shift = (-self.repr.exponent) as usize;
         let signif = shr_digits::<B>(&self.repr.significand, shift);
-        let context = Context::new(self.context.precision.saturating_sub(shift));
+        let context = Context::new(self.remaining_precision(shift));
         self.sign_kept_int(signif, context)
     }
 
@@ -106,14 +124,16 @@ impl<R: Round, const B: Word> FBig<R, B> {
     pub fn split_at_point(self) -> (Self, Self) {
         // trivial case when the exponent is positive
         if self.repr.exponent >= 0 {
-            return (self, Self::ZERO);
+            let zero = FBig::new(Repr::zero(), self.one_digit_context());
+            return (self, zero);
         } else if self.repr.smaller_than_one() {
-            return (Self::ZERO, self);
+            let zero = FBig::new(Repr::zero(), self.one_digit_context());
+            return (zero, self);
         }
 
         let shift = (-self.repr.exponent) as usize;
+        let hi_ctxt = Context::new(self.remaining_precision(shift));
         let (hi, lo) = split_digits::<B>(self.repr.significand, shift);
-        let hi_ctxt = Context::new(self.context.precision.saturating_sub(shift));
         let lo_ctxt = Context::new(shift);
         (
             FBig::new(Repr::new(hi, 0), hi_ctxt),
@@ -135,6 +155,10 @@ impl<R: Round, const B: Word> FBig<R, B> {
     /// assert_eq!(a.fract(), DBig::from_str("0.234")?);
     /// // the actual precision of the fractional part is 3 digits
     /// assert_eq!(a.fract().precision(), 3);
+    ///
+    /// // the fractional part of an integer is 0 with a single digit
+    /// assert_eq!(DBig::from_str("12")?.fract(), DBig::ZERO);
+    /// assert_eq!(DBig::from_str("12")?.fract().precision(), 1);
     /// # Ok::<(), ParseError>(())
     /// ```
     ///
@@ -145,7 +169,7 @@ impl<R: Round, const B: Word> FBig<R, B> {
     pub fn fract(&self) -> Self {
         assert_finite(&self.repr);
         if self.repr.exponent >= 0 {
-            return self.sign_kept_int(IBig::ZERO, Context::new(0));
+            return self.sign_kept_int(IBig::ZERO, self.one_digit_context());
         } else if self.repr.smaller_than_one() {
             return self.clone();
         }
@@ -183,15 +207,16 @@ impl<R: Round, const B: Word> FBig<R, B> {
         if self.repr.significand.is_zero() || self.repr.exponent >= 0 {
             return self.clone();
         } else if self.repr.smaller_than_one() {
+            let (one, zero) = (Repr::one(), Repr::zero());
             return match self.repr.sign() {
-                Sign::Positive => Self::ONE,
-                Sign::Negative => Self::ZERO,
+                Sign::Positive => FBig::new(one, self.one_digit_context()),
+                Sign::Negative => FBig::new(zero, self.one_digit_context()),
             };
         }
 
         let (hi, lo, precision) = self.split_at_point_internal();
         let rounding = mode::Up::round_fract::<B>(&hi, lo, precision);
-        let context = Context::new(self.context.precision.saturating_sub(precision));
+        let context = Context::new(self.remaining_precision(precision));
         FBig::new(Repr::new(hi + rounding, 0), context)
     }
 
@@ -223,15 +248,16 @@ impl<R: Round, const B: Word> FBig<R, B> {
         if self.repr.significand.is_zero() || self.repr.exponent >= 0 {
             return self.clone();
         } else if self.repr.smaller_than_one() {
+            let (zero, neg_one) = (Repr::zero(), Repr::neg_one());
             return match self.repr.sign() {
-                Sign::Positive => Self::ZERO,
-                Sign::Negative => Self::NEG_ONE,
+                Sign::Positive => FBig::new(zero, self.one_digit_context()),
+                Sign::Negative => FBig::new(neg_one, self.one_digit_context()),
             };
         }
 
         let (hi, lo, precision) = self.split_at_point_internal();
         let rounding = mode::Down::round_fract::<B>(&hi, lo, precision);
-        let context = Context::new(self.context.precision.saturating_sub(precision));
+        let context = Context::new(self.remaining_precision(precision));
         FBig::new(Repr::new(hi + rounding, 0), context)
     }
 
@@ -271,10 +297,13 @@ impl<R: Round, const B: Word> FBig<R, B> {
     ///
     /// If `self` is an integer, the result will have the same precision as `self`.
     /// If `self` has fractional part, then the precision will be subtracted by the digits
-    /// in the fractional part. Examples:
+    /// in the fractional part, but it never goes below 1 digit: a number with a finite
+    /// precision does not become one with unlimited precision by rounding. Examples:
     /// * `1.00e100` (precision = 3) rounds to `1.00e100` (precision = 3)
     /// * `1.234` (precision = 4) rounds to `1.` (precision = 1)
-    /// * `1.234e-10` (precision = 4) rounds to `0.` (precision = 0, i.e arbitrary precision)
+    /// * `1.234e-10` (precision = 4) rounds to `0.` (precision = 1)
+    ///
+    /// `trunc`, `floor` and `ceil` determine the precision of their result in the same way.
     ///
     /// # Panics
     ///
@@ -286,12 +315,12 @@ impl<R: Round, const B: Word> FBig<R, B> {
         } else if self.repr.exponent + (self.repr.digits_ub() as isize) < -2 {
             // to determine if the number rounds to zero, we need to make sure |self| < 0.5
             // which is stricter than `self.repr.smaller_than_one()`
-            return self.sign_kept_int(IBig::ZERO, Context::new(0));
+            return self.sign_kept_int(IBig::ZERO, self.one_digit_context());
         }
 
         let (hi, lo, precision) = self.split_at_point_internal();
         let rounding = mode::HalfAway::round_fract::<B>(&hi, lo, precision);
-        let context = Context::new(self.context.precision.saturating_sub(precision));
+        let context = Context::new(self.remaining_precision(precision));
         self.sign_kept_int(hi + rounding, context)
     }
 
@@ -360,10 +389,11 @@ impl<R: Round, const B: Word> FBig<R, B> {
         let (hi, lo) = split_digits_ref::<B>(&self.repr.significand, shift);
         let adjust = R::round_fract::<B>(&hi, lo, shift);
         let repr = Repr::new(hi + adjust, exp);
-        // precision is set so that ulp == BASE^exp; a result that rounds to zero
-        // has no meaningful ulp, so it gets unlimited precision (like `round()`).
+        // precision is set so that ulp == BASE^exp; a result that rounds to zero has no
+        // meaningful ulp, so it keeps a single digit, like `round()` does (and an
+        // unlimited-precision `self` keeps its unlimited precision).
         let precision = if repr.is_pos_zero() {
-            0
+            self.context.precision.min(1)
         } else {
             (repr.exponent + repr.digits() as isize - exp) as usize
         };
@@ -374,6 +404,45 @@ impl<R: Round, const B: Word> FBig<R, B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::str::FromStr;
+
+    // A result of which all digits are rounded away keeps a single digit, so that the next
+    // operation has a precision to work with; only an unlimited-precision number rounds to a
+    // result with unlimited precision.
+    #[test]
+    fn test_remaining_precision() {
+        type D = FBig<mode::HalfEven, 10>;
+        // below one half (precision 4): every integer rounding drops all the digits
+        let x = D::from_str("1.234e-10").unwrap();
+        // 0.12 (precision 2): both digits are fractional, so the integer part has none left
+        let z = D::from_parts(12.into(), -2);
+        let neg_x = -x.clone();
+        for result in [x.round(), x.trunc(), x.floor(), z.trunc(), z.round()] {
+            assert!(result.repr().is_pos_zero(), "{result:?}");
+            assert_eq!(result.precision(), 1);
+        }
+        assert!(neg_x.round().repr().is_neg_zero());
+        for result in [x.ceil(), z.ceil()] {
+            assert!(result.repr().is_one());
+            assert_eq!(result.precision(), 1);
+        }
+        // the integer part of a number below one, and the fractional part of an integer
+        assert_eq!(x.clone().split_at_point().0.precision(), 1);
+        let (int_part, fract_part) = z.clone().split_at_point();
+        assert_eq!((int_part.precision(), fract_part.precision()), (1, 2));
+        assert_eq!(D::from_str("12").unwrap().fract().precision(), 1);
+        let zero = x.quantize(0).value();
+        assert!(zero.repr().is_pos_zero());
+        assert_eq!(zero.precision(), 1);
+
+        // an unlimited precision is kept
+        let unlimited = D::from_str("1.234e-10").unwrap().with_precision(0).value();
+        let integer = D::from_str("12").unwrap().with_precision(0).value();
+        for result in [unlimited.round(), unlimited.trunc(), integer.fract()] {
+            assert_eq!(result.precision(), 0);
+        }
+        assert_eq!(unlimited.quantize(0).value().precision(), 0);
+    }
 
     #[test]
     fn test_shr_assign_shifts_once() {

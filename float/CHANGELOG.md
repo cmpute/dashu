@@ -12,7 +12,9 @@
   transcendental function (`ln(1)`, `log2(1)`, `log10(1)`, `ln_1p(±0)`, `exp(±0)`, `exp_m1(±0)`,
   `powi(x, 0)`, `powf(x, 0)`, `powf(1, y)`, `powf(±0, y)`, `exp_m1(-∞)`) has the precision of
   the operand like any other result; it was the unlimited-precision constant, so the next
-  transcendental function on it panicked (`x.ln().sin()` for `x = 1`). Only an operand with unlimited
+  transcendental function on it panicked (`x.ln().sin()` for `x = 1`). Rounding to an integer
+  and `fract` lower the precision by the digits they drop, but never below 1
+  (`DBig::from_str("1.234e-10")?.round()` had precision 0). Only an operand with unlimited
   precision gives a result with unlimited precision.
 
 ### Fix
