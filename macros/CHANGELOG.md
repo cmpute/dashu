@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Fix
+- `cbig!` / `static_cbig!`: decimal and octal integer coefficients are converted to base 2
+  exactly (`cbig!(9)` was 8 and `cbig!(99)` was 98). A coefficient with `n` digits now gets as
+  many bits of precision as the largest `n`-digit integer needs, so `cbig!(3 + 4i)` has
+  precision 4 (it was 3).
+- `fbig!` / `dbig!` / `cbig!` and their static variants keep the sign of a negative zero literal
+  (`dbig!(-0.0)` was `+0`).
+- `cbig!` / `static_cbig!` accept an exponent with a sign in the imaginary coefficient
+  (`cbig!(1 + 2e-3i)`, `cbig!(0x1p-2i)`), as `CBig::from_str` does.
+- `rbig!` / `static_rbig!` accept `base N` without a denominator (`rbig!(a base 16)` did not
+  compile), and reject two numbers that are not separated by `/` (`rbig!(1 - 2)` was `-1/2`)
+  and a repeated sign.
+- `ibig!` / `static_ibig!` reject a repeated or mixed sign (`ibig!(--5)` was `-5`), and
+  `ubig!` / `ibig!` (and their static variants) reject a repeated `base` marker
+  (`ubig!(5 base base 36)` was `5`).
+
 ## 0.6.0
 
 ### Change
