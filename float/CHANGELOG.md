@@ -15,7 +15,8 @@
   transcendental function on it panicked (`x.ln().sin()` for `x = 1`). Rounding to an integer
   and `fract` lower the precision by the digits they drop, but never below 1
   (`DBig::from_str("1.234e-10")?.round()` had precision 0). Only an operand with unlimited
-  precision gives a result with unlimited precision.
+  precision gives a result with unlimited precision. The rule is documented in the guide, in
+  "Where the precision of a result comes from".
 
 ### Fix
 - `FBig::from_parts_const` honors `min_precision` for a zero significand, as documented

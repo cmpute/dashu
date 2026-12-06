@@ -27,7 +27,9 @@ assert_eq!(a.precision(), 20);
 | `from_parts(significand, exponent)` | 推断 —— `significand` 的精确有效数位位数（至少为 1） |
 | `from_parts_const(sign, significand, exponent, min_precision)` | 推断，或当 `min_precision` 为 `Some` 时取 `max(推断值, min_precision)` |
 | `from_repr(repr, context)` | 直接取自给定的 `Context` |
-| `From<整数>` / `FromStr` | 从输入的有效数位推断 |
+| `From<整数>` | 从输入的有效数位推断（零算作一位） |
+| `FromStr`，以及字面量宏 `fbig!`、`dbig!` 等 | 书写的位数：`"2.3450"` 的精度为 5，`"0.00"` 的精度为 3 |
+| `TryFrom<f32>` / `TryFrom<f64>` | 输入的尾数位数（零算作一位） |
 | 常量（`ONE`、`ZERO`、……）/ `from_repr_const` | 无限制（`Context::new(0)`） |
 | `Context::new(p)` + `Context::max(lhs, rhs)` | 显式旋钮；`max` 取两个上下文中较高的精度 |
 
@@ -47,6 +49,10 @@ assert_eq!(b.precision(), 6);
 
 // 解析时从有效数位推断精度
 assert_eq!(DBig::from_str("2.3450")?.precision(), 5);
+
+// 写出来的零取书写的位数，由数构造的零取一位
+assert_eq!(DBig::from_str("0.00")?.precision(), 3);
+assert_eq!(DBig::from(0u8).precision(), 1);
 
 // 常量是无限制精度的
 assert_eq!(DBig::ONE.precision(), 0);
@@ -97,6 +103,43 @@ assert_eq!(a.clone().with_precision(3), Inexact(DBig::from_str("2.35")?, AddOne)
 assert_eq!(a.clone().with_precision(5), Exact(DBig::from_str("2.345")?));
 # Ok::<(), dashu_base::ParseError>(())
 ```
+
+## 结果的精度从哪里来
+
+上面这些例子背后的规则是：**结果的精度继承自操作数，与结果的数值无关。**这一点在零上最
+容易看出来——零没有数字可数，它的精度记录的是它从哪里来：
+
+| 一个零是…… | 它的精度 |
+|---|---|
+| 写出来的：`from_str("0.00")`、`dbig!(0.00)` | 书写的位数：3 |
+| 由数构造的：`DBig::from(0)`、`from_parts(0, 5)`、`try_from(0.0)` | 1，即单个数字 `0` |
+| 常量 `DBig::ZERO`，或用 `from_repr_const` 构造 | 无限制 |
+| 某个运算的结果：`x - x`、`x * DBig::ZERO`、`ln(1)`、`sin(0)` | 操作数的精度，与其他结果一样 |
+| 所有数位都被舍掉的结果：`DBig::from_str("1.234e-10")?.round()` | 1，不会再少 |
+
+后两行正是让连续运算得以进行的原因。精确的零或一（`ln(1)`、`exp(0)`、`powi(x, 0)` 等）
+仍然是某个运算的结果：它带着产生它时的精度，而不是常量的无限制精度。
+
+```rust
+# use core::str::FromStr;
+# use dashu_float::DBig;
+let x = DBig::from_str("1.000")?; // 精度 4
+let zero = x.ln(); // ln(1) 恰好为 0
+assert_eq!(zero, DBig::ZERO);
+assert_eq!(zero.precision(), 4); // 是 `x` 的精度，而不是 `DBig::ZERO` 的
+assert_eq!(zero.sin().precision(), 4); // 下一个函数有可用的精度
+
+let tiny = DBig::from_str("1.234e-10")?; // 精度 4
+assert_eq!(tiny.round(), DBig::ZERO);
+assert_eq!(tiny.round().precision(), 1); // 所有数位都被舍掉了，保留一位
+# Ok::<(), dashu_base::ParseError>(())
+```
+
+舍入到整数（`round`、`trunc`、`floor`、`ceil`）和 `fract` 会把精度减去舍掉的位数，但不会低于 1。
+因此，算术和舍入永远不会把有限的精度变成无限制精度。这一点很重要，因为结果的精度决定了
+*下一次*运算舍入到多少位，而除法和超越函数遇到无限制精度的操作数会 panic（见
+[无限制精度](#无限制精度)）。换到另一个基数时，新精度按 `with_base` 自己的规则由旧精度
+推导，参见其文档。
 
 ## 无限制精度
 
