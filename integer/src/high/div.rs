@@ -241,17 +241,11 @@ pub fn div_high(numer: &UBig, denom: &UBig, out_words: usize) -> Option<UBig> {
         shift::shl_words_into(words, nw, numer_shift as usize);
     } else {
         // The numerator's value overflows the window by at most two bits (the
-        // band and `bd <= n·WORD_BITS` bound it). Shift those bits off
-        // word-wise, so a numerator one word longer than the window still
-        // feeds the loop; any bits leaving at the bottom are worth far less
-        // than one ulp of the quotient.
-        let j = (-numer_shift) as u32; // 1 or 2
-        for i in 0..words.len().min(wn) {
-            words[i] = nw[i] >> j;
-            if i + 1 < wn {
-                words[i] |= nw[i + 1] << (WORD_BITS - j);
-            }
-        }
+        // band and `bd <= n·WORD_BITS` bound it). Shift those bits off, so a
+        // numerator one word longer than the window fits in it; any bits
+        // leaving at the bottom are worth far less than one ulp of the
+        // quotient.
+        shift::shr_words_into(words, nw, (-numer_shift) as usize);
     }
 
     let mut denom_buffer = Buffer::allocate(n);

@@ -77,18 +77,28 @@ pub fn shr_in_place_one_word(words: &mut [Word]) -> Word {
     }
 }
 
-/// Write `value >> shift` into `words` (assumed longer than the result), which
-/// is fully overwritten. Nothing is left of the value when it is shifted out
-/// entirely.
+/// Write `value >> shift` into `words`, which is fully overwritten. Nothing is left of the
+/// value when it is shifted out entirely. The words must hold the result; the value may be
+/// one word longer when the shift takes its top word entirely.
 pub(crate) fn shr_words_into(words: &mut [Word], value: &[Word], shift: usize) {
     let (word_shift, bit_shift) = (shift / WORD_BITS as usize, shift % WORD_BITS as usize);
     let value = &value[word_shift.min(value.len())..];
-    debug_assert!(words.len() >= value.len());
+    debug_assert!(value.len() <= words.len() + 1);
     words.fill(0);
-    let head = &mut words[..value.len()];
-    head.copy_from_slice(value);
+    // what is left of the value is split into the words it fills and its top word
+    let len = value.len().min(words.len());
+    let (body, top) = value.split_at(len);
+    let head = &mut words[..len];
+    head.copy_from_slice(body);
     if bit_shift > 0 {
         shr_in_place(head, bit_shift as u32);
+        // the bits that the top word hands on to the word below it
+        if let (Some(&top), Some(last)) = (top.first(), head.last_mut()) {
+            debug_assert_eq!(top >> bit_shift, 0);
+            *last |= top << (WORD_BITS - bit_shift as u32);
+        }
+    } else {
+        debug_assert!(top.is_empty());
     }
 }
 
@@ -109,6 +119,21 @@ mod tests {
             shr_words_into(&mut out, &value, shift);
             assert_eq!(out[..expected.len()], *expected, "shift = {shift}");
             assert!(out[expected.len()..].iter().all(|&w| w == 0), "shift = {shift}");
+        }
+    }
+
+    #[test]
+    fn test_shr_words_into_top_word_out() {
+        // a value one word longer than the destination, its top word taken by the shift
+        // entirely
+        let value = [0x1234, 0x5678, 0x9abc, 0x0003];
+        for shift in [2, 3] {
+            let expected = &(UBig::from_words(&value) >> shift);
+            let expected = expected.as_words();
+            assert_eq!(expected.len(), 3);
+            let mut out = [Word::MAX; 3];
+            shr_words_into(&mut out, &value, shift);
+            assert_eq!(out, *expected, "shift = {shift}");
         }
     }
 }
