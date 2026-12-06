@@ -136,10 +136,7 @@ mod repr {
         },
         root, shift, shift_ops, sqr,
     };
-    use core::{
-        mem,
-        ops::{Mul, Shr},
-    };
+    use core::{mem, ops::Mul};
     use dashu_base::{SquareRoot, SquareRootRem};
 
     impl<'a> TypedReprRef<'a> {
@@ -380,34 +377,25 @@ mod repr {
         let min_bits = bit_len(n) as usize + 2;
 
         if root_bits <= min_bits {
-            // bit by bit, from the top
-            let mut root = Repr::zero().into_typed().set_bit(root_bits - 1);
+            // bit by bit, from the top. The root has at most log2(n) + 3 bits, so it fits in
+            // a double word together with every candidate; only the power of a candidate's
+            // odd part can be larger
+            let mut root: DoubleWord = 1 << (root_bits - 1);
             for bit in (0..root_bits - 1).rev() {
                 // the candidate is (its odd part) * 2^bit: only the odd part is powered, and
                 // the power is compared against the number with its low bit * n bits removed
-                let candidate = root.clone().into_typed().set_bit(bit);
-                let power = candidate.as_typed().shr(bit).into_typed().as_ref().pow(n);
-                if le_shifted(power.as_typed(), num, bit * n) {
+                let candidate = root | 1 << bit;
+                let power = RefSmall(candidate >> bit).pow(n);
+                if le_shifted(power.as_slice(), num, bit * n) {
                     root = candidate;
                 }
             }
-            return root;
+            return Repr::from_dword(root);
 
             // whether power <= num >> shift, the shifted number being read in place instead
             // of being built
-            fn le_shifted(power: TypedReprRef<'_>, num: &[Word], shift: usize) -> bool {
-                debug_assert!(power.bit_len() > 0);
-                // the power as words, at most two when it is inline
-                let small: [Word; 2];
-                let power: &[Word] = match power {
-                    RefLarge(words) => words,
-                    RefSmall(dword) => {
-                        let (lo, hi) = split_dword(dword);
-                        small = [lo, hi];
-                        &small[..1 + (hi != 0) as usize]
-                    }
-                };
-
+            fn le_shifted(power: &[Word], num: &[Word], shift: usize) -> bool {
+                debug_assert!(!power.is_empty());
                 let (word_shift, bit_shift) = (shift / WORD_BITS_USIZE, shift % WORD_BITS_USIZE);
                 let num = &num[word_shift.min(num.len())..];
                 // the top word can shift out entirely
@@ -438,14 +426,14 @@ mod repr {
         // floor(num / base^exp), the quotient taken by one Newton step. The power is built by
         // squaring between two buffers and the division reuses the same scratch, so the whole
         // step needs a single allocation.
-        fn div_by_pow(num: &[Word], bits: usize, base: TypedReprRef<'_>, exp: usize) -> Repr {
-            debug_assert!(exp >= 2 && base.bit_len() > 0 && bits > 0);
+        fn div_by_pow(num: &[Word], bits: usize, base: &Repr, exp: usize) -> Repr {
+            debug_assert!(exp >= 2 && !base.is_zero() && bits > 0);
 
             // The factor of two of the base is not powered. With base = odd * 2^trailing,
             // num / base^exp = (num >> trailing * exp) / odd^exp, so the number is truncated
             // instead, and the quotient is 0 when nothing is left of it.
-            let base_bits = base.bit_len();
-            let trailing = base.trailing_zeros().unwrap();
+            let base_bits = base.as_typed().bit_len();
+            let trailing = base.as_typed().trailing_zeros().unwrap();
             let pow_bits = exp
                 .checked_mul(base_bits)
                 .unwrap_or_else(|| panic_overflow());
@@ -479,17 +467,7 @@ mod repr {
             let (odd, mut memory) = memory.allocate_slice_fill::<Word>(base.len(), 0);
 
             // a = odd^exp, squared left to right into the other buffer; both stay normalized
-            match base {
-                // the odd part of an inline base, written as words
-                RefSmall(dword) => {
-                    let (lo, hi) = split_dword(dword >> trailing);
-                    odd[0] = lo;
-                    if hi != 0 {
-                        odd[1] = hi;
-                    }
-                }
-                RefLarge(words) => shift::shr_words_into(odd, words, trailing),
-            }
+            shift::shr_words_into(odd, base.as_slice(), trailing);
             a[..base_len].copy_from_slice(&odd[..base_len]);
             let mut len = base_len;
             for bit in (0..bit_len(exp) - 1).rev() {
@@ -548,7 +526,7 @@ mod repr {
         let mut guess = high.into_typed().add_one().into_typed() << low_bits; // above the root
         loop {
             let x = guess.as_typed();
-            let quotient = div_by_pow(num, bits, x, n - 1).into_typed();
+            let quotient = div_by_pow(num, bits, &guess, n - 1).into_typed();
             // next = (guess * (n - 1) + num / guess^(n - 1)) / n
             let sum = x.mul(n_minus_1.as_typed());
             let next = (sum.as_typed() + quotient.as_ref()).into_typed() / divisor.as_typed();

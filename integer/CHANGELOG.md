@@ -28,9 +28,9 @@
   `num / guess^(n - 1)`, is taken with a single allocation (the power is built by squaring
   between two buffers and the division reuses the scratch), the factor of two of the estimate
   is removed from the number instead of being powered, and the bit-by-bit search for a short
-  root compares against the shifted number where it lies. Taking a root is never slower than
-  with the iteration on the `UBig` API and up to 5× faster, with about a third of the
-  allocations on large numbers.
+  root keeps its candidates in machine words and compares against the shifted number where it
+  lies. Taking a root is never slower than with the iteration on the `UBig` API and up to 5×
+  faster, with about a third of the allocations on large numbers.
 
 ### Fix
 - `num_integer::Integer` on `UBig`/`IBig`: `gcd(0, 0)` returns `0` (the identity of gcd, for

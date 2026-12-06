@@ -327,6 +327,28 @@ fn test_nth_root_bit_by_bit() {
     }
 }
 
+#[test]
+fn test_nth_root_inline_estimate() {
+    // The number needs more than a double word while its root, and so the estimates of the
+    // Newton iteration, fit in one: the quotient of a step then divides by the power of an
+    // inline estimate. The roots start right above the length found bit by bit and reach the
+    // top of a double word.
+    let word_bits = Word::BITS as usize;
+    for n in [3usize, 5, 11, 13, 19, 101] {
+        let min_bits = (usize::BITS - n.leading_zeros()) as usize + 1;
+        for root_bits in [min_bits + 1, word_bits, 2 * word_bits - 1, 2 * word_bits] {
+            let low = ubig!(0x9e37_79b9_7f4a_7c15) & ((ubig!(1) << (root_bits - 1)) - ubig!(1));
+            let root = (ubig!(1) << (root_bits - 1)) | low;
+            let power = root.pow(n);
+            assert_eq!(check_nth_root(&power, n), root);
+            assert_eq!(check_nth_root(&(&power - ubig!(1)), n), &root - ubig!(1));
+            assert_eq!(check_nth_root(&(&power + ubig!(1)), n), root);
+            // between two consecutive powers
+            check_nth_root(&(&power + (&power >> 3)), n);
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 128, max_shrink_iters: 1024, ..Default::default() })]
 
