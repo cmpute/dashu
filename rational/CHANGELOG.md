@@ -16,6 +16,11 @@
   `max(a - b, 0)`, as the trait documents, instead of the magnitude `|a - b|`.
 - `num_traits::Pow<usize>` panics for an exponent above `isize::MAX` instead of wrapping it
   into a negative one (which wrongly took the reciprocal path and computed a reciprocal).
+
+- Expanded-form literals (`from_str_expanded`) handle huge exponents: the exact value is built
+  for any representable exponent, and an exponent whose power-of-two part cannot be counted by
+  a `usize` panics (the value is too large to be represented) instead of wrapping to `1` in
+  release builds (`16^(usize::MAX / 4 + 1)` used to be read as `1`).
 - `RBig::to_float` / `Relaxed::to_float` no longer round twice. The quotient used to be rounded to
   an integer first and to the requested precision afterwards; whenever the first rounding landed
   on, or crossed, a midpoint of the second, the two compounded into an error of one unit in the

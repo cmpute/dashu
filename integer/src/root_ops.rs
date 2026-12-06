@@ -110,11 +110,8 @@ impl CubicRoot for IBig {
     type Output = IBig;
     #[inline]
     fn cbrt(&self) -> IBig {
-        let (sign, mag) = self.as_sign_repr();
-        if sign == Sign::Negative {
-            panic_root_negative()
-        }
-        IBig(mag.nth_root(3).with_sign(sign))
+        // an odd root of a negative number is real
+        self.nth_root(3)
     }
 }
 
@@ -247,7 +244,7 @@ mod repr {
             if remaining == 2 {
                 return typed.sqrt();
             }
-            newton_nth_root(typed, remaining)
+            root::nth_root_newton(typed, remaining)
         }
     }
 
@@ -269,43 +266,20 @@ mod repr {
 
         // Factor 3
         while n % 3 == 0 {
-            repr = newton_nth_root(repr.as_typed(), 3);
+            repr = root::nth_root_newton(repr.as_typed(), 3);
             n /= 3;
         }
         // Factor 5
         while n % 5 == 0 {
-            repr = newton_nth_root(repr.as_typed(), 5);
+            repr = root::nth_root_newton(repr.as_typed(), 5);
             n /= 5;
         }
         // Factor 7
         while n % 7 == 0 {
-            repr = newton_nth_root(repr.as_typed(), 7);
+            repr = root::nth_root_newton(repr.as_typed(), 7);
             n /= 7;
         }
 
         (repr, n)
-    }
-
-    /// Newton's method for the integer nth root of a non-composite n.
-    fn newton_nth_root(num: TypedReprRef<'_>, n: usize) -> Repr {
-        debug_assert!(n > 2);
-        let nm1 = n - 1;
-        let mut guess = UBig::ONE << (num.bit_len() / n); // underestimate
-        let next = |x: &UBig| {
-            let y = UBig(num / x.pow(nm1).into_repr());
-            (y + x * nm1) / n
-        };
-
-        let mut fixpoint = next(&guess);
-        // first go up then go down, to ensure an underestimate
-        while fixpoint > guess {
-            guess = fixpoint;
-            fixpoint = next(&guess);
-        }
-        while fixpoint < guess {
-            guess = fixpoint;
-            fixpoint = next(&guess);
-        }
-        guess.0
     }
 }
