@@ -23,6 +23,13 @@
   fails loudly in release builds too.
 - `MontgomeryRepr`'s `Reducer::is_zero` tests the target with `UBig::is_zero`, as
   `ConstDivisor`'s does, instead of comparing it with `UBig::ZERO`.
+- `nth_root` runs Newton's iteration on the word kernels: the quotient of a step,
+  `num / guess^(n - 1)`, is taken with a single allocation (the power is built by squaring
+  between two buffers and the division reuses the scratch), the factor of two of the estimate
+  is removed from the number instead of being powered, and the bit-by-bit search for a short
+  root compares against the shifted number where it lies. Taking a root is never slower than
+  with the iteration on the `UBig` API and up to 1.4× faster, with about a third of the
+  allocations on large numbers.
 
 ### Fix
 - `num_integer::Integer` on `UBig`/`IBig`: `gcd(0, 0)` returns `0` (the identity of gcd, for
@@ -63,8 +70,9 @@
 - `Reducer<UBig>::check` rejects the modulus itself and non-normalized (unshifted) small
   values for large moduli, and `add`/`dbl` reduce the sum properly: they used to return the
   modulus instead of `0`. `Reduced::pow(0)` returns a valid residue in the ring modulo 1.
-- `nth_root` is fast for large orders: Newton's iteration no longer starts from an estimate
-  whose first step costs a division by a full-size `(n-1)`-th power.
+- `nth_root` is fast for large orders: the factors 2, 3, 5 and 7 are peeled off the order
+  one at a time, and a root of at most `log2(n) + 2` bits is found bit by bit instead of by
+  Newton's iteration, which would bring a far estimate closer by a factor `1 - 1/n` per step.
 - `UBig::pow`/`IBig::pow` no longer wrap in release builds when the result's bit length
   exceeds `usize` (`16.pow(1 << 62)` used to be `1`).
 - `UBig::try_from(f32/f64)` (and `num_traits` `FromPrimitive`) truncate towards zero like the

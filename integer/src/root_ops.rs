@@ -315,12 +315,59 @@ mod repr {
             // bit by bit, from the top
             let mut root = Repr::zero().into_typed().set_bit(root_bits - 1);
             for bit in (0..root_bits - 1).rev() {
+                // the candidate is (its odd part) * 2^bit: only the odd part is powered, and
+                // the power is compared against the number with its low bit * n bits removed
                 let candidate = root.clone().into_typed().set_bit(bit);
-                if candidate.as_typed().pow(n).as_typed() <= num {
+                let power = candidate.as_typed().shr(bit).into_typed().as_ref().pow(n);
+                if le_shifted(power.as_typed(), num, bit * n) {
                     root = candidate;
                 }
             }
             return root;
+
+            // whether power <= num >> shift, the shifted number being read in place instead
+            // of being built
+            fn le_shifted(power: TypedReprRef<'_>, num: TypedReprRef<'_>, shift: usize) -> bool {
+                debug_assert!(power.bit_len() > 0);
+                let num = match num {
+                    // the shifted number still fits in a double word
+                    RefSmall(_) => return power <= num.shr(shift).as_typed(),
+                    RefLarge(words) => words,
+                };
+                // the power as words, at most two when it is inline
+                let small: [Word; 2];
+                let power: &[Word] = match power {
+                    RefLarge(words) => words,
+                    RefSmall(dword) => {
+                        let (lo, hi) = split_dword(dword);
+                        small = [lo, hi];
+                        &small[..1 + (hi != 0) as usize]
+                    }
+                };
+
+                let (word_shift, bit_shift) = (shift / WORD_BITS_USIZE, shift % WORD_BITS_USIZE);
+                let num = &num[word_shift.min(num.len())..];
+                // the top word can shift out entirely
+                let len =
+                    num.len() - matches!(num.last(), Some(&top) if top >> bit_shift == 0) as usize;
+                if power.len() != len {
+                    return power.len() < len;
+                }
+                for i in (0..len).rev() {
+                    let word = if bit_shift == 0 {
+                        num[i]
+                    } else {
+                        num[i] >> bit_shift
+                            | num
+                                .get(i + 1)
+                                .map_or(0, |next| next << (WORD_BITS_USIZE - bit_shift))
+                    };
+                    if power[i] != word {
+                        return power[i] < word;
+                    }
+                }
+                true
+            }
         }
 
         // floor(root / 2^low_bits) is the root of floor(num / 2^(low_bits * n))
@@ -333,46 +380,67 @@ mod repr {
         fn div_by_pow(num: TypedReprRef<'_>, base: TypedReprRef<'_>, exp: usize) -> Repr {
             debug_assert!(exp >= 2 && base.bit_len() > 0 && num.bit_len() > 0);
 
-            let base_bits = base.bit_len();
-            // a small base is spilled to the stack
-            let spilled: [Word; 2];
-            let base = match base {
-                RefLarge(words) => words,
-                RefSmall(dword) => {
-                    let (lo, hi) = split_dword(dword);
-                    spilled = [lo, hi];
-                    &spilled[..1 + (hi != 0) as usize]
-                }
-            };
-
-            // base^exp has at most exp * base_bits bits. A product always occupies the sum of
-            // its factors' lengths, so the buffers get one more word per factor.
+            // The factor of two of the base is not powered. With base = odd * 2^trailing,
+            // num / base^exp = (num >> trailing * exp) / odd^exp, so the number is truncated
+            // instead, and the quotient is 0 when nothing is left of it.
+            let trailing = base.trailing_zeros().unwrap();
             let pow_bits = exp
-                .checked_mul(base_bits)
+                .checked_mul(base.bit_len())
                 .unwrap_or_else(|| panic_overflow());
-            let pow_len = ceil_div_usize(pow_bits, WORD_BITS_USIZE);
-            let buf_len = pow_len + base.len() + 1;
-            // the dividend is padded up to the divisor, so that the quotient is 0 when base^exp
-            // exceeds the dividend
-            let lhs_len = num.len().max(pow_len) + 1;
+            let dropped = trailing * exp;
+            if dropped >= num.bit_len() {
+                return Repr::zero();
+            }
+            // odd^exp has at most pow_bits - dropped bits. A product always occupies the sum of
+            // its factors' lengths, so the buffers get one more word per factor.
+            let base_len = ceil_div_usize(base.bit_len() - trailing, WORD_BITS_USIZE);
+            let pow_len = ceil_div_usize(pow_bits - dropped, WORD_BITS_USIZE);
+            let num_len = ceil_div_usize(num.bit_len() - dropped, WORD_BITS_USIZE);
+            let buf_len = pow_len + base_len + 1;
+            // the buffer of the dividend covers the longer of the truncated number and the
+            // upper bound of odd^exp, plus one word for the carry of the quotient
+            let lhs_len = num_len.max(pow_len) + 1;
             let mut allocation = MemoryAllocation::new(memory::add_layout(
-                memory::array_layout::<Word>(2 * buf_len + lhs_len),
+                memory::array_layout::<Word>(2 * buf_len + base.len() + lhs_len),
                 mul::max_layout3(
                     // the largest squaring
                     sqr::memory_requirement_exact(pow_len / 2 + 1),
                     // the products by the base
-                    mul::memory_chain_budget_envelope(buf_len, base.len()),
-                    // the division, whatever the length of base^exp turns out to be
+                    mul::memory_chain_budget_envelope(buf_len, base_len),
+                    // the division, whatever the length of odd^exp turns out to be
                     mul::memory_chain_budget_envelope(pow_len, pow_len / 2),
                 ),
             ));
             let mut memory = allocation.memory();
             let (mut a, mut memory) = memory.allocate_slice_fill::<Word>(buf_len, 0);
             let (mut b, mut memory) = memory.allocate_slice_fill::<Word>(buf_len, 0);
+            let (odd, mut memory) = memory.allocate_slice_fill::<Word>(base.len(), 0);
 
-            // a = base^exp, squared left to right into the other buffer; both stay normalized
-            a[..base.len()].copy_from_slice(base);
-            let mut len = base.len();
+            // write src >> shift into dst, which holds the copy and is zero above it
+            fn copy_shifted(dst: &mut [Word], src: TypedReprRef<'_>, shift: usize) {
+                match src {
+                    RefSmall(dword) => {
+                        let (lo, hi) = split_dword(dword >> shift);
+                        dst[0] = lo;
+                        if hi != 0 {
+                            dst[1] = hi;
+                        }
+                    }
+                    RefLarge(words) => {
+                        let (word_shift, bit_shift) =
+                            (shift / WORD_BITS_USIZE, shift % WORD_BITS_USIZE);
+                        let words = &words[word_shift..];
+                        dst[..words.len()].copy_from_slice(words);
+                        dst[words.len()..].fill(0);
+                        let _ = shift::shr_in_place(&mut dst[..words.len()], bit_shift as u32);
+                    }
+                }
+            }
+
+            // a = odd^exp, squared left to right into the other buffer; both stay normalized
+            copy_shifted(odd, base, trailing);
+            a[..base_len].copy_from_slice(&odd[..base_len]);
+            let mut len = base_len;
             for bit in (0..bit_len(exp) - 1).rev() {
                 // b = a^2
                 b[..2 * len].fill(0);
@@ -384,43 +452,44 @@ mod repr {
                 }
                 len = locate_top_word_plus_one(&b[..2 * len]);
                 if exp & (1 << bit) != 0 {
-                    // a = b * base
-                    a[..len + base.len()].fill(0);
-                    mul::multiply(&mut a[..len + base.len()], &b[..len], base, &mut memory);
-                    len = locate_top_word_plus_one(&a[..len + base.len()]);
+                    // a = b * odd
+                    a[..len + base_len].fill(0);
+                    mul::multiply(
+                        &mut a[..len + base_len],
+                        &b[..len],
+                        &odd[..base_len],
+                        &mut memory,
+                    );
+                    len = locate_top_word_plus_one(&a[..len + base_len]);
                 } else {
                     mem::swap(&mut a, &mut b);
                 }
             }
 
-            // the words of the dividend are copied (or spilled) into the padded slice
-            let (lhs, mut memory) = match num {
-                RefLarge(words) => memory.allocate_slice_copy_fill::<Word>(lhs_len, words, 0),
-                RefSmall(dword) => {
-                    let (lhs, memory) = memory.allocate_slice_fill::<Word>(lhs_len, 0);
-                    let (lo, hi) = split_dword(dword);
-                    lhs[0] = lo;
-                    lhs[1] = hi;
-                    (lhs, memory)
-                }
-            };
+            // The truncated number is the dividend, padded with the zero words above it up to
+            // the divisor, so that the quotient is 0 when odd^exp exceeds it. The division
+            // only sees the words up to there: the buffer is sized for the upper bound of
+            // odd^exp, and zero words above the divisor would pass for a longer quotient.
+            let (lhs, mut memory) = memory.allocate_slice_fill::<Word>(lhs_len, 0);
+            copy_shifted(lhs, num, dropped);
             if len == 1 {
                 // the divisor fits in a word
-                let _rem = div::div_by_word_in_place(&mut lhs[..num.len()], a[0]);
-                Repr::from_buffer(Buffer::from(&lhs[..num.len()]))
+                let _rem = div::div_by_word_in_place(&mut lhs[..num_len], a[0]);
+                Repr::from_buffer(Buffer::from(&lhs[..num_len]))
             } else {
+                let top = num_len.max(len);
                 // the quotient ends up in the words above the remainder, with its carry one
                 // word further up
                 let (shift, fast_div_top) = div::normalize(&mut a[..len]);
                 let carry = div::div_rem_unshifted_in_place(
-                    &mut lhs[..lhs_len - 1],
+                    &mut lhs[..top],
                     &a[..len],
                     shift,
                     fast_div_top,
                     &mut memory,
                 );
-                lhs[lhs_len - 1] = carry;
-                Repr::from_buffer(Buffer::from(&lhs[len..]))
+                lhs[top] = carry;
+                Repr::from_buffer(Buffer::from(&lhs[len..=top]))
             }
         }
 

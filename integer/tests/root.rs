@@ -301,6 +301,32 @@ fn test_nth_root_newton_transform() {
     assert_eq!(check_nth_root(&base.pow(3), 3), base);
 }
 
+#[test]
+fn test_nth_root_bit_by_bit() {
+    // A root of at most log2(n) + 2 bits is found bit by bit, comparing the power of each
+    // candidate's odd part with the number shifted in place. With a prime order the search
+    // runs on numbers of several words for every root length up to that bound.
+    let word_bits = Word::BITS as usize;
+    for n in [23usize, 101, 211, 1009] {
+        let max_bits = (usize::BITS - n.leading_zeros()) as usize + 2;
+        for bits in 1..=max_bits {
+            let top = ubig!(1) << (bits - 1);
+            // the bits below the top are all rejected, all accepted, or few (the number then
+            // has a small top word)
+            for root in [top.clone(), &top * ubig!(2) - ubig!(1), &top + ubig!(1)] {
+                let power = root.pow(n);
+                assert_eq!(check_nth_root(&power, n), root);
+                check_nth_root(&(&power - ubig!(1)), n);
+                check_nth_root(&(&power + ubig!(1)), n);
+                // the leading part of the number alone, cut inside a word and at word edges
+                for shift in [1, 7, word_bits - 1, word_bits, word_bits + 1] {
+                    check_nth_root(&(&power >> shift), n);
+                }
+            }
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 128, max_shrink_iters: 1024, ..Default::default() })]
 
