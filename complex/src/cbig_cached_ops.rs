@@ -408,6 +408,10 @@ impl<R: ErrorBounds, const B: Word> CachedCBig<R, B> {
     forward_cached!(asinh => asinh);
     forward_cached!(acosh => acosh);
     forward_cached!(atanh => atanh);
+    forward_cached!(erf => erf);
+    forward_cached!(erfc => erfc);
+    forward_cached!(erfcx => erfcx);
+    forward_cached!(erfi => erfi);
 
     // `sqrt` and `abs` route through `Context::hypot`, which is now Ziv-backed (`R: ErrorBounds`).
     delegate_to_cbig!(sqrt);

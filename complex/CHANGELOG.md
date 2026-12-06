@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Add
+- The error function family, correctly rounded in both parts and in every mode:
+  `Context::{erf, erfc, erfcx, erfi}` and the `CBig` methods of the same names, forwarded by
+  `CachedCBig`. `erfcx` is the scaled complementary error function `e^{z²}·erfc(z)`, `erfi` the
+  imaginary error function `−i·erf(iz)`. The symmetries (`erf(−z) = −erf(z)`,
+  `erfc(−z) = 2 − erfc(z)`, `erfcx(−z) = 2e^{z²} − erfcx(z)`, `erfi(z) = −i·erf(iz)`) are
+  applied inside the Ziv loop, so each part is rounded as the value it finally is; the axes
+  reuse `dashu-float`'s real kernels. An infinite real part gives the exact limit, an infinite
+  imaginary part is `Err(FpError::Indeterminate)`. An argument too deep in the wedge around a
+  diagonal `Re z = ±Im z` (`|Re z| ≳ 106` there, where neither asymptotic series converges and
+  the power series would need an infeasible precision) is rejected with the same error.
+
 ### Change
 - Use sign multiplication for the signed-zero square case and compare magnitudes without
   constructing redundant absolute-value temporaries in tests.
