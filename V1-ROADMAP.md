@@ -1,6 +1,6 @@
 # dashu Roadmap — v0.6 → v1.0
 
-Last updated: 2026-08-10
+Last updated: 2026-12-07
 
 **Release strategy.** v0.6 is the **breaking-changes testbed**: every planned breaking
 change ships there first, so downstream users can migrate and validate early, and v1.0
@@ -26,6 +26,20 @@ per se — they broaden the validation surface and bundle naturally with the bre
 pull-forward above.
 
 - **More transcendentals** — `rootofunity`.
+- **Error function family — `erf`/`erfc`/`erfcx`/`erfi` on `FBig`/`DBig` and `CBig` (done).**
+  Correctly rounded in every mode through the Ziv loop: a power series with a geometric tail
+  bound for moderate arguments, and asymptotic series with proven remainder bounds for large
+  real arguments and for the complex plane; `erfcx` is what keeps the
+  Gaussian-to-approximate-DP conversion in range (#138). Follow-ups deferred:
+  * *Complex wedge.* Near the diagonals `Re z = ±Im z` neither asymptotic series converges,
+    and for `|Re z| ≳ 106` there the functions return `Indeterminate` instead of running the
+    power series at an infeasible precision. A continued fraction (or a convergent-factor
+    expansion) with a rigorous remainder bound would close the gap.
+  * *Performance.* The kernels are evaluated term by term; none of the threshold tuning,
+    double-word or binary-splitting machinery of the older functions has been applied yet.
+  * *The rest of the family* — inverse `erfinv`/`erfcinv`, Dawson's integral, and the
+    incomplete gamma functions, which share the same asymptotic machinery and lead to
+    `tgamma`/`lgamma` below.
 - **Test organization — clear `src` in-file vs `tests/` boundary.** Tests are scattered:
   many operations have *both* an in-file `#[cfg(test)] mod tests` (in `src/<op>.rs`) *and*
   a parallel `tests/<op>.rs` integration file, and the two frequently overlap.
@@ -52,7 +66,8 @@ folded back into the v0.6 release cycle (or a v0.7) rather than deferred silentl
 - **Full C `<tgmath.h>` type-generic math surface.** The complete C standard math library
   for *both* real and complex — trig & inverse; hyperbolic & inverse; the exp/log family
   including `exp2`/`exp10`/`expm1`/`log2`/`log10`/`log1p`; power/root `cbrt`/`hypot`/
-  `pow`/`sqrt`; error & gamma `erf`/`erfc`/`tgamma`/`lgamma`; `fma`; rounding/remainder;
+  `pow`/`sqrt`; error & gamma `tgamma`/`lgamma` (the error functions `erf`/`erfc` shipped in
+  v0.6); `fma`; rounding/remainder;
   fp-classification — available on both `FBig` and `CBig`
   ([ref](https://en.cppreference.com/c/header/tgmath)). The individual pieces shipped across
   v0.5.x/v0.6 are the first incremental steps toward this.

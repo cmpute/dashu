@@ -21,6 +21,7 @@
   - [Basic Arithmetics](./ops/basic.md)
   - [Power, Exponential and Logarithm](./ops/pow_exp_log.md)
   - [Trigonometric and Hyperbolic Functions](./ops/trig_n_hyper.md)
+  - [Error Functions](./ops/erf.md)
   - [Bit Manipulation](./ops/bit.md)
   - [Number Theoretic](./ops/num_theory.md)
 - [Python Binding](./python.md)
