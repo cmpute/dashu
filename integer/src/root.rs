@@ -184,9 +184,9 @@ fn sqrt_rem_42(b: &mut [Word], a: &mut [Word]) -> bool {
     c > 0
 }
 
-// The buffers that one step of the nth root works in, by their capacity in words. They are
+// The capacities in words of the buffers that one step of the nth root works in. They are
 // sized once for every estimate of the iteration, which stays below 2^(root_bits + 1).
-struct NthRootBuffers {
+struct NthRootCapacities {
     // an estimate
     cap: usize,
     // the (n - 1)th power of an estimate
@@ -199,7 +199,7 @@ struct NthRootBuffers {
     sum_cap: usize,
 }
 
-impl NthRootBuffers {
+impl NthRootCapacities {
     fn new(bits: usize, root_bits: usize, n: usize) -> Self {
         let cap = ceil_div_usize(root_bits + 1, WORD_BITS_USIZE);
         let pow_cap = ceil_div_usize(
@@ -216,7 +216,7 @@ impl NthRootBuffers {
         let lhs_cap = ceil_div_usize(bits, WORD_BITS_USIZE).max(pow_cap) + 1;
         // the sum is below n * 2^(root_bits + 1)
         let sum_cap = cap + ceil_div_usize(bit_len(n) as usize, WORD_BITS_USIZE);
-        NthRootBuffers {
+        NthRootCapacities {
             cap,
             pow_cap,
             buf_cap,
@@ -231,18 +231,18 @@ impl NthRootBuffers {
 // squaring, products and division. One reservation serves the whole iteration, every step
 // taking its memory anew.
 pub fn memory_requirement_nth_root(bits: usize, root_bits: usize, n: usize) -> Layout {
-    let buffers = NthRootBuffers::new(bits, root_bits, n);
+    let capacities = NthRootCapacities::new(bits, root_bits, n);
     memory::add_layout(
         memory::array_layout::<Word>(
-            2 * buffers.buf_cap + buffers.cap + buffers.lhs_cap + buffers.sum_cap,
+            2 * capacities.buf_cap + capacities.cap + capacities.lhs_cap + capacities.sum_cap,
         ),
         mul::max_layout3(
             // the largest squaring
-            sqr::memory_requirement_exact(buffers.pow_cap / 2 + 1),
+            sqr::memory_requirement_exact(capacities.pow_cap / 2 + 1),
             // the products by the odd part of the estimate
-            mul::memory_chain_budget_envelope(buffers.buf_cap, buffers.cap),
+            mul::memory_chain_budget_envelope(capacities.buf_cap, capacities.cap),
             // the division, whatever the length of the power turns out to be
-            mul::memory_chain_budget_envelope(buffers.pow_cap, buffers.pow_cap / 2),
+            mul::memory_chain_budget_envelope(capacities.pow_cap, capacities.pow_cap / 2),
         ),
     )
 }
@@ -372,7 +372,7 @@ fn nth_root_large(num: &[Word], bits: usize, n: usize) -> Repr {
     // One reservation serves the whole iteration. Every step carves its buffers from it
     // anew: the two buffers of the power, the odd part of the estimate, the dividend and
     // the sum, then the scratch of all of them.
-    let buffers = NthRootBuffers::new(bits, root_bits, n);
+    let capacities = NthRootCapacities::new(bits, root_bits, n);
     let mut allocation = MemoryAllocation::new(memory_requirement_nth_root(bits, root_bits, n));
 
     // floor(num / base^exp), the quotient taken by one Newton step. The power is built by
@@ -460,11 +460,11 @@ fn nth_root_large(num: &[Word], bits: usize, n: usize) -> Repr {
     let mut guess = high.into_typed().add_one().into_typed() << low_bits; // above the root
     loop {
         let mut memory = allocation.memory();
-        let (mut a, mut memory) = memory.allocate_slice_fill::<Word>(buffers.buf_cap, 0);
-        let (mut b, mut memory) = memory.allocate_slice_fill::<Word>(buffers.buf_cap, 0);
-        let (odd, mut memory) = memory.allocate_slice_fill::<Word>(buffers.cap, 0);
-        let (lhs, mut memory) = memory.allocate_slice_fill::<Word>(buffers.lhs_cap, 0);
-        let (sum, mut memory) = memory.allocate_slice_fill::<Word>(buffers.sum_cap, 0);
+        let (mut a, mut memory) = memory.allocate_slice_fill::<Word>(capacities.buf_cap, 0);
+        let (mut b, mut memory) = memory.allocate_slice_fill::<Word>(capacities.buf_cap, 0);
+        let (odd, mut memory) = memory.allocate_slice_fill::<Word>(capacities.cap, 0);
+        let (lhs, mut memory) = memory.allocate_slice_fill::<Word>(capacities.lhs_cap, 0);
+        let (sum, mut memory) = memory.allocate_slice_fill::<Word>(capacities.sum_cap, 0);
 
         let quotient =
             div_by_pow(num, bits, &guess, n - 1, (&mut a, &mut b, odd, lhs), &mut memory);
