@@ -88,6 +88,11 @@
   Scratch for moderately unbalanced Toom-band products drops by 1.2-2x.
 
 ### Add
+- Add `sqrt()` to `modular::Reduced` and `monty::Montgomery`: a square root of the element,
+  the smaller of the root and its negation, or `None`. The modulus does not have to be prime,
+  and the algorithm always terminates. For a prime modulus the result is complete; for any
+  other odd modulus a returned root is always a true root, and `None` rules out a root only
+  when the Jacobi symbol is -1. `Reduced` answers an even modulus only for 0 and 1.
 - Add `is_zero()` to `modular::Reduced` and `monty::Montgomery`. It checks the stored
   representation, so it doesn't compute the residue.
 - 32-bit targets now have a word-crossing 20-bit packing width alongside
