@@ -276,9 +276,9 @@ impl<R: Round, const B: Word> FBig<R, B> {
     ///
     /// The precision will be inferred from significand (the lowest k such that `significand <= base^k`).
     /// If the `min_precision` is provided, then the higher one from the given and inferred precision
-    /// will be used as the final precision. A zero significand has no digits to infer a
-    /// precision from: the result is a zero with the precision `min_precision`, or with
-    /// unlimited precision if `min_precision` is `None`.
+    /// will be used as the final precision. A zero significand counts as the single digit `0`,
+    /// as in [`from_parts`](Self::from_parts): the result is a zero with precision 1, or with
+    /// `min_precision` if it is greater.
     ///
     /// # Examples
     ///
@@ -294,6 +294,11 @@ impl<R: Round, const B: Word> FBig<R, B> {
     ///
     /// const B: DBig = DBig::from_parts_const(Sign::Negative, 1234, -2, Some(5));
     /// assert_eq!(B.precision(), 5); // overrided by the argument
+    ///
+    /// const C: DBig = DBig::from_parts_const(Sign::Positive, 0, -3, None);
+    /// const D: DBig = DBig::from_parts_const(Sign::Positive, 0, -3, Some(4));
+    /// assert_eq!(C, DBig::ZERO);
+    /// assert_eq!((C.precision(), D.precision()), (1, 4));
     /// # Ok::<(), ParseError>(())
     /// ```
     #[inline]
@@ -304,12 +309,13 @@ impl<R: Round, const B: Word> FBig<R, B> {
         min_precision: Option<usize>,
     ) -> Self {
         if significand == 0 {
-            // a zero has no digits to infer a precision from, so the requested one is used
-            // as it is (and the precision is unlimited when none is requested)
-            return match min_precision {
-                Some(prec) => Self::new(Repr::zero(), Context::new(prec)),
-                None => Self::ZERO,
+            // a zero has no digits to infer a precision from, so it counts as the single
+            // digit 0, unless a higher precision is requested
+            let precision = match min_precision {
+                Some(prec) if prec > 1 => prec,
+                _ => 1,
             };
+            return Self::new(Repr::zero(), Context::new(precision));
         }
 
         // The precision default is the significand's base-`B` digit count; the normalized `Repr`

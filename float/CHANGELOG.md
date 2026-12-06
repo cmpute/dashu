@@ -20,7 +20,11 @@
 ### Fix
 - `FBig::from_parts_const` honors `min_precision` for a zero significand, as documented
   (`from_parts_const(Sign::Positive, 0, -3, Some(4))` has precision 4; the result was the
-  unlimited-precision `ZERO`, whatever the requested precision).
+  unlimited-precision `ZERO`, whatever the requested precision). Without a `min_precision` (or
+  with 0), a zero significand counts as the single digit `0`, as in `from_parts`: the result
+  has precision 1 instead of unlimited precision.
+- `try_from(0.0)` and `try_from(-0.0)` from `f32`/`f64` give a zero with precision 1, like a
+  zero from an integer. It had unlimited precision, so a transcendental function on it panicked.
 
 ## 0.6.3
 
