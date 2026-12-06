@@ -123,7 +123,7 @@ mod repr {
         buffer::Buffer,
         cmp, div,
         error::panic_overflow,
-        math::{bit_len, ceil_div_usize, shr_word},
+        math::{bit_len, ceil_div_usize},
         memory::{self, Memory, MemoryAllocation},
         mul,
         primitive::{
@@ -383,44 +383,30 @@ mod repr {
         if root_bits <= min_bits {
             // bit by bit, from the top. The root has at most log2(n) + 3 bits, so it fits in
             // a double word together with every candidate; only the power of a candidate's
-            // odd part can be larger
+            // odd part can be larger.
             let mut root: DoubleWord = 1 << (root_bits - 1);
+            // the number with its low bits removed, built when a comparison needs its words
+            let mut shifted: Option<Buffer> = None;
             for bit in (0..root_bits - 1).rev() {
                 // the candidate is (its odd part) * 2^bit: only the odd part is powered, and
-                // the power is compared against the number with its low bit * n bits removed
+                // the power is compared against the number with its low bit * n bits removed.
+                // A shorter power is the smaller one and a longer one the larger; only equal
+                // lengths need the words of the shifted number, built in a buffer.
                 let candidate = root | 1 << bit;
                 let power = RefSmall(candidate >> bit).pow(n);
-                if le_shifted(power.as_slice(), num, bit * n) {
+                let power_bits = power.as_typed().bit_len();
+                if power_bits < bits - bit * n {
                     root = candidate;
+                } else if power_bits == bits - bit * n {
+                    let shifted = shifted.get_or_insert_with(|| Buffer::from(num));
+                    shift::shr_words_into(shifted, num, bit * n);
+                    let len = locate_top_word_plus_one(shifted);
+                    if cmp::cmp_in_place(power.as_slice(), &shifted[..len]).is_le() {
+                        root = candidate;
+                    }
                 }
             }
             return Repr::from_dword(root);
-
-            // whether power <= num >> shift, the shifted number being read in place instead
-            // of being built
-            fn le_shifted(power: &[Word], num: &[Word], shift: usize) -> bool {
-                debug_assert!(!power.is_empty());
-                let (word_shift, bit_shift) = (shift / WORD_BITS_USIZE, shift % WORD_BITS_USIZE);
-                let num = &num[word_shift.min(num.len())..];
-                // the top word can shift out entirely
-                let len =
-                    num.len() - matches!(num.last(), Some(&top) if top >> bit_shift == 0) as usize;
-                if power.len() != len {
-                    return power.len() < len;
-                }
-                // the words are read from the top, each taking the bits of the word above it;
-                // a top word that shifted out entirely only hands on its bits
-                let mut carry = 0;
-                for i in (0..num.len()).rev() {
-                    let (word, next) = shr_word(num[i], bit_shift as u32);
-                    let word = word | carry;
-                    carry = next;
-                    if i < len && power[i] != word {
-                        return power[i] < word;
-                    }
-                }
-                true
-            }
         }
 
         // floor(root / 2^low_bits) is the root of floor(num / 2^(low_bits * n))

@@ -304,8 +304,10 @@ fn test_nth_root_newton_transform() {
 #[test]
 fn test_nth_root_bit_by_bit() {
     // A root of at most log2(n) + 2 bits is found bit by bit, comparing the power of each
-    // candidate's odd part with the number shifted in place. With a prime order the search
-    // runs on numbers of several words for every root length up to that bound.
+    // candidate's odd part with the number shifted by the candidate's position. Most
+    // candidates are settled by the length; the exact powers and their neighbours bring the
+    // last candidate to a comparison word by word. With a prime order the search runs on
+    // numbers of several words for every root length up to that bound.
     let word_bits = Word::BITS as usize;
     for n in [23usize, 101, 211, 1009] {
         let max_bits = (usize::BITS - n.leading_zeros()) as usize + 2;
