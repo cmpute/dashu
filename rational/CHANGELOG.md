@@ -31,6 +31,10 @@
 - `RBig::to_float` / `Relaxed::to_float` now delegate to the float crate's division kernel (the
   new `Context::div_int`) instead of carrying a copy of it; the results are unchanged.
 
+## 0.6.1
+
+- No changes to this crate (published in the coordinated 0.6.1 release train).
+
 ## 0.6.0
 
 ### Change
