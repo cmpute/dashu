@@ -31,7 +31,9 @@ the context-based ones let you set it explicitly:
 | `from_parts(significand, exponent)` | Inferred — the exact number of significant base-`B` digits in `significand` (at least 1) |
 | `from_parts_const(sign, significand, exponent, min_precision)` | Inferred, or `max(inferred, min_precision)` when `min_precision` is `Some` |
 | `from_repr(repr, context)` | Taken directly from the given `Context` |
-| `From<integer>` / `FromStr` | Inferred from the significant digits of the input |
+| `From<integer>` | Inferred from the significant digits of the input (a zero counts as one digit) |
+| `FromStr`, and the literal macros `fbig!`, `dbig!`, … | The digits written: `"2.3450"` has precision 5, `"0.00"` has precision 3 |
+| `TryFrom<f32>` / `TryFrom<f64>` | The number of mantissa bits of the input (a zero counts as one digit) |
 | Constants (`ONE`, `ZERO`, …) / `from_repr_const` | Unlimited (`Context::new(0)`) |
 | `Context::new(p)` + `Context::max(lhs, rhs)` | The explicit knobs; `max` picks the higher precision of two contexts |
 
@@ -51,6 +53,10 @@ assert_eq!(b.precision(), 6);
 
 // parsing infers the precision from the significant digits
 assert_eq!(DBig::from_str("2.3450")?.precision(), 5);
+
+// a written zero has the digits written, a zero from a number has one digit
+assert_eq!(DBig::from_str("0.00")?.precision(), 3);
+assert_eq!(DBig::from(0u8).precision(), 1);
 
 // constants are unlimited
 assert_eq!(DBig::ONE.precision(), 0);
@@ -109,6 +115,48 @@ assert_eq!(a.clone().with_precision(3), Inexact(DBig::from_str("2.35")?, AddOne)
 assert_eq!(a.clone().with_precision(5), Exact(DBig::from_str("2.345")?));
 # Ok::<(), dashu_base::ParseError>(())
 ```
+
+## Where the precision of a result comes from
+
+The rule behind the examples above: **a result inherits its precision from its
+operands, whatever its value.** Zero makes this visible, because it has no digits
+to count — the precision of a zero records where it came from:
+
+| A zero that is … | has precision |
+|---|---|
+| written down: `from_str("0.00")`, `dbig!(0.00)` | the number of digits written: 3 |
+| built from a number: `DBig::from(0)`, `from_parts(0, 5)`, `try_from(0.0)` | 1, the single digit `0` |
+| the constant `DBig::ZERO`, or built with `from_repr_const` | unlimited |
+| the result of an operation: `x - x`, `x * DBig::ZERO`, `ln(1)`, `sin(0)` | the operands' precision, as for any other result |
+| the result of rounding every digit away: `DBig::from_str("1.234e-10")?.round()` | 1, never less |
+
+The last two rows are what keeps a chain of operations working. An exact zero or
+one (`ln(1)`, `exp(0)`, `powi(x, 0)`, …) is still the result of an operation: it
+carries the precision it was produced at, not the unlimited precision of the
+constant.
+
+```rust
+# use core::str::FromStr;
+# use dashu_float::DBig;
+let x = DBig::from_str("1.000")?; // precision 4
+let zero = x.ln(); // ln(1) is exactly 0
+assert_eq!(zero, DBig::ZERO);
+assert_eq!(zero.precision(), 4); // the precision of `x`, not of `DBig::ZERO`
+assert_eq!(zero.sin().precision(), 4); // the next function has a precision to work with
+
+let tiny = DBig::from_str("1.234e-10")?; // precision 4
+assert_eq!(tiny.round(), DBig::ZERO);
+assert_eq!(tiny.round().precision(), 1); // every digit was rounded away, one digit is kept
+# Ok::<(), dashu_base::ParseError>(())
+```
+
+Rounding to an integer (`round`, `trunc`, `floor`, `ceil`) and `fract` lower the
+precision by the number of digits they drop, but never below 1. So arithmetic and
+rounding never turn a finite precision into an unlimited one. That matters because
+the precision of a result is what the *next* operation rounds to, and division and
+the transcendental functions panic on an unlimited-precision operand (see
+[Unlimited precision](#unlimited-precision)). Converting to another base derives
+the new precision from the old one by its own rule; see `with_base`.
 
 ## Unlimited precision
 
