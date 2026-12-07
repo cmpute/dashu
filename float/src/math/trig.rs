@@ -399,7 +399,7 @@ impl<R: ErrorBounds> Context<R> {
         let mut term = x.clone();
         let mut k = 1usize;
         loop {
-            term = term.mul(&x2, wp)?.div_int((2 * k) * (2 * k + 1), wp)?;
+            term = term.mul(&x2, wp)?.div_int_product(2 * k, 2 * k + 1, wp)?;
             if term.mid_le_ulp_lb(&sum, wp) {
                 break;
             }
@@ -460,7 +460,7 @@ impl<R: ErrorBounds> Context<R> {
         let mut term = one.clone();
         let mut k = 1usize;
         loop {
-            term = term.mul(&x2, wp)?.div_int((2 * k) * (2 * k - 1), wp)?;
+            term = term.mul(&x2, wp)?.div_int_product(2 * k, 2 * k - 1, wp)?;
             if term.mid_le_ulp_lb(&sum, wp) {
                 break;
             }
@@ -529,8 +529,12 @@ impl<R: ErrorBounds> Context<R> {
         let mut cos_term = one.clone();
         let mut k = 1usize;
         loop {
-            cos_term = cos_term.mul(&x2, wp)?.div_int((2 * k) * (2 * k - 1), wp)?;
-            sin_term = sin_term.mul(&x2, wp)?.div_int((2 * k) * (2 * k + 1), wp)?;
+            cos_term = cos_term
+                .mul(&x2, wp)?
+                .div_int_product(2 * k, 2 * k - 1, wp)?;
+            sin_term = sin_term
+                .mul(&x2, wp)?
+                .div_int_product(2 * k, 2 * k + 1, wp)?;
 
             if sin_term.mid_le_ulp_lb(&sin_sum, wp) && cos_term.mid_le_ulp_lb(&cos_sum, wp) {
                 break;

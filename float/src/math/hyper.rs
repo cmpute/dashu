@@ -335,7 +335,7 @@ impl<R: ErrorBounds> Context<R> {
         let mut term = x.clone();
         let mut k = 1usize;
         loop {
-            term = term.mul(&x2, wp)?.div_int((2 * k) * (2 * k + 1), wp)?;
+            term = term.mul(&x2, wp)?.div_int_product(2 * k, 2 * k + 1, wp)?;
             if term.mid_le_ulp_lb(&sum, wp) {
                 break;
             }
@@ -356,7 +356,7 @@ impl<R: ErrorBounds> Context<R> {
         let mut term = one;
         let mut k = 1usize;
         loop {
-            term = term.mul(&x2, wp)?.div_int((2 * k) * (2 * k - 1), wp)?;
+            term = term.mul(&x2, wp)?.div_int_product(2 * k, 2 * k - 1, wp)?;
             if term.mid_le_ulp_lb(&sum, wp) {
                 break;
             }

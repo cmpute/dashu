@@ -148,6 +148,15 @@ impl<const B: Word> Ball<B> {
         Ok(Self { mid, rad })
     }
 
+    /// `self / (a·b)` for two exact positive integers, such as the `k(2k ± 1)` of a series term:
+    /// one rounding while the product fits a `usize`, two once a long series makes it overflow.
+    pub(crate) fn div_int_product(&self, a: usize, b: usize, prec: usize) -> Result<Self, FpError> {
+        match a.checked_mul(b) {
+            Some(k) => self.div_int(k, prec),
+            None => self.div_int(a, prec)?.div_int(b, prec),
+        }
+    }
+
     /// `k · self` with `k` an exact (possibly large) integer: `|k|·rad_a + ε`.
     pub(crate) fn scale_int(&self, k: &IBig, prec: usize) -> Result<Self, FpError> {
         let ctx = Context::<mode::HalfEven>::new(prec);
@@ -496,6 +505,23 @@ mod tests {
         // well below 1 — divided by the low `Word::BITS` bits of `k` alone (3, in the wide
         // case) it would have stayed near 1/3
         assert!(q.rad.mul2().mul2().mul2().mul2() < Mag::ONE);
+    }
+
+    // A term is divided by the product of two small integers in one rounding while the product
+    // fits a `usize`, and in two once a long series makes it overflow — never by the wrapped
+    // product.
+    #[test]
+    fn div_int_product_splits_an_overflowing_product() {
+        let p = 10;
+        let (a, b) = (usize::MAX, 3usize);
+        let product = IBig::from(1000u32) * IBig::from(a) * IBig::from(b);
+        let x = B2::with_error(Repr::<2>::new(product, 0), Mag::ONE);
+        let q = x.div_int_product(a, b, p).unwrap();
+        assert_eq!(q.mid, Repr::new(IBig::from(1000), 0));
+        assert!(q.rad.mul2().mul2().mul2().mul2() < Mag::ONE);
+        // a product that fits is a single division
+        let x = exact(42000, 0);
+        assert_eq!(x.div_int_product(6, 7, p).unwrap().mid, x.div_int(42, p).unwrap().mid);
     }
 
     #[test]
