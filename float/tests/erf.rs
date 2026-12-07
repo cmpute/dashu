@@ -4,19 +4,14 @@
 use std::{cell::RefCell, rc::Rc};
 
 use dashu_base::{EstimatedLog2, Sign};
-use dashu_float::{
-    round::{mode, Round},
-    CachedFBig, ConstCache, Context, DBig, FBig, Repr, Word,
-};
+use dashu_float::{round::mode, CachedFBig, ConstCache, Context, DBig, FBig, Repr, Word};
 use dashu_int::IBig;
 
 mod helper_macros;
-
-/// Whether two values are numerically equal (sign included). The saturated and special results
-/// are bare integers rather than `p`-digit significands, so `==` does not apply to them.
-fn same<R1: Round, R2: Round, const B: Word>(a: &FBig<R1, B>, b: &FBig<R2, B>) -> bool {
-    a.repr().sign() == b.repr().sign() && a <= b && b <= a
-}
+// only the numeric equality is used here; the oracles serve `high.rs` and `div_prop.rs`
+#[allow(dead_code)]
+mod helpers;
+use helpers::same;
 
 #[test]
 fn test_values() {
@@ -386,6 +381,50 @@ fn test_range_errors_directed() {
     // x·erfcx(x) = (1 + 1/(2x²) + …)/√π: the correction is far below the precision
     let tol = FBig::<mode::HalfEven, 2>::from_parts(IBig::ONE, -(p as isize) + 2);
     assert!(resid < tol, "x·erfcx(x) off by {resid}");
+}
+
+#[test]
+fn test_tiny_arguments() {
+    // An argument whose square sits far below every ulp — or falls under the exponent range
+    // altogether — leaves the four values at their leading behavior: erf(x) = erfi(x) =
+    // x·2/√π and erfc(x) = erfcx(x) = 1 to working precision. `erfcx` used to report the
+    // underflow of `x²` as an error, and to run out of memory on an `x²` that is merely
+    // astronomically small (it went into the exponential as a midpoint).
+    let p = 40;
+    type F = FBig<mode::HalfEven, 2>;
+    let wide = Context::<mode::HalfEven>::new(p + 20);
+    let sqrt_pi = wide
+        .sqrt::<2>(&wide.pi::<2>(None).value().into_repr())
+        .unwrap()
+        .value();
+    let two_over_sqrt_pi = wide
+        .div::<2>(&Repr::<2>::new(IBig::from(2u8), 0), sqrt_pi.repr())
+        .unwrap()
+        .value();
+    let one = F::ONE.with_precision(p).value();
+    // 2^(−2^k) for k = 20, 40, and the two extreme exponents: 2^(−2^62) squares to the smallest
+    // representable power, 2^(−2^62 − 1) to one below it
+    for e in [
+        -(1isize << 20),
+        -(1isize << 40),
+        -(1isize << 62),
+        -(1isize << 62) - 1,
+    ] {
+        for sign in [1isize, -1] {
+            let sig = if sign < 0 { -IBig::ONE } else { IBig::ONE };
+            let x = F::from_repr(Repr::<2>::new(sig, e), Context::new(p));
+            let want = wide
+                .mul::<2>(x.repr(), two_over_sqrt_pi.repr())
+                .unwrap()
+                .value()
+                .with_precision(p)
+                .value();
+            assert!(same(&x.clone().erf(), &want), "erf(2^{}) = {:?}", e * sign, x.erf());
+            assert!(same(&x.clone().erfi(), &want), "erfi(2^{})", e * sign);
+            assert!(same(&x.clone().erfc(), &one), "erfc(2^{})", e * sign);
+            assert!(same(&x.clone().erfcx(), &one), "erfcx(2^{}) = {:?}", e * sign, x.erfcx());
+        }
+    }
 }
 
 #[test]

@@ -268,6 +268,11 @@ pub fn erfi_bound(x: &rug::Float, round: rug::float::Round) -> rug::Float {
         // erfi is odd: the other side of erfi(−x) is a bound of erfi(x)
         return -erfi_bound(&(-x.clone()), opposite(round));
     }
+    // every operand from here on is nonnegative, so toward zero is downward
+    let round = match round {
+        Round::Zero => Round::Down,
+        r => r,
+    };
     let mut x2 = x.clone();
     x2.mul_assign_round(x, round);
     let mut term = x.clone();

@@ -31,10 +31,13 @@ pull-forward above.
   bound for moderate arguments, and asymptotic series with proven remainder bounds for large
   real arguments and for the complex plane; `erfcx` is what keeps the
   Gaussian-to-approximate-DP conversion in range (#138). Follow-ups deferred:
-  * *Complex wedge.* Near the diagonals `Re z = ±Im z` neither asymptotic series converges,
-    and for `|Re z| ≳ 106` there the functions return `Indeterminate` instead of running the
-    power series at an infeasible precision. A continued fraction (or a convergent-factor
-    expansion) with a rigorous remainder bound would close the gap.
+  * *Complex wedge.* The asymptotic series about the imaginary axis reaches the precision once
+    about `1.2·((Im z)² − (Re z)²) − log₂ c` bits are available; in the wedge around each
+    diagonal `Re z = ±Im z` that falls short, and the power series stands in at an elevated
+    precision of up to 32 768 extra bits (`|Re z| ≤ 106`). Past that, with `|Re z| > 106` and
+    the series still short of the precision (`erf(200 + 200.3i)` at 200 bits), the functions
+    return `Indeterminate`. A continued fraction (or a convergent-factor expansion) with a
+    rigorous remainder bound would close the gap.
   * *Performance.* The kernels are evaluated term by term; none of the threshold tuning,
     double-word or binary-splitting machinery of the older functions has been applied yet.
   * *The rest of the family* — inverse `erfinv`/`erfcinv`, Dawson's integral, and the

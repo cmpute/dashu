@@ -12,7 +12,9 @@
 //! the rotation `−i·erf(iz)`, a point in the left half-plane is reflected
 //! (`erf(−z) = −erf(z)`, `erfc(−z) = 2 − erfc(z)`, `erfcx(−z) = 2e^{z²} − erfcx(z)`), and the
 //! axes are delegated to `dashu-float`'s real kernels, which are correctly rounded and give the
-//! axis results their exact zeros. What remains is the open right half-plane.
+//! axis results their exact zeros — all but `erfcx` on the imaginary axis, which is split into
+//! two real evaluations of its own (see `erfcx_imag_axis`). What remains is the open right
+//! half-plane.
 //!
 //! A symmetry is always applied to the *ball*, inside the loop, never to the rounded result: a
 //! sign flip or a quarter turn of an already rounded value would round the affected part in the
@@ -34,6 +36,16 @@
 //!   `z√π·erfcx(z) ≈ U(−1/z²)` in the real-axis sector, where the remainder never exceeds the
 //!   first omitted term, and `z√π·e^{−z²}·erfi(z) ≈ U(1/z²)` for the quarter-turned argument in
 //!   the imaginary-axis sector, with the Poisson-tail remainder bound derived on the kernel.
+//!
+//! # Out of reach
+//!
+//! The power series is the fallback wherever neither asymptotic series applies, at a working
+//! precision raised by its cancellation budget — at most 32 768 bits, roughly
+//! enough for `|Re z| ≤ 106`. Past that, a point the asymptotic series cannot resolve either is
+//! reported as [`FpError::Indeterminate`]. With `ν = (Im z)² − (Re z)²` and `c = |z|²/ν` the
+//! imaginary-axis series delivers about `1.2·ν − log₂ c` bits, so at the usual precisions those
+//! are the wedges around the diagonals `Re z = ±Im z`, narrowing as the precision grows:
+//! `erf(200 + 200.3i)` at 200 bits is beyond reach, `erf(200 + 200.5i)` is not.
 //!
 //! ```
 //! # use core::str::FromStr;
@@ -194,7 +206,9 @@ fn mid_mag<const B: Word>(c: &CBall<B>) -> Mag {
 /// magnitude up to a factor `|factor|`. Propagating component boxes instead would scale the
 /// radius by `(|Re factor| + |Im factor|)/|factor|` — up to `√2` — at every term, and the
 /// error-function series run through thousands of them. The midpoint is fed in as exact, so the
-/// radii the tracked product reports are this step's own rounding errors alone.
+/// radii the tracked product reports are this step's own rounding errors alone; folded into the
+/// disk they are summed, `|Δre| + |Δim| ≥ √(|Δre|² + |Δim|²)`, never maximized — the larger
+/// component alone would under-state a diagonal error by up to `√2`.
 fn series_step<const B: Word>(
     term: &CBall<B>,
     factor: &CBall<B>,
@@ -217,7 +231,9 @@ fn series_step<const B: Word>(
         .mul(&mag_int::<B>(numer))
         .div(&mag_int_lower::<B>(denom));
     let CBall { re, im } = fresh;
-    let fresh = if re.rad <= im.rad { im.rad } else { re.rad };
+    // The product's own rounding errors, component by component: their combination is the
+    // hypotenuse, which the sum of the two bounds covers.
+    let fresh = re.rad.add(&im.rad);
     let disk = carried.add(&fresh);
     Ok((
         CBall {
@@ -280,20 +296,25 @@ fn g_asymptotic<const B: Word>(v2: &CBall<B>, prec: usize) -> Result<Option<CBal
 ///
 /// # Remainder
 /// With `μ = v²`, the substitution `ρ = 1 − s²` in `erfi(v) = (2v/√π)∫₀¹e^{vs²}ds` gives
-/// `F = μ∫₀¹e^{−μρ}(1 − ρ)^(−½)dρ`. Expanding `(1 − ρ)^(−½) = Σ(½)ₖρᵏ/k!` and integrating term
-/// by term — `∫₀¹e^{−μρ}ρᵏdρ = k!(1 − Qₖ)/μ^(k+1)`, where `Qₖ = e^{−μ}Σ_{j≤k}μʲ/j!` — gives
-/// `F = Σₖ tₖ(1 − Qₖ)` with `tₖ = (½)ₖμ^(−k)`, the terms of the loop. Truncating at `N` leaves
-/// `R_N = A_N − B_N` with `A_N = Σ_{k≥N}tₖ(1 − Qₖ)` and `B_N = Σ_{k<N}tₖQₖ`. Write
-/// `ν = Re μ`, `c = |μ|/ν` and assume `N + ½ ≤ ν/2`:
-/// * `|tₖ(1 − Qₖ)| = (½)ₖ|μ|/k!·|∫₀¹e^{−μρ}ρᵏdρ| ≤ (½)ₖ|μ|·k!/ν^(k+1) = c^(k+1)|tₖ|`, and
-///   `|tₖ₊₁/tₖ| = (k + ½)/|μ| ≤ ½`, so `A_N ≤ 2c^(N+1)|t_N|`.
-/// * `|Qₖ(μ)| ≤ c^(k+1)Qₖ(ν)` (the same integral, over `[1, ∞)`), and the lower Poisson tail
-///   obeys the exponential estimate `Qₖ(ν) ≤ e^{−ν}(eν/k)ᵏ` for `1 ≤ k < ν` (Markov's inequality
-///   on `e^{−tX}`). With `(½)ₖ ≤ k! ≤ kᵏ` that yields `|tₖQₖ| ≤ c^(k+1)e^{−ν}(e/c)ᵏ = c·e^(k−ν)`,
-///   and `k < N`: **`|R_N| ≤ 2c^(N+1)|t_N| + N·c·e^(N−ν)`**.
+/// `F = μ∫₀¹e^{−μρ}(1 − ρ)^(−½)dρ`, while `tₖ = (½)ₖμ^(−k)` is `μ·(½)ₖ/k!` times the same
+/// integrand integrated over `[0, ∞)` instead. The remainder is the difference of two positive
+/// quantities. Write `ν = Re μ`, `c = |μ|/ν`, `r_N(ρ) = Σ_{k≥N}(½)ₖρᵏ/k!` (positive on `[0, 1]`)
+/// and assume `2N + 1 ≤ ν`:
+/// * `B_N = μΣ_{k<N}(½)ₖ/k!·∫₁^∞e^{−μρ}ρᵏdρ`, so `|B_N| ≤ c·Σ_{k<N}τₖQₖ` with `τₖ = (½)ₖν^(−k)`
+///   and `Qₖ = e^{−ν}Σ_{j≤k}νʲ/j!` the lower Poisson tail. Comparing that tail with its largest
+///   term, `Qₖ ≤ e^{−ν}νᵏ/k!·ν/(ν − k) ≤ 2e^{−ν}νᵏ/k!` for `k < N`, and `(½)ₖ/k! ≤ 1/√(πk)`
+///   summing to `1 + 2√(N/π)`, gives `|B_N| ≤ 2e^{−ν}(1 + 2√(N/π)) ≤ 4(ν + 1)e^{−ν}`.
+/// * `A_N = μ∫₀¹e^{−μρ}r_N(ρ)dρ`, so `|A_N| ≤ c·Σ_{k≥N}τₖ(1 − Qₖ)`. For `N ≤ k < ν` only
+///   `1 − Qₖ ≤ 1` is used: `τ_{N+m}/τ_N ≤ 2^{−m}e^{m(m−1)/ν}`, whose sum over `m < ν − N` is
+///   below 3.5. For `k ≥ ν` the upper tail `1 − Qₖ ≤ e^{−ν}ν^(k+1)/(k+1)!·(k+2)/(k+2 − ν)` and
+///   `(½)ₖ/(k+1)! ≤ 1/(√π·k^(3/2))` bound the terms by `e^{−ν}/(√π·k^(3/2))·ν(k+2)/(k+2 − ν)`,
+///   which sum to at most `2(ν + 1)²e^{−ν}`. So `|A_N| ≤ 4τ_N + 2(ν + 1)²e^{−ν}`.
+///
+/// Assembling, with `c·τ_N = c^(N+1)|t_N|`: **`|R_N| ≤ 4c^(N+1)|t_N| + 4c(ν + 1)²e^{−ν}` for
+/// `2N + 1 ≤ ν`.**
 ///
 /// Unlike the `erfcx` series this one has same-sign terms, and its least term does not bound the
-/// remainder: the piece `N·c·e^(N−ν)` — the contribution that the algebraic expansion cannot
+/// remainder: the piece in `e^{−ν}` — the contribution that the algebraic expansion cannot
 /// see — has to be carried explicitly. Both pieces shrink with `ν` alone, so near an
 /// anti-diagonal (`ν` small, `c` large) the kernel gives up and the power series takes over.
 fn f_asymptotic<R: ErrorBounds, const B: Word>(
@@ -309,7 +330,8 @@ fn f_asymptotic<R: ErrorBounds, const B: Word>(
     if nu_lb.is_zero() {
         return Ok(None);
     }
-    // The bound delivers about `0.94·ν` bits: do not start when ν cannot get anywhere near.
+    // The bound delivers about `1.2·ν` bits (N ≤ (ν − 1)/2 and 4|t_N| below an ulp): do not
+    // start when ν cannot get anywhere near.
     if v2.re.mid.log2_bounds().0 < (prec as f32).log2_bounds().0 - 1.0 {
         return Ok(None);
     }
@@ -329,25 +351,28 @@ fn f_asymptotic<R: ErrorBounds, const B: Word>(
             return Ok(None);
         }
         let n = k + 1;
-        // the remainder bound is proven for N + ½ ≤ ν/2; once violated it stays violated
+        // the remainder bound is proven for 2N + 1 ≤ ν; once violated it stays violated
         if nu_lb < mag_int::<B>(2 * n + 1) {
             return Ok(None);
         }
         cfac = cfac.mul(&c_ub);
         let ulp = sum.ulp_mag(prec);
-        // |R_N| ≤ 2c^(N+1)|t_N| + N·c·e^(N−ν): each piece below half a work-ulp
-        let tail = next.mag().mul(&cfac).mul2();
+        // |R_N| ≤ 4c^(N+1)|t_N| + 4c(ν+1)²e^(−ν): each piece below half a work-ulp
+        let tail = next.mag().mul(&cfac).mul2().mul2();
         if tail.mul2() <= ulp {
-            // e^(N − ν): the bound needs the upper end, which the ball's magnitude gives
-            let expo = int_ball(n).sub(&v2.re, prec)?; // N − Re(v²)
-            let stokes = match exp_ball(&expo, prec, fctx, reborrow_cache(&mut cache)) {
-                Ok(e) => Some(e.mag().mul(&c_ub).mul(&mag_int::<B>(n))),
+            // e^(−ν): the bound needs the upper end of ν, which the ball's magnitude gives
+            let stokes = match exp_ball(&-v2.re.clone(), prec, fctx, reborrow_cache(&mut cache)) {
+                Ok(e) => {
+                    let nu1 = v2.re.mag().add(&Mag::ONE); // ν + 1, from above
+                    Some(e.mag().mul(&nu1).mul(&nu1).mul(&c_ub).mul2().mul2())
+                }
                 // Below the exponent range, i.e. below `B^(−E)` for `E = isize::MAX − 1`. With
-                // `ν ≥ 2N + 1` the piece is then below `B^(−E)·|μ|/2`, which `B^(−prec − 1)`
-                // still covers as long as `|μ| ≤ B^(E − 1 − prec)`; beyond that the kernel gives
+                // `ν ≥ 3` the piece is then below `4B^(−E)·|μ|³`, which `B^(−prec − 1)` still
+                // covers as long as `|μ| ≤ B^((E − prec − 3)/3)`; beyond that the kernel gives
                 // up and the caller takes its fallback.
                 Err(FpError::Underflow(_)) => {
-                    if v2.mag() <= mag_pow::<B>(isize::MAX - 2 - prec as isize) {
+                    let limit = isize::MAX - prec as isize - 3;
+                    if v2.mag() <= mag_pow::<B>(limit / 3) {
                         Some(mag_pow::<B>(-(prec as isize) - 1))
                     } else {
                         None
@@ -365,6 +390,65 @@ fn f_asymptotic<R: ErrorBounds, const B: Word>(
         term = next;
         k += 1;
     }
+}
+
+/// Near-correct `erfcx(±0 + iy) = e^{−y²}·(1 − i·erfi(y)) = e^{−y²} − i·e^{−y²}·erfi(y)` for the
+/// ball `y` and its square `y2`, as two real evaluations.
+///
+/// The sector formula `e^{z²} + F(iz)/(z√π)` holds on the axis too, but its two terms are of
+/// order `1/y` while their sum has the real part `e^{−y²}`: `1.44·y²` bits cancel, more than any
+/// working precision the loop can afford, so the loop never certified the real part and ended in
+/// the power series at full cancellation budget. Split along the axis nothing cancels:
+/// `e^{−y²}` is an exponential, and `e^{−y²}·erfi(y) = F(y²)/(y√π)` is the asymptotic kernel —
+/// which needs no rotation — wherever that series reaches the precision; elsewhere it is the
+/// Maclaurin series of `erfi` times the exponential, whose positive terms keep the relative
+/// precision.
+fn erfcx_imag_axis<R: ErrorBounds, const B: Word>(
+    y: &Ball<B>,
+    y2: &Ball<B>,
+    prec: usize,
+    fctx: &FloatCtxt<R>,
+    mut cache: Option<&mut ConstCache>,
+) -> Result<CBall<B>, FpError> {
+    let zero = || Ball::exact(Repr::zero());
+    let neg_y2 = -y2.clone();
+    let exponential = match exp_ball(&neg_y2, prec, fctx, reborrow_cache(&mut cache)) {
+        Ok(e) => e,
+        // Below the exponent range, hence far below an ulp of the other part (of order 1/|y|)
+        Err(FpError::Underflow(_)) => zero(),
+        Err(e) => return Err(e),
+    };
+    let [sqrt_pi, two_over_sqrt_pi] = error_constants(prec, fctx, reborrow_cache(&mut cache))?;
+    let scaled = match f_asymptotic(
+        &CBall {
+            re: y2.clone(),
+            im: zero(),
+        },
+        prec,
+        fctx,
+        reborrow_cache(&mut cache),
+    )? {
+        // e^{−y²}·erfi(y) = F(y²)/(y√π), a real function of the real argument `y²`
+        Some(f) => f.re.div(&y.mul(&sqrt_pi, prec)?, prec)?,
+        // e^{−y²}·erfi(y) = e^{−y²}·(2/√π)·y·Σy²ⁿ/(n!(2n+1))
+        None => {
+            let t = erf_series(
+                &CBall {
+                    re: neg_y2,
+                    im: zero(),
+                },
+                prec,
+            )?;
+            exponential
+                .clone()
+                .mul(&y.mul(&t.re, prec)?, prec)?
+                .mul(&two_over_sqrt_pi, prec)?
+        }
+    };
+    Ok(CBall {
+        re: exponential,
+        im: -scaled,
+    })
 }
 
 /// Near-correct `T = Σ(−z²)ⁿ/(n!(2n+1))`, with `erf(z) = (2/√π)·z·T`, for the ball `z2 = z²`.
@@ -558,6 +642,19 @@ impl<R: ErrorBounds> Context<R> {
             }
             Err(e) => return Err(e),
         };
+
+        // Exactly on the imaginary axis, erfcx is two real functions (see `erfcx_imag_axis`):
+        // the sector formula below would cancel `1.44·y²` bits in its real part.
+        if wants.erfcx
+            && !wants.erf
+            && !wants.erfc
+            && z.re.mid.significand().is_zero()
+            && z.re.rad.is_zero()
+        {
+            let erfcx =
+                erfcx_imag_axis(&z.im, &-z2.re.clone(), prec, fctx, reborrow_cache(&mut cache))?;
+            return Ok([None, None, Some(erfcx)]);
+        }
 
         // Asymptotic regimes.
         if let Some(sec) = sector(z, &z2) {
@@ -778,6 +875,22 @@ impl<R: ErrorBounds> Context<R> {
     /// Arguments too deep in the wedge around `Re z = ±Im z` are rejected with
     /// [`FpError::Indeterminate`] as well (see the module notes).
     ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use core::str::FromStr;
+    /// # use dashu_base::ParseError;
+    /// use dashu_cmplx::{CBig, Context};
+    /// use dashu_float::{round::mode::HalfAway, DBig};
+    ///
+    /// let context = Context::<HalfAway>::new(8);
+    /// let z = CBig::from_parts(DBig::from_str("0.5")?, DBig::from_str("0.25")?);
+    /// let erf = context.erf(&z, None).unwrap().value();
+    /// assert!(
+    ///     erf == CBig::from_parts(DBig::from_str("0.54868936")?, DBig::from_str("0.22199095")?)
+    /// );
+    /// # Ok::<(), ParseError>(())
+    /// ```
     /// # Panics
     ///
     /// Panics if the context precision is unlimited.
@@ -879,6 +992,22 @@ impl<R: ErrorBounds> Context<R> {
     /// Arguments too deep in the wedge around `Re z = ±Im z` are rejected with
     /// [`FpError::Indeterminate`] as well (see the module notes).
     ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use core::str::FromStr;
+    /// # use dashu_base::ParseError;
+    /// use dashu_cmplx::{CBig, Context};
+    /// use dashu_float::{round::mode::HalfAway, DBig};
+    ///
+    /// let context = Context::<HalfAway>::new(8);
+    /// let z = CBig::from_parts(DBig::from_str("0.5")?, DBig::from_str("0.25")?);
+    /// let erfc = context.erfc(&z, None).unwrap().value();
+    /// assert!(
+    ///     erfc == CBig::from_parts(DBig::from_str("0.45131064")?, DBig::from_str("-0.22199095")?)
+    /// );
+    /// # Ok::<(), ParseError>(())
+    /// ```
     /// # Panics
     ///
     /// Panics if the context precision is unlimited.
@@ -967,15 +1096,33 @@ impl<R: ErrorBounds> Context<R> {
     /// `erfcx(z) = e^{z²}·erfc(z)`, correctly rounded via a Ziv loop.
     ///
     /// On the real axis the result is delegated to `dashu-float`:
-    /// `erfcx(x ± i·0) = erfcx(x) ± i·0` for `x < 0` and `erfcx(x ± i·0) = erfcx(x) ∓ i·0`
-    /// otherwise, following the sign of the imaginary derivative. In the left half-plane
-    /// `erfcx(−w) = 2e^{w²} − erfcx(w)` is formed on the ball inside the loop.
+    /// `erfcx(x ± i·0) = erfcx(x) ∓ i·0`: `erfcx` decreases along the whole real axis, so the
+    /// imaginary part always carries the negated sign of `y`. On the imaginary axis
+    /// `erfcx(±0 + iy) = e^{−y²} − i·e^{−y²}·erfi(y)` is evaluated as the two real functions it
+    /// is (see `erfcx_imag_axis`). In the left half-plane `erfcx(−w) = 2e^{w²} − erfcx(w)` is
+    /// formed on the ball inside the loop.
     ///
     /// Special values: `erfcx(−∞ + iy) = ∞` and `erfcx(+∞ + iy) = +0 − i·0`; an infinite
     /// imaginary part maps to [`FpError::Indeterminate`]. Arguments too deep in the wedge around
     /// `Re z = ±Im z` are rejected with [`FpError::Indeterminate`] as well (see the module
     /// notes).
     ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use core::str::FromStr;
+    /// # use dashu_base::ParseError;
+    /// use dashu_cmplx::{CBig, Context};
+    /// use dashu_float::{round::mode::HalfAway, DBig};
+    ///
+    /// let context = Context::<HalfAway>::new(8);
+    /// let z = CBig::from_parts(DBig::from_str("0.5")?, DBig::from_str("0.25")?);
+    /// let erfcx = context.erfcx(&z, None).unwrap().value();
+    /// assert!(
+    ///     erfcx == CBig::from_parts(DBig::from_str("0.59370885")?, DBig::from_str("-0.12476492")?)
+    /// );
+    /// # Ok::<(), ParseError>(())
+    /// ```
     /// # Panics
     ///
     /// Panics if the context precision is unlimited.
@@ -1000,15 +1147,12 @@ impl<R: ErrorBounds> Context<R> {
         let (re_in, im_in) = (z.re(), z.im());
         let f = self.float();
         if im_in.significand().is_zero() {
-            // erfcx(x + i·0⁺) has the sign of erfcx′(x)·y, i.e. of x·erfcx(x) − 1/√π: negative
-            // for x ≥ 0, positive for x < 0
+            // erfcx(x + i·y) has the sign of erfcx′(x)·y for a small `y`, and erfcx′(x) =
+            // 2x·erfcx(x) − 2/√π < 0 for every real x: x·erfcx(x) < 1/√π there, being at most
+            // ∫₀^∞e^{−ρ}(1 + ρ/x²)^(−½)dρ < 1 for x > 0 and negative for x < 0. So the zero is
+            // always the negated sign of y.
             let re = f.erfcx::<B>(re_in, reborrow_cache(&mut cache))?;
-            let im_sign = if re_in.sign() == Sign::Negative {
-                im_in.sign()
-            } else {
-                -im_in.sign()
-            };
-            let im = Approximation::Exact(FBig::from_repr(Repr::zero_with_sign(im_sign), f));
+            let im = Approximation::Exact(FBig::from_repr(Repr::zero_with_sign(-im_in.sign()), f));
             return Ok(combine_parts(re, im));
         }
         self.assert_limited();
@@ -1065,6 +1209,22 @@ impl<R: ErrorBounds> Context<R> {
     /// [`FpError::Indeterminate`]. Arguments too deep in the wedge around `Re z = ±Im z` are
     /// rejected with [`FpError::Indeterminate`] as well (see the module notes).
     ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use core::str::FromStr;
+    /// # use dashu_base::ParseError;
+    /// use dashu_cmplx::{CBig, Context};
+    /// use dashu_float::{round::mode::HalfAway, DBig};
+    ///
+    /// let context = Context::<HalfAway>::new(8);
+    /// let z = CBig::from_parts(DBig::from_str("0.5")?, DBig::from_str("0.25")?);
+    /// let erfi = context.erfi(&z, None).unwrap().value();
+    /// assert!(
+    ///     erfi == CBig::from_parts(DBig::from_str("0.57128662")?, DBig::from_str("0.35118666")?)
+    /// );
+    /// # Ok::<(), ParseError>(())
+    /// ```
     /// # Panics
     ///
     /// Panics if the context precision is unlimited.
@@ -2203,7 +2363,6 @@ mod tests {
             for zero in [Repr::zero(), Repr::neg_zero()] {
                 let xf = f::<mode::HalfEven>(x, 53);
                 let z = C::from_parts(xf.clone(), F::from_repr(zero.clone(), ctx.float()));
-                let negative = x.starts_with('-');
 
                 let (re, im) = parts(ctx.erf::<2>(&z, None));
                 assert_eq!(re.value(), run(fctx.erf::<2>(xf.repr(), None)));
@@ -2215,14 +2374,9 @@ mod tests {
 
                 let (re, im) = parts(ctx.erfcx::<2>(&z, None));
                 assert_eq!(re.value(), run(fctx.erfcx::<2>(xf.repr(), None)));
-                // erfcx decreases along the real axis, but has a pole-like growth on the left:
-                // the sign of the imaginary part follows erfcx′(x)·y
-                let expected = if negative {
-                    zero.clone()
-                } else {
-                    -zero.clone()
-                };
-                assert_eq!(*im.value().repr(), expected);
+                // erfcx decreases along the whole real axis (erfcx′ = 2x·erfcx − 2/√π < 0 on
+                // either side of zero), so the imaginary part always carries −sign(y)
+                assert_eq!(*im.value().repr(), -zero.clone());
 
                 let (re, im) = parts(ctx.erfi::<2>(&z, None));
                 assert_eq!(re.value(), run(fctx.erfi::<2>(xf.repr(), None)));
@@ -2262,6 +2416,50 @@ mod tests {
         );
     }
 
+    /// `erfcx` exactly on the imaginary axis is evaluated as `e^{−y²} − i·F(y²)/(y√π)`: the
+    /// sector formula cannot certify the real part there (its two terms are of order `1/y` and
+    /// cancel down to `e^{−y²}`), which used to send the evaluation into the power series at its
+    /// full cancellation budget. One attempt of the loop now, and the values against an
+    /// independent evaluation. A negative zero real part is the same point (through the
+    /// reflection branch of the loop); `−iy` is the conjugate.
+    #[cfg(feature = "std")]
+    #[test]
+    fn erfcx_on_the_imaginary_axis_needs_no_cancellation_budget() {
+        use crate::ziv::LAST_ZIV_RETRIES;
+        let p = 53;
+        let ctx = Context::<mode::HalfEven>::new(p);
+        // (|y|, Re erfcx(iy), −Im erfcx(iy)) for y > 0
+        for (y, re, mag) in [
+            ("4", "0.000000112535174719259114513775", "0.145953589900152783265217"),
+            ("20", "1.91516959671400569501984e-174", "0.028244874092056703036084"),
+            ("60", "3.46629202763342179281765e-1564", "0.00940446626474489440116096"),
+        ] {
+            for (neg_zero, neg_y) in [(false, false), (true, false), (false, true)] {
+                let zero = if neg_zero {
+                    Repr::neg_zero()
+                } else {
+                    Repr::zero()
+                };
+                let yv = if neg_y {
+                    format!("-{y}")
+                } else {
+                    y.to_string()
+                };
+                let z = C::from_parts(F::from_repr(zero, ctx.float()), f::<mode::HalfEven>(&yv, p));
+                LAST_ZIV_RETRIES.with(|c| c.set(usize::MAX));
+                let erfcx = ctx.erfcx::<2>(&z, None).unwrap().value();
+                assert_eq!(LAST_ZIV_RETRIES.with(|c| c.get()), 0, "erfcx({yv}i) took retries");
+                let im = if neg_y {
+                    mag.to_string()
+                } else {
+                    format!("-{mag}")
+                };
+                let want = c::<mode::HalfEven>(re, &im, p);
+                close(&format!("erfcx({yv}i)"), &erfcx, &want, 46);
+            }
+        }
+    }
+
     #[cfg(feature = "std")]
     #[test]
     fn ziv_few_retries_for_typical_inputs() {
@@ -2299,15 +2497,48 @@ mod tests {
 
     #[test]
     fn deep_wedge_arguments_are_rejected() {
-        // 200 + 200.5i lies just across an anti-diagonal: neither asymptotic series reaches
-        // 200 bits there, and the power series would need a six-figure cancellation budget
+        // 200 + 200.3i lies just across an anti-diagonal: the imaginary-axis series delivers
+        // about 137 bits there (against 200 asked for), and the power series would need a
+        // six-figure cancellation budget
         let ctx = Context::<mode::HalfEven>::new(200);
-        let z = c::<mode::HalfEven>("200", "200.5", 200);
+        let z = c::<mode::HalfEven>("200", "200.3", 200);
         assert_eq!(ctx.erf::<2>(&z, None), Err(FpError::Indeterminate));
         assert_eq!(ctx.erfc::<2>(&z, None), Err(FpError::Indeterminate));
         assert_eq!(ctx.erfcx::<2>(&z, None), Err(FpError::Indeterminate));
         // erfi turns the argument onto the other side of the diagonal, where the series applies
         assert!(ctx.erfi::<2>(&z, None).is_ok());
+    }
+
+    /// A point across the anti-diagonal whose `Re(iz)² = 200` is a fair fraction of the
+    /// precision is still reached by the imaginary-axis series, far from the axis: its remainder
+    /// is `4c^(N+1)|t_N| + 4c(ν+1)²e^(−ν)` with `c^(N+1)|t_N| = c·(½)_N/ν^N` (values against an
+    /// independent evaluation).
+    #[test]
+    fn near_diagonal_arguments_are_reached_by_the_series() {
+        let p = 200;
+        let ctx = Context::<mode::HalfEven>::new(p);
+        let z = c::<mode::HalfEven>("200", "200.5", p);
+        let erf = ctx.erf::<2>(&z, None).unwrap().value();
+        let want = c::<mode::HalfEven>(
+            "1.101782950765189000494373135302549965295731710102949101843824534041728092208e84",
+            "1.484194701029738711477834633316602264323568706940057456037740459583879504239e84",
+            p,
+        );
+        close("erf(200 + 200.5i)", &erf, &want, 180);
+        let erfc = ctx.erfc::<2>(&z, None).unwrap().value();
+        let want = c::<mode::HalfEven>(
+            "-1.101782950765189000494373135302549965295731710102949101843824534041728092208e84",
+            "-1.484194701029738711477834633316602264323568706940057456037740459583879504239e84",
+            p,
+        );
+        close("erfc(200 + 200.5i)", &erfc, &want, 180);
+        let erfcx = ctx.erfcx::<2>(&z, None).unwrap().value();
+        let want = c::<mode::HalfEven>(
+            "0.0014069609968240026677436123927695679447666483482150762568201418915349574020347075",
+            "-0.0014104608124669810568658349218290081003406687104644376096910449397226091663345085",
+            p,
+        );
+        close("erfcx(200 + 200.5i)", &erfcx, &want, 180);
     }
 
     #[test]

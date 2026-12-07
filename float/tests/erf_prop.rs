@@ -25,6 +25,10 @@ use dashu_float::{
 };
 use dashu_int::IBig;
 use proptest::prelude::*;
+// only the numeric equality is used here; the oracles serve `high.rs` and `div_prop.rs`
+#[allow(dead_code)]
+mod helpers;
+use helpers::same;
 
 type F = FBig<mode::HalfEven, 2>;
 type Down = FBig<mode::Down, 2>;
@@ -295,11 +299,6 @@ fn reflect(pos: [Option<Enclosure>; 4], e: &Enclosure, w: usize) -> [Option<Encl
         pos[2].as_ref().map(|erfcx| sub(&two_e, erfcx, w)),
         pos[3].as_ref().map(neg),
     ]
-}
-
-/// Whether two values are numerically equal (sign included).
-fn same<R1: Round, R2: Round, const B: Word>(a: &FBig<R1, B>, b: &FBig<R2, B>) -> bool {
-    a.repr().sign() == b.repr().sign() && a <= b && b <= a
 }
 
 /// An enclosure moved to base `B` at `p + 16` digits: the bounds keep their directed modes, so

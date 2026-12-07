@@ -92,6 +92,28 @@ fn cases() -> Vec<Case> {
             ],
         ),
         (
+            "20j",
+            dbig!(0),
+            dbig!(20),
+            [
+                (dbig!(0.0), dbig!(1.474797539628786202447733153131835124599259283304477992733738579070740668121e+172)),
+                (dbig!(1.0), dbig!(-1.474797539628786202447733153131835124599259283304477992733738579070740668121e+172)),
+                (dbig!(1.915169596714005695019839778654264350742092776222447681551080371120882323679e-174), dbig!(-0.02824487409205670303608400505230495996901100157214363793340280328671812801617)),
+                (dbig!(0.0), dbig!(1.0)),
+            ],
+        ),
+        (
+            "60j",
+            dbig!(0),
+            dbig!(60),
+            [
+                (dbig!(0.0), dbig!(2.713120011173930170296563329713394498335303482716554734531238726399144344206e+1561)),
+                (dbig!(1.0), dbig!(-2.713120011173930170296563329713394498335303482716554734531238726399144344206e+1561)),
+                (dbig!(3.466292027633421792817647627816599241909996269271923849562133465521352309384e-1564), dbig!(-0.009404466264744894401160956708556335092776035301406041690530883453788265326454)),
+                (dbig!(0.0), dbig!(1.0)),
+            ],
+        ),
+        (
             "1+1j",
             dbig!(1),
             dbig!(1),
@@ -769,6 +791,8 @@ const REGIMES: &[&str] = &[
     "3+4j",      // imaginary-axis sector, power series
     "5+4.9j",    // real-axis sector: asymptotic series at low precision, power series at high
     "1+20j",     // imaginary-axis sector: asymptotic series at low precision, power series at high
+    "20j",       // on the imaginary axis: erfcx is split into two real functions there
+    "60j",       // … with the asymptotic series for the imaginary part at every precision
     "8+2j",      // saturated at low precision, resolved by the asymptotic series at high
     "10+0.125j", // saturated at low precision
     "30+30j",    // large: asymptotic series at every precision of the sweep

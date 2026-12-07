@@ -115,10 +115,7 @@ impl<R: Round> Context<R> {
             // tₖ = tₖ₋₁ · (∓x²) · (2k−1) / (k(2k+1))
             k += 1;
             term = term.mul(&arg, wp)?.scale_int(&IBig::from(2 * k - 1), wp)?;
-            term = match k.checked_mul(2 * k + 1) {
-                Some(d) => term.div_int(d, wp)?,
-                None => term.div_int(k, wp)?.div_int(2 * k + 1, wp)?,
-            };
+            term = term.div_int_product(k, 2 * k + 1, wp)?;
             // rₖ = |x²|(2k+1)/((k+1)(2k+3)); a ratio of 1 or more gives an infinite tail: keep going.
             // The denominator is bounded from below, so that the quotient stays an upper bound
             // of the true ratio even when it is wider than a `Word`.
@@ -195,24 +192,29 @@ impl<R: Round> Context<R> {
     ///
     /// # Remainder
     /// With `μ = x²`, the substitution `ρ = 1 − s²` in `erfi(x) = (2x/√π)∫₀¹e^{μs²}ds` gives
-    /// `T = μ∫₀¹e^{−μρ}(1 − ρ)^(−½)dρ`. Expanding `(1 − ρ)^(−½) = Σ(½)ₖρᵏ/k!` and integrating
-    /// term by term — `∫₀¹e^{−μρ}ρᵏdρ = k!(1 − Qₖ)/μ^(k+1)`, where `Qₖ` is the distribution
-    /// function of a Poisson law of mean `μ` — gives `T = Σₖ tₖ(1 − Qₖ)` with
-    /// `tₖ = (½)ₖμ^(−k)`, the terms of the loop. Truncating at `N` therefore leaves
-    /// `R_N = A_N − B_N` with `A_N = Σ_{k≥N}tₖ(1 − Qₖ)` and `B_N = Σ_{k<N}tₖQₖ`:
+    /// `T = μ∫₀¹e^{−μρ}(1 − ρ)^(−½)dρ`, while `tₖ = (½)ₖμ^(−k)` is `μ·(½)ₖ/k!` times the same
+    /// integrand integrated over `[0, ∞)` instead. The remainder is the difference of two
+    /// positive quantities. With `r_N(ρ) = Σ_{k≥N}(½)ₖρᵏ/k!` (positive on `[0, 1]`) and
+    /// `2N + 1 ≤ μ`:
     ///
-    /// * `tₖ₊₁/tₖ = (k + ½)/μ ≤ (N + ½)/μ ≤ 1/8` for `k ≥ N`, so `A_N ≤ t_N/(1 − 1/8)`.
-    /// * `Qₖ ≤ Q_N` and `tₖ = Π_{j<k}(j + ½)/μ ≤ (N/μ)ᵏ ≤ (1/8)ᵏ` for `k < N`, so
-    ///   `B_N ≤ Q_N/(1 − 1/8)`.
+    /// * `B_N = μΣ_{k<N}(½)ₖ/k!·∫₁^∞e^{−μρ}ρᵏdρ = Σ_{k<N}tₖQₖ`, `Qₖ = e^{−μ}Σ_{j≤k}μʲ/j!` the
+    ///   lower Poisson tail. Comparing that tail with its largest term,
+    ///   `Qₖ ≤ e^{−μ}μᵏ/k!·μ/(μ − k) ≤ 2e^{−μ}μᵏ/k!` for `k < N`, and `(½)ₖ/k! ≤ 1/√(πk)`
+    ///   summing to `1 + 2√(N/π)`, gives `B_N ≤ 2e^{−μ}(1 + 2√(N/π)) ≤ 4(μ + 1)e^{−μ}`.
+    /// * `A_N = μ∫₀¹e^{−μρ}r_N(ρ)dρ = Σ_{k≥N}tₖ(1 − Qₖ)`. For `N ≤ k < μ` only `1 − Qₖ ≤ 1`
+    ///   is used: `t_{N+m}/t_N ≤ 2^{−m}e^{m(m−1)/μ}`, whose sum over `m < μ − N` is below 3.5.
+    ///   For `k ≥ μ` the upper tail `1 − Qₖ ≤ e^{−μ}μ^(k+1)/(k+1)!·(k+2)/(k+2 − μ)` and
+    ///   `(½)ₖ/(k+1)! ≤ 1/(√π·k^(3/2))` bound the terms by
+    ///   `e^{−μ}/(√π·k^(3/2))·μ(k+2)/(k+2 − μ)`, which sum to at most `2(μ + 1)²e^{−μ}`.
+    ///   So `A_N ≤ 4t_N + 2(μ + 1)²e^{−μ}`.
     ///
-    /// `Q_N` is the lower Poisson tail, bounded by the exponential estimate
-    /// `Q_N ≤ exp(−(μ − N)²/(2μ)) =: E_N`. Assembling: **`|R_N| ≤ (8/7)(t_N + E_N)` for
-    /// `μ ≥ 8N + 4`** (the code asks for a margin on top).
+    /// Assembling: **`|R_N| ≤ 4t_N + 4(μ + 1)²e^{−μ}` for `2N + 1 ≤ μ`.**
     ///
     /// Unlike the `erfcx` series this one has same-sign terms, and its least term does not bound
-    /// the remainder: the piece `E_N` — the exponentially small contribution that the algebraic
-    /// expansion cannot see — has to be carried explicitly. Together with the precondition that
-    /// makes the kernel usable from roughly `μ ≈ 2·wp` on, against `0.7·wp` for the `erfcx` form.
+    /// the remainder: the piece in `e^{−μ}` — the exponentially small contribution that the
+    /// algebraic expansion cannot see — has to be carried explicitly. The kernel is usable where
+    /// `N` can be taken up to `(μ − 1)/2` with `4t_N` below a work-ulp, i.e. from roughly
+    /// `μ ≈ 0.8·wp` on (in bits), against `0.7·wp` for the `erfcx` form.
     fn erfi_scaled_series_ball<const B: Word>(
         &self,
         x: &Ball<B>,
@@ -247,30 +249,31 @@ impl<R: Round> Context<R> {
                 return Ok(None);
             }
             let ulp = ulp_mag(&sum.mid, wp);
-            // |R_N| ≤ (8/7)(|t_N| + E_N), budgeted as 4|t_N| + 2E_N: each piece below one work-ulp.
-            if next.mag().mul2().mul2() <= ulp {
+            // |R_N| ≤ 4|t_N| + 4(μ + 1)²e^(−μ) for 2N + 1 ≤ μ: each piece below half a work-ulp
+            let tail = next.mag().mul2().mul2();
+            if tail.mul2() <= ulp {
                 let n = k + 1;
                 let stokes = match &mu {
                     None => Mag::ZERO,
                     Some(mu) => {
-                        // the remainder bound is proven for μ ≥ 8N + 4; keep a margin
-                        let need = &IBig::from(n) * 8u8 + 16u8;
+                        // the remainder bound is proven for 2N + 1 ≤ μ; keep a margin
+                        let need = &IBig::from(n) * 2u8 + 1u8;
                         if Mag::from_repr_lower(&mu.mid).sub_down(&mu.rad) < Mag::from_int(&need) {
                             return Ok(None);
                         }
-                        // E_N = exp(−(μ − N)²/(2μ))
-                        let d = mu.sub(&Ball::exact_int(IBig::from(n), wp), wp)?;
-                        let expo = d.sqr(wp)?.div(mu, wp)?.div_int(2, wp)?;
-                        match self.exp_ball::<B>(&-expo, wp, None) {
-                            Ok(e) => e.mag(),
+                        match self.exp_ball::<B>(&-mu.clone(), wp, None) {
+                            Ok(e) => {
+                                let m1 = mu.mag().add(&Mag::ONE); // μ + 1, from above
+                                e.mag().mul(&m1).mul(&m1).mul2().mul2()
+                            }
                             Err(FpError::Underflow(_)) => Mag::ZERO,
                             Err(e) => return Err(e),
                         }
                     }
                 };
                 if stokes.mul2() <= ulp {
-                    sum.add_error(next.mag().mul2().mul2());
-                    sum.add_error(stokes.mul2());
+                    sum.add_error(tail);
+                    sum.add_error(stokes);
                     return Ok(Some(sum));
                 }
                 return Ok(None);
@@ -397,7 +400,7 @@ impl<R: Round> Context<R> {
             self.erf_series_elevated_ball(a, reborrow_cache(&mut cache), true)?
         };
         // erfcx(a) = e^{a²}·(1 − erf(a))
-        let e = self.exp_ball::<B>(&a.sqr(wp)?, wp, reborrow_cache(&mut cache))?;
+        let e = self.exp_ball::<B>(&square_for_exp(a, wp)?, wp, reborrow_cache(&mut cache))?;
         e.mul(&comp, wp)
     }
 
@@ -409,7 +412,7 @@ impl<R: Round> Context<R> {
     ) -> Result<Ball<B>, FpError> {
         let wp = self.precision;
         // The series needs about a² terms; the asymptotic kernel becomes usable around
-        // a² ≈ 2·wp and takes over from 2.5·wp.
+        // a² ≈ 0.8·wp (in bits) and takes over from 2.5·wp.
         let a2_log2 = 2.0 * a.mid.log2_bounds().0;
         if a2_log2 >= (2.5 * wp as f32).log2_bounds().1 {
             if let Some(t) = self.erfi_scaled_series_ball(a)? {
@@ -420,6 +423,30 @@ impl<R: Round> Context<R> {
         }
         let t = self.erf_series_ball(a, false)?;
         a.mul(&t, wp)?.mul(&k[1], wp)
+    }
+}
+
+/// `a²` as the argument of an exponential — the factor `e^{a²}` of `erfcx`. An `a²` below
+/// `B⁻⁴` ulps of `1` at the working precision, or one that falls under the exponent range
+/// altogether, is handed over as a bare radius around zero: it is below everything the
+/// exponential of `1` resolves there, whereas an exponentially small *midpoint* would send the
+/// exponential through a reduction quotient computed digit for digit.
+fn square_for_exp<const B: Word>(a: &Ball<B>, wp: usize) -> Result<Ball<B>, FpError> {
+    // `a.mag()` covers `a`, so its square covers `a²` whatever `sqr` reports
+    let cover = || Ok(Ball::with_error(Repr::zero(), a.mag().mul(&a.mag())));
+    match a.sqr(wp) {
+        Ok(a2) => {
+            // `lead` is one past the exponent of the leading digit: a² < B^(−wp−4) ⟺ lead + wp ≤ −3
+            let lead = a2.mid.exponent().saturating_add(a2.mid.digits() as isize);
+            if lead.saturating_add(wp as isize) <= -3 {
+                cover()
+            } else {
+                Ok(a2)
+            }
+        }
+        // |a|² below the smallest exponent
+        Err(FpError::Underflow(_)) => cover(),
+        Err(e) => Err(e),
     }
 }
 
@@ -459,6 +486,20 @@ impl<R: ErrorBounds> Context<R> {
     ///
     /// `erf(±∞) = ±1` and `erf(±0) = ±0`.
     ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_base::ParseError;
+    /// # use dashu_float::DBig;
+    /// # use core::str::FromStr;
+    /// use dashu_base::Approximation::*;
+    /// use dashu_float::{Context, round::{mode::HalfAway, Rounding::*}};
+    ///
+    /// let context = Context::<HalfAway>::new(8);
+    /// let a = DBig::from_str("1.25")?;
+    /// assert_eq!(context.erf(&a.repr(), None), Ok(Inexact(DBig::from_str("0.92290013")?, AddOne)));
+    /// # Ok::<(), ParseError>(())
+    /// ```
     /// # Panics
     ///
     /// Panics if the context precision is unlimited.
@@ -507,6 +548,20 @@ impl<R: ErrorBounds> Context<R> {
     ///
     /// `erfc(−∞) = 2`, `erfc(±0) = 1` and `erfc(+∞) = +0`.
     ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_base::ParseError;
+    /// # use dashu_float::DBig;
+    /// # use core::str::FromStr;
+    /// use dashu_base::Approximation::*;
+    /// use dashu_float::{Context, round::{mode::HalfAway, Rounding::*}};
+    ///
+    /// let context = Context::<HalfAway>::new(8);
+    /// let a = DBig::from_str("1.25")?;
+    /// assert_eq!(context.erfc(&a.repr(), None), Ok(Inexact(DBig::from_str("0.077099872")?, AddOne)));
+    /// # Ok::<(), ParseError>(())
+    /// ```
     /// # Panics
     ///
     /// Panics if the context precision is unlimited.
@@ -568,6 +623,20 @@ impl<R: ErrorBounds> Context<R> {
     ///
     /// `erfcx(−∞) = +∞`, `erfcx(±0) = 1` and `erfcx(+∞) = +0`.
     ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_base::ParseError;
+    /// # use dashu_float::DBig;
+    /// # use core::str::FromStr;
+    /// use dashu_base::Approximation::*;
+    /// use dashu_float::{Context, round::{mode::HalfAway, Rounding::*}};
+    ///
+    /// let context = Context::<HalfAway>::new(8);
+    /// let a = DBig::from_str("-0.75")?;
+    /// assert_eq!(context.erfcx(&a.repr(), None), Ok(Inexact(DBig::from_str("3.0031717")?, AddOne)));
+    /// # Ok::<(), ParseError>(())
+    /// ```
     /// # Panics
     ///
     /// Panics if the context precision is unlimited.
@@ -609,7 +678,8 @@ impl<R: ErrorBounds> Context<R> {
                 // erfcx(−a) = 2e^{a²} − erfcx(a)
                 let a = -x_ball;
                 let erfcx_a = work.erfcx_pos_ball(&a, &k, reborrow_cache(&mut cache))?;
-                let e = work.exp_ball::<B>(&a.sqr(wp)?, wp, reborrow_cache(&mut cache))?;
+                let e =
+                    work.exp_ball::<B>(&square_for_exp(&a, wp)?, wp, reborrow_cache(&mut cache))?;
                 two_ball(wp).mul(&e, wp)?.sub(&erfcx_a, wp)?
             } else {
                 work.erfcx_pos_ball(&x_ball, &k, reborrow_cache(&mut cache))?
@@ -622,6 +692,20 @@ impl<R: ErrorBounds> Context<R> {
     ///
     /// `erfi(±∞) = ±∞` and `erfi(±0) = ±0`.
     ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_base::ParseError;
+    /// # use dashu_float::DBig;
+    /// # use core::str::FromStr;
+    /// use dashu_base::Approximation::*;
+    /// use dashu_float::{Context, round::{mode::HalfAway, Rounding::*}};
+    ///
+    /// let context = Context::<HalfAway>::new(8);
+    /// let a = DBig::from_str("1.25")?;
+    /// assert_eq!(context.erfi(&a.repr(), None), Ok(Inexact(DBig::from_str("2.6691343")?, AddOne)));
+    /// # Ok::<(), ParseError>(())
+    /// ```
     /// # Panics
     ///
     /// Panics if the context precision is unlimited.
@@ -826,6 +910,10 @@ mod tests {
     const ERFI_NEG_1_5: &str =
         "-4.584733257284426942221381032382701256662242548351999108876627023744177";
     // T(x) = x√π·e^{−x²}·erfi(x): the quantity the `erfi` asymptotic kernel computes
+    const SCALED_ERFI_12: &str =
+        "1.0035090348957182476302988221314149437867660901795055523087136456459156";
+    const SCALED_ERFI_17: &str =
+        "1.0017391622191976166338253810504768360816251317997139277119693026397074";
     const SCALED_ERFI_18: &str =
         "1.001550410097875910949930831456723137068815978183653273044545409694276";
     const SCALED_ERFI_20: &str =
@@ -981,20 +1069,22 @@ mod tests {
         }
     }
 
-    // The `erfi` asymptotic kernel: its remainder bound carries the exponentially small piece
-    // `E_N` next to the first omitted term and needs `μ = x² ≥ 8N + 16`, so it refuses where the
-    // plain term bound would look sufficient.
+    // The `erfi` asymptotic kernel: its remainder bound carries the exponentially small piece in
+    // `e^{−μ}` next to the first omitted term and needs `2N + 1 ≤ μ = x²`, so it refuses where
+    // the terms alone would look sufficient.
     #[test]
     fn erfi_asymptotic_kernel_selects_by_size() {
         let ctx = Context::<mode::HalfEven>::new(160);
         // x = 3: the terms stop shrinking at ≈ 2^-12.5
-        // x = 12 and x = 17: 4|t_N| does get under the work-ulp (N = 61 and N = 37), but
-        //        μ = 144 and 289 are below 8N + 16 = 504 and 312: no proven remainder there
-        for x in ["3", "12", "17"] {
+        // x = 10: 4|t_N| would get under half a work-ulp from N = 50 on, but μ = 100 caps N at 49
+        for x in ["3", "10"] {
             assert!(ctx.erfi_scaled_series_ball(&xball(x)).unwrap().is_none(), "x = {x}");
         }
-        // x = 18, 20, 50: N = 35, 32, 20 satisfy the precondition and E_N is below the work-ulp
+        // x = 12 … 50: the precondition holds where 4|t_N| is small enough, and the piece in
+        // e^(−μ) is far below the work-ulp
         for (x, t) in [
+            ("12", SCALED_ERFI_12),
+            ("17", SCALED_ERFI_17),
             ("18", SCALED_ERFI_18),
             ("20", SCALED_ERFI_20),
             ("50", SCALED_ERFI_50),
