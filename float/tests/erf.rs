@@ -403,16 +403,21 @@ fn test_tiny_arguments() {
         .value();
     let one = F::ONE.with_precision(p).value();
     // 2^(−2^k) for k = 20, 40, and the two extreme exponents: 2^(−2^62) squares to the smallest
-    // representable power, 2^(−2^62 − 1) to one below it
-    for e in [
-        -(1isize << 20),
-        -(1isize << 40),
-        -(1isize << 62),
-        -(1isize << 62) - 1,
-    ] {
+    // representable power, 2^(−2^62 − 1) to one below it. The exponents are formed in `i64`; the
+    // ones beyond a 32-bit `isize` are skipped there.
+    let exponents = [
+        -(1i64 << 20),
+        -(1i64 << 40),
+        -(1i64 << 62),
+        -(1i64 << 62) - 1,
+    ]
+    .into_iter()
+    .filter_map(|e| isize::try_from(e).ok())
+    .collect::<Vec<_>>();
+    for e in &exponents {
         for sign in [1isize, -1] {
             let sig = if sign < 0 { -IBig::ONE } else { IBig::ONE };
-            let x = F::from_repr(Repr::<2>::new(sig, e), Context::new(p));
+            let x = F::from_repr(Repr::<2>::new(sig, *e), Context::new(p));
             let want = wide
                 .mul::<2>(x.repr(), two_over_sqrt_pi.repr())
                 .unwrap()

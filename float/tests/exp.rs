@@ -253,9 +253,14 @@ fn test_exp_tiny_argument() {
             dashu_float::Context::new(p),
         )
     };
-    for k in [20usize, 26, 40, 61] {
+    // The exponents are formed in `i64`; the ones beyond a 32-bit `isize` are skipped there.
+    let tiny = [20u32, 26, 40, 61]
+        .into_iter()
+        .filter_map(|k| isize::try_from(-(1i64 << k)).ok())
+        .collect::<Vec<_>>();
+    for e in &tiny {
         for sign in [1isize, -1] {
-            let x = signed(-(1 << k), sign);
+            let x = signed(*e, sign);
             assert_eq!(x.clone().exp(), one);
             // exp_m1 keeps the argument itself
             assert_eq!(x.clone().exp_m1(), x);
@@ -263,14 +268,14 @@ fn test_exp_tiny_argument() {
     }
     // and down to the end of the exponent range for `exp`: 2^(isize::MIN + p − 1) is the smallest
     // number that keeps all its digits, and its square is not representable at all
-    for e in [-(1isize << 62), isize::MIN + 60, isize::MIN + 52] {
+    for e in [isize::MIN + 60, isize::MIN + 52] {
         for sign in [1isize, -1] {
             let x = signed(e, sign);
             assert_eq!(x.clone().exp(), one, "exp of 2^{e}");
         }
     }
     // `exp_m1` returns the argument itself while that is a certifiable result
-    let x = signed(-(1isize << 62), 1);
+    let x = signed(tiny[tiny.len() - 1], 1);
     assert_eq!(x.clone().exp_m1(), x);
 }
 
@@ -298,16 +303,21 @@ fn test_exp_tiny_argument_rounding_modes() {
         -(p as isize) - 5,
         -(p as isize) - 8,
         -(p as isize) - 20,
-        -(1isize << 20),
-        -(1isize << 40),
-        -(1isize << 62),
-    ];
+    ]
+    .into_iter()
+    // the larger ones are formed in `i64`; beyond a 32-bit `isize` they are skipped there
+    .chain(
+        [20u32, 40, 62]
+            .into_iter()
+            .filter_map(|k| isize::try_from(-(1i64 << k)).ok()),
+    )
+    .collect::<Vec<_>>();
     macro_rules! check {
         ($mode:ty, $pos:expr, $neg:expr) => {{
             let context = Context::<$mode>::new(p);
-            for e in exponents {
+            for e in &exponents {
                 for (sign, want) in [(Sign::Positive, &$pos), (Sign::Negative, &$neg)] {
-                    let x = Repr::<2>::new(IBig::from_parts(sign, UBig::ONE), e);
+                    let x = Repr::<2>::new(IBig::from_parts(sign, UBig::ONE), *e);
                     match context.exp(&x, None).unwrap() {
                         Inexact(ref v, _) => {
                             assert_eq!(v.repr(), want, "exp(2^{e}) in {}", stringify!($mode));
