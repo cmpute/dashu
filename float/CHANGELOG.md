@@ -15,6 +15,13 @@
   `erfc`), and the general verdict `Context::saturated_integer_endpoint` it shares with
   `near_one_endpoint` (both `#[doc(hidden)]`).
 
+### Fix
+- A power-series term divided by an integer wider than a machine word kept too large a radius:
+  the divisor was cut to the word size on the radius side. With 16-bit words `sin`, `cos`,
+  `sinh` and `cosh` meet such divisors from their 128th term on and `erf` from its 181st; in
+  `erf`'s power series the inflated radii grew from term to term, so the evaluation never
+  settled.
+
 ## 0.6.3
 
 ### Add

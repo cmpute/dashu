@@ -84,6 +84,12 @@ fn mag_int<const B: Word>(k: u64) -> Mag {
     Mag::from_repr(&Repr::<B>::new(IBig::from(k), 0))
 }
 
+/// The exact integer `k` as a magnitude bound from below — for the denominator of a ratio,
+/// where an upper bound would shrink the quotient.
+fn mag_int_lower<const B: Word>(k: u64) -> Mag {
+    Mag::from_repr_lower(&Repr::<B>::new(IBig::from(k), 0))
+}
+
 /// `B^e` as a magnitude bound.
 fn mag_pow<const B: Word>(e: isize) -> Mag {
     Mag::from_repr(&Repr::<B>::new(IBig::ONE, e))
@@ -209,7 +215,7 @@ fn series_step<const B: Word>(
     let carried = disk
         .mul(factor_mag)
         .mul(&mag_int::<B>(numer))
-        .div(&mag_int::<B>(denom));
+        .div(&mag_int_lower::<B>(denom));
     let CBall { re, im } = fresh;
     let fresh = if re.rad <= im.rad { im.rad } else { re.rad };
     let disk = carried.add(&fresh);
@@ -393,7 +399,7 @@ fn erf_series<const B: Word>(z2: &CBall<B>, prec: usize) -> Result<CBall<B>, FpE
         disk = carried;
         let ratio = z2_mag
             .mul(&mag_int::<B>(2 * k + 1))
-            .div(&mag_int::<B>((k + 1) * (2 * k + 3)));
+            .div(&mag_int_lower::<B>((k + 1) * (2 * k + 3)));
         let rest = Mag::ONE.sub_down(&ratio);
         let tail = if rest.is_zero() {
             Mag::INFINITY

@@ -131,13 +131,20 @@ impl<const B: Word> Ball<B> {
         Ok(Self { mid, rad })
     }
 
-    /// `self / k` with `k` an exact small integer (the series hot path): `rad_a/k + ε`.
+    /// `self / k` with `k` an exact positive integer (the series hot path): `rad_a/k + ε`.
+    ///
+    /// `k` need not fit a `Word`. With narrow words a series divisor such as `k(2k+1)` outgrows
+    /// one within a few hundred terms, and a radius divided by only the low `Word::BITS` bits of
+    /// it stays too wide at every term — in a long series it then grows without bound and the
+    /// tail test never passes.
     pub(crate) fn div_int(&self, k: usize, prec: usize) -> Result<Self, FpError> {
         debug_assert!(k > 0, "division by zero integer");
         let ctx = Context::<mode::HalfEven>::new(prec);
-        let k_repr = Repr::<B>::new(IBig::from(k as u64), 0);
-        let (mid, eps) = finish_mid(ctx.div(&self.mid, &k_repr)?, prec);
-        let rad = self.rad.div(&Mag::from_word(k as Word)).add(&eps);
+        let k_int = IBig::from(k as u64);
+        // from below: dividing by more than `k` would under-state the radius
+        let k_lower = Mag::from_int_lower(&k_int);
+        let (mid, eps) = finish_mid(ctx.div(&self.mid, &Repr::<B>::new(k_int, 0))?, prec);
+        let rad = self.rad.div(&k_lower).add(&eps);
         Ok(Self { mid, rad })
     }
 
@@ -469,6 +476,26 @@ mod tests {
         );
         let s = x.scale_int(&IBig::from(-4), p).unwrap();
         assert_covers(&s, &Repr::new(IBig::from(-4938268), 0));
+    }
+
+    #[test]
+    fn div_int_scales_the_radius_by_the_whole_divisor() {
+        let p = 10;
+        // `1000·k` exactly, with a radius: the quotient is the exact integer 1000 and the
+        // radius shrinks by all of `k`. A divisor wider than a `Word` only exists when `usize`
+        // is the wider type; otherwise the largest divisor stands in.
+        let k = if Word::BITS < usize::BITS {
+            Word::MAX as usize * 2 + 3
+        } else {
+            usize::MAX
+        };
+        let x = B2::with_error(Repr::<2>::new(IBig::from(1000u32) * k, 0), Mag::ONE);
+        let q = x.div_int(k, p).unwrap();
+        assert_eq!(q.mid, Repr::new(IBig::from(1000), 0));
+        assert_eq!(q.rad, Mag::ONE.div(&Mag::from_int_lower(&IBig::from(k))));
+        // well below 1 — divided by the low `Word::BITS` bits of `k` alone (3, in the wide
+        // case) it would have stayed near 1/3
+        assert!(q.rad.mul2().mul2().mul2().mul2() < Mag::ONE);
     }
 
     #[test]

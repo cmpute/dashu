@@ -119,10 +119,12 @@ impl<R: Round> Context<R> {
                 Some(d) => term.div_int(d, wp)?,
                 None => term.div_int(k, wp)?.div_int(2 * k + 1, wp)?,
             };
-            // rₖ = |x²|(2k+1)/((k+1)(2k+3)); a ratio of 1 or more gives an infinite tail: keep going
+            // rₖ = |x²|(2k+1)/((k+1)(2k+3)); a ratio of 1 or more gives an infinite tail: keep going.
+            // The denominator is bounded from below, so that the quotient stays an upper bound
+            // of the true ratio even when it is wider than a `Word`.
             let ratio = x2_mag
                 .mul(&Mag::from_int(&IBig::from(2 * k + 1)))
-                .div(&Mag::from_int(&(IBig::from(k + 1) * (2 * k + 3))));
+                .div(&Mag::from_int_lower(&(IBig::from(k + 1) * (2 * k + 3))));
             let tail = term.mag().div(&Mag::ONE.sub_down(&ratio));
             if tail.mul(&x_mag).mul2().mul2() <= ulp_lb {
                 sum.add_error(tail);

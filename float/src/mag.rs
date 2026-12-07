@@ -153,6 +153,13 @@ impl Mag {
         significand_bound(n, true)
     }
 
+    /// The largest `Mag` bounding the magnitude of `n` from below (sign ignored) — the twin
+    /// for the denominators of ratios, where an upper bound would shrink the quotient. Exact
+    /// up to `Word::BITS` significant bits; O(1), no allocation.
+    pub(crate) fn from_int_lower(n: &IBig) -> Mag {
+        significand_bound(n, false)
+    }
+
     /// The smallest `Mag` bounding the magnitude of the float `repr` from above
     /// (`|significand| · BASE^exponent`, sign ignored).
     pub fn from_repr<const B: Word>(repr: &Repr<B>) -> Mag {
@@ -699,6 +706,21 @@ mod tests {
         let m3 = Mag::from_int(&three_words);
         assert!(dycmp(dy(&m3), dyi(three_words.clone())) != Less);
         assert_normalized(&[&m, &m3]);
+    }
+
+    #[test]
+    fn from_int_lower_rounds_down_at_width() {
+        // fits a Word: exact, the same bound as the upper twin
+        let small = IBig::from(12345u32);
+        assert_eq!(Mag::from_int_lower(&small), Mag::from_word(12345));
+        // two words: lower-bounded, and within one Mag-ulp of the value
+        let wide = (IBig::ONE << (Word::BITS as usize + 1)) + IBig::from(3u32);
+        let low = Mag::from_int_lower(&wide);
+        assert!(dycmp(dy(&low), dyi(wide.clone())) != Greater);
+        let up = Mag::from_int(&wide);
+        assert!(dycmp(dy(&low), dyi(wide.clone())) != Equal);
+        assert!(dycmp(dy(&up), dy(&low)) != Equal);
+        assert_normalized(&[&low]);
     }
 
     #[test]
