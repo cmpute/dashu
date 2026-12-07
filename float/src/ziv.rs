@@ -385,6 +385,7 @@ impl<R: ErrorBounds> Context<R> {
 mod tests {
     use super::*;
     use crate::round::mode;
+    use dashu_base::EstimatedLog2;
 
     type F = crate::FBig<mode::HalfEven>;
 
@@ -500,6 +501,72 @@ mod tests {
         assert_eq!(r2, Err(FpError::OutOfDomain));
     }
 
+    // The preimage of a candidate that is a power of the base stops one narrow gap short on the
+    // side toward zero — the values below `B^e` are spaced `ulp/B` apart, not `ulp` — and half a
+    // narrow gap short for the nearest modes. A ball reaching across that boundary may contain a
+    // value that rounds to the predecessor, so it must not be certified. (The bounds used to be
+    // `ulp` on both sides, which certified such balls.)
+    #[test]
+    fn contained_respects_the_narrow_gap_below_a_power_of_the_base() {
+        use crate::round::mode;
+        // `sig × 10^exp` as a raw representation
+        let r = |sig: i64, exp: isize| Repr::<10>::new(IBig::from(sig), exp);
+        // the three-digit candidate `sig × 10^exp`, and the containment verdict for the ball
+        // `(a, e)` in mode `$mode`
+        macro_rules! verdict {
+            ($mode:ty, $y:expr, $a:expr, $e:expr) => {{
+                let y = crate::FBig::<$mode, 10>::new($y.clone(), Context::new(3));
+                Context::<$mode>::contained::<10>(&$a, &$e, &y)
+            }};
+        }
+        // around 1.00 the floats are 0.99, 0.999, 1.00, 1.01: the gaps are 0.001 and 0.01
+        let one = r(100, -2);
+        let neg_one = r(-100, -2);
+
+        // Up rounds (0.999, 1.00] to 1.00: a ball reaching the predecessor is not inside it …
+        assert!(!verdict!(mode::Up, one, r(9994, -4), r(4, -4)));
+        // … while one that stays above it is
+        assert!(verdict!(mode::Up, one, r(9994, -4), r(2, -4)));
+        // Down rounds [−1.00, −0.999) to −1.00, and Away takes the inward side of either sign
+        assert!(!verdict!(mode::Down, neg_one, r(-995, -3), r(4, -3)));
+        assert!(verdict!(mode::Down, neg_one, r(-9995, -4), r(4, -4)));
+        assert!(!verdict!(mode::Away, one, r(9994, -4), r(4, -4)));
+        assert!(verdict!(mode::Away, one, r(9994, -4), r(2, -4)));
+        assert!(!verdict!(mode::Away, neg_one, r(-9992, -4), r(25, -5)));
+        assert!(verdict!(mode::Away, neg_one, r(-9995, -4), r(4, -4)));
+
+        // the nearest modes stop at the midpoints 0.9995 and −0.9995
+        assert!(!verdict!(mode::HalfEven, one, r(99951, -5), r(2, -5)));
+        assert!(verdict!(mode::HalfEven, one, r(99953, -5), r(2, -5)));
+        assert!(!verdict!(mode::HalfEven, neg_one, r(-99951, -5), r(2, -5)));
+        assert!(verdict!(mode::HalfEven, neg_one, r(-99953, -5), r(2, -5)));
+        assert!(!verdict!(mode::HalfAway, one, r(99951, -5), r(2, -5)));
+        assert!(verdict!(mode::HalfAway, one, r(99953, -5), r(2, -5)));
+        assert!(!verdict!(mode::HalfAway, neg_one, r(-99951, -5), r(2, -5)));
+        assert!(verdict!(mode::HalfAway, neg_one, r(-99953, -5), r(2, -5)));
+
+        // Zero rounds toward zero, so its preimage was never affected: [1.00, 1.01)
+        assert!(!verdict!(mode::Zero, one, r(1004, -3), r(5, -3)));
+        assert!(verdict!(mode::Zero, one, r(1004, -3), r(4, -3)));
+
+        // an ordinary candidate keeps the wide gaps on both sides: (1.00, 1.02) around 1.01
+        let one_oh_one = r(101, -2);
+        assert!(verdict!(mode::Up, one_oh_one, r(1004, -3), r(35, -4)));
+        assert!(!verdict!(mode::Up, one_oh_one, r(1004, -3), r(45, -4)));
+
+        // binary, three bits: 1.00₂ has the predecessor 0.11₂ = 224/256, one eighth below
+        let r2 = |sig: i64, exp: isize| Repr::<2>::new(IBig::from(sig), exp);
+        let y = crate::FBig::<mode::Up, 2>::new(r2(4, -2), Context::new(3));
+        assert!(!Context::<mode::Up>::contained::<2>(&r2(219, -8), &r2(1, -8), &y));
+        assert!(Context::<mode::Up>::contained::<2>(&r2(227, -8), &r2(2, -8), &y));
+
+        // ternary, three digits: 1.00₃ = 9 has the predecessor 222₃/3 = 26/3, one third below
+        let r3 = |sig: i64, exp: isize| Repr::<3>::new(IBig::from(sig), exp);
+        let y = crate::FBig::<mode::Up, 3>::new(r3(9, 0), Context::new(3));
+        assert!(!Context::<mode::Up>::contained::<3>(&r3(80, -2), &r3(2, -2), &y));
+        assert!(Context::<mode::Up>::contained::<3>(&r3(80, -2), &r3(1, -2), &y));
+    }
+
     // The guard-digit heuristic should let exp/ln converge in at most one retry for typical
     // inputs. A single retry on a near-tie is by design (Ziv certifies correctness; the guard only
     // controls the first-attempt hit rate). This catches gross guard mis-sizing (many retries),
@@ -528,10 +595,18 @@ mod tests {
                 LAST_ZIV_RETRIES.with(|c| c.set(usize::MAX));
                 let _ = x.exp();
                 let exp_retries = LAST_ZIV_RETRIES.with(|c| c.get());
-                assert!(
-                    exp_retries <= MAX_RETRIES,
-                    "exp({x}) at p={p} took {exp_retries} retries (expected <= {MAX_RETRIES})"
-                );
+                if exp_retries == usize::MAX {
+                    // the loop was never entered: exp resolves |x| < 2^(-p-4) from the mode alone
+                    assert!(
+                        x.log2_est() < -(p as f32 + 4.0),
+                        "exp({x}) at p={p} skipped the Ziv loop above its cutoff"
+                    );
+                } else {
+                    assert!(
+                        exp_retries <= MAX_RETRIES,
+                        "exp({x}) at p={p} took {exp_retries} retries (expected <= {MAX_RETRIES})"
+                    );
+                }
             }
         }
     }

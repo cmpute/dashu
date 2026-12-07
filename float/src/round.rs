@@ -170,6 +170,11 @@ pub trait ErrorBounds: Round {
     /// error range with left bound `f - L` and right bound `f + R`. The two boolean values `incl_L`
     /// and `incl_R` represents whether the bounds `f - L` and `f + R` are inclusive respectively.
     ///
+    /// The interval is the preimage of `f`: every real in it rounds to `f` under the mode, and it
+    /// reaches as far as the rounding boundaries next to `f`. A directed mode takes the whole gap
+    /// to the neighbor it rounds away from and a nearest mode half of each gap — which is why the
+    /// gap toward zero is one power of the base shorter at a power of the base.
+    ///
     /// When the input number has unlimited precision, the output must be (ZERO, ZERO, true, true).
     fn error_bounds<const B: Word>(f: &FBig<Self, B>)
         -> (FBig<Self, B>, FBig<Self, B>, bool, bool);
@@ -196,6 +201,40 @@ impl Round for mode::Zero {
     }
 }
 
+/// The gaps from a nonzero `f` of limited precision to its two neighbors, `(f − pred f, succ f − f)`.
+///
+/// Both are `ulp(f)` for an ordinary value. They differ at a power of the base — the value whose
+/// normalized significand is `1`: the numbers just below `B^e` carry one more digit at a lower
+/// exponent, so the gap crossing that boundary — the one toward zero, for either sign — is
+/// `ulp(f)/B`. (At unlimited precision there is no neighbor; the callers answer before consulting
+/// this.)
+fn neighbor_gaps<M: Round, const B: Word>(f: &FBig<M, B>) -> (FBig<M, B>, FBig<M, B>) {
+    let ulp = f.ulp();
+    let inward = if f.repr.significand.abs_cmp(&UBig::ONE).is_eq() {
+        let mut repr = ulp.repr.clone();
+        repr.exponent = repr.exponent.saturating_sub(1);
+        FBig::new(repr, f.context)
+    } else {
+        ulp.clone()
+    };
+    if f.repr().sign() == Sign::Positive {
+        (inward, ulp)
+    } else {
+        (ulp, inward)
+    }
+}
+
+/// Half of a gap from [`neighbor_gaps`]: the rounding boundary in the middle of it, with the base
+/// halved together with the exponent. The halving rounds up: for an odd base the boundary
+/// `B^e/2` is not representable, and rounding it down would leave out the representable values
+/// just below it, which do round to `f`.
+fn half_gap<M: Round, const B: Word>(gap: &FBig<M, B>) -> FBig<M, B> {
+    let mut half = gap.clone();
+    half.repr.exponent = half.repr.exponent.saturating_sub(1);
+    half.repr.significand = UBig::from_word((B + 1) / 2).into(); // ceil division
+    half
+}
+
 impl ErrorBounds for mode::Zero {
     #[inline]
     fn error_bounds<const B: Word>(
@@ -212,9 +251,12 @@ impl ErrorBounds for mode::Zero {
             // round *to* each signed-zero target under this directed mode.)
             (f.ulp(), f.ulp(), false, false)
         } else {
+            // toward zero: the values that round to `f` reach from the neighbor beyond it in the
+            // direction of zero, up to `f` itself
+            let (below, above) = neighbor_gaps(f);
             match f.repr().sign() {
-                Sign::Positive => (FBig::ZERO, f.ulp(), true, false),
-                Sign::Negative => (f.ulp(), FBig::ZERO, false, true),
+                Sign::Positive => (FBig::ZERO, above, true, false),
+                Sign::Negative => (below, FBig::ZERO, false, true),
             }
         }
     }
@@ -258,9 +300,11 @@ impl ErrorBounds for mode::Away {
             // for `-0` (and any other precision-0 value).
             (FBig::ZERO, FBig::ZERO, true, true)
         } else {
+            // away from zero: from `f` up to (not including) the neighbor beyond it
+            let (below, above) = neighbor_gaps(f);
             match f.repr().sign() {
-                Sign::Positive => (f.ulp(), FBig::ZERO, false, true),
-                Sign::Negative => (FBig::ZERO, f.ulp(), true, false),
+                Sign::Positive => (below, FBig::ZERO, false, true),
+                Sign::Negative => (FBig::ZERO, above, true, false),
             }
         }
     }
@@ -290,7 +334,8 @@ impl ErrorBounds for mode::Down {
     fn error_bounds<const B: Word>(
         f: &FBig<Self, B>,
     ) -> (FBig<Self, B>, FBig<Self, B>, bool, bool) {
-        (FBig::ZERO, f.ulp(), true, false)
+        let (_, above) = neighbor_gaps(f);
+        (FBig::ZERO, above, true, false)
     }
 }
 
@@ -318,7 +363,8 @@ impl ErrorBounds for mode::Up {
     fn error_bounds<const B: Word>(
         f: &FBig<Self, B>,
     ) -> (FBig<Self, B>, FBig<Self, B>, bool, bool) {
-        (f.ulp(), FBig::ZERO, false, true)
+        let (below, _) = neighbor_gaps(f);
+        (below, FBig::ZERO, false, true)
     }
 }
 
@@ -367,9 +413,8 @@ impl ErrorBounds for mode::HalfAway {
             return (FBig::ZERO, FBig::ZERO, true, true);
         }
 
-        let mut half_ulp = f.ulp();
-        half_ulp.repr.exponent -= 1;
-        half_ulp.repr.significand = UBig::from_word((B + 1) / 2).into(); // ceil division
+        let (below, above) = neighbor_gaps(f);
+        let (half_below, half_above) = (half_gap(&below), half_gap(&above));
 
         let (incl_l, incl_r) = if f.repr.is_pos_zero() {
             // `+0` is the canonical zero with the symmetric half-ulp interval on both sides.
@@ -382,7 +427,7 @@ impl ErrorBounds for mode::HalfAway {
         } else {
             (true, false)
         };
-        (half_ulp.clone(), half_ulp, incl_l, incl_r)
+        (half_below, half_above, incl_l, incl_r)
     }
 }
 
@@ -432,20 +477,24 @@ impl ErrorBounds for mode::HalfEven {
             return (FBig::ZERO, FBig::ZERO, true, true);
         }
 
-        let mut half_ulp = f.ulp();
-        half_ulp.repr.exponent -= 1;
-        half_ulp.repr.significand = UBig::from_word((B + 1) / 2).into(); // ceil division
+        let (below, above) = neighbor_gaps(f);
+        let (half_below, half_above) = (half_gap(&below), half_gap(&above));
 
         // `-0` carries a sign (a distinct rounding target), so it takes the one-sided (Negative)
-        // interval, matching `mode::HalfAway::error_bounds`. `+0` (significand 0, even) and all
-        // nonzero values fall through to the round-to-even parity rule.
+        // interval and `+0` the symmetric open one, matching `mode::HalfAway::error_bounds`. The
+        // nonzero values follow the round-to-even rule: a tie goes to the even `precision`-digit
+        // significand, which is the stored one padded with zeros to the precision — even as soon
+        // as the base is even and there is padding.
         let (incl_l, incl_r) = if f.repr.is_neg_zero() {
             (false, true)
+        } else if f.repr.is_pos_zero() {
+            (false, false)
         } else {
-            let incl = f.repr.significand.bit(0);
+            let padded_even = B % 2 == 0 && f.repr.digits() < f.precision();
+            let incl = padded_even || !f.repr.significand.bit(0);
             (incl, incl)
         };
-        (half_ulp.clone(), half_ulp, incl_l, incl_r)
+        (half_below, half_above, incl_l, incl_r)
     }
 }
 
@@ -659,5 +708,56 @@ mod tests {
             (-1,  2, -3, NoOp  , SubOne, NoOp  , SubOne, SubOne, SubOne),
         ];
         test_cases.iter().for_each(test_all_rounding);
+    }
+
+    // The preimage of a power of the base stops one narrow gap short toward zero — the values
+    // below `B^e` are spaced `ulp/B` apart — and half a narrow gap short for the nearest modes.
+    #[test]
+    fn test_error_bounds_at_a_power_of_the_base() {
+        // (L, R, incl_L, incl_R) of the three-digit value `sig × 10^exp`, the bounds as
+        // `(significand, exponent)`
+        fn check<R: ErrorBounds>(
+            sig: i32,
+            exp: isize,
+            expected: [(i32, isize); 2],
+            incl: (bool, bool),
+        ) {
+            let f = FBig::<R, 10>::new(crate::Repr::new(sig.into(), exp), crate::Context::new(3));
+            let (l, r, incl_l, incl_r) = R::error_bounds::<10>(&f);
+            let parts = |x: &FBig<R, 10>| {
+                let repr = x.repr();
+                (i32::try_from(repr.significand.clone()).unwrap(), repr.exponent)
+            };
+            assert_eq!([parts(&l), parts(&r)], expected);
+            assert_eq!((incl_l, incl_r), incl);
+        }
+
+        // 1.00: the gaps are 0.001 below and 0.01 above
+        check::<mode::Zero>(100, -2, [(0, 0), (1, -2)], (true, false));
+        check::<mode::Down>(100, -2, [(0, 0), (1, -2)], (true, false));
+        check::<mode::Up>(100, -2, [(1, -3), (0, 0)], (false, true));
+        check::<mode::Away>(100, -2, [(1, -3), (0, 0)], (false, true));
+        check::<mode::HalfEven>(100, -2, [(5, -4), (5, -3)], (true, true));
+        check::<mode::HalfAway>(100, -2, [(5, -4), (5, -3)], (true, false));
+        // −1.00: 0.01 below and 0.001 above
+        check::<mode::Zero>(-100, -2, [(1, -2), (0, 0)], (false, true));
+        check::<mode::Down>(-100, -2, [(0, 0), (1, -3)], (true, false));
+        check::<mode::Up>(-100, -2, [(1, -2), (0, 0)], (false, true));
+        check::<mode::Away>(-100, -2, [(0, 0), (1, -3)], (true, false));
+        check::<mode::HalfEven>(-100, -2, [(5, -3), (5, -4)], (true, true));
+        check::<mode::HalfAway>(-100, -2, [(5, -3), (5, -4)], (false, true));
+        // 1.01: the gaps are 0.01 on both sides, and a tie moves on from the odd significand
+        check::<mode::Up>(101, -2, [(1, -2), (0, 0)], (false, true));
+        check::<mode::HalfEven>(101, -2, [(5, -3), (5, -3)], (false, false));
+        check::<mode::HalfAway>(101, -2, [(5, -3), (5, -3)], (true, false));
+        // a short significand that is no power of the base keeps the ordinary gaps: 2.00 and
+        // 1.02 have 0.01 on both sides
+        check::<mode::Up>(2, 0, [(1, -2), (0, 0)], (false, true));
+        check::<mode::Up>(102, -2, [(1, -2), (0, 0)], (false, true));
+
+        // 1.52 keeps both ties, and so does 1.50, whose stored `15` is padded with an even digit
+        check::<mode::HalfEven>(152, -2, [(5, -3), (5, -3)], (true, true));
+        check::<mode::HalfEven>(15, -1, [(5, -3), (5, -3)], (true, true));
+        check::<mode::HalfAway>(15, -1, [(5, -3), (5, -3)], (true, false));
     }
 }

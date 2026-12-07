@@ -8,15 +8,24 @@
   `CachedCBig`. `erfcx` is the scaled complementary error function `e^{z²}·erfc(z)`, `erfi` the
   imaginary error function `−i·erf(iz)`. The symmetries (`erf(−z) = −erf(z)`,
   `erfc(−z) = 2 − erfc(z)`, `erfcx(−z) = 2e^{z²} − erfcx(z)`, `erfi(z) = −i·erf(iz)`) are
-  applied inside the Ziv loop, so each part is rounded as the value it finally is; the axes
-  reuse `dashu-float`'s real kernels. An infinite real part gives the exact limit, an infinite
-  imaginary part is `Err(FpError::Indeterminate)`. An argument too deep in the wedge around a
-  diagonal `Re z = ±Im z` (`|Re z| ≳ 106` there, where neither asymptotic series converges and
-  the power series would need an infeasible precision) is rejected with the same error.
+  applied inside the Ziv loop, so each part is rounded as the value it finally is; the real
+  axis reuses `dashu-float`'s real kernels and `erfcx` on the imaginary axis is evaluated as
+  the two real functions it is. An infinite real part gives the exact limit, an infinite
+  imaginary part is `Err(FpError::Indeterminate)`. So is an argument with `|Re z| > 106` that
+  the asymptotic series cannot resolve at the context's precision — at the usual precisions the
+  wedge around a diagonal `Re z = ±Im z` (`erf(200 + 200.3i)` at 200 bits, for instance), which
+  narrows as the precision grows.
 
 ### Change
 - Use sign multiplication for the signed-zero square case and compare magnitudes without
   constructing redundant absolute-value temporaries in tests.
+
+### Fix
+- A result part whose exact value lies within the error radius of the rounding boundary that a
+  power of the base (`1`, `10`, `0.1`, …) shares with its neighbor toward zero is rounded
+  correctly: the containment test takes the preimage of a candidate from `dashu-float`'s
+  `ErrorBounds::error_bounds`, whose gap toward zero was too wide there (see the `dashu-float`
+  changelog).
 
 ## 0.6.2
 
