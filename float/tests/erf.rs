@@ -1,7 +1,6 @@
 //! Tests for the error functions: fixture values, IEEE-754 special values, saturation and range
 //! errors, identities, the cached wrapper, and a precision sweep against a high-precision oracle.
 
-use core::str::FromStr;
 use std::{cell::RefCell, rc::Rc};
 
 use dashu_base::{EstimatedLog2, Sign};
@@ -10,6 +9,8 @@ use dashu_float::{
     CachedFBig, ConstCache, Context, DBig, FBig, Repr, Word,
 };
 use dashu_int::IBig;
+
+mod helper_macros;
 
 /// Whether two values are numerically equal (sign included). The saturated and special results
 /// are bare integers rather than `p`-digit significands, so `==` does not apply to them.
@@ -22,104 +23,103 @@ fn test_values() {
     // 40-digit fixtures (x, erf, erfc, erfcx, erfi), generated with mpmath
     let cases = [
         (
-            "0.1",
-            "0.1124629160182848922032750717439683832217",
-            "0.8875370839817151077967249282560316167783",
-            "0.8964569799691266419318837486440422701887",
-            "0.1132151741695997929626877647200452727805",
+            dbig!(0.1),
+            dbig!(0.1124629160182848922032750717439683832217),
+            dbig!(0.8875370839817151077967249282560316167783),
+            dbig!(0.8964569799691266419318837486440422701887),
+            dbig!(0.1132151741695997929626877647200452727805),
         ),
         (
-            "0.5",
-            "0.5204998778130465376827466538919645287365",
-            "0.4795001221869534623172533461080354712635",
-            "0.6156903441929258748707934226837419367823",
-            "0.6149520946965109808396811856236413930513",
+            dbig!(0.5),
+            dbig!(0.5204998778130465376827466538919645287365),
+            dbig!(0.4795001221869534623172533461080354712635),
+            dbig!(0.6156903441929258748707934226837419367823),
+            dbig!(0.6149520946965109808396811856236413930513),
         ),
         (
-            "1",
-            "0.8427007929497148693412206350826092592961",
-            "0.1572992070502851306587793649173907407039",
-            "0.4275835761558070044107503444905151808202",
-            "1.650425758797542876025337729561362443896",
+            dbig!(1),
+            dbig!(0.8427007929497148693412206350826092592961),
+            dbig!(0.1572992070502851306587793649173907407039),
+            dbig!(0.4275835761558070044107503444905151808202),
+            dbig!(1.650425758797542876025337729561362443896),
         ),
         (
-            "1.234",
-            "0.9190394169576684157198123662625681813853",
-            "0.08096058304233158428018763373743181861471",
-            "0.3711916132802694188666090647574801306276",
-            "2.584695902591370496873110460643042436215",
+            dbig!(1.234),
+            dbig!(0.9190394169576684157198123662625681813853),
+            dbig!(0.08096058304233158428018763373743181861471),
+            dbig!(0.3711916132802694188666090647574801306276),
+            dbig!(2.584695902591370496873110460643042436215),
         ),
         (
-            "1.5",
-            "0.9661051464753107270669762616459478586814",
-            "0.03389485352468927293302373835405214131859",
-            "0.3215854164543175023543225877232655690292",
-            "4.584733257284426942221381032382701256662",
+            dbig!(1.5),
+            dbig!(0.9661051464753107270669762616459478586814),
+            dbig!(0.03389485352468927293302373835405214131859),
+            dbig!(0.3215854164543175023543225877232655690292),
+            dbig!(4.584733257284426942221381032382701256662),
         ),
         (
-            "2",
-            "0.9953222650189527341620692563672529286109",
-            "0.004677734981047265837930743632747071389108",
-            "0.2553956763105057438650885809085427633026",
-            "18.56480241457555259870429191324101719886",
+            dbig!(2),
+            dbig!(0.9953222650189527341620692563672529286109),
+            dbig!(0.004677734981047265837930743632747071389108),
+            dbig!(0.2553956763105057438650885809085427633026),
+            dbig!(18.56480241457555259870429191324101719886),
         ),
         (
-            "2.5",
-            "0.9995930479825550410604357842600250872797",
-            "0.0004069520174449589395642157399749127203487",
-            "0.2108063640611435806471120484067023193383",
-            "130.3957550132469268137315308322899098275",
+            dbig!(2.5),
+            dbig!(0.9995930479825550410604357842600250872797),
+            dbig!(0.0004069520174449589395642157399749127203487),
+            dbig!(0.2108063640611435806471120484067023193383),
+            dbig!(130.3957550132469268137315308322899098275),
         ),
         (
-            "3",
-            "0.9999779095030014145586272238704176796202",
-            "0.00002209049699858544137277612958232037984771",
-            "0.1790011511813899504192948153136209872280",
-            "1629.994622601565651061647952076274162779",
+            dbig!(3),
+            dbig!(0.9999779095030014145586272238704176796202),
+            dbig!(0.00002209049699858544137277612958232037984771),
+            dbig!(0.1790011511813899504192948153136209872280),
+            dbig!(1629.994622601565651061647952076274162779),
         ),
         (
-            "5",
-            "0.9999999999984625402055719651498116565146",
-            "0.000000000001537459794428034850188343485383378890118",
-            "0.1107046377330686263702120864917530505889",
-            "8298273880.676803516146223190746919951873",
+            dbig!(5),
+            dbig!(0.9999999999984625402055719651498116565146),
+            dbig!(0.000000000001537459794428034850188343485383378890118),
+            dbig!(0.1107046377330686263702120864917530505889),
+            dbig!(8298273880.676803516146223190746919951873),
         ),
         (
-            "8",
-            "0.9999999999999999999999999999887757028270",
-            "1.122429717298292707996788844317027909343e-29",
-            "0.06998516620088092772275224944204516970748",
-            "443244974600233463199411342.4773495106566",
+            dbig!(8),
+            dbig!(0.9999999999999999999999999999887757028270),
+            dbig!(1.122429717298292707996788844317027909343e-29),
+            dbig!(0.06998516620088092772275224944204516970748),
+            dbig!(443244974600233463199411342.4773495106566),
         ),
         (
-            "-0.75",
-            "-0.7111556336535151315989378345914107773742",
-            "1.711155633653515131598937834591410777374",
-            "3.003171663627452308696662251659107601539",
-            "-1.035757284411962967860153121657800186386",
+            dbig!(-0.75),
+            dbig!(-0.7111556336535151315989378345914107773742),
+            dbig!(1.711155633653515131598937834591410777374),
+            dbig!(3.003171663627452308696662251659107601539),
+            dbig!(-1.035757284411962967860153121657800186386),
         ),
         (
-            "-1.5",
-            "-0.9661051464753107270669762616459478586814",
-            "1.966105146475310727066976261645947858681",
-            "18.65388625626273393874641550130021127851",
-            "-4.584733257284426942221381032382701256662",
+            dbig!(-1.5),
+            dbig!(-0.9661051464753107270669762616459478586814),
+            dbig!(1.966105146475310727066976261645947858681),
+            dbig!(18.65388625626273393874641550130021127851),
+            dbig!(-4.584733257284426942221381032382701256662),
         ),
         (
-            "-3",
-            "-0.9999779095030014145586272238704176796202",
-            "1.999977909503001414558627223870417679620",
-            "16205.98885399958662546957408405020630904",
-            "-1629.994622601565651061647952076274162779",
+            dbig!(-3),
+            dbig!(-0.9999779095030014145586272238704176796202),
+            dbig!(1.999977909503001414558627223870417679620),
+            dbig!(16205.98885399958662546957408405020630904),
+            dbig!(-1629.994622601565651061647952076274162779),
         ),
     ];
-    let expected = |s: &str| DBig::from_str(s).unwrap();
     for (x, erf, erfc, erfcx, erfi) in cases {
-        let x = DBig::from_str(x).unwrap().with_precision(40).value();
-        assert!(same(&x.erf(), &expected(erf)), "erf({x}) = {}", x.erf());
-        assert!(same(&x.erfc(), &expected(erfc)), "erfc({x}) = {}", x.erfc());
-        assert!(same(&x.erfcx(), &expected(erfcx)), "erfcx({x}) = {}", x.erfcx());
-        assert!(same(&x.erfi(), &expected(erfi)), "erfi({x}) = {}", x.erfi());
+        let x = x.with_precision(40).value();
+        assert!(same(&x.erf(), &erf), "erf({x}) = {}", x.erf());
+        assert!(same(&x.erfc(), &erfc), "erfc({x}) = {}", x.erfc());
+        assert!(same(&x.erfcx(), &erfcx), "erfcx({x}) = {}", x.erfcx());
+        assert!(same(&x.erfi(), &erfi), "erfi({x}) = {}", x.erfi());
     }
 }
 
@@ -137,7 +137,7 @@ fn test_signed_zeros() {
     assert!(repr(ctx.erfi::<10>(&neg_zero, None)).is_neg_zero());
 
     // erfc(±0) = erfcx(±0) = 1
-    let one = DBig::from_str("1").unwrap();
+    let one = dbig!(1);
     assert!(same(&ctx.erfc::<10>(&neg_zero, None).unwrap().value(), &one));
     assert!(same(&ctx.erfcx::<10>(&zero, None).unwrap().value(), &one));
 }
@@ -152,8 +152,8 @@ fn test_infinities() {
         assert!(matches!(r, dashu_base::Approximation::Exact(_)));
         r.value()
     };
-    let one = DBig::from_str("1").unwrap();
-    let two = DBig::from_str("2").unwrap();
+    let one = dbig!(1);
+    let two = dbig!(2);
     let repr = |v: &DBig| v.repr().clone();
 
     // erf(±inf) = ±1
@@ -192,8 +192,15 @@ fn distance(a: &DBig, b: &DBig) -> DBig {
 fn test_complement_identity() {
     // erf(x) + erfc(x) = 1: both sides are correctly rounded, so the residual is below one ulp
     // of 1 at the common precision.
-    for x in ["0.1", "0.5", "1.5", "3", "-2.5", "-7"] {
-        let x = DBig::from_str(x).unwrap().with_precision(50).value();
+    for x in [
+        dbig!(0.1),
+        dbig!(0.5),
+        dbig!(1.5),
+        dbig!(3),
+        dbig!(-2.5),
+        dbig!(-7),
+    ] {
+        let x = x.with_precision(50).value();
         let wide = Context::<mode::HalfAway>::new(60);
         let sum = wide
             .add::<10>(x.erf().repr(), x.erfc().repr())
@@ -209,8 +216,15 @@ fn test_complement_identity() {
 fn test_scaled_identity() {
     // erfcx(x)·e^{−x²} = erfc(x) to a few ulps, on both sides of zero and into the range where
     // erfc itself is tiny.
-    for x in ["-3", "-1.5", "0.5", "2", "5", "10"] {
-        let x = DBig::from_str(x).unwrap().with_precision(50).value();
+    for x in [
+        dbig!(-3),
+        dbig!(-1.5),
+        dbig!(0.5),
+        dbig!(2),
+        dbig!(5),
+        dbig!(10),
+    ] {
+        let x = x.with_precision(50).value();
         let wide = Context::<mode::HalfAway>::new(60);
         let neg_x2 = wide
             .mul::<10>((-x.clone()).repr(), x.repr())
@@ -233,15 +247,15 @@ fn test_scaled_identity() {
 fn test_reflection_identity() {
     // erfc(−x) + erfc(x) = 2, and erfcx(−x) + erfcx(x) = 2e^{x²}
     let wide = Context::<mode::HalfAway>::new(60);
-    for x in ["0.5", "1.5", "3", "7"] {
-        let x = DBig::from_str(x).unwrap().with_precision(50).value();
+    for x in [dbig!(0.5), dbig!(1.5), dbig!(3), dbig!(7)] {
+        let x = x.with_precision(50).value();
         let neg_x = -x.clone();
 
         let sum = wide
             .add::<10>(x.erfc().repr(), neg_x.erfc().repr())
             .unwrap()
             .value();
-        let two = DBig::from_str("2").unwrap().with_precision(60).value();
+        let two = dbig!(2).with_precision(60).value();
         let resid = distance(&sum, &two);
         assert!(resid < DBig::from_parts(IBig::ONE, -49), "erfc(±{x}) sums to off by {resid}");
 
@@ -268,8 +282,8 @@ fn test_oddness_is_exact() {
     // exact mirrors: `f(−x)` under a mode is the negation of `f(x)` under the mode that rounds
     // the magnitude the same way (`Up` and `Down` swap, the others are their own partner).
     // Saturated arguments are exempt: `1 − δ` and `−1 + δ` round to different distances from ±1.
-    for literal in ["0.5", "2.5", "8", "-3"] {
-        let x = DBig::from_str(literal).unwrap().with_precision(40).value();
+    for literal in [dbig!(0.5), dbig!(2.5), dbig!(8), dbig!(-3)] {
+        let x = literal.with_precision(40).value();
         macro_rules! check {
             ($pos:ty, $neg:ty) => {{
                 let pos = x.clone().with_rounding::<$pos>();
@@ -291,17 +305,11 @@ fn test_oddness_is_exact() {
 fn test_saturation_endpoints() {
     // 8 decimal digits: the cutoff is x² ≈ 1.05·(8·ln 10 + ln 2) + 0.1 ≈ 20, so ±10 saturates.
     let p = 8;
-    let x = DBig::from_str("10").unwrap().with_precision(p).value();
-    let below_one = DBig::from_str("0.99999999").unwrap();
-    let one = DBig::from_str("1.0000000")
-        .unwrap()
-        .with_precision(p)
-        .value();
-    let below_two = DBig::from_str("1.9999999").unwrap();
-    let two = DBig::from_str("2.0000000")
-        .unwrap()
-        .with_precision(p)
-        .value();
+    let x = dbig!(10).with_precision(p).value();
+    let below_one = dbig!(0.99999999);
+    let one = dbig!(1.0000000).with_precision(p).value();
+    let below_two = dbig!(1.9999999);
+    let two = dbig!(2.0000000).with_precision(p).value();
     let neg_one = -one.clone();
     let neg_below_one = -below_one.clone();
     macro_rules! check {
@@ -384,7 +392,7 @@ fn test_range_errors_directed() {
 fn test_cached_forwarding() {
     // `CachedFBig` mirrors all four methods and keeps the cache handle on the results.
     let cache = Rc::new(RefCell::new(ConstCache::new()));
-    let plain = DBig::from_str("0.75").unwrap().with_precision(50).value();
+    let plain = dbig!(0.75).with_precision(50).value();
     let cached = CachedFBig::new(plain.clone(), Rc::clone(&cache));
 
     macro_rules! check {
@@ -407,15 +415,15 @@ fn test_cached_forwarding() {
 /// `erf` (and `erfc` on the negative side) is skipped where it saturates at `p`: the directed
 /// endpoint of `1 − δ` cannot be read off an oracle that is itself too coarse to resolve `δ`
 /// (those cases are covered by `test_saturation_endpoints` and the unit tests).
-fn sweep<const B: Word>(precisions: &[usize], inputs: &[&str]) {
+fn sweep<const B: Word>(precisions: &[usize], inputs: &[DBig]) {
     let log_b = (B as f32).ln();
     // one cache for the whole sweep: π is computed once per precision instead of once per call
     let mut cache = ConstCache::new();
     for &p in precisions {
-        for &lit in inputs {
+        for lit in inputs {
             // the decimal literal, rounded once far beyond the oracle's precision
-            let x = DBig::from_str(lit)
-                .unwrap()
+            let x = lit
+                .clone()
                 .with_base_and_precision::<B>(2 * p + 96)
                 .value()
                 .into_repr();
@@ -482,10 +490,36 @@ fn sweep<const B: Word>(precisions: &[usize], inputs: &[&str]) {
 #[test]
 fn test_precision_sweep_binary() {
     let inputs = [
-        "0.1", "0.5", "1", "1.5", "2", "2.5", "3", "5", "6", "10", "30", "100", "-0.1", "-0.75",
-        "-1.5", "-2.5", "-3", "-10",
+        dbig!(0.1),
+        dbig!(0.5),
+        dbig!(1),
+        dbig!(1.5),
+        dbig!(2),
+        dbig!(2.5),
+        dbig!(3),
+        dbig!(5),
+        dbig!(6),
+        dbig!(10),
+        dbig!(30),
+        dbig!(100),
+        dbig!(-0.1),
+        dbig!(-0.75),
+        dbig!(-1.5),
+        dbig!(-2.5),
+        dbig!(-3),
+        dbig!(-10),
     ];
-    let top = ["0.5", "2", "2.5", "5", "10", "30", "100", "-1.5", "-10"];
+    let top = [
+        dbig!(0.5),
+        dbig!(2),
+        dbig!(2.5),
+        dbig!(5),
+        dbig!(10),
+        dbig!(30),
+        dbig!(100),
+        dbig!(-1.5),
+        dbig!(-10),
+    ];
     sweep::<2>(&[20, 50, 100], &inputs);
     sweep::<2>(&[500], &top);
 }
@@ -493,8 +527,17 @@ fn test_precision_sweep_binary() {
 #[test]
 fn test_precision_sweep_decimal() {
     let inputs = [
-        "0.1", "0.5", "1.5", "2", "2.5", "3", "10", "100", "-1.5", "-10",
+        dbig!(0.1),
+        dbig!(0.5),
+        dbig!(1.5),
+        dbig!(2),
+        dbig!(2.5),
+        dbig!(3),
+        dbig!(10),
+        dbig!(100),
+        dbig!(-1.5),
+        dbig!(-10),
     ];
     sweep::<10>(&[7, 17, 34], &inputs);
-    sweep::<10>(&[160], &["0.5", "2", "2.5", "3", "-1.5"]);
+    sweep::<10>(&[160], &[dbig!(0.5), dbig!(2), dbig!(2.5), dbig!(3), dbig!(-1.5)]);
 }
