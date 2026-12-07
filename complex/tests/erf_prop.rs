@@ -134,23 +134,22 @@ fn erf_enclosure(a: &IBig, b: &IBig, m: &IBig, w: usize) -> (Enclosure, Enclosur
     }
     let n_terms = n;
 
-    // S_N = Σ_{n=0}^{N} Gⁿ/(m^(2n)·n!(2n+1)) = Num/D over the common denominator
-    // D = m^(2N)·N!(2N+1)!!, both grown term by term:
-    //   Dₙ   = Dₙ₋₁·m²·n·(2n+1),
-    //   Numₙ = Numₙ₋₁·m²·n·(2n+1) + Gⁿ·(2n−1)!!.
-    let (mut num_r, mut num_i) = (IBig::ONE, IBig::ZERO);
-    // Gⁿ and (2n − 1)!! at the term the iteration adds (n = 1 the first time)
-    let (mut pow_r, mut pow_i) = (gr.clone(), gi.clone());
-    let (mut odd_dfact, mut den) = (IBig::ONE, IBig::ONE);
-    for n in 1..n_terms {
-        let factor = &m2 * n * (2 * n + 1);
-        let (next_r, next_i) =
-            (&num_r * &factor + &pow_r * &odd_dfact, &num_i * &factor + &pow_i * &odd_dfact);
-        (num_r, num_i) = (next_r, next_i);
-        den = &den * &factor;
-        odd_dfact *= 2 * n + 1;
-        let (next_r, next_i) = (&pow_r * &gr - &pow_i * &gi, &pow_r * &gi + &pow_i * &gr);
-        (pow_r, pow_i) = (next_r, next_i);
+    // S_N = Σ_{n=0}^{N} Gⁿ/(m^(2n)·n!(2n+1)) is the exact rational Num/D over the common
+    // denominator D = m^(2N)·N!(2N+1)!!. It is evaluated by Horner's rule from the top term:
+    // with X_N = 1 and Xₙ₋₁ = 1 + G(2n−1)·Xₙ/fₙ for fₙ = m²·n·(2n+1), S_N = X₀ where
+    //   Qₙ₋₁ = fₙ·Qₙ,   Pₙ₋₁ = fₙ·Qₙ + (2n−1)·G·Pₙ     from (P_N, Q_N) = (1, 1),
+    // so that D = Q₀ and Num = P₀. Every step multiplies the growing integers by small ones
+    // only; accumulating `Gⁿ` and `(2n−1)!!` alongside instead multiplies two large ones at
+    // every step.
+    let (mut num_r, mut num_i, mut den) = (IBig::ONE, IBig::ZERO, IBig::ONE);
+    for n in (1..n_terms).rev() {
+        let f = &m2 * n * (2 * n + 1);
+        let (gr, gi) = (&gr * (2 * n - 1), &gi * (2 * n - 1));
+        // (2n−1)·G·P
+        let (prod_r, prod_i) = (&num_r * &gr - &num_i * &gi, &num_r * &gi + &num_i * &gr);
+        num_r = &den * &f + prod_r;
+        num_i = prod_i;
+        den = &den * &f;
     }
 
     // The tail from the first omitted term `tₙ` (`n = n_terms`) is at most `|tₙ|/(1 − ρ)` with
@@ -318,10 +317,22 @@ fn oracle_case<const B: Word>(a: i64, b: i64, k: usize, p: usize) -> Result<(), 
     Ok(())
 }
 
-/// `z = (a + bi)·B^(−k)` with `|a|, |b| ≤ 12·Bᵏ` (so `|z| ≤ 17`), over both bases.
+/// `z = (a + bi)·B^(−k)` over both bases, with `|a|, |b| ≤ 12·Bᵏ` in binary (so `|z| ≤ 17`) but
+/// only `6·Bᵏ` in decimal (so `|z| ≤ 8.5`): the cost of an evaluation grows with `|z|²` — its
+/// power series cancels `e^|z|²` — and decimal arithmetic multiplies that by about six. The
+/// fixed-point suites sweep the larger regimes in both bases.
+///
+/// With words narrower than 64 bits an operation costs an order of magnitude more again, and
+/// the sampling stays binary: base 10 is covered at every word width by the fixed-point suites.
 fn gaussian(k_max: usize) -> impl Strategy<Value = (i64, i64, usize, usize)> {
-    (prop_oneof![Just(2u64), Just(10)], 1..=k_max).prop_flat_map(move |(base, k)| {
-        let bound = 12 * base.pow(k as u32) as i64;
+    let bases: Vec<u64> = if Word::BITS == 64 {
+        vec![2, 10]
+    } else {
+        vec![2]
+    };
+    (prop::sample::select(bases), 1..=k_max).prop_flat_map(move |(base, k)| {
+        let reach = if base == 10 { 6 } else { 12 };
+        let bound = reach * base.pow(k as u32) as i64;
         (-bound..=bound, -bound..=bound).prop_map(move |(a, b)| (a, b, base as usize, k))
     })
 }

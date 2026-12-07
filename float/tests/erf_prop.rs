@@ -416,13 +416,20 @@ fn oracle_case<const B: Word>(
     Ok(())
 }
 
-/// `x = ±m·B^(−k)` with `lo·Bᵏ ≤ m ≤ hi·Bᵏ`, over both bases.
+/// `x = ±m·B^(−k)` with `lo·Bᵏ ≤ m ≤ hi·Bᵏ`, over both bases — binary only where words are
+/// narrower than 64 bits: decimal arithmetic costs an order of magnitude more per operation
+/// there, and the fixed-point suites cover base 10 at every word width.
 fn rational(
     lo: usize,
     hi: usize,
     k_max: usize,
 ) -> impl Strategy<Value = (usize, (usize, usize, bool))> {
-    (prop_oneof![Just(2usize), Just(10)], 0..=k_max, any::<bool>()).prop_flat_map(
+    let bases: Vec<usize> = if Word::BITS == 64 {
+        vec![2, 10]
+    } else {
+        vec![2]
+    };
+    (prop::sample::select(bases), 0..=k_max, any::<bool>()).prop_flat_map(
         move |(b, k, negative)| {
             let unit = b.pow(k as u32);
             (lo * unit..=hi * unit, Just((b, k, negative)))
