@@ -178,24 +178,37 @@ impl<R: Round> Context<R> {
             let logb_ball = Context::<mode::HalfEven>::new(work_precision + extra)
                 .ln_base_ball::<B>(reborrow_cache(&mut cache))?;
             let x_sign = x_ball.mid.sign();
-            // floor(x / ln B) on the midpoints — `div_rem_euclid` lives on FBig, so wrap the
-            // bare mids (zero-cost) at their own working precisions (the old code's contexts).
-            // LIMITED contexts: an unlimited-precision division would never terminate.
-            let (s_big, _) = FBig::new(x_ball.mid.clone(), context).div_rem_euclid(FBig::new(
-                logb_ball.mid.clone(),
-                Context::new(work_precision + extra),
-            ));
-            let s: isize = match s_big.try_into() {
-                Ok(s) => s,
-                Err(_) => {
-                    // |x| is astronomical — the reduction quotient overflows isize. The magnitude
-                    // gate in `exp_internal` is meant to catch this first; reaching here is a
-                    // gray-zone miss, so surface the range error it would have returned.
-                    return Err(if x_sign == Sign::Positive {
-                        FpError::Overflow(Sign::Positive)
-                    } else {
-                        FpError::Underflow(Sign::Positive)
-                    });
+            // The reduction quotient s = floor(x / ln B). For |x| < ½ it is 0 or −1 by the sign
+            // alone (ln B ≥ ln 2 > ½): nothing is gained by the division there, which would
+            // align `x` with ln B digit for digit — a word of time and memory per 64 digits of
+            // log₂|x|, out of memory from about 2^(−2^40) on.
+            let s: isize = if x_log2_ub < -1.0 {
+                if x_sign == Sign::Positive {
+                    0
+                } else {
+                    -1
+                }
+            } else {
+                // floor(x / ln B) on the midpoints — `div_rem_euclid` lives on FBig, so wrap the
+                // bare mids (zero-cost) at their own working precisions (the old code's contexts).
+                // LIMITED contexts: an unlimited-precision division would never terminate.
+                let (s_big, _) = FBig::new(x_ball.mid.clone(), context).div_rem_euclid(FBig::new(
+                    logb_ball.mid.clone(),
+                    Context::new(work_precision + extra),
+                ));
+                match s_big.try_into() {
+                    Ok(s) => s,
+                    Err(_) => {
+                        // |x| is astronomical — the reduction quotient overflows isize. The
+                        // magnitude gate in `exp_internal` is meant to catch this first; reaching
+                        // here is a gray-zone miss, so surface the range error it would have
+                        // returned.
+                        return Err(if x_sign == Sign::Positive {
+                            FpError::Overflow(Sign::Positive)
+                        } else {
+                            FpError::Underflow(Sign::Positive)
+                        });
+                    }
                 }
             };
             // r = x − s·ln(B), as a ball: the cancellation and ln(B)'s error are tracked by the
@@ -218,7 +231,13 @@ impl<R: Round> Context<R> {
         let mut k = 2u32;
         loop {
             factorial *= k;
-            pow = pow.mul(&r_ball, series_precision)?;
+            // A power that falls under the exponent range ends the series: every later term is
+            // below the smallest representable value as well, hence below any ulp of the sum.
+            pow = match pow.mul(&r_ball, series_precision) {
+                Ok(pow) => pow,
+                Err(FpError::Underflow(_)) => break,
+                Err(e) => return Err(e),
+            };
 
             let increase =
                 pow.div(&Ball::exact(Repr::new(factorial.clone(), 0)), series_precision)?;
@@ -797,6 +816,22 @@ impl<R: ErrorBounds> Context<R> {
             }
         }
 
+        // For an `x` with |x| < B^(-p)/16, exp(x) is 1 plus a residual that has the sign of `x` and
+        // at most 1.02 times its magnitude — below half the narrower gap of `1` — so its rounding is
+        // fully determined too: the result is 1, or the neighbor of 1 on the side the residual
+        // points to. The Ziv loop cannot certify it: the ball around the collapsed midpoint 1 is
+        // symmetric, so it fits the one-sided preimage of neither 1 nor a neighbor, and resolving
+        // the residual would take |log₂x| bits of working precision — forever for an astronomically
+        // small `x`. exp_m1 is exempt, its value is the residual itself.
+        //
+        // log₂|x| + p·log₂B < −4, with the upper bounds of both logarithms on the safe side.
+        if !minus_one
+            && x.log2_bounds().1 as f64 + self.precision as f64 * B.log2_bounds().1 as f64 + 4.0
+                < 0.0
+        {
+            return Ok(self.saturated_integer_endpoint::<B>(&IBig::ONE, input_sign));
+        }
+
         // No-OOM magnitude gate: for an `x` whose exponent is near `isize::MAX`, the reduction
         // quotient `s = floor(x/ln B)` in `exp_compute` would allocate a GB-scale `IBig`, so reject
         // astronomical |x| here (via the cheap `log2_est` fast-skip) before the Ziv loop runs the
@@ -806,9 +841,12 @@ impl<R: ErrorBounds> Context<R> {
         // computation ever disagree — so a miss degrades to the directed endpoint, not a panic.)
         // `abs` via the [`Abs`] trait (the `f32` inherent method is std-only before 1.85, and
         // the MSRV workspace check compiles this crate without `std`); the explicit trait path
-        // needs no `use`, whose import would read as unused in std builds (the inherent wins)
-        if dashu_base::Abs::abs(x.log2_est()) > EXP_OVERFLOW_PROBE_LOG2 {
-            let x_log2_ub = x.log2_bounds().1;
+        // needs no `use`, whose import would read as unused in std builds (the inherent wins).
+        // Only an `x` of magnitude 1 or more can have such a quotient: an `x` close to zero has
+        // an astronomically negative `log₂` too, and probing it would align it with ln B digit
+        // for digit, like the division the gate stands in for.
+        let x_log2_ub = x.log2_bounds().1;
+        if x_log2_ub >= 0.0 && dashu_base::Abs::abs(x.log2_est()) > EXP_OVERFLOW_PROBE_LOG2 {
             let extra = if x_log2_ub > 0.0 {
                 (x_log2_ub / B.log2_est()) as usize + 2
             } else {

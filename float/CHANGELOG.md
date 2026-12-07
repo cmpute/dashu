@@ -32,3 +32,14 @@
 - `error_bounds` under `HalfEven` had the tie rule the other way round: the two midpoints belong
   to the value whose `precision`-digit significand is even, which was tested as odd and read off
   the stored significand. Only a ball ending exactly on a midpoint was affected.
+- `exp` of an argument with `|x| < B^(-p)/16` — the value is `1` plus a residual below half an
+  ulp — is settled by the rounding mode directly: `1`, or the neighbor of `1` the residual
+  points to. The Ziv loop could not certify it — its ball around `1` is symmetric, while under a
+  directed mode the preimage of `1` and of either neighbor is one-sided — and kept retrying at
+  a doubling working precision: `exp(-2^(-2^16))` took ten seconds under `Up`, and a larger exponent never
+  finished, in every mode but the nearest ones.
+- `exp` and `exp_m1` no longer divide the argument by `ln B` when `|x| < ½`, where the quotient
+  is 0 or −1 by the sign alone: the division aligned `x` with `ln B` digit for digit and ran out
+  of memory from about `2^(-2^40)` on. The overflow probe and a series power below the exponent
+  range are handled the same way, and `erfcx` of so small an argument is `1` instead of an
+  underflow error.

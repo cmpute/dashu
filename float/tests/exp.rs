@@ -1,5 +1,6 @@
-use dashu_base::Approximation::*;
+use dashu_base::{Approximation::*, Sign};
 use dashu_float::{round::Rounding::*, DBig, FBig};
+use dashu_int::UBig;
 use dashu_int::Word;
 
 mod helper_macros;
@@ -226,6 +227,130 @@ fn test_exp_inf() {
     // exp(+inf) = +inf, exp(-inf) = +0
     assert_eq!(DBig::INFINITY.exp(), DBig::INFINITY);
     assert_eq!(DBig::NEG_INFINITY.exp(), DBig::ZERO);
+}
+
+/// `2^e` at precision `p` in base 2.
+fn pow2(e: isize, p: usize) -> FBig<dashu_float::round::mode::HalfEven, 2> {
+    FBig::<dashu_float::round::mode::HalfEven, 2>::from_repr(
+        dashu_float::Repr::new(ibig!(1), e),
+        dashu_float::Context::new(p),
+    )
+}
+
+#[test]
+fn test_exp_tiny_argument() {
+    // An argument exponentially close to zero changes nothing at working precision. The
+    // reduction quotient used to be taken from a division that aligned `x` with ln 2 digit for
+    // digit: 2^(-2^26) already took tens of milliseconds and 2^(-2^40) ran out of memory.
+    let p = 53;
+    let one = pow2(0, p);
+    let signed = |e: isize, sign: isize| {
+        FBig::<dashu_float::round::mode::HalfEven, 2>::from_repr(
+            dashu_float::Repr::new(
+                dashu_int::IBig::from_parts(Sign::from(sign < 0), UBig::from(1u8)),
+                e,
+            ),
+            dashu_float::Context::new(p),
+        )
+    };
+    for k in [20usize, 26, 40, 61] {
+        for sign in [1isize, -1] {
+            let x = signed(-(1 << k), sign);
+            assert_eq!(x.clone().exp(), one);
+            // exp_m1 keeps the argument itself
+            assert_eq!(x.clone().exp_m1(), x);
+        }
+    }
+    // and down to the end of the exponent range for `exp`: 2^(isize::MIN + p − 1) is the smallest
+    // number that keeps all its digits, and its square is not representable at all
+    for e in [-(1isize << 62), isize::MIN + 60, isize::MIN + 52] {
+        for sign in [1isize, -1] {
+            let x = signed(e, sign);
+            assert_eq!(x.clone().exp(), one, "exp of 2^{e}");
+        }
+    }
+    // `exp_m1` returns the argument itself while that is a certifiable result
+    let x = signed(-(1isize << 62), 1);
+    assert_eq!(x.clone().exp_m1(), x);
+}
+
+#[test]
+fn test_exp_tiny_argument_rounding_modes() {
+    use dashu_float::round::mode;
+    use dashu_float::{Context, Repr};
+    use dashu_int::IBig;
+
+    let p = 53usize;
+    // the neighbors of 1 at 53 bits: 1 − 2^(-53) across the narrow gap, 1 + 2^(-52) above
+    let repr = |mag: UBig, e: isize| Repr::<2>::new(IBig::from(mag), e);
+    let one = Repr::<2>::one();
+    let pred = repr((UBig::ONE << p) - UBig::ONE, -(p as isize));
+    let succ = repr((UBig::ONE << (p - 1)) + UBig::ONE, -(p as isize) + 1);
+
+    // exp(x) for an `x` with |x| ≤ 2^(-p-3) is 1 plus a residual that has the sign of `x` and is
+    // far below half an ulp of 1, so each mode rounds it to 1 or to the neighbor of 1 the residual
+    // points to. The exponents cover both sides of the short-circuit's cutoff at 2^(-p-5) and run
+    // down toward the end of the range, where the Ziv loop alone could never resolve the residual:
+    // its ball around 1 is symmetric, and no directed preimage of 1 or of a neighbor holds it.
+    let exponents = [
+        -(p as isize) - 3,
+        -(p as isize) - 4,
+        -(p as isize) - 5,
+        -(p as isize) - 8,
+        -(p as isize) - 20,
+        -(1isize << 20),
+        -(1isize << 40),
+        -(1isize << 62),
+    ];
+    macro_rules! check {
+        ($mode:ty, $pos:expr, $neg:expr) => {{
+            let context = Context::<$mode>::new(p);
+            for e in exponents {
+                for (sign, want) in [(Sign::Positive, &$pos), (Sign::Negative, &$neg)] {
+                    let x = Repr::<2>::new(IBig::from_parts(sign, UBig::ONE), e);
+                    match context.exp(&x, None).unwrap() {
+                        Inexact(ref v, _) => {
+                            assert_eq!(v.repr(), want, "exp(2^{e}) in {}", stringify!($mode));
+                        }
+                        other => panic!("exp(2^{e}) in {} is exact: {other:?}", stringify!($mode)),
+                    }
+                }
+            }
+        }};
+    }
+    check!(mode::Zero, one, pred);
+    check!(mode::Away, succ, one);
+    check!(mode::Down, one, pred);
+    check!(mode::Up, succ, one);
+    check!(mode::HalfEven, one, one);
+    check!(mode::HalfAway, one, one);
+
+    // the same in base 10 at ten digits: 1 − 10^(-10), 1 + 10^(-9), and the arguments ±10^(-100)
+    let one = Repr::<10>::one();
+    let pred = Repr::<10>::new(IBig::from(10u32).pow(10) - 1u8, -10);
+    let succ = Repr::<10>::new(IBig::from(10u32).pow(9) + 1u8, -9);
+    for (sign, want) in [(Sign::Positive, &succ), (Sign::Negative, &one)] {
+        let x = Repr::<10>::new(IBig::from_parts(sign, UBig::from(1u8)), -100);
+        assert_eq!(
+            Context::<mode::Up>::new(10)
+                .exp(&x, None)
+                .unwrap()
+                .value()
+                .repr(),
+            want
+        );
+    }
+    for (sign, want) in [(Sign::Positive, &one), (Sign::Negative, &pred)] {
+        let x = Repr::<10>::new(IBig::from_parts(sign, UBig::from(1u8)), -100);
+        assert_eq!(
+            Context::<mode::Zero>::new(10)
+                .exp(&x, None)
+                .unwrap()
+                .value()
+                .repr(),
+            want
+        );
+    }
 }
 
 #[test]
