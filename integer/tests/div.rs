@@ -380,3 +380,233 @@ fn test_div_rem_euclid_ubig_ibig() {
         }
     }
 }
+
+#[test]
+#[allow(clippy::op_ref)]
+fn test_rem_div_rem_ubig_primitives() {
+    let dividends = [
+        UBig::ZERO,
+        ubig!(1),
+        ubig!(12345),
+        UBig::from(u64::MAX),
+        (UBig::from(u64::MAX) << 1) + 7u8,
+        UBig::from(u128::MAX),
+        (UBig::ONE << 200) + ubig!(0xdead_beef_cafe_babe_1234_5678),
+        (UBig::ONE << 520) - 1u8,
+    ];
+
+    macro_rules! check_ubig_unsigned {
+        ($t:ty, $divisors:expr) => {
+            for a in &dividends {
+                for &p in $divisors {
+                    let p_big = UBig::from(p);
+                    let (expected_q, expected_r_big) = a.div_rem(&p_big);
+                    let expected_r: $t = expected_r_big.try_into().unwrap();
+
+                    assert_eq!(a.clone() % p, expected_r);
+                    assert_eq!(a % p, expected_r);
+                    assert_eq!(a.clone() % &p, expected_r);
+                    assert_eq!(a % &p, expected_r);
+
+                    assert_eq!(a.clone().div_rem(p), (expected_q.clone(), expected_r));
+                    assert_eq!(a.div_rem(p), (expected_q.clone(), expected_r));
+                    assert_eq!(a.clone().div_rem(&p), (expected_q.clone(), expected_r));
+                    assert_eq!(a.div_rem(&p), (expected_q.clone(), expected_r));
+
+                    let mut x = a.clone();
+                    assert_eq!(x.div_rem_assign(p), expected_r);
+                    assert_eq!(x, expected_q);
+                    let mut x = a.clone();
+                    assert_eq!(x.div_rem_assign(&p), expected_r);
+                    assert_eq!(x, expected_q);
+                }
+            }
+        };
+    }
+
+    check_ubig_unsigned!(u8, &[1u8, 2, 3, 16, 17, 254, u8::MAX]);
+    check_ubig_unsigned!(u16, &[1u16, 2, 3, 256, 1009, 65534, u16::MAX]);
+    check_ubig_unsigned!(u32, &[1u32, 2, 3, 1 << 16, 1_000_003, u32::MAX]);
+    check_ubig_unsigned!(u64, &[1u64, 2, 3, 1 << 40, 1_000_003, (1u64 << 63) + 29, u64::MAX]);
+    check_ubig_unsigned!(
+        u128,
+        &[
+            1u128,
+            2,
+            3,
+            1_000_003,
+            u64::MAX as u128,
+            (1u128 << 64) + 1,
+            1u128 << 80,
+            (1u128 << 100) + 277,
+            u128::MAX,
+        ]
+    );
+    check_ubig_unsigned!(usize, &[1usize, 2, 3, 256, 1009, usize::MAX]);
+}
+
+#[test]
+#[allow(clippy::op_ref)]
+fn test_rem_div_rem_ibig_primitives() {
+    let mags = [
+        UBig::ZERO,
+        ubig!(1),
+        ubig!(12345),
+        UBig::from(u64::MAX),
+        (UBig::from(u64::MAX) << 1) + 7u8,
+        UBig::from(u128::MAX),
+        (UBig::ONE << 200) + ubig!(0xdead_beef_cafe_babe_1234_5678),
+        (UBig::ONE << 520) - 1u8,
+    ];
+
+    macro_rules! check_ibig_unsigned {
+        ($t:ty, $divisors:expr) => {
+            for mag in &mags {
+                let a = IBig::from(mag.clone());
+                for &p in $divisors {
+                    let p_big = IBig::from(p);
+                    let (expected_q, expected_r_big) = (&a).div_rem(&p_big);
+                    let expected_r: $t = expected_r_big.try_into().unwrap();
+
+                    assert_eq!(a.clone() % p, expected_r);
+                    assert_eq!(&a % p, expected_r);
+                    assert_eq!(a.clone() % &p, expected_r);
+                    assert_eq!(&a % &p, expected_r);
+
+                    assert_eq!(a.clone().div_rem(p), (expected_q.clone(), expected_r));
+                    assert_eq!((&a).div_rem(p), (expected_q.clone(), expected_r));
+                    assert_eq!(a.clone().div_rem(&p), (expected_q.clone(), expected_r));
+                    assert_eq!((&a).div_rem(&p), (expected_q.clone(), expected_r));
+
+                    let mut x = a.clone();
+                    assert_eq!(x.div_rem_assign(p), expected_r);
+                    assert_eq!(x, expected_q);
+                    let mut x = a.clone();
+                    assert_eq!(x.div_rem_assign(&p), expected_r);
+                    assert_eq!(x, expected_q);
+
+                    // Negative exact multiple: remainder is 0, which fits in unsigned `$t`.
+                    let neg_mul = -(IBig::from(mag.clone()) * &p_big);
+                    let expected_neg_q = -IBig::from(mag.clone());
+                    assert_eq!(neg_mul.clone() % p, 0 as $t);
+                    assert_eq!(&neg_mul % p, 0 as $t);
+                    assert_eq!(neg_mul.clone().div_rem(p), (expected_neg_q.clone(), 0 as $t));
+                    assert_eq!((&neg_mul).div_rem(p), (expected_neg_q.clone(), 0 as $t));
+                    let mut x = neg_mul.clone();
+                    assert_eq!(x.div_rem_assign(p), 0 as $t);
+                    assert_eq!(x, expected_neg_q);
+                }
+            }
+        };
+    }
+
+    check_ibig_unsigned!(u8, &[1u8, 2, 3, 16, u8::MAX]);
+    check_ibig_unsigned!(u16, &[1u16, 2, 3, 1009, u16::MAX]);
+    check_ibig_unsigned!(u32, &[1u32, 2, 1_000_003, u32::MAX]);
+    check_ibig_unsigned!(u64, &[1u64, 2, 1_000_003, (1u64 << 63) + 29, u64::MAX]);
+    check_ibig_unsigned!(u128, &[1u128, 3, u64::MAX as u128, (1u128 << 100) + 277, u128::MAX]);
+    check_ibig_unsigned!(usize, &[1usize, 3, 1009, usize::MAX]);
+
+    macro_rules! check_ibig_signed {
+        ($t:ty, $divisors:expr) => {
+            for mag in &mags {
+                for sign in [false, true] {
+                    let a = if sign {
+                        -IBig::from(mag.clone())
+                    } else {
+                        IBig::from(mag.clone())
+                    };
+                    for &p in $divisors {
+                        let p_big = IBig::from(p);
+                        let (expected_q, expected_r_big) = (&a).div_rem(&p_big);
+                        let expected_r: $t = expected_r_big.try_into().unwrap();
+
+                        assert_eq!(a.clone() % p, expected_r);
+                        assert_eq!(&a % p, expected_r);
+                        assert_eq!(a.clone() % &p, expected_r);
+                        assert_eq!(&a % &p, expected_r);
+
+                        assert_eq!(a.clone().div_rem(p), (expected_q.clone(), expected_r));
+                        assert_eq!((&a).div_rem(p), (expected_q.clone(), expected_r));
+                        assert_eq!(a.clone().div_rem(&p), (expected_q.clone(), expected_r));
+                        assert_eq!((&a).div_rem(&p), (expected_q.clone(), expected_r));
+
+                        let mut x = a.clone();
+                        assert_eq!(x.div_rem_assign(p), expected_r);
+                        assert_eq!(x, expected_q);
+                        let mut x = a.clone();
+                        assert_eq!(x.div_rem_assign(&p), expected_r);
+                        assert_eq!(x, expected_q);
+                    }
+                }
+            }
+        };
+    }
+
+    check_ibig_signed!(i8, &[1i8, -1, 2, -2, 7, -7, i8::MAX, i8::MIN]);
+    check_ibig_signed!(i16, &[1i16, -1, 1009, -1009, i16::MAX, i16::MIN]);
+    check_ibig_signed!(i32, &[1i32, -1, 1_000_003, -1_000_003, i32::MAX, i32::MIN]);
+    check_ibig_signed!(i64, &[1i64, -1, 1_000_003, -1_000_003, i64::MAX, i64::MIN]);
+    check_ibig_signed!(
+        i128,
+        &[
+            1i128,
+            -1,
+            1_000_003,
+            -1_000_003,
+            (1i128 << 100) + 277,
+            -((1i128 << 100) + 277),
+            i128::MAX,
+            i128::MIN,
+        ]
+    );
+    check_ibig_signed!(isize, &[1isize, -1, 1009, -1009, isize::MAX, isize::MIN]);
+}
+
+#[test]
+#[should_panic]
+fn test_rem_ubig_zero_small() {
+    let _ = &ubig!(123) % 0u64;
+}
+
+#[test]
+#[should_panic]
+fn test_rem_ubig_zero_large() {
+    let a = (UBig::ONE << 200) + 5u8;
+    let _ = &a % 0u64;
+}
+
+#[test]
+#[should_panic]
+fn test_rem_ubig_zero_u128() {
+    let a = (UBig::ONE << 200) + 5u8;
+    let _ = &a % 0u128;
+}
+
+#[test]
+#[should_panic]
+fn test_div_rem_ubig_zero_large() {
+    let a = (UBig::ONE << 200) + 5u8;
+    let _ = a.div_rem(0u64);
+}
+
+#[test]
+#[should_panic]
+fn test_rem_ibig_zero_signed() {
+    let a = -IBig::from(UBig::ONE << 200);
+    let _ = &a % 0i64;
+}
+
+#[test]
+#[should_panic]
+fn test_rem_ibig_neg_unsigned_panics() {
+    let a = -(IBig::from(UBig::ONE << 200) + 1u8);
+    let _ = &a % 3u64;
+}
+
+#[test]
+#[should_panic]
+fn test_div_rem_ibig_neg_unsigned_panics() {
+    let a = -(IBig::from(UBig::ONE << 200) + 1u8);
+    let _ = a.div_rem(3u64);
+}

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Change
+- Mark `Repr::drop` as `#[inline]` so inline-sized `UBig`/`IBig` temporaries eliminate cross-crate
+  drop calls.
+- Specialize `Rem`, `DivRem`, and `DivRemAssign` with primitive divisors on `UBig` and `IBig` to
+  dispatch directly to word/double-word kernels without constructing intermediate `UBig`/`IBig`
+  values or `TryFrom` checks, and add a single-word fast path for inline dividends.
+
 ## 0.6.3
 
 ### Change
