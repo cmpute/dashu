@@ -324,30 +324,35 @@ mod large {
         debug_assert_eq!(rem, 0);
     }
 
-    /// `dst = (w * dst) mod m` where `dst < m`, `w >= 1`, and `norm_m = m << norm_shift` is
-    /// normalized with `fast_div`.
-    pub(super) fn mul_word_mod_large(
-        dst: &mut [Word],
-        w: Word,
-        norm_m: &[Word],
-        norm_shift: u32,
-        fast_div: FastDivideNormalized2,
-    ) {
-        let carry = mul::mul_word_in_place(dst, w);
-        let shl_carry = shift::shl_in_place(dst, norm_shift);
-        debug_assert!(norm_shift == 0 || (carry >> (WORD_BITS - norm_shift)) == 0);
-        let top = (carry << norm_shift) | shl_carry;
-        div::div_rem_highest_word(top, dst, norm_m, fast_div);
-        let rem = shift::shr_in_place(dst, norm_shift);
-        debug_assert_eq!(rem, 0);
-    }
-
     /// Normalized modulus metadata for `O(s)` word-scalar modular reduction.
     #[derive(Clone, Copy)]
-    struct NormModulus<'a> {
+    pub(super) struct NormModulus<'a> {
         modulus: &'a [Word],
         shift: u32,
         fast_div: FastDivideNormalized2,
+    }
+
+    impl<'a> NormModulus<'a> {
+        pub(super) fn new(buf: &'a mut [Word], modulus: &[Word]) -> Self {
+            buf.copy_from_slice(modulus);
+            let (shift, fast_div) = div::normalize(buf);
+            Self {
+                modulus: buf,
+                shift,
+                fast_div,
+            }
+        }
+
+        /// `dst = (w * dst) mod m` where `dst < m` and `w >= 1`.
+        pub(super) fn mul_word_in_place(self, dst: &mut [Word], w: Word) {
+            let carry = mul::mul_word_in_place(dst, w);
+            let shl_carry = shift::shl_in_place(dst, self.shift);
+            debug_assert!(self.shift == 0 || (carry >> (WORD_BITS - self.shift)) == 0);
+            let top = (carry << self.shift) | shl_carry;
+            div::div_rem_highest_word(top, dst, self.modulus, self.fast_div);
+            let rem = shift::shr_in_place(dst, self.shift);
+            debug_assert_eq!(rem, 0);
+        }
     }
 
     /// Read-only ring context and precomputed constants shared across a multi-word Lucas run.
@@ -402,7 +407,7 @@ mod large {
                         .norm
                         .expect("modulus normalized when |c| >= 5 fits in a word");
                     dst.copy_from_slice(src);
-                    mul_word_mod_large(dst, w, norm.modulus, norm.shift, norm.fast_div);
+                    norm.mul_word_in_place(dst, w);
                 }
             }
             if c < 0 {
@@ -771,16 +776,7 @@ mod large {
         let (aux, rest) = rest.split_at_mut(s);
         let (norm, rest) = if need_norm {
             let (norm_m, rest) = rest.split_at_mut(s);
-            norm_m.copy_from_slice(&ring.modulus);
-            let (shift, fast_div) = div::normalize(norm_m);
-            (
-                Some(NormModulus {
-                    modulus: &*norm_m,
-                    shift,
-                    fast_div,
-                }),
-                rest,
-            )
+            (Some(NormModulus::new(norm_m, &ring.modulus)), rest)
         } else {
             (None, rest)
         };
@@ -831,7 +827,7 @@ mod large {
 mod tests {
     use super::*;
     use crate::{
-        arch::word::Word, div, memory::MemoryAllocation, monty::mul::mul_memory_requirement,
+        arch::word::Word, memory::MemoryAllocation, monty::mul::mul_memory_requirement,
         primitive::WORD_BITS_USIZE,
     };
     use alloc::vec;
@@ -987,8 +983,8 @@ mod tests {
         }
     }
 
-    /// Boundary tests for `mul_word_mod_large` across zero/maximal normalization shifts, zero and
-    /// `m - 1` operands, and `Word::MAX` scalar factor.
+    /// Boundary tests for `NormModulus::mul_word_in_place` across zero/maximal normalization
+    /// shifts, zero and `m - 1` operands, and `Word::MAX` scalar factor.
     #[test]
     fn test_mul_word_mod_large() {
         let moduli = [
@@ -1009,8 +1005,8 @@ mod tests {
                 _ => unreachable!("3-word modulus is Large"),
             };
             let s = r.modulus.len();
-            let mut norm_m = r.modulus.clone();
-            let (norm_shift, fast_div) = div::normalize(&mut norm_m);
+            let mut norm_buf = vec![0 as Word; s];
+            let norm = large::NormModulus::new(&mut norm_buf, &r.modulus);
 
             let operands = [
                 UBig::ZERO,
@@ -1026,7 +1022,7 @@ mod tests {
                     let mut dst = vec![0 as Word; s];
                     let xw = x.as_words();
                     dst[..xw.len()].copy_from_slice(xw);
-                    large::mul_word_mod_large(&mut dst, w, &norm_m, norm_shift, fast_div);
+                    norm.mul_word_in_place(&mut dst, w);
 
                     let expected = (x * UBig::from_word(w)) % &m;
                     let mut exp_words = vec![0 as Word; s];
