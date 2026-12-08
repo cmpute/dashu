@@ -45,6 +45,7 @@ mod add;
 pub(crate) mod convert;
 mod div;
 mod fmt;
+mod lucas;
 mod mul;
 mod pow;
 mod reducer;

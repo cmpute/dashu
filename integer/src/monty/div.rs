@@ -104,7 +104,7 @@ fn inv_large(ring: &MontgomeryLargeRepr, raw: &MontgomeryLargeVal) -> Option<Mon
     let monty = mul_normalized_large(ring, &modulus, &ring.r2_mod_m, &mut memory);
     let mut inv = MontgomeryLargeVal(Buffer::from(monty).into_boxed_slice());
     if b_sign == Sign::Negative {
-        negate_in_place_large(ring, &mut inv);
+        negate_in_place_large(ring, &mut inv.0);
     }
     Some(inv)
 }
