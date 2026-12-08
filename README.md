@@ -1,4 +1,4 @@
-# dashu
+# dashu 🌳
 
 [English](README.md) | [简体中文](README-zh.md)
 
@@ -7,7 +7,7 @@
 [![Crate](https://img.shields.io/crates/v/dashu.svg)](https://crates.io/crates/dashu)
 [![Docs](https://docs.rs/dashu/badge.svg)](https://docs.rs/dashu)
 [![Tests](https://github.com/cmpute/dashu/actions/workflows/tests.yml/badge.svg)](https://github.com/cmpute/dashu/actions)
-[![MSRV 1.68](https://img.shields.io/badge/rustc-1.68%2B-informational.svg)](#dashu)
+[![MSRV 1.68](https://img.shields.io/badge/rustc-1.68%2B-informational.svg)](#dashu-)
 [![License](https://img.shields.io/crates/l/dashu)](#license)
 [![Book](https://img.shields.io/badge/book-user_guide-yellow.svg)](https://zyxin.xyz/dashu/)
 

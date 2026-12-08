@@ -1,4 +1,4 @@
-# dashu-cmplx
+# dashu-cmplx 🌳
 
 A big arbitrary precision complex number library for mathematics, implemented in pure Rust.
 

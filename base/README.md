@@ -1,4 +1,4 @@
-# dashu-base
+# dashu-base 🌳
 
 Common trait definitions for the `dashu` mathematics crates. See [Docs.rs](https://docs.rs/dashu-base/latest/dashu_base/) for the full documentation.
 

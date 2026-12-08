@@ -1,4 +1,4 @@
-# dashu-rs
+# dashu-rs 🌳
 
 ## What is dashu?
 

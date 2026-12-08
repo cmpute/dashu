@@ -1,4 +1,4 @@
-# dashu-float
+# dashu-float 🌳
 
 Arbitrary precision floating point number implementation, as a part of the `dashu` library for arbitrary-precision mathematics. See [Docs.rs](https://docs.rs/dashu-float/latest/dashu_float/) for the full documentation.
 

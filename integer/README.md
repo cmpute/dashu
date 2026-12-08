@@ -1,4 +1,4 @@
-# dashu-int
+# dashu-int 🌳
 
 Arbitrary precision integer implementation, as a part of the `dashu` library for arbitrary-precision mathematics. See [Docs.rs](https://docs.rs/dashu-int/latest/dashu_int/) for the full documentation.
 

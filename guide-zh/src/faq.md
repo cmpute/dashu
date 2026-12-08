@@ -6,7 +6,7 @@
   <img src="./assets/dashu-logo.png" alt="dashu 标志：一棵风格化的榕树" width="200">
 </p>
 
-标志是一棵风格化的**榕树**——"大树"（"dà shù"）的原型形象。这是一个双关：大树（*big tree*）和大数（*big number*，即库的名字）在普通话中是同音词，因此一棵大树在视觉上代表了名字背后的"大数"。下垂的线条是榕树标志性的[气根](https://en.wikipedia.org/wiki/Aerial_root)。
+标志是一棵风格化的**榕树** 🌳——"大树"（"dà shù"）的原型形象。这是一个双关：大树（*big tree*）和大数（*big number*，即库的名字）在普通话中是同音词，因此一棵大树在视觉上代表了名字背后的"大数"。下垂的线条是榕树标志性的[气根](https://en.wikipedia.org/wiki/Aerial_root)。
 
 ## 为什么要使用 `dashu`？
 
