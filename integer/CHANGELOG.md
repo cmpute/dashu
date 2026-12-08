@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Add
+- `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas
+  sequence modulo the ring's modulus in Montgomery form. When the discriminant `D = P² − 4Q` is a
+  unit modulo the modulus it runs a V-chain over consecutive `V`-terms (with `Q^k` tracked
+  without squaring for `Q ∈ {-1, 0, 1}`, plain scalar multiplication for general `P` and `Q`,
+  fused product-minus-subtrahend reduction, and a single scratch allocation reused across the
+  whole loop) and recovers `U_k` from `D⁻¹`; otherwise it falls back to the `(U, V)` ladder with
+  in-place halving. Single- and double-word rings do not allocate, and multi-word rings make a
+  fixed four allocations regardless of the index. On a Selfridge strong-Lucas corpus it is 2.7×
+  faster than the value-API ladder at 128 bits, 3.0× at 256, 2.3× at 512, 2.5× at 1024, 1.9× at
+  2048 and 2.0× at 4096.
+
 ## 0.6.3
 
 ### Change
