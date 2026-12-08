@@ -16,6 +16,13 @@
   faster than the value-API ladder at 128 bits, 3.0× at 256, 2.3× at 512, 2.5× at 1024, 1.9× at
   2048 and 2.0× at 4096.
 
+### Change
+- Mark `Repr::drop` as `#[inline]` so inline-sized `UBig`/`IBig` temporaries eliminate cross-crate
+  drop calls.
+- Specialize `Rem`, `DivRem`, and `DivRemAssign` with primitive divisors on `UBig` and `IBig` to
+  dispatch directly to word/double-word kernels without constructing intermediate `UBig`/`IBig`
+  values or `TryFrom` checks, and add a single-word fast path for inline dividends.
+
 ### Fix
 - `UBig::checked_legendre` now returns `None` for `n <= 1` and even composites `n >= 4` (avoiding
   an underflow panic on `n = 0`) and returns `Some(0)` / `Some(1)` by parity for `n = 2`.

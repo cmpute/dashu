@@ -20,6 +20,11 @@ pub(crate) const fn panic_negative_ubig() -> ! {
     panic!("UBig result must not be negative")
 }
 
+/// Panics when a negative remainder cannot fit in an unsigned return type
+pub(crate) const fn panic_negative_rem() -> ! {
+    panic!("negative remainder cannot be represented as an unsigned integer")
+}
+
 /// Panics when the result is too large to be represented (its bit length exceeds `usize`)
 pub(crate) const fn panic_overflow() -> ! {
     panic!("the result is too large to be represented (overflow)")

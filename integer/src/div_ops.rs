@@ -1,11 +1,14 @@
 //! Division operators.
 
 use crate::{
+    error::panic_negative_rem,
     helper_macros,
     ibig::IBig,
     ops::{DivEuclid, DivRem, DivRemAssign, DivRemEuclid, RemEuclid},
+    primitive::{PrimitiveSigned, PrimitiveUnsigned},
+    repr::Repr,
     ubig::UBig,
-    Sign::*,
+    Sign::{self, *},
 };
 use core::ops::{Div, DivAssign, Rem, RemAssign};
 
@@ -170,49 +173,280 @@ helper_macros::impl_binop_assign_by_taking!(impl RemAssign<UBig> for IBig, rem_a
 
 // Ops with primitives
 
-macro_rules! impl_divrem_with_primitive {
-    (impl <$target:ty> for $t:ty) => {
-        impl DivRem<$target> for $t {
-            type OutputDiv = $t;
-            type OutputRem = $target;
+#[inline]
+fn ibig_rem_unsigned<T: PrimitiveUnsigned>(lhs: &IBig, rhs: T) -> T {
+    let (sign, mag) = lhs.as_sign_repr();
+    let rem = mag.rem_unsigned(rhs);
+    match sign {
+        Positive => rem,
+        Negative if rem == T::from(0u8) => rem,
+        Negative => panic_negative_rem(),
+    }
+}
+
+#[inline]
+fn ibig_rem_signed<T: PrimitiveSigned>(lhs: &IBig, rhs: T) -> T {
+    let (sign, mag) = lhs.as_sign_repr();
+    let (_, rhs_mag) = rhs.to_sign_magnitude();
+    let rem_mag = mag.rem_unsigned(rhs_mag);
+    debug_assert!(T::try_from_sign_magnitude(sign, rem_mag).is_ok());
+    T::from_sign_magnitude_wrapping(sign, rem_mag)
+}
+
+#[inline]
+fn ibig_div_rem_unsigned<T: PrimitiveUnsigned>(sign: Sign, q: Repr, rem: T) -> (IBig, T) {
+    match sign {
+        Positive => (IBig(q), rem),
+        Negative if rem == T::from(0u8) => (IBig(q.with_sign(Negative)), rem),
+        Negative => panic_negative_rem(),
+    }
+}
+
+#[inline]
+fn ibig_div_rem_signed<T: PrimitiveSigned>(
+    lhs_sign: Sign,
+    rhs_sign: Sign,
+    q: Repr,
+    rem_mag: T::Unsigned,
+) -> (IBig, T) {
+    debug_assert!(T::try_from_sign_magnitude(lhs_sign, rem_mag).is_ok());
+    (
+        IBig(q.with_sign(lhs_sign * rhs_sign)),
+        T::from_sign_magnitude_wrapping(lhs_sign, rem_mag),
+    )
+}
+
+macro_rules! impl_rem_unsigned_for_ubig {
+    ($target:ty) => {
+        impl Rem<$target> for UBig {
+            type Output = $target;
 
             #[inline]
-            fn div_rem(self, rhs: $target) -> ($t, $target) {
-                let (q, r) = self.div_rem(<$t>::from(rhs));
-                (q, r.try_into().unwrap())
+            fn rem(self, rhs: $target) -> $target {
+                self.repr().rem_unsigned(rhs)
             }
         }
 
-        impl<'l> DivRem<$target> for &'l $t {
-            type OutputDiv = $t;
-            type OutputRem = $target;
+        impl<'l> Rem<$target> for &'l UBig {
+            type Output = $target;
 
             #[inline]
-            fn div_rem(self, rhs: $target) -> ($t, $target) {
-                let (q, r) = self.div_rem(<$t>::from(rhs));
-                (q, r.try_into().unwrap())
+            fn rem(self, rhs: $target) -> $target {
+                self.repr().rem_unsigned(rhs)
             }
         }
 
-        impl<'r> DivRem<&'r $target> for $t {
-            type OutputDiv = $t;
-            type OutputRem = $target;
+        impl<'r> Rem<&'r $target> for UBig {
+            type Output = $target;
 
             #[inline]
-            fn div_rem(self, rhs: &$target) -> ($t, $target) {
-                let (q, r) = self.div_rem(<$t>::from(*rhs));
-                (q, r.try_into().unwrap())
+            fn rem(self, rhs: &$target) -> $target {
+                self.repr().rem_unsigned(*rhs)
             }
         }
 
-        impl<'l, 'r> DivRem<&'r $target> for &'l $t {
-            type OutputDiv = $t;
+        impl<'l, 'r> Rem<&'r $target> for &'l UBig {
+            type Output = $target;
+
+            #[inline]
+            fn rem(self, rhs: &$target) -> $target {
+                self.repr().rem_unsigned(*rhs)
+            }
+        }
+    };
+}
+
+macro_rules! impl_divrem_unsigned_for_ubig {
+    ($target:ty) => {
+        impl DivRem<$target> for UBig {
+            type OutputDiv = UBig;
             type OutputRem = $target;
 
             #[inline]
-            fn div_rem(self, rhs: &$target) -> ($t, $target) {
-                let (q, r) = self.div_rem(<$t>::from(*rhs));
-                (q, r.try_into().unwrap())
+            fn div_rem(self, rhs: $target) -> (UBig, $target) {
+                let (q, r) = self.into_repr().div_rem_unsigned(rhs);
+                (UBig(q), r)
+            }
+        }
+
+        impl<'l> DivRem<$target> for &'l UBig {
+            type OutputDiv = UBig;
+            type OutputRem = $target;
+
+            #[inline]
+            fn div_rem(self, rhs: $target) -> (UBig, $target) {
+                let (q, r) = self.repr().div_rem_unsigned(rhs);
+                (UBig(q), r)
+            }
+        }
+
+        impl<'r> DivRem<&'r $target> for UBig {
+            type OutputDiv = UBig;
+            type OutputRem = $target;
+
+            #[inline]
+            fn div_rem(self, rhs: &$target) -> (UBig, $target) {
+                let (q, r) = self.into_repr().div_rem_unsigned(*rhs);
+                (UBig(q), r)
+            }
+        }
+
+        impl<'l, 'r> DivRem<&'r $target> for &'l UBig {
+            type OutputDiv = UBig;
+            type OutputRem = $target;
+
+            #[inline]
+            fn div_rem(self, rhs: &$target) -> (UBig, $target) {
+                let (q, r) = self.repr().div_rem_unsigned(*rhs);
+                (UBig(q), r)
+            }
+        }
+    };
+}
+
+macro_rules! impl_rem_for_ibig {
+    ($target:ty, $helper:ident) => {
+        impl Rem<$target> for IBig {
+            type Output = $target;
+
+            #[inline]
+            fn rem(self, rhs: $target) -> $target {
+                $helper(&self, rhs)
+            }
+        }
+
+        impl<'l> Rem<$target> for &'l IBig {
+            type Output = $target;
+
+            #[inline]
+            fn rem(self, rhs: $target) -> $target {
+                $helper(self, rhs)
+            }
+        }
+
+        impl<'r> Rem<&'r $target> for IBig {
+            type Output = $target;
+
+            #[inline]
+            fn rem(self, rhs: &$target) -> $target {
+                $helper(&self, *rhs)
+            }
+        }
+
+        impl<'l, 'r> Rem<&'r $target> for &'l IBig {
+            type Output = $target;
+
+            #[inline]
+            fn rem(self, rhs: &$target) -> $target {
+                $helper(self, *rhs)
+            }
+        }
+    };
+}
+
+macro_rules! impl_divrem_unsigned_for_ibig {
+    ($target:ty) => {
+        impl DivRem<$target> for IBig {
+            type OutputDiv = IBig;
+            type OutputRem = $target;
+
+            #[inline]
+            fn div_rem(self, rhs: $target) -> (IBig, $target) {
+                let (sign, mag) = self.into_sign_repr();
+                let (q, r) = mag.div_rem_unsigned(rhs);
+                ibig_div_rem_unsigned(sign, q, r)
+            }
+        }
+
+        impl<'l> DivRem<$target> for &'l IBig {
+            type OutputDiv = IBig;
+            type OutputRem = $target;
+
+            #[inline]
+            fn div_rem(self, rhs: $target) -> (IBig, $target) {
+                let (sign, mag) = self.as_sign_repr();
+                let (q, r) = mag.div_rem_unsigned(rhs);
+                ibig_div_rem_unsigned(sign, q, r)
+            }
+        }
+
+        impl<'r> DivRem<&'r $target> for IBig {
+            type OutputDiv = IBig;
+            type OutputRem = $target;
+
+            #[inline]
+            fn div_rem(self, rhs: &$target) -> (IBig, $target) {
+                let (sign, mag) = self.into_sign_repr();
+                let (q, r) = mag.div_rem_unsigned(*rhs);
+                ibig_div_rem_unsigned(sign, q, r)
+            }
+        }
+
+        impl<'l, 'r> DivRem<&'r $target> for &'l IBig {
+            type OutputDiv = IBig;
+            type OutputRem = $target;
+
+            #[inline]
+            fn div_rem(self, rhs: &$target) -> (IBig, $target) {
+                let (sign, mag) = self.as_sign_repr();
+                let (q, r) = mag.div_rem_unsigned(*rhs);
+                ibig_div_rem_unsigned(sign, q, r)
+            }
+        }
+    };
+}
+
+macro_rules! impl_divrem_signed_for_ibig {
+    ($target:ty) => {
+        impl DivRem<$target> for IBig {
+            type OutputDiv = IBig;
+            type OutputRem = $target;
+
+            #[inline]
+            fn div_rem(self, rhs: $target) -> (IBig, $target) {
+                let (lhs_sign, mag) = self.into_sign_repr();
+                let (rhs_sign, rhs_mag) = rhs.to_sign_magnitude();
+                let (q, r) = mag.div_rem_unsigned(rhs_mag);
+                ibig_div_rem_signed(lhs_sign, rhs_sign, q, r)
+            }
+        }
+
+        impl<'l> DivRem<$target> for &'l IBig {
+            type OutputDiv = IBig;
+            type OutputRem = $target;
+
+            #[inline]
+            fn div_rem(self, rhs: $target) -> (IBig, $target) {
+                let (lhs_sign, mag) = self.as_sign_repr();
+                let (rhs_sign, rhs_mag) = rhs.to_sign_magnitude();
+                let (q, r) = mag.div_rem_unsigned(rhs_mag);
+                ibig_div_rem_signed(lhs_sign, rhs_sign, q, r)
+            }
+        }
+
+        impl<'r> DivRem<&'r $target> for IBig {
+            type OutputDiv = IBig;
+            type OutputRem = $target;
+
+            #[inline]
+            fn div_rem(self, rhs: &$target) -> (IBig, $target) {
+                let (lhs_sign, mag) = self.into_sign_repr();
+                let (rhs_sign, rhs_mag) = rhs.to_sign_magnitude();
+                let (q, r) = mag.div_rem_unsigned(rhs_mag);
+                ibig_div_rem_signed(lhs_sign, rhs_sign, q, r)
+            }
+        }
+
+        impl<'l, 'r> DivRem<&'r $target> for &'l IBig {
+            type OutputDiv = IBig;
+            type OutputRem = $target;
+
+            #[inline]
+            fn div_rem(self, rhs: &$target) -> (IBig, $target) {
+                let (lhs_sign, mag) = self.as_sign_repr();
+                let (rhs_sign, rhs_mag) = rhs.to_sign_magnitude();
+                let (q, r) = mag.div_rem_unsigned(rhs_mag);
+                ibig_div_rem_signed(lhs_sign, rhs_sign, q, r)
             }
         }
     };
@@ -262,27 +496,49 @@ macro_rules! impl_div_primitive_with_ubig {
     ($($t:ty)*) => {$(
         helper_macros::impl_binop_with_primitive!(impl Div<$t> for UBig, div);
         impl_div_by_primitive!(impl <$t> for UBig);
-        helper_macros::impl_binop_with_primitive!(impl Rem<$t> for UBig, rem -> $t);
+        impl_rem_unsigned_for_ubig!($t);
         helper_macros::impl_binop_assign_with_primitive!(impl DivAssign<$t> for UBig, div_assign);
 
-        impl_divrem_with_primitive!(impl <$t> for UBig);
-        helper_macros::impl_binop_assign_with_primitive!(impl DivRemAssign<$t> for UBig, div_rem_assign, OutputRem = $t);
+        impl_divrem_unsigned_for_ubig!($t);
+        helper_macros::impl_binop_assign_by_taking!(
+            impl DivRemAssign<$t> for UBig, div_rem_assign,
+            OutputRem = $t, div_rem
+        );
     )*};
 }
 impl_div_primitive_with_ubig!(u8 u16 u32 u64 u128 usize);
 
-macro_rules! impl_div_primitive_with_ibig {
+macro_rules! impl_div_unsigned_primitive_with_ibig {
     ($($t:ty)*) => {$(
         helper_macros::impl_binop_with_primitive!(impl Div<$t> for IBig, div);
         impl_div_by_primitive!(impl <$t> for IBig);
-        helper_macros::impl_binop_with_primitive!(impl Rem<$t> for IBig, rem -> $t);
+        impl_rem_for_ibig!($t, ibig_rem_unsigned);
         helper_macros::impl_binop_assign_with_primitive!(impl DivAssign<$t> for IBig, div_assign);
 
-        impl_divrem_with_primitive!(impl <$t> for IBig);
-        helper_macros::impl_binop_assign_with_primitive!(impl DivRemAssign<$t> for IBig, div_rem_assign, OutputRem = $t);
+        impl_divrem_unsigned_for_ibig!($t);
+        helper_macros::impl_binop_assign_by_taking!(
+            impl DivRemAssign<$t> for IBig, div_rem_assign,
+            OutputRem = $t, div_rem
+        );
     )*};
 }
-impl_div_primitive_with_ibig!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize);
+impl_div_unsigned_primitive_with_ibig!(u8 u16 u32 u64 u128 usize);
+
+macro_rules! impl_div_signed_primitive_with_ibig {
+    ($($t:ty)*) => {$(
+        helper_macros::impl_binop_with_primitive!(impl Div<$t> for IBig, div);
+        impl_div_by_primitive!(impl <$t> for IBig);
+        impl_rem_for_ibig!($t, ibig_rem_signed);
+        helper_macros::impl_binop_assign_with_primitive!(impl DivAssign<$t> for IBig, div_assign);
+
+        impl_divrem_signed_for_ibig!($t);
+        helper_macros::impl_binop_assign_by_taking!(
+            impl DivRemAssign<$t> for IBig, div_rem_assign,
+            OutputRem = $t, div_rem
+        );
+    )*};
+}
+impl_div_signed_primitive_with_ibig!(i8 i16 i32 i64 i128 isize);
 
 pub(crate) mod repr {
     use super::*;
@@ -293,7 +549,7 @@ pub(crate) mod repr {
         error::panic_divide_by_0,
         helper_macros::debug_assert_zero,
         memory::MemoryAllocation,
-        primitive::shrink_dword,
+        primitive::{extend_word, shrink_dword},
         repr::{
             Repr,
             TypedRepr::{self, *},
@@ -646,5 +902,165 @@ pub(crate) mod repr {
         rhs.copy_from_slice(&lhs[..n]);
         debug_assert_zero!(shift::shr_in_place(&mut rhs, shift));
         Repr::from_buffer(rhs)
+    }
+
+    impl TypedRepr {
+        #[inline]
+        pub fn div_rem_word(self, rhs: Word) -> (Repr, Word) {
+            if rhs == 0 {
+                panic_divide_by_0();
+            }
+            match self {
+                Small(dw) => {
+                    if let Some(w) = shrink_dword(dw) {
+                        (Repr::from_word(w / rhs), w % rhs)
+                    } else {
+                        let rhs_dw = extend_word(rhs);
+                        (Repr::from_dword(dw / rhs_dw), (dw % rhs_dw) as Word)
+                    }
+                }
+                Large(mut buffer) => {
+                    let rem = div::div_by_word_in_place(&mut buffer, rhs);
+                    (Repr::from_buffer(buffer), rem)
+                }
+            }
+        }
+
+        #[inline]
+        pub fn div_rem_dword(self, rhs: DoubleWord) -> (Repr, DoubleWord) {
+            if let Some(word) = shrink_dword(rhs) {
+                let (q, r) = self.div_rem_word(word);
+                (q, extend_word(r))
+            } else {
+                match self {
+                    Small(lhs) => (Repr::from_dword(lhs / rhs), lhs % rhs),
+                    Large(mut buffer) => {
+                        let rem = div::div_by_dword_in_place(&mut buffer, rhs);
+                        (Repr::from_buffer(buffer), rem)
+                    }
+                }
+            }
+        }
+
+        #[inline]
+        pub fn div_rem_unsigned<T: PrimitiveUnsigned>(self, rhs: T) -> (Repr, T) {
+            if let Ok(w) = rhs.try_into() {
+                let (q, rem) = self.div_rem_word(w);
+                debug_assert!(T::try_from(rem).is_ok());
+                (q, T::from_word_truncated(rem))
+            } else if let Ok(dw) = rhs.try_into() {
+                let (q, rem) = self.div_rem_dword(dw);
+                debug_assert!(T::try_from(rem).is_ok());
+                (q, T::from_dword_truncated(rem))
+            } else {
+                let rhs_repr = Repr::from_unsigned(rhs);
+                let (q, rem) = self.div_rem(rhs_repr.into_typed());
+                (q, rem.as_typed().try_to_unsigned().unwrap())
+            }
+        }
+    }
+
+    impl<'a> TypedReprRef<'a> {
+        #[inline]
+        pub fn rem_word(self, rhs: Word) -> Word {
+            if rhs == 0 {
+                panic_divide_by_0();
+            }
+            match self {
+                RefSmall(dw) => {
+                    if let Some(w) = shrink_dword(dw) {
+                        w % rhs
+                    } else {
+                        (dw % extend_word(rhs)) as Word
+                    }
+                }
+                RefLarge(words) => div::rem_by_word(words, rhs),
+            }
+        }
+
+        #[inline]
+        pub fn rem_dword(self, rhs: DoubleWord) -> DoubleWord {
+            if let Some(word) = shrink_dword(rhs) {
+                extend_word(self.rem_word(word))
+            } else {
+                match self {
+                    RefSmall(lhs) => lhs % rhs,
+                    RefLarge(words) => div::rem_by_dword(words, rhs),
+                }
+            }
+        }
+
+        #[inline]
+        pub fn rem_unsigned<T: PrimitiveUnsigned>(self, rhs: T) -> T {
+            if let Ok(w) = rhs.try_into() {
+                let rem = self.rem_word(w);
+                debug_assert!(T::try_from(rem).is_ok());
+                T::from_word_truncated(rem)
+            } else if let Ok(dw) = rhs.try_into() {
+                let rem = self.rem_dword(dw);
+                debug_assert!(T::try_from(rem).is_ok());
+                T::from_dword_truncated(rem)
+            } else {
+                let rhs_repr = Repr::from_unsigned(rhs);
+                let rem = self.rem(rhs_repr.into_typed());
+                rem.as_typed().try_to_unsigned().unwrap()
+            }
+        }
+
+        #[inline]
+        pub fn div_rem_word(self, rhs: Word) -> (Repr, Word) {
+            if rhs == 0 {
+                panic_divide_by_0();
+            }
+            match self {
+                RefSmall(dw) => {
+                    if let Some(w) = shrink_dword(dw) {
+                        (Repr::from_word(w / rhs), w % rhs)
+                    } else {
+                        let rhs_dw = extend_word(rhs);
+                        (Repr::from_dword(dw / rhs_dw), (dw % rhs_dw) as Word)
+                    }
+                }
+                RefLarge(words) => {
+                    let mut buffer: Buffer = words.into();
+                    let rem = div::div_by_word_in_place(&mut buffer, rhs);
+                    (Repr::from_buffer(buffer), rem)
+                }
+            }
+        }
+
+        #[inline]
+        pub fn div_rem_dword(self, rhs: DoubleWord) -> (Repr, DoubleWord) {
+            if let Some(word) = shrink_dword(rhs) {
+                let (q, r) = self.div_rem_word(word);
+                (q, extend_word(r))
+            } else {
+                match self {
+                    RefSmall(lhs) => (Repr::from_dword(lhs / rhs), lhs % rhs),
+                    RefLarge(words) => {
+                        let mut buffer: Buffer = words.into();
+                        let rem = div::div_by_dword_in_place(&mut buffer, rhs);
+                        (Repr::from_buffer(buffer), rem)
+                    }
+                }
+            }
+        }
+
+        #[inline]
+        pub fn div_rem_unsigned<T: PrimitiveUnsigned>(self, rhs: T) -> (Repr, T) {
+            if let Ok(w) = rhs.try_into() {
+                let (q, rem) = self.div_rem_word(w);
+                debug_assert!(T::try_from(rem).is_ok());
+                (q, T::from_word_truncated(rem))
+            } else if let Ok(dw) = rhs.try_into() {
+                let (q, rem) = self.div_rem_dword(dw);
+                debug_assert!(T::try_from(rem).is_ok());
+                (q, T::from_dword_truncated(rem))
+            } else {
+                let rhs_repr = Repr::from_unsigned(rhs);
+                let (q, rem) = self.div_rem(rhs_repr.into_typed());
+                (q, rem.as_typed().try_to_unsigned().unwrap())
+            }
+        }
     }
 }
