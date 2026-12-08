@@ -298,6 +298,23 @@ fn exact_ratio<R: Round, const B: Word>(
     ctx.div(&Repr::new(num, 0), &Repr::from(den))
 }
 
+/// True when an argument with `log2|t| ≤ t_log2_ub` satisfies `t² < B^(-precision) / 4`, which
+/// guarantees `|t| < 1/2` and `0 < 1 − cos(t) < t²/2 < B^(-precision) / 8` — strictly below half
+/// the narrower gap of `1`, so every rounding mode settles `cos(t)` directly without Ziv retries.
+#[inline]
+fn cos_tiny_cutoff<const B: Word>(t_log2_ub: f64, precision: usize) -> bool {
+    2.0 * t_log2_ub + (precision as f64) * (B.log2_bounds().1 as f64) + 2.0 < 0.0
+}
+
+/// True when `x` satisfies `x² < B^(-w-1) / 4` (with `w = max(precision, digits_ub(x))`), which
+/// guarantees `|x| < 1/2` and `0 < |sin(x) − x| < |x|³/6 < |x| · B^(-w-1) / 24` — strictly below
+/// every nonzero distance from `x` to a rounding boundary.
+#[inline]
+fn sin_tiny_cutoff<const B: Word>(x: &Repr<B>, precision: usize) -> bool {
+    let w = precision.max(x.digits_ub());
+    2.0 * (x.log2_bounds().1 as f64) + (w as f64 + 1.0) * (B.log2_bounds().1 as f64) + 2.0 < 0.0
+}
+
 impl<R: ErrorBounds> Context<R> {
     /// Work context for trigonometric functions: enough guard digits to absorb the catastrophic
     /// cancellation in `x − k·(π/2)` for large `|x|`. `guard` (the Ziv retry's growing margin)
@@ -370,6 +387,12 @@ impl<R: ErrorBounds> Context<R> {
             // sin(±0) = ±0
             return signed_zero_normal(self, x);
         }
+        // For tiny |x|, `sin(x) = x − x³/6 + …` sits strictly closer to `x` than any other
+        // rounding boundary (with the residual pulling toward zero). Resolve directly instead of
+        // letting directed modes drive Ziv to ~2·|log₂x| bits.
+        if sin_tiny_cutoff(x, self.precision) {
+            return self.near_repr_endpoint::<B>(x, -x.sign());
+        }
 
         // Ziv: reduce to the first quadrant (the guard grows per retry, enlarging the work precision
         // that absorbs the `x − k·(π/2)` cancellation), evaluate the series. The reduction error is
@@ -394,12 +417,26 @@ impl<R: ErrorBounds> Context<R> {
             return Ok(Ball::exact(x.mid.clone()));
         }
         let wp = self.precision;
-        let x2 = x.mul(x, wp)?;
+        let x2 = match x.mul(x, wp) {
+            Ok(x2) => x2,
+            // `x²` fell below the exponent range (`|x| < B^(isize::MIN/2+1)`): `|sin(x) − x| < |x|³/6`
+            // is far below one work-ulp of `x`.
+            Err(FpError::Underflow(_)) => {
+                let mut sum = x.clone();
+                sum.add_error(ulps::<B>(&sum.mid, wp, 2));
+                return Ok(sum);
+            }
+            Err(e) => return Err(e),
+        };
         let mut sum = x.clone();
         let mut term = x.clone();
         let mut k = 1usize;
         loop {
-            term = term.mul(&x2, wp)?.div_int_product(2 * k, 2 * k + 1, wp)?;
+            term = match term.mul(&x2, wp) {
+                Ok(t) => t.div_int_product(2 * k, 2 * k + 1, wp)?,
+                Err(FpError::Underflow(_)) => break,
+                Err(e) => return Err(e),
+            };
             if term.mid_le_ulp_lb(&sum, wp) {
                 break;
             }
@@ -433,6 +470,11 @@ impl<R: ErrorBounds> Context<R> {
             // cos(±0) = 1
             return Ok(FBig::<R, B>::ONE.with_precision(self.precision));
         }
+        // For tiny |x|, `cos(x) = 1 − x²/2 + …` is 1 minus a positive residual below half the
+        // narrower gap of 1, so the rounding mode settles it directly (1 or `pred(1)`).
+        if cos_tiny_cutoff::<B>(x.log2_bounds().1 as f64, self.precision) {
+            return Ok(self.saturated_integer_endpoint::<B>(&IBig::ONE, Sign::Negative));
+        }
 
         self.ziv(50, |guard| {
             let (work, r, quadrant) =
@@ -454,13 +496,25 @@ impl<R: ErrorBounds> Context<R> {
         if x.mid.significand.is_zero() {
             return Ok(Ball::exact_int(IBig::ONE, wp));
         }
-        let x2 = x.mul(x, wp)?;
         let one = Ball::exact_int(IBig::ONE, wp);
+        let x2 = match x.mul(x, wp) {
+            Ok(x2) => x2,
+            Err(FpError::Underflow(_)) => {
+                let mut sum = one;
+                sum.add_error(ulps::<B>(&sum.mid, wp, 2));
+                return Ok(sum);
+            }
+            Err(e) => return Err(e),
+        };
         let mut sum = one.clone();
         let mut term = one.clone();
         let mut k = 1usize;
         loop {
-            term = term.mul(&x2, wp)?.div_int_product(2 * k, 2 * k - 1, wp)?;
+            term = match term.mul(&x2, wp) {
+                Ok(t) => t.div_int_product(2 * k, 2 * k - 1, wp)?,
+                Err(FpError::Underflow(_)) => break,
+                Err(e) => return Err(e),
+            };
             if term.mid_le_ulp_lb(&sum, wp) {
                 break;
             }
@@ -494,6 +548,15 @@ impl<R: ErrorBounds> Context<R> {
             let c = Ok(FBig::<R, B>::ONE.with_precision(self.precision));
             return (s, c);
         }
+        if cos_tiny_cutoff::<B>(x.log2_bounds().1 as f64, self.precision) {
+            let c = Ok(self.saturated_integer_endpoint::<B>(&IBig::ONE, Sign::Negative));
+            let s = if sin_tiny_cutoff(x, self.precision) {
+                self.near_repr_endpoint::<B>(x, -x.sign())
+            } else {
+                self.sin(x, cache)
+            };
+            return (s, c);
+        }
 
         let (s, c) = self.ziv_pair(50, |guard| {
             let (work, r, quadrant) =
@@ -521,31 +584,54 @@ impl<R: ErrorBounds> Context<R> {
         if x.mid.significand.is_zero() {
             return Ok((Ball::exact(x.mid.clone()), Ball::exact_int(IBig::ONE, wp)));
         }
-        let x2 = x.mul(x, wp)?;
         let one = Ball::exact_int(IBig::ONE, wp);
+        let x2 = match x.mul(x, wp) {
+            Ok(x2) => x2,
+            Err(FpError::Underflow(_)) => {
+                let mut sin_sum = x.clone();
+                let mut cos_sum = one;
+                sin_sum.add_error(ulps::<B>(&sin_sum.mid, wp, 2));
+                cos_sum.add_error(ulps::<B>(&cos_sum.mid, wp, 2));
+                return Ok((sin_sum, cos_sum));
+            }
+            Err(e) => return Err(e),
+        };
         let mut sin_sum = x.clone();
         let mut cos_sum = one.clone();
         let mut sin_term = x.clone();
         let mut cos_term = one.clone();
+        let mut sin_done = false;
         let mut k = 1usize;
         loop {
-            cos_term = cos_term
-                .mul(&x2, wp)?
-                .div_int_product(2 * k, 2 * k - 1, wp)?;
-            sin_term = sin_term
-                .mul(&x2, wp)?
-                .div_int_product(2 * k, 2 * k + 1, wp)?;
+            cos_term = match cos_term.mul(&x2, wp) {
+                Ok(t) => t.div_int_product(2 * k, 2 * k - 1, wp)?,
+                Err(FpError::Underflow(_)) => break,
+                Err(e) => return Err(e),
+            };
+            if !sin_done {
+                match sin_term.mul(&x2, wp) {
+                    Ok(t) => sin_term = t.div_int_product(2 * k, 2 * k + 1, wp)?,
+                    Err(FpError::Underflow(_)) => sin_done = true,
+                    Err(e) => return Err(e),
+                }
+            }
 
-            if sin_term.mid_le_ulp_lb(&sin_sum, wp) && cos_term.mid_le_ulp_lb(&cos_sum, wp) {
+            let cos_small = cos_term.mid_le_ulp_lb(&cos_sum, wp);
+            let sin_small = sin_done || sin_term.mid_le_ulp_lb(&sin_sum, wp);
+            if sin_small && cos_small {
                 break;
             }
 
             if k % 2 == 1 {
                 cos_sum = cos_sum.sub(&cos_term, wp)?;
-                sin_sum = sin_sum.sub(&sin_term, wp)?;
+                if !sin_done {
+                    sin_sum = sin_sum.sub(&sin_term, wp)?;
+                }
             } else {
                 cos_sum = cos_sum.add(&cos_term, wp)?;
-                sin_sum = sin_sum.add(&sin_term, wp)?;
+                if !sin_done {
+                    sin_sum = sin_sum.add(&sin_term, wp)?;
+                }
             }
             k += 1;
         }
@@ -675,6 +761,10 @@ impl<R: ErrorBounds> Context<R> {
             let val = if negative { -val } else { val };
             Ok(val.to_value_radius::<R>(&Context::<R>::new(work.precision)))
         })
+        .map_err(|e| match e {
+            FpError::Underflow(_) if negative => FpError::Underflow(Sign::Negative),
+            other => other,
+        })
     }
 
     /// Calculate the cosine of `2π·x/u` — the ×u family with `u = 2` (i.e. `cos(x·π)`).
@@ -735,6 +825,14 @@ impl<R: ErrorBounds> Context<R> {
         }
 
         let reduced = reduce_unit_argument(x, u);
+        // For a tiny reduced angle `t = (2π/u)·r`, `cos(t) = 1 − t²/2 + …` is settled by the
+        // rounding mode directly (`log₂(2π) ≈ 2.6515 < 2.7`).
+        if let UnitReduced::Small(ref r) = reduced {
+            let t_log2_ub = (r.log2_bounds().1 as f64) + 2.7 - (u.log2_bounds().0 as f64);
+            if cos_tiny_cutoff::<B>(t_log2_ub, self.precision) {
+                return Ok(self.saturated_integer_endpoint::<B>(&IBig::ONE, Sign::Negative));
+            }
+        }
         self.ziv(50, |guard| {
             let work = Context::<mode::HalfEven>::new(self.precision + guard);
             let (t, quadrant) = unit_argument_ball(&work, &reduced, u, reborrow_cache(&mut cache))?;
@@ -822,6 +920,14 @@ impl<R: ErrorBounds> Context<R> {
 
         // sin is odd (cos even): reduce and evaluate on |x|, apply the sign to sin at the end.
         let reduced = reduce_unit_argument(x, u);
+        if let UnitReduced::Small(ref r) = reduced {
+            let t_log2_ub = (r.log2_bounds().1 as f64) + 2.7 - (u.log2_bounds().0 as f64);
+            if cos_tiny_cutoff::<B>(t_log2_ub, self.precision) {
+                let c = Ok(self.saturated_integer_endpoint::<B>(&IBig::ONE, Sign::Negative));
+                let s = self.sin_unit(x, u, cache);
+                return (s, c);
+            }
+        }
         let negative = x.sign() == Sign::Negative;
         let (s, c) = self.ziv_pair(50, |guard| {
             let work = Context::<mode::HalfEven>::new(self.precision + guard);

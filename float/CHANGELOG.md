@@ -12,8 +12,9 @@
   that saturates onto `1` or `2` is decided outside the Ziv loop by the mode's verdict on the
   residual, as `tanh` does, and `erfc` keeps its true tiny value instead of flushing to zero.
 - `Context::near_two_endpoint`, that short-circuit for a result saturating onto `2` (used by
-  `erfc`), and the general verdict `Context::saturated_integer_endpoint` it shares with
-  `near_one_endpoint` (both `#[doc(hidden)]`).
+  `erfc`), `Context::near_repr_endpoint` (generalization for any finite nonzero `Repr`), and the
+  integer wrapper `Context::saturated_integer_endpoint` it shares with `near_one_endpoint` (all
+  `#[doc(hidden)]`).
 
 ### Fix
 - A power-series term divided by an integer wider than a machine word kept too large a radius:
@@ -43,6 +44,14 @@
   of memory from about `2^(-2^40)` on. The overflow probe and a series power below the exponent
   range are handled the same way, and `erfcx` of so small an argument is `1` instead of an
   underflow error.
+- `exp_m1`, `cos`, `cosh`, `sin`, `sinh` (and their pair / `×π` / `×u` variants `sin_cos`,
+  `sinh_cosh`, `cos_pi`, `cos_unit`, `sin_cos_pi`, `sin_cos_unit`, `cosh_pi`, `sinh_cosh_pi`) now
+  resolve tiny arguments directly from the rounding mode when the residual falls below every
+  relevant rounding gap, instead of driving the Ziv loop into retry explosion under directed modes
+  or failing with `ZivRetryLimitExceeded` near `isize::MIN`. `Mag::to_repr` clamps sub-range radii
+  upward to a finite base power rather than `+∞`, the trig/hyperbolic Maclaurin series handle `x²`
+  underflow gracefully, and the hyperbolic entry points no longer turn unrelated errors (such as a
+  small-argument underflow or retry-limit error) into `Overflow`.
 - The `sin`, `cos`, `sinh` and `cosh` series divide each term by the product `2k·(2k ± 1)` in two
   steps once it overflows a `usize`, instead of by the wrapped product. On a 32-bit platform
   that is from about the 32 700th term on, which only a precision of several hundred thousand

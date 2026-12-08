@@ -266,17 +266,202 @@ fn test_exp_tiny_argument() {
             assert_eq!(x.clone().exp_m1(), x);
         }
     }
-    // and down to the end of the exponent range for `exp`: 2^(isize::MIN + p − 1) is the smallest
-    // number that keeps all its digits, and its square is not representable at all
-    for e in [isize::MIN + 60, isize::MIN + 52] {
+    // and down to the end of the exponent range for both `exp` and `exp_m1`: 2^(isize::MIN + p − 1)
+    // is the smallest number that keeps all its digits, and its square is not representable at all
+    for e in [isize::MIN + 60, isize::MIN + 52, isize::MIN + 1] {
         for sign in [1isize, -1] {
             let x = signed(e, sign);
             assert_eq!(x.clone().exp(), one, "exp of 2^{e}");
+            assert_eq!(x.clone().exp_m1(), x, "exp_m1 of 2^{e}");
         }
     }
-    // `exp_m1` returns the argument itself while that is a certifiable result
-    let x = signed(tiny[tiny.len() - 1], 1);
-    assert_eq!(x.clone().exp_m1(), x);
+}
+
+#[test]
+fn test_exp_m1_tiny_argument_rounding_modes() {
+    use dashu_float::round::mode;
+    use dashu_float::{Context, FpError, Repr};
+    use dashu_int::IBig;
+
+    // For tiny `x`, `exp_m1(x) = x + x²/2 + …` sits strictly above `x` for *both* signs of `x`,
+    // with the residual below half of every gap next to `x`. Test all four precision tiers, all
+    // six modes, both sides of the cutoff, astronomical exponents, and the bottom of the `isize`
+    // exponent range.
+    for p in [20usize, 50, 100, 500] {
+        let exponents = [
+            -(p as isize) - 1, // above the short-circuit cutoff (goes through Ziv)
+            -(p as isize) - 3,
+            -(p as isize) - 6,
+        ]
+        .into_iter()
+        .chain(
+            [20u32, 40, 62]
+                .into_iter()
+                .filter_map(|k| isize::try_from(-(1i64 << k)).ok()),
+        )
+        .chain([isize::MIN + p as isize + 7])
+        .collect::<Vec<_>>();
+
+        macro_rules! check {
+            ($mode:ty, $pos_steps:expr, $neg_steps:expr) => {{
+                let context = Context::<$mode>::new(p);
+                for &e in &exponents {
+                    let pos_x = Repr::<2>::new(IBig::ONE, e);
+                    let pos_above =
+                        Repr::<2>::new(IBig::from((UBig::ONE << (p - 1)) + UBig::ONE), e + 1 - p as isize);
+                    let pos_want = if $pos_steps { &pos_above } else { &pos_x };
+                    match context.exp_m1(&pos_x, None).unwrap() {
+                        Inexact(ref v, _) => assert_eq!(
+                            v.repr(),
+                            pos_want,
+                            "exp_m1(+2^{e}) at p={p} in {}",
+                            stringify!($mode)
+                        ),
+                        other => panic!("exp_m1(+2^{e}) is exact: {other:?}"),
+                    }
+
+                    // For `-2^e`, stepping toward +∞ crosses the power-of-2 boundary (gap 2^(e-p)).
+                    let neg_x = Repr::<2>::new(-IBig::ONE, e);
+                    let neg_above = Repr::<2>::new(
+                        -IBig::from((UBig::ONE << p) - UBig::ONE),
+                        e - p as isize,
+                    );
+                    let neg_want = if $neg_steps { &neg_above } else { &neg_x };
+                    match context.exp_m1(&neg_x, None).unwrap() {
+                        Inexact(ref v, _) => assert_eq!(
+                            v.repr(),
+                            neg_want,
+                            "exp_m1(-2^{e}) at p={p} in {}",
+                            stringify!($mode)
+                        ),
+                        other => panic!("exp_m1(-2^{e}) is exact: {other:?}"),
+                    }
+                }
+            }};
+        }
+        // `exp_m1(x) = x + δ` with `δ > 0`:
+        //   Zero: x>0 stays, x<0 steps up (toward 0)
+        //   Away: x>0 steps up (away from 0), x<0 stays
+        //   Down: both stay
+        //   Up:   both step up
+        //   HalfEven / HalfAway: both stay
+        check!(mode::Zero, false, true);
+        check!(mode::Away, true, false);
+        check!(mode::Down, false, false);
+        check!(mode::Up, true, true);
+        check!(mode::HalfEven, false, false);
+        check!(mode::HalfAway, false, false);
+    }
+
+    // Bottom-of-range underflow: at `p = 53` and `x = ±2^(isize::MIN + 52)`, `x` itself fits,
+    // while its 53-bit neighbor above needs exponent `isize::MIN` (for `+x`) or `isize::MIN - 1`
+    // (for `-x`), both outside the representable exponent range.
+    let p = 53usize;
+    let pos_edge = Repr::<2>::new(IBig::ONE, isize::MIN + 52);
+    let neg_edge = Repr::<2>::new(-IBig::ONE, isize::MIN + 52);
+    assert_eq!(
+        Context::<mode::Up>::new(p).exp_m1(&pos_edge, None),
+        Err(FpError::Underflow(Sign::Positive))
+    );
+    assert_eq!(
+        Context::<mode::Away>::new(p).exp_m1(&pos_edge, None),
+        Err(FpError::Underflow(Sign::Positive))
+    );
+    assert_eq!(
+        Context::<mode::Down>::new(p)
+            .exp_m1(&pos_edge, None)
+            .unwrap()
+            .value()
+            .repr(),
+        &pos_edge
+    );
+    assert_eq!(
+        Context::<mode::Zero>::new(p).exp_m1(&neg_edge, None),
+        Err(FpError::Underflow(Sign::Negative))
+    );
+    assert_eq!(
+        Context::<mode::Up>::new(p).exp_m1(&neg_edge, None),
+        Err(FpError::Underflow(Sign::Negative))
+    );
+    assert_eq!(
+        Context::<mode::Down>::new(p)
+            .exp_m1(&neg_edge, None)
+            .unwrap()
+            .value()
+            .repr(),
+        &neg_edge
+    );
+
+    // Wide inputs (`d > p`): exact midpoint tie-breaking under nearest modes.
+    // `x = +(2^53 + 1) * 2^-200` is the exact midpoint between `2^52 * 2^-147` (even) and
+    // `(2^52 + 1) * 2^-147` (odd), while `exp_m1(x) > x` sits strictly above the midpoint.
+    let pos_mid = Repr::<2>::new((IBig::ONE << 53) + IBig::ONE, -200);
+    let pos_hi = Repr::<2>::new((IBig::ONE << 52) + IBig::ONE, -199);
+    assert_eq!(
+        Context::<mode::HalfEven>::new(53)
+            .exp_m1(&pos_mid, None)
+            .unwrap()
+            .value()
+            .repr(),
+        &pos_hi
+    );
+    // For `-x`, `exp_m1(-x) > -x` sits strictly closer to zero than the midpoint, so both
+    // `HalfEven` and `HalfAway` round toward zero (`-2^52 * 2^-199 = -2^-147`).
+    let neg_mid = Repr::<2>::new(-((IBig::ONE << 53) + IBig::ONE), -200);
+    let neg_toward_zero = Repr::<2>::new(-IBig::ONE, -147);
+    assert_eq!(
+        Context::<mode::HalfEven>::new(53)
+            .exp_m1(&neg_mid, None)
+            .unwrap()
+            .value()
+            .repr(),
+        &neg_toward_zero
+    );
+    assert_eq!(
+        Context::<mode::HalfAway>::new(53)
+            .exp_m1(&neg_mid, None)
+            .unwrap()
+            .value()
+            .repr(),
+        &neg_toward_zero
+    );
+
+    // Wide input just *below* a midpoint where `x²/2` genuinely crosses the midpoint:
+    // `x = (2^10 + 1)·2^-30 − 2^-120` has `|x| ≈ 2^-20 < 2^(-p-1)/4` at `p = 10`, yet `d = 101`
+    // puts the distance to the midpoint (`2^-120`) far below `x²/2 ≈ 2^-41`. The cutoff uses
+    // `max(p, d)` so this falls through to Ziv and rounds up rather than down.
+    let cross_mid = Repr::<2>::new((((IBig::ONE << 10) + IBig::ONE) << 90) - IBig::ONE, -120);
+    let cross_want = Repr::<2>::new((IBig::ONE << 9) + IBig::ONE, -29);
+    assert_eq!(
+        Context::<mode::HalfEven>::new(10)
+            .exp_m1(&cross_mid, None)
+            .unwrap()
+            .value()
+            .repr(),
+        &cross_want
+    );
+
+    // Base 10 check at `p = 10` (`x = ±10^-100`):
+    let pos10 = Repr::<10>::new(IBig::ONE, -100);
+    let pos10_up = Repr::<10>::new(IBig::from(10u32).pow(9) + 1u8, -109);
+    let neg10 = Repr::<10>::new(-IBig::ONE, -100);
+    let neg10_up = Repr::<10>::new(-(IBig::from(10u32).pow(10) - 1u8), -110);
+    assert_eq!(
+        Context::<mode::Up>::new(10)
+            .exp_m1(&pos10, None)
+            .unwrap()
+            .value()
+            .repr(),
+        &pos10_up
+    );
+    assert_eq!(
+        Context::<mode::Zero>::new(10)
+            .exp_m1(&neg10, None)
+            .unwrap()
+            .value()
+            .repr(),
+        &neg10_up
+    );
 }
 
 #[test]

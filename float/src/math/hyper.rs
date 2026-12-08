@@ -28,6 +28,38 @@ use crate::{
 use dashu_base::{Abs, Approximation::Exact, BitTest, EstimatedLog2, Sign};
 use dashu_int::IBig;
 
+/// True when an argument with `log2|t| ≤ t_log2_ub` satisfies `t² < B^(-precision) / 4`, which
+/// guarantees `|t| < 1/2` and `0 < cosh(t) − 1 < t² < B^(-precision) / 4 < B^(1 - precision) / 2`
+/// — strictly below half the outer gap of `1`, so every rounding mode settles `cosh(t)` directly.
+#[inline]
+fn cosh_tiny_cutoff<const B: Word>(t_log2_ub: f64, precision: usize) -> bool {
+    2.0 * t_log2_ub + (precision as f64) * (B.log2_bounds().1 as f64) + 2.0 < 0.0
+}
+
+/// True when `x` satisfies `x² < B^(-w-1) / 4` (with `w = max(precision, digits_ub(x))`), which
+/// guarantees `|x| < 1/2` and `0 < |sinh(x) − x| < |x|³/5 < |x| · B^(-w-1) / 20` — strictly below
+/// every nonzero distance from `x` to a rounding boundary.
+#[inline]
+fn sinh_tiny_cutoff<const B: Word>(x: &Repr<B>, precision: usize) -> bool {
+    let w = precision.max(x.digits_ub());
+    2.0 * (x.log2_bounds().1 as f64) + (w as f64 + 1.0) * (B.log2_bounds().1 as f64) + 2.0 < 0.0
+}
+
+/// Remap an exponential range error from the `exp(±x)` composition onto the hyperbolic result's
+/// sign without disguising unrelated errors (such as `ZivRetryLimitExceeded` or a genuine small-`x`
+/// underflow) as overflow.
+#[inline]
+fn remap_hyper_overflow<const B: Word>(x: &Repr<B>, overflow_sign: Sign, err: FpError) -> FpError {
+    match err {
+        FpError::Overflow(_) => FpError::Overflow(overflow_sign),
+        // For huge negative `x`, `exp_compute(x)` can underflow before `exp_compute(−x)` overflows;
+        // when `|x| ≥ 1`, both `|sinh(x)|` and `cosh(x)` exceed 1, so the hyperbolic result
+        // overflowed rather than underflowed.
+        FpError::Underflow(_) if x.log2_bounds().0 >= 0.0 => FpError::Overflow(overflow_sign),
+        other => other,
+    }
+}
+
 impl<R: ErrorBounds> Context<R> {
     /// Hyperbolic sine.
     pub fn sinh<const B: Word>(
@@ -42,6 +74,12 @@ impl<R: ErrorBounds> Context<R> {
         if x.significand.is_zero() {
             // sinh(±0) = ±0
             return Ok(Exact(FBig::new(signed_zero_repr(x), *self)));
+        }
+        // For tiny |x|, `sinh(x) = x + x³/6 + …` sits strictly closer to `x` than any other
+        // rounding boundary (with the residual pushing away from zero). Resolve directly instead
+        // of letting directed modes drive Ziv to ~2·|log₂x| bits.
+        if sinh_tiny_cutoff(x, self.precision) {
+            return self.near_repr_endpoint::<B>(x, x.sign());
         }
         // sinh(x) = (exp_m1(x) - exp_m1(-x)) / 2  (cancellation-free). Both `exp_m1` come from the
         // Ball-based `exp_compute`; the subtraction/division roundings, the `exp_m1` errors *and
@@ -69,7 +107,7 @@ impl<R: ErrorBounds> Context<R> {
             let d2 = s2.div_int(2, wp)?;
             Ok(d2.to_value_radius::<R>(&Context::<R>::new(wp)))
         })
-        .map_err(|_| FpError::Overflow(x.sign()))
+        .map_err(|e| remap_hyper_overflow(x, x.sign(), e))
     }
 
     /// Hyperbolic cosine.
@@ -86,6 +124,11 @@ impl<R: ErrorBounds> Context<R> {
         if x.significand.is_zero() {
             // cosh(±0) = 1
             return Ok(Exact(FBig::new(Repr::one(), *self)));
+        }
+        // For tiny |x|, `cosh(x) = 1 + x²/2 + …` is 1 plus a positive residual below half the
+        // outer gap of 1, so the rounding mode settles it directly (1 or `succ(1)`).
+        if cosh_tiny_cutoff::<B>(x.log2_bounds().1 as f64, self.precision) {
+            return Ok(self.saturated_integer_endpoint::<B>(&IBig::ONE, Sign::Positive));
         }
 
         // cosh(x) = (exp_m1(x) + exp_m1(-x)) / 2 + 1 (no cancellation: same-sign sum). Both
@@ -113,7 +156,7 @@ impl<R: ErrorBounds> Context<R> {
             Ok(addsub_guarded(&half_sum, &one, false, wp)?
                 .to_value_radius::<R>(&Context::<R>::new(wp)))
         })
-        .map_err(|_| FpError::Overflow(Sign::Positive))
+        .map_err(|e| remap_hyper_overflow(x, Sign::Positive, e))
     }
 
     /// Simultaneously compute `sinh(x)` and `cosh(x)` (context layer). Returns
@@ -138,6 +181,15 @@ impl<R: ErrorBounds> Context<R> {
                 Ok(Exact(FBig::new(signed_zero_repr(x), *self))),
                 Ok(Exact(FBig::new(Repr::one(), *self))),
             );
+        }
+        if cosh_tiny_cutoff::<B>(x.log2_bounds().1 as f64, self.precision) {
+            let c = Ok(self.saturated_integer_endpoint::<B>(&IBig::ONE, Sign::Positive));
+            let s = if sinh_tiny_cutoff(x, self.precision) {
+                self.near_repr_endpoint::<B>(x, x.sign())
+            } else {
+                self.sinh(x, cache)
+            };
+            return (s, c);
         }
 
         // sinh = (ep - em)/2; cosh = (ep + em)/2 + 1, sharing the two `exp_m1` calls. Certified as a
@@ -168,8 +220,8 @@ impl<R: ErrorBounds> Context<R> {
             Ok((sinh_ball.to_value_radius::<R>(&ctx), cosh_ball.to_value_radius::<R>(&ctx)))
         });
         (
-            sinh_r.map_err(|_| FpError::Overflow(x.sign())),
-            cosh_r.map_err(|_| FpError::Overflow(Sign::Positive)),
+            sinh_r.map_err(|e| remap_hyper_overflow(x, x.sign(), e)),
+            cosh_r.map_err(|e| remap_hyper_overflow(x, Sign::Positive, e)),
         )
     }
 
@@ -218,7 +270,7 @@ impl<R: ErrorBounds> Context<R> {
             };
             Ok(val.to_value_radius::<R>(&Context::<R>::new(wp)))
         })
-        .map_err(|_| FpError::Overflow(x.sign()))
+        .map_err(|e| remap_hyper_overflow(x, x.sign(), e))
     }
 
     /// Hyperbolic cosine of `x·π`, i.e. `cosh(x·π)`.
@@ -239,6 +291,10 @@ impl<R: ErrorBounds> Context<R> {
         if x.significand.is_zero() {
             // cosh(±0) = 1
             return Ok(Exact(FBig::new(Repr::one(), *self)));
+        }
+        // `log₂(π) ≈ 1.6515 < 1.7`.
+        if cosh_tiny_cutoff::<B>((x.log2_bounds().1 as f64) + 1.7, self.precision) {
+            return Ok(self.saturated_integer_endpoint::<B>(&IBig::ONE, Sign::Positive));
         }
 
         // For huge |x| the exp composition overflows inside the closure and propagates;
@@ -265,7 +321,7 @@ impl<R: ErrorBounds> Context<R> {
             };
             Ok(val.to_value_radius::<R>(&Context::<R>::new(wp)))
         })
-        .map_err(|_| FpError::Overflow(Sign::Positive))
+        .map_err(|e| remap_hyper_overflow(x, Sign::Positive, e))
     }
 
     /// Simultaneously compute `sinh(x·π)` and `cosh(x·π)` (context layer).
@@ -290,6 +346,11 @@ impl<R: ErrorBounds> Context<R> {
                 Ok(Exact(FBig::new(signed_zero_repr(x), *self))),
                 Ok(Exact(FBig::new(Repr::one(), *self))),
             );
+        }
+        if cosh_tiny_cutoff::<B>((x.log2_bounds().1 as f64) + 1.7, self.precision) {
+            let c = Ok(self.saturated_integer_endpoint::<B>(&IBig::ONE, Sign::Positive));
+            let s = self.sinh_pi(x, cache);
+            return (s, c);
         }
 
         // Certified as a pair via `ziv_pair` (retry while either endpoint straddles a boundary);
@@ -320,8 +381,8 @@ impl<R: ErrorBounds> Context<R> {
             Ok((sh.to_value_radius::<R>(&ctx), ch.to_value_radius::<R>(&ctx)))
         });
         (
-            sinh_r.map_err(|_| FpError::Overflow(x.sign())),
-            cosh_r.map_err(|_| FpError::Overflow(Sign::Positive)),
+            sinh_r.map_err(|e| remap_hyper_overflow(x, x.sign(), e)),
+            cosh_r.map_err(|e| remap_hyper_overflow(x, Sign::Positive, e)),
         )
     }
 
@@ -330,12 +391,24 @@ impl<R: ErrorBounds> Context<R> {
     /// the omitted tail is bounded by the first omitted term (< 1 ulp, as for the sine series).
     fn sinh_series<const B: Word>(self, x: &Ball<B>) -> Result<Ball<B>, FpError> {
         let wp = self.precision;
-        let x2 = x.mul(x, wp)?;
+        let x2 = match x.mul(x, wp) {
+            Ok(x2) => x2,
+            Err(FpError::Underflow(_)) => {
+                let mut sum = x.clone();
+                sum.add_error(ulps::<B>(&sum.mid, wp, 2));
+                return Ok(sum);
+            }
+            Err(e) => return Err(e),
+        };
         let mut sum = x.clone();
         let mut term = x.clone();
         let mut k = 1usize;
         loop {
-            term = term.mul(&x2, wp)?.div_int_product(2 * k, 2 * k + 1, wp)?;
+            term = match term.mul(&x2, wp) {
+                Ok(t) => t.div_int_product(2 * k, 2 * k + 1, wp)?,
+                Err(FpError::Underflow(_)) => break,
+                Err(e) => return Err(e),
+            };
             if term.mid_le_ulp_lb(&sum, wp) {
                 break;
             }
@@ -350,13 +423,25 @@ impl<R: ErrorBounds> Context<R> {
     /// (see [`sinh_series`](Self::sinh_series)).
     fn cosh_series<const B: Word>(self, x: &Ball<B>) -> Result<Ball<B>, FpError> {
         let wp = self.precision;
-        let x2 = x.mul(x, wp)?;
         let one = Ball::exact_int(IBig::ONE, wp);
+        let x2 = match x.mul(x, wp) {
+            Ok(x2) => x2,
+            Err(FpError::Underflow(_)) => {
+                let mut sum = one;
+                sum.add_error(ulps::<B>(&sum.mid, wp, 2));
+                return Ok(sum);
+            }
+            Err(e) => return Err(e),
+        };
         let mut sum = one.clone();
         let mut term = one;
         let mut k = 1usize;
         loop {
-            term = term.mul(&x2, wp)?.div_int_product(2 * k, 2 * k - 1, wp)?;
+            term = match term.mul(&x2, wp) {
+                Ok(t) => t.div_int_product(2 * k, 2 * k - 1, wp)?,
+                Err(FpError::Underflow(_)) => break,
+                Err(e) => return Err(e),
+            };
             if term.mid_le_ulp_lb(&sum, wp) {
                 break;
             }

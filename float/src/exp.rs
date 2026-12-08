@@ -832,6 +832,20 @@ impl<R: ErrorBounds> Context<R> {
             return Ok(self.saturated_integer_endpoint::<B>(&IBig::ONE, input_sign));
         }
 
+        // For `exp_m1`, when |x| < B^(-w-1)/4 (with w = max(precision, digits_ub(x))), the
+        // residual `exp_m1(x) − x = x²/2 + x³/6 + …` is strictly positive for both signs of `x`
+        // and bounded by `x² < |x| · B^(-w-1) / 4` — strictly below half of every gap next to `x`
+        // when `d ≤ p` and below `B^(x.exponent) / 2` when `d > p`, so `x + δ` cannot cross any
+        // rounding boundary except one `x` already sits on. Without this short-circuit, directed
+        // modes (and exact midpoints when `d > p`) force the Ziv loop to climb to ~|log₂x| bits,
+        // and exponents near `isize::MIN` exhaust the retry budget.
+        if minus_one {
+            let w = self.precision.max(x.digits_ub());
+            if x.log2_bounds().1 as f64 + (w as f64 + 1.0) * B.log2_bounds().1 as f64 + 2.0 < 0.0 {
+                return self.near_repr_endpoint::<B>(x, Sign::Positive);
+            }
+        }
+
         // No-OOM magnitude gate: for an `x` whose exponent is near `isize::MAX`, the reduction
         // quotient `s = floor(x/ln B)` in `exp_compute` would allocate a GB-scale `IBig`, so reject
         // astronomical |x| here (via the cheap `log2_est` fast-skip) before the Ziv loop runs the
