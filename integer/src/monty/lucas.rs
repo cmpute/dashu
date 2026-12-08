@@ -342,108 +342,247 @@ mod large {
         debug_assert_eq!(rem, 0);
     }
 
-    /// `dst = (c * src) mod m` in Montgomery form (`src` and `dst` are distinct `s`-word slices),
-    /// for a `c` whose magnitude `w` fits in a `Word`.
-    fn mul_small_word_into_large(
-        ring: &MontgomeryLargeRepr,
-        dst: &mut [Word],
-        src: &[Word],
-        c: i32,
-        w: Word,
-        norm: Option<(&[Word], u32, FastDivideNormalized2)>,
-    ) {
-        match w {
-            0 => {
-                dst.fill(0);
-                return;
-            }
-            1 => dst.copy_from_slice(src),
-            2 => {
-                dst.copy_from_slice(src);
-                dbl_in_place_large(ring, dst);
-            }
-            3 => {
-                dst.copy_from_slice(src);
-                dbl_in_place_large(ring, dst);
-                add_in_place_large(ring, dst, src);
-            }
-            4 => {
-                dst.copy_from_slice(src);
-                dbl_in_place_large(ring, dst);
-                dbl_in_place_large(ring, dst);
-            }
-            _ => {
-                let (norm_m, norm_shift, fast_div) =
-                    norm.expect("modulus normalized when |c| >= 5 fits in a word");
-                dst.copy_from_slice(src);
-                mul_word_mod_large(dst, w, norm_m, norm_shift, fast_div);
-            }
-        }
-        if c < 0 {
-            negate_in_place_large(ring, dst);
-        }
+    /// Normalized modulus metadata for `O(s)` word-scalar modular reduction.
+    #[derive(Clone, Copy)]
+    struct NormModulus<'a> {
+        modulus: &'a [Word],
+        shift: u32,
+        fast_div: FastDivideNormalized2,
     }
 
-    /// `dst = (c * src) mod m` in Montgomery form (`src` and `dst` are distinct `s`-word slices).
-    fn mul_i32_into_large(
-        ring: &MontgomeryLargeRepr,
-        dst: &mut [Word],
-        src: &[Word],
-        c: i32,
-        c_monty: &[Word],
-        norm: Option<(&[Word], u32, FastDivideNormalized2)>,
-        memory: &mut Memory,
-    ) {
-        if let Some(w) = try_into_word(c.unsigned_abs()) {
-            mul_small_word_into_large(ring, dst, src, c, w, norm);
-        } else {
-            // Only reachable on 16-bit word targets when |c| > u16::MAX.
-            let prod = mul_normalized_large(ring, src, c_monty, memory);
-            dst.copy_from_slice(prod);
-        }
-    }
-
-    /// Update `qk = Q * qk²` (the odd-bit step for `Q^j → Q^{2j+1}`).
-    #[allow(clippy::too_many_arguments)]
-    fn update_qk_odd(
-        ring: &MontgomeryLargeRepr,
-        qk: &mut [Word],
+    /// Read-only ring context and precomputed constants shared across a multi-word Lucas run.
+    struct LucasParams<'a> {
+        ring: &'a MontgomeryLargeRepr,
+        p: i32,
         q: i32,
-        q_monty: &[Word],
-        neg_one: &[Word],
-        norm: Option<(&[Word], u32, FastDivideNormalized2)>,
-        memory: &mut Memory,
-    ) {
-        match q {
-            0 | 1 => {}
-            -1 => qk.copy_from_slice(neg_one),
-            _ => {
-                if let Some(qw) = try_into_word(q.unsigned_abs()) {
-                    let prod = sqr_normalized_large(ring, qk, memory);
-                    mul_small_word_into_large(ring, qk, prod, q, qw, norm);
-                } else {
-                    let prod = sqr_normalized_large(ring, qk, memory);
-                    qk.copy_from_slice(prod);
-                    let prod2 = mul_normalized_large(ring, qk, q_monty, memory);
-                    qk.copy_from_slice(prod2);
+        one: &'a [Word],
+        neg_one: &'a [Word],
+        p_monty: &'a [Word],
+        q_monty: &'a [Word],
+        norm: Option<NormModulus<'a>>,
+    }
+
+    /// Mutable `s`-word working slices carved from the single scratch allocation.
+    struct LucasWork<'a> {
+        /// Holds `V_j` in the V-chain or `U_j` in the ladder.
+        a: &'a mut [Word],
+        /// Holds `V_{j+1}` in the V-chain or `V_j` in the ladder.
+        b: &'a mut [Word],
+        qk: &'a mut [Word],
+        t: &'a mut [Word],
+        x: &'a mut [Word],
+    }
+
+    impl<'a> LucasParams<'a> {
+        /// `dst = (c * src) mod m` in Montgomery form (`src` and `dst` are distinct `s`-word
+        /// slices), for a `c` whose magnitude `w` fits in a `Word`.
+        fn mul_small_word(&self, dst: &mut [Word], src: &[Word], c: i32, w: Word) {
+            match w {
+                0 => {
+                    dst.fill(0);
+                    return;
+                }
+                1 => dst.copy_from_slice(src),
+                2 => {
+                    dst.copy_from_slice(src);
+                    dbl_in_place_large(self.ring, dst);
+                }
+                3 => {
+                    dst.copy_from_slice(src);
+                    dbl_in_place_large(self.ring, dst);
+                    add_in_place_large(self.ring, dst, src);
+                }
+                4 => {
+                    dst.copy_from_slice(src);
+                    dbl_in_place_large(self.ring, dst);
+                    dbl_in_place_large(self.ring, dst);
+                }
+                _ => {
+                    let norm = self
+                        .norm
+                        .expect("modulus normalized when |c| >= 5 fits in a word");
+                    dst.copy_from_slice(src);
+                    mul_word_mod_large(dst, w, norm.modulus, norm.shift, norm.fast_div);
+                }
+            }
+            if c < 0 {
+                negate_in_place_large(self.ring, dst);
+            }
+        }
+
+        /// `dst = (p * src) mod m` in Montgomery form.
+        fn mul_p(&self, dst: &mut [Word], src: &[Word], memory: &mut Memory) {
+            if let Some(w) = try_into_word(self.p.unsigned_abs()) {
+                self.mul_small_word(dst, src, self.p, w);
+            } else {
+                // Only reachable on 16-bit word targets when |p| > u16::MAX.
+                dst.copy_from_slice(mul_normalized_large(self.ring, src, self.p_monty, memory));
+            }
+        }
+
+        /// `dst = (q * src) mod m` in Montgomery form.
+        fn mul_q(&self, dst: &mut [Word], src: &[Word], memory: &mut Memory) {
+            if let Some(w) = try_into_word(self.q.unsigned_abs()) {
+                self.mul_small_word(dst, src, self.q, w);
+            } else {
+                // Only reachable on 16-bit word targets when |q| > u16::MAX.
+                dst.copy_from_slice(mul_normalized_large(self.ring, src, self.q_monty, memory));
+            }
+        }
+
+        /// Update `qk = Q * qk²` (the odd-bit step for `Q^j → Q^{2j+1}`).
+        fn update_qk_odd(&self, qk: &mut [Word], memory: &mut Memory) {
+            match self.q {
+                0 | 1 => {}
+                -1 => qk.copy_from_slice(self.neg_one),
+                _ => {
+                    if let Some(qw) = try_into_word(self.q.unsigned_abs()) {
+                        let prod = sqr_normalized_large(self.ring, qk, memory);
+                        self.mul_small_word(qk, prod, self.q, qw);
+                    } else {
+                        let prod = sqr_normalized_large(self.ring, qk, memory);
+                        qk.copy_from_slice(prod);
+                        let prod2 = mul_normalized_large(self.ring, qk, self.q_monty, memory);
+                        qk.copy_from_slice(prod2);
+                    }
                 }
             }
         }
-    }
 
-    /// Update `qk = qk²` (the even-bit step for `Q^j → Q^{2j}`).
-    #[inline]
-    fn update_qk_even(
-        ring: &MontgomeryLargeRepr,
-        qk: &mut [Word],
-        q: i32,
-        one: &[Word],
-        memory: &mut Memory,
-    ) {
-        match q {
-            0 | 1 => {}
-            -1 => qk.copy_from_slice(one),
-            _ => qk.copy_from_slice(sqr_normalized_large(ring, qk, memory)),
+        /// Update `qk = qk²` (the even-bit step for `Q^j → Q^{2j}`).
+        #[inline]
+        fn update_qk_even(&self, qk: &mut [Word], memory: &mut Memory) {
+            match self.q {
+                0 | 1 => {}
+                -1 => qk.copy_from_slice(self.one),
+                _ => qk.copy_from_slice(sqr_normalized_large(self.ring, qk, memory)),
+            }
+        }
+
+        /// Write the Montgomery form of `x` into `dst`.
+        fn reduce_i64(&self, x: i64, dst: &mut [Word], memory: &mut Memory) {
+            reduce_i64_into_large(self.ring, x, self.one, self.neg_one, dst, memory);
+        }
+
+        /// V-chain over `(V_j, V_{j+1}, Q^j)` with `U_k = (2·V_{k+1} − P·V_k) · D^{-1}`.
+        /// `d_inv` holds `D^{-1}` in Montgomery form, and `k >= 2`.
+        fn v_chain(
+            &self,
+            k: &UBig,
+            d_inv: &[Word],
+            LucasWork {
+                a: mut v,
+                b: mut w,
+                qk,
+                t,
+                mut x,
+            }: LucasWork<'_>,
+            memory: &mut Memory,
+        ) -> (MontgomeryLargeVal, MontgomeryLargeVal, MontgomeryLargeVal) {
+            // Start at j = 1: (V_1, V_2, Q^1) = (P, P² − 2Q, Q).
+            self.reduce_i64(self.p as i64, v, memory);
+            self.reduce_i64(initial_v2(self.p, self.q), w, memory);
+            self.reduce_i64(self.q as i64, qk, memory);
+
+            for i in (0..k.bit_len() - 1).rev() {
+                // x = V_{2j+1} = V_j·V_{j+1} − P·Q^j
+                match self.p {
+                    0 => x.copy_from_slice(mul_normalized_large(self.ring, v, w, memory)),
+                    1 => {
+                        x.copy_from_slice(mul_sub_normalized_large(self.ring, v, w, qk, 1, memory))
+                    }
+                    -1 => {
+                        x.copy_from_slice(mul_normalized_large(self.ring, v, w, memory));
+                        add_in_place_large(self.ring, x, qk);
+                    }
+                    2 => {
+                        x.copy_from_slice(mul_sub_normalized_large(self.ring, v, w, qk, 2, memory))
+                    }
+                    _ => {
+                        self.mul_p(t, qk, memory);
+                        x.copy_from_slice(mul_sub_normalized_large(self.ring, v, w, t, 1, memory));
+                    }
+                }
+
+                if k.bit(i) {
+                    // j → 2j + 1: (V_{2j+1}, V_{2j+2}, Q^{2j+1})
+                    self.mul_q(t, qk, memory); // Q^{j+1}
+                    w.copy_from_slice(sqr_sub_normalized_large(self.ring, w, t, 2, memory)); // V_{2j+2}
+                    self.update_qk_odd(qk, memory); // Q^{2j+1}
+                    mem::swap(&mut v, &mut x);
+                } else {
+                    // j → 2j: (V_{2j}, V_{2j+1}, Q^{2j})
+                    v.copy_from_slice(sqr_sub_normalized_large(self.ring, v, qk, 2, memory)); // V_{2j}
+                    self.update_qk_even(qk, memory); // Q^{2j}
+                    mem::swap(&mut w, &mut x);
+                }
+            }
+
+            // (v, w, qk) = (V_k, V_{k+1}, Q^k). Recover U_k = (2·V_{k+1} − P·V_k) · D^{-1}.
+            dbl_in_place_large(self.ring, w);
+            match self.p {
+                0 => {}
+                1 => sub_in_place_large(self.ring, w, v),
+                -1 => add_in_place_large(self.ring, w, v),
+                _ => {
+                    self.mul_p(t, v, memory);
+                    sub_in_place_large(self.ring, w, t);
+                }
+            }
+            w.copy_from_slice(mul_normalized_large(self.ring, w, d_inv, memory));
+            (to_val(w), to_val(v), to_val(qk))
+        }
+
+        /// The `(U, V)` ladder over `(U_j, V_j, Q^j)` for a discriminant that shares a factor with
+        /// the modulus. `d_monty` holds `D` in Montgomery form, and `k >= 2`.
+        fn ladder(
+            &self,
+            k: &UBig,
+            d_monty: &[Word],
+            LucasWork {
+                a: mut u,
+                b: mut v,
+                qk,
+                mut t,
+                mut x,
+            }: LucasWork<'_>,
+            memory: &mut Memory,
+        ) -> (MontgomeryLargeVal, MontgomeryLargeVal, MontgomeryLargeVal) {
+            // Start at j = 1: (U_1, V_1, Q^1) = (1, P, Q).
+            u.copy_from_slice(self.one);
+            self.reduce_i64(self.p as i64, v, memory);
+            self.reduce_i64(self.q as i64, qk, memory);
+
+            for i in (0..k.bit_len() - 1).rev() {
+                // j → 2j: U_{2j} = U_j·V_j, V_{2j} = V_j² − 2Q^j
+                x.copy_from_slice(mul_normalized_large(self.ring, u, v, memory));
+                v.copy_from_slice(sqr_sub_normalized_large(self.ring, v, qk, 2, memory));
+                mem::swap(&mut u, &mut x);
+
+                if k.bit(i) {
+                    // 2j → 2j + 1:
+                    // U_{2j+1} = (P·U_{2j} + V_{2j}) / 2
+                    // V_{2j+1} = (D·U_{2j} + P·V_{2j}) / 2
+                    self.mul_p(x, u, memory);
+                    add_in_place_large(self.ring, x, v);
+                    halve_slice_large(self.ring, x);
+
+                    self.mul_p(t, v, memory);
+                    {
+                        let du = mul_normalized_large(self.ring, d_monty, u, memory);
+                        add_in_place_large(self.ring, t, du);
+                    }
+                    halve_slice_large(self.ring, t);
+
+                    mem::swap(&mut u, &mut x);
+                    mem::swap(&mut v, &mut t);
+                    self.update_qk_odd(qk, memory);
+                } else {
+                    self.update_qk_even(qk, memory);
+                }
+            }
+
+            (to_val(u), to_val(v), to_val(qk))
         }
     }
 
@@ -597,230 +736,15 @@ mod large {
             return (to_val(one), to_val(v), to_val(qk));
         }
 
-        let need_norm = needs_norm(p) || needs_norm(q);
-        let need_p_monty = try_into_word(p.unsigned_abs()).is_none();
-        let need_q_monty = try_into_word(q.unsigned_abs()).is_none();
-        let num_slots =
-            8 + usize::from(need_norm) + usize::from(need_p_monty) + usize::from(need_q_monty);
-
-        let layout = memory::add_layout(
-            memory::array_layout::<Word>(num_slots * s),
-            mul_memory_requirement(ring),
-        );
-        let mut allocation = MemoryAllocation::new(layout);
-        let mut memory = allocation.memory();
-        let (slots, mut memory) = memory.allocate_slice_fill::<Word>(num_slots * s, 0);
-
-        let (one, rest) = slots.split_at_mut(s);
-        let (neg_one, rest) = rest.split_at_mut(s);
-        let (v, rest) = rest.split_at_mut(s);
-        let (w, rest) = rest.split_at_mut(s);
-        let (qk, rest) = rest.split_at_mut(s);
-        let (t, rest) = rest.split_at_mut(s);
-        let (x, rest) = rest.split_at_mut(s);
-        let (aux, rest) = rest.split_at_mut(s);
-        let (norm, rest) = if need_norm {
-            let (norm_m, rest) = rest.split_at_mut(s);
-            norm_m.copy_from_slice(&ring.modulus);
-            let (norm_shift, fast_div) = div::normalize(norm_m);
-            (Some((&*norm_m, norm_shift, fast_div)), rest)
-        } else {
-            (None, rest)
-        };
-        let (p_monty_slot, rest) = rest.split_at_mut(if need_p_monty { s } else { 0 });
-        let q_monty_slot = rest;
-
-        one.copy_from_slice(residue_normalized_large(ring, &ring.r2_mod_m, &mut memory));
-        neg_one.copy_from_slice(one);
-        negate_in_place_large(ring, neg_one);
-
-        if need_p_monty {
-            reduce_i64_into_large(ring, p as i64, one, neg_one, p_monty_slot, &mut memory);
-        }
-        if need_q_monty {
-            reduce_i64_into_large(ring, q as i64, one, neg_one, q_monty_slot, &mut memory);
-        }
-        let p_monty: &[Word] = p_monty_slot;
-        let q_monty: &[Word] = q_monty_slot;
-
-        let d = discriminant(p, q);
-        if inv_i64_large(ring, d, aux, t, &mut memory) {
-            lucas_v_chain(
-                ring,
-                p,
-                q,
-                k,
-                one,
-                neg_one,
-                v,
-                w,
-                qk,
-                t,
-                x,
-                aux,
-                p_monty,
-                q_monty,
-                norm,
-                &mut memory,
-            )
-        } else {
-            reduce_i64_into_large(ring, d, one, neg_one, aux, &mut memory);
-            lucas_ladder(
-                ring,
-                p,
-                q,
-                k,
-                one,
-                neg_one,
-                w,
-                v,
-                qk,
-                t,
-                x,
-                aux,
-                p_monty,
-                q_monty,
-                norm,
-                &mut memory,
-            )
-        }
+        run_large(ring, p, q, k, false)
     }
 
-    /// V-chain over `(V_j, V_{j+1}, Q^j)` with `U_k = (2·V_{k+1} − P·V_k) · D^{-1}`.
-    /// `d_inv` holds `D^{-1}` in Montgomery form, and `k >= 2`.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn lucas_v_chain<'a>(
+    fn run_large(
         ring: &MontgomeryLargeRepr,
         p: i32,
         q: i32,
         k: &UBig,
-        one: &[Word],
-        neg_one: &[Word],
-        mut v: &'a mut [Word],
-        mut w: &'a mut [Word],
-        qk: &mut [Word],
-        t: &mut [Word],
-        mut x: &'a mut [Word],
-        d_inv: &[Word],
-        p_monty: &[Word],
-        q_monty: &[Word],
-        norm: Option<(&[Word], u32, FastDivideNormalized2)>,
-        memory: &mut Memory,
-    ) -> (MontgomeryLargeVal, MontgomeryLargeVal, MontgomeryLargeVal) {
-        // Start at j = 1: (V_1, V_2, Q^1) = (P, P² − 2Q, Q).
-        reduce_i64_into_large(ring, p as i64, one, neg_one, v, memory);
-        reduce_i64_into_large(ring, initial_v2(p, q), one, neg_one, w, memory);
-        reduce_i64_into_large(ring, q as i64, one, neg_one, qk, memory);
-
-        for i in (0..k.bit_len() - 1).rev() {
-            // x = V_{2j+1} = V_j·V_{j+1} − P·Q^j
-            match p {
-                0 => x.copy_from_slice(mul_normalized_large(ring, v, w, memory)),
-                1 => x.copy_from_slice(mul_sub_normalized_large(ring, v, w, qk, 1, memory)),
-                -1 => {
-                    x.copy_from_slice(mul_normalized_large(ring, v, w, memory));
-                    add_in_place_large(ring, x, qk);
-                }
-                2 => x.copy_from_slice(mul_sub_normalized_large(ring, v, w, qk, 2, memory)),
-                _ => {
-                    mul_i32_into_large(ring, t, qk, p, p_monty, norm, memory);
-                    x.copy_from_slice(mul_sub_normalized_large(ring, v, w, t, 1, memory));
-                }
-            }
-
-            if k.bit(i) {
-                // j → 2j + 1: (V_{2j+1}, V_{2j+2}, Q^{2j+1})
-                mul_i32_into_large(ring, t, qk, q, q_monty, norm, memory); // Q^{j+1}
-                w.copy_from_slice(sqr_sub_normalized_large(ring, w, t, 2, memory)); // V_{2j+2}
-                update_qk_odd(ring, qk, q, q_monty, neg_one, norm, memory); // Q^{2j+1}
-                mem::swap(&mut v, &mut x);
-            } else {
-                // j → 2j: (V_{2j}, V_{2j+1}, Q^{2j})
-                v.copy_from_slice(sqr_sub_normalized_large(ring, v, qk, 2, memory)); // V_{2j}
-                update_qk_even(ring, qk, q, one, memory); // Q^{2j}
-                mem::swap(&mut w, &mut x);
-            }
-        }
-
-        // (v, w, qk) = (V_k, V_{k+1}, Q^k). Recover U_k = (2·V_{k+1} − P·V_k) · D^{-1}.
-        dbl_in_place_large(ring, w);
-        match p {
-            0 => {}
-            1 => sub_in_place_large(ring, w, v),
-            -1 => add_in_place_large(ring, w, v),
-            _ => {
-                mul_i32_into_large(ring, t, v, p, p_monty, norm, memory);
-                sub_in_place_large(ring, w, t);
-            }
-        }
-        w.copy_from_slice(mul_normalized_large(ring, w, d_inv, memory));
-        (to_val(w), to_val(v), to_val(qk))
-    }
-
-    /// The `(U, V)` ladder over `(U_j, V_j, Q^j)` for a discriminant that shares a factor with
-    /// the modulus. `d_monty` holds `D` in Montgomery form, and `k >= 2`.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn lucas_ladder<'a>(
-        ring: &MontgomeryLargeRepr,
-        p: i32,
-        q: i32,
-        k: &UBig,
-        one: &[Word],
-        neg_one: &[Word],
-        mut u: &'a mut [Word],
-        mut v: &'a mut [Word],
-        qk: &mut [Word],
-        mut t: &'a mut [Word],
-        mut x: &'a mut [Word],
-        d_monty: &[Word],
-        p_monty: &[Word],
-        q_monty: &[Word],
-        norm: Option<(&[Word], u32, FastDivideNormalized2)>,
-        memory: &mut Memory,
-    ) -> (MontgomeryLargeVal, MontgomeryLargeVal, MontgomeryLargeVal) {
-        // Start at j = 1: (U_1, V_1, Q^1) = (1, P, Q).
-        u.copy_from_slice(one);
-        reduce_i64_into_large(ring, p as i64, one, neg_one, v, memory);
-        reduce_i64_into_large(ring, q as i64, one, neg_one, qk, memory);
-
-        for i in (0..k.bit_len() - 1).rev() {
-            // j → 2j: U_{2j} = U_j·V_j, V_{2j} = V_j² − 2Q^j
-            x.copy_from_slice(mul_normalized_large(ring, u, v, memory));
-            v.copy_from_slice(sqr_sub_normalized_large(ring, v, qk, 2, memory));
-            mem::swap(&mut u, &mut x);
-
-            if k.bit(i) {
-                // 2j → 2j + 1:
-                // U_{2j+1} = (P·U_{2j} + V_{2j}) / 2
-                // V_{2j+1} = (D·U_{2j} + P·V_{2j}) / 2
-                mul_i32_into_large(ring, x, u, p, p_monty, norm, memory);
-                add_in_place_large(ring, x, v);
-                halve_slice_large(ring, x);
-
-                mul_i32_into_large(ring, t, v, p, p_monty, norm, memory);
-                {
-                    let du = mul_normalized_large(ring, d_monty, u, memory);
-                    add_in_place_large(ring, t, du);
-                }
-                halve_slice_large(ring, t);
-
-                mem::swap(&mut u, &mut x);
-                mem::swap(&mut v, &mut t);
-                update_qk_odd(ring, qk, q, q_monty, neg_one, norm, memory);
-            } else {
-                update_qk_even(ring, qk, q, one, memory);
-            }
-        }
-
-        (to_val(u), to_val(v), to_val(qk))
-    }
-
-    #[cfg(test)]
-    pub(super) fn run_ladder_only(
-        ring: &MontgomeryLargeRepr,
-        p: i32,
-        q: i32,
-        k: &UBig,
+        force_ladder: bool,
     ) -> (MontgomeryLargeVal, MontgomeryLargeVal, MontgomeryLargeVal) {
         let s = ring.modulus.len();
         let need_norm = needs_norm(p) || needs_norm(q);
@@ -839,17 +763,24 @@ mod large {
 
         let (one, rest) = slots.split_at_mut(s);
         let (neg_one, rest) = rest.split_at_mut(s);
-        let (v, rest) = rest.split_at_mut(s);
-        let (u, rest) = rest.split_at_mut(s);
+        let (a, rest) = rest.split_at_mut(s);
+        let (b, rest) = rest.split_at_mut(s);
         let (qk, rest) = rest.split_at_mut(s);
         let (t, rest) = rest.split_at_mut(s);
         let (x, rest) = rest.split_at_mut(s);
-        let (d_monty, rest) = rest.split_at_mut(s);
+        let (aux, rest) = rest.split_at_mut(s);
         let (norm, rest) = if need_norm {
             let (norm_m, rest) = rest.split_at_mut(s);
             norm_m.copy_from_slice(&ring.modulus);
-            let (norm_shift, fast_div) = div::normalize(norm_m);
-            (Some((&*norm_m, norm_shift, fast_div)), rest)
+            let (shift, fast_div) = div::normalize(norm_m);
+            (
+                Some(NormModulus {
+                    modulus: &*norm_m,
+                    shift,
+                    fast_div,
+                }),
+                rest,
+            )
         } else {
             (None, rest)
         };
@@ -858,32 +789,41 @@ mod large {
         one.copy_from_slice(residue_normalized_large(ring, &ring.r2_mod_m, &mut memory));
         neg_one.copy_from_slice(one);
         negate_in_place_large(ring, neg_one);
+
         if need_p_monty {
             reduce_i64_into_large(ring, p as i64, one, neg_one, p_monty, &mut memory);
         }
         if need_q_monty {
             reduce_i64_into_large(ring, q as i64, one, neg_one, q_monty, &mut memory);
         }
-        reduce_i64_into_large(ring, discriminant(p, q), one, neg_one, d_monty, &mut memory);
 
-        lucas_ladder(
+        let params = LucasParams {
             ring,
             p,
             q,
-            k,
             one,
             neg_one,
-            u,
-            v,
-            qk,
-            t,
-            x,
-            d_monty,
             p_monty,
             q_monty,
             norm,
-            &mut memory,
-        )
+        };
+        let d = discriminant(p, q);
+        if !force_ladder && inv_i64_large(ring, d, aux, t, &mut memory) {
+            params.v_chain(k, aux, LucasWork { a, b, qk, t, x }, &mut memory)
+        } else {
+            params.reduce_i64(d, aux, &mut memory);
+            params.ladder(k, aux, LucasWork { a, b, qk, t, x }, &mut memory)
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn run_ladder_only(
+        ring: &MontgomeryLargeRepr,
+        p: i32,
+        q: i32,
+        k: &UBig,
+    ) -> (MontgomeryLargeVal, MontgomeryLargeVal, MontgomeryLargeVal) {
+        run_large(ring, p, q, k, true)
     }
 }
 
