@@ -177,14 +177,14 @@ dependencies = [
 
 [[package]]
 name = "dashu-base"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "num-modular",
 ]
 
 [[package]]
 name = "dashu-float"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "dashu-base",
  "dashu-int",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "dashu-int"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "cfg-if",
  "dashu-base",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "dashu-ratio"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "dashu-base",
  "dashu-int",
