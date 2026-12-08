@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Add
+- Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
+  for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas
   sequence modulo the ring's modulus in Montgomery form. When the discriminant `D = P² − 4Q` is a
   unit modulo the modulus it runs a V-chain over consecutive `V`-terms (with `Q^k` tracked
@@ -13,6 +15,10 @@
   fixed four allocations regardless of the index. On a Selfridge strong-Lucas corpus it is 2.7×
   faster than the value-API ladder at 128 bits, 3.0× at 256, 2.3× at 512, 2.5× at 1024, 1.9× at
   2048 and 2.0× at 4096.
+
+### Fix
+- `UBig::checked_legendre` now returns `None` for `n <= 1` and even composites `n >= 4` (avoiding
+  an underflow panic on `n = 0`) and returns `Some(0)` / `Some(1)` by parity for `n = 2`.
 
 ## 0.6.3
 
