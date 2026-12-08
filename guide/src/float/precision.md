@@ -88,10 +88,6 @@ Other rules worth knowing:
   exactly and rounded once, at the `max` precision over the addends, instead
   of folding with `+` (which rounds at every step and can drop small
   addends). `Product` is a plain fold.
-- An inexact addition or subtraction may carry a single **guard digit**: the
-  result significand can briefly hold up to `precision + 1` digits before the
-  next operation rounds it back. This is an internal detail; you normally
-  don't observe it.
 - `with_precision(p)` explicitly re-rounds to `p` digits. Widening is always
   exact; shrinking rounds per the context's rounding mode and returns a
   `Rounded` wrapper reporting whether the rounding was `Exact` or `Inexact`

@@ -11,9 +11,68 @@ use core::{
     ops::{Add, AddAssign, Sub, SubAssign},
 };
 
-use dashu_base::EstimatedLog2;
 use dashu_base::Sign::{self, *};
+use dashu_base::{AbsOrd, BitTest, EstimatedLog2, UnsignedAbs};
 use dashu_int::{IBig, UBig};
+
+/// Whether `|value| == B^(precision - 1)` — the smallest magnitude that still carries
+/// `precision` digits in base `B`.
+///
+/// The caller invokes this only on an aligned `precision`-digit significand with an
+/// opposite-sign nonzero low tail. Fast O(1) bit checks decide power-of-two bases outright
+/// and reject almost every non-power value for even bases (like base 10, where `10^k` has
+/// exact binary trailing-zero count `k`) without allocating `B^(precision - 1)`.
+fn is_min_base_power<const B: Word>(value: &IBig, precision: usize) -> bool {
+    if value.is_zero() || precision == 0 {
+        return false;
+    }
+    let exp = precision - 1;
+    if exp == 0 {
+        return value.abs_cmp(&IBig::ONE).is_eq();
+    }
+    if B.is_power_of_two() {
+        // B^exp = 2^(exp * bits_per_digit): a single set bit at position `bits`.
+        let bits_per_digit = B.trailing_zeros() as usize;
+        match exp.checked_mul(bits_per_digit) {
+            Some(bits) => {
+                value.trailing_zeros() == Some(bits) && bits.checked_add(1) == Some(value.bit_len())
+            }
+            None => false,
+        }
+    } else if B == 10 {
+        // 10^exp = 5^exp << exp: exact binary trailing-zero count must equal `exp`.
+        if value.trailing_zeros() != Some(exp) {
+            return false;
+        }
+        // Check `(|value| >> exp) == 5^exp`; the 5-power is ~30% smaller than 10^exp.
+        let mut mag = value.unsigned_abs();
+        mag >>= exp;
+        mag == UBig::from_word(5).pow(exp)
+    } else {
+        // For any even base B = 2^tz * odd, B^exp has exact trailing-zero count `exp * tz`.
+        let tz = B.trailing_zeros() as usize;
+        if tz > 0 {
+            if exp.checked_mul(tz) != value.trailing_zeros() {
+                return false;
+            }
+        } else if value.trailing_zeros() != Some(0) {
+            // Odd base: B^exp is odd.
+            return false;
+        }
+        let (lb, ub) = B.log2_bounds();
+        let est = exp as f32;
+        let slack = ((exp >> 21) + 2) as f32;
+        let bl = (value.bit_len() - 1) as f32; // floor(log2|value|)
+        if bl < est * lb - slack || bl > est * ub + slack {
+            return false;
+        }
+        let mag = value.unsigned_abs();
+        if &mag % B != 0 {
+            return false;
+        }
+        mag == UBig::from_word(B).pow(exp)
+    }
+}
 
 /// Order of `ediff + digits` against `bound`, without forming the sum.
 ///
@@ -185,8 +244,7 @@ impl<R: Round> Context<R> {
             return Rounded::Exact(make_repr(significand, exponent));
         }
 
-        // use one extra digit to prevent cancellation in rounding
-        let rnd_precision = self.precision + is_sub as usize;
+        let rnd_precision = self.precision;
 
         // An astronomically-low low part — one that sits entirely below the rounding window
         // (its value under-estimates B^(low.1 − window), so no digit of it reaches the window,
@@ -243,7 +301,7 @@ impl<R: Round> Context<R> {
                  * lhs:  |=========0000|
                  * rhs:  |=============|xxxxx|
                  * sum:          |=====|xxxxx|
-                 * precision+1:  |<------>|
+                 * precision:    |<---->|
                  * shift:              |<>|
                  * expanded:     |========|xx|
                  */
@@ -263,8 +321,31 @@ impl<R: Round> Context<R> {
         if low.0.is_zero() {
             Rounded::Exact(make_repr(significand, exponent))
         } else {
-            // By now significand should have at least full precision. After adjustment, the digits length
-            // could be one more than the precision. We don't shrink the extra digit.
+            // Base-power step: when `|significand| == B^(precision - 1)` and `low` pulls
+            // *below* it (opposite sign), the value crosses into `[B^(precision - 2),
+            // B^(precision - 1))`, where the `precision`-digit grid is one digit finer
+            // (spacing `B^(exponent - 1)` instead of `B^exponent`). Without shifting down
+            // to that finer grid, `round_fract` would compare against the coarse half-ULP
+            // and jump to the coarse neighbor (`100 - 0.06` at precision 3 would stay `100`
+            // instead of `99.9`; `100 - 1e-10` under `Zero` would jump to `99` instead of
+            // `99.9`).
+            //
+            // Because effective subtractions whose smaller operand reaches the precision
+            // window take the full-width exact path (`low == 0`), every opposite-sign `low`
+            // reaching here satisfies `|low.0| < B^(low.1 - 1)` (so `low.1 >= 2`). Scaling
+            // `significand` up by one digit to `±B^precision` and decrementing `low.1` by 1
+            // preserves `|low_new| < 1` with no digit splitting; rounding then lands on
+            // either `±B^precision` (which normalizes to `±1 * B^(exponent + precision - 1)`,
+            // 1 digit) or `±(B^precision - 1)` (exact `precision` digits).
+            if is_sub
+                && significand.sign() != low.0.sign()
+                && is_min_base_power::<B>(&significand, self.precision)
+            {
+                debug_assert!(low.1 >= 2);
+                shl_digits_in_place::<B>(&mut significand, 1);
+                exponent = exponent.saturating_sub(1);
+                low.1 -= 1;
+            }
             let adjust = R::round_fract::<B>(&significand, low.0, low.1);
             Rounded::Inexact(make_repr(significand + adjust, exponent), adjust)
         }
@@ -279,9 +360,8 @@ impl<R: Round> Context<R> {
     ) -> Rounded<Repr<B>> {
         debug_assert!(lhs.exponent >= rhs.exponent);
 
-        // use one extra digit when subtracting to prevent cancellation in rounding
         let is_sub = lhs.significand.sign() != rhs_sign * rhs.significand.sign();
-        let rnd_precision = self.precision + is_sub as usize;
+        let rnd_precision = self.precision;
 
         // Both exponents are valid on their own, but they can be up to `usize::MAX` apart (the
         // two ends of the range), which does not fit in `isize`: the gap is a `usize` difference.
@@ -408,7 +488,7 @@ impl<R: Round> Context<R> {
         // the following implementation should be exactly the same as `repr_add_large_small`
         // other than lhs and rhs are swapped. See `repr_add_large_small` for full documentation
         let is_sub = lhs.significand.sign() != rhs_sign * rhs.significand.sign();
-        let rnd_precision = self.precision + is_sub as usize;
+        let rnd_precision = self.precision;
 
         let ediff = rhs.exponent.abs_diff(lhs.exponent);
         let rdigits = rhs.digits();
@@ -718,6 +798,7 @@ impl<R: Round> Context<R> {
 mod tests {
     use super::*;
     use crate::round::mode::{self, HalfAway, HalfEven};
+    use crate::round::Rounding;
 
     // Build a normalized Repr from a small integer significand and an exponent.
     fn r<const B: Word>(sig: i128, exp: isize) -> Repr<B> {
@@ -803,18 +884,186 @@ mod tests {
 
     // Mild subtractions — the smaller operand stays below the larger's precision
     // window — must keep their existing behavior and not be diverted to the
-    // full-width path.
+    // full-width path. The result is rounded to the context precision (no guard
+    // digit): 101 - 0.2 = 100.8 rounds (HalfAway) to 101.
     #[test]
-    fn sub_mild_unchanged() {
+    fn sub_mild_rounds_to_precision() {
         let ctx = Context::<HalfAway>::new(3);
-        // 101 - 0.2 = 100.8, kept as 1008 * 10^-1 (one guard digit, as before)
+        let sum = ctx.sub(&r::<10>(101, 0), &r::<10>(2, -1)).unwrap();
+        assert!(matches!(sum, Rounded::Inexact(_, Rounding::AddOne)));
+        assert_eq!(sum.value().repr(), &r::<10>(101, 0));
+        // exact differences still report Exact: 101 - 1.2 = 99.8 is representable
+        let sum = ctx.sub(&r::<10>(101, 0), &r::<10>(12, -1)).unwrap();
+        assert!(matches!(sum, Rounded::Exact(_)));
+        assert_eq!(sum.value().repr(), &r::<10>(998, -1));
+    }
+
+    // The base-power step: the truncated significand sits exactly on B^(precision-1)
+    // and the low part pulls below it, where the precision-digit grid is one digit
+    // finer. A plain coarse-grid rounding would keep 100 for `100 - 0.06` (its
+    // frac 0.06 < 1/2) although 99.94 is past the true midpoint 99.95. Every
+    // rounding mode must decide on the finer grid.
+    #[test]
+    fn sub_base_power_step_all_modes() {
+        // 99.94 lies between 99.9 and 100 with midpoint 99.95 → rounds DOWN to 99.9
+        // under the nearest modes (past the midpoint) and stays below 100 under the
+        // directed ones that round down here.
         assert_eq!(
-            ctx.sub(&r::<10>(101, 0), &r::<10>(2, -1))
+            Context::<HalfEven>::new(3)
+                .sub(&r::<10>(100, 0), &r::<10>(6, -2))
                 .unwrap()
                 .value()
                 .repr(),
-            &r::<10>(1008, -1)
+            &r::<10>(999, -1)
         );
+        assert_eq!(
+            Context::<HalfAway>::new(3)
+                .sub(&r::<10>(100, 0), &r::<10>(6, -2))
+                .unwrap()
+                .value()
+                .repr(),
+            &r::<10>(999, -1)
+        );
+        // the exact tie 100 - 0.05 = 99.95: nearest modes round to 100 (the finer-grid
+        // significand 1000 is even; HalfAway rounds away from zero), toward-zero modes
+        // keep 99.9
+        assert_eq!(
+            Context::<HalfEven>::new(3)
+                .sub(&r::<10>(100, 0), &r::<10>(5, -2))
+                .unwrap()
+                .value()
+                .repr(),
+            &r::<10>(100, 0)
+        );
+        assert_eq!(
+            Context::<HalfAway>::new(3)
+                .sub(&r::<10>(100, 0), &r::<10>(5, -2))
+                .unwrap()
+                .value()
+                .repr(),
+            &r::<10>(100, 0)
+        );
+        assert_eq!(
+            Context::<mode::Zero>::new(3)
+                .sub(&r::<10>(100, 0), &r::<10>(5, -2))
+                .unwrap()
+                .value()
+                .repr(),
+            &r::<10>(999, -1)
+        );
+        // 100 - 0.04 = 99.96: past the midpoint under nearest modes, still below 100
+        assert_eq!(
+            Context::<HalfEven>::new(3)
+                .sub(&r::<10>(100, 0), &r::<10>(4, -2))
+                .unwrap()
+                .value()
+                .repr(),
+            &r::<10>(100, 0)
+        );
+        assert_eq!(
+            Context::<mode::Away>::new(3)
+                .sub(&r::<10>(100, 0), &r::<10>(6, -2))
+                .unwrap()
+                .value()
+                .repr(),
+            &r::<10>(100, 0)
+        );
+        // the low part arrives through the sticky path (astronomical gap): the sign
+        // still must pull below the step — 1e10 - 6e-31 at precision 2 rounds to
+        // 1.0e10 under nearest modes (the true value is above the midpoint)…
+        assert_eq!(
+            Context::<HalfEven>::new(2)
+                .sub(&r::<10>(1, 10), &r::<10>(6, -31))
+                .unwrap()
+                .value()
+                .repr(),
+            &r::<10>(1, 10)
+        );
+        // …and to the below-step neighbor 9.9e9 under Zero (toward zero), where the
+        // sticky alone decides the direction.
+        assert_eq!(
+            Context::<mode::Zero>::new(2)
+                .sub(&r::<10>(1, 10), &r::<10>(6, -31))
+                .unwrap()
+                .value()
+                .repr(),
+            &r::<10>(99, 8)
+        );
+    }
+
+    // At precision 1 every neighbor of a base power is again a base power, so the
+    // step recurs one level down after each fold; the handler must resolve the
+    // staircase correctly (and exactly-representable results stay Exact).
+    #[test]
+    fn sub_precision_one_staircase() {
+        // 1 - 0.75 = 0.25, exactly representable at precision 1
+        let ctx = Context::<HalfEven>::new(1);
+        let sum = ctx.sub(&r::<2>(1, 0), &r::<2>(3, -2)).unwrap();
+        assert!(matches!(sum, Rounded::Exact(_)));
+        assert_eq!(sum.value().repr(), &r::<2>(1, -2));
+        // 1 - 0.25 = 0.75, the exact tie between 0.5 and 1.0: ties-to-even keeps 1.0
+        // (the finer-grid unit is 2^-1 and the kept significand 2 is even), toward-zero
+        // rounds down to 0.5
+        assert_eq!(
+            Context::<HalfEven>::new(1)
+                .sub(&r::<2>(1, 0), &r::<2>(1, -2))
+                .unwrap()
+                .value()
+                .repr(),
+            &r::<2>(1, 0)
+        );
+        assert_eq!(
+            Context::<mode::Zero>::new(1)
+                .sub(&r::<2>(1, 0), &r::<2>(1, -2))
+                .unwrap()
+                .value()
+                .repr(),
+            &r::<2>(1, -1)
+        );
+        // 1 - 0.5 = 0.5 exactly
+        let ctx = Context::<HalfEven>::new(1);
+        let sum = ctx.sub(&r::<2>(1, 0), &r::<2>(1, -1)).unwrap();
+        assert!(matches!(sum, Rounded::Exact(_)));
+        assert_eq!(sum.value().repr(), &r::<2>(1, -1));
+        // decimal: 1 - 0.95 = 0.05 is representable at precision 1 (1 * 10^-2)
+        let sum = Context::<HalfEven>::new(1)
+            .sub(&r::<10>(1, 0), &r::<10>(95, -2))
+            .unwrap();
+        assert!(matches!(sum, Rounded::Exact(_)));
+        assert_eq!(sum.value().repr(), &r::<10>(5, -2));
+        // 1 - 0.05 = 0.95, the tie between 0.9 and 1.0: ties-to-even → 1.0, Zero → 0.9
+        assert_eq!(
+            Context::<HalfEven>::new(1)
+                .sub(&r::<10>(1, 0), &r::<10>(5, -2))
+                .unwrap()
+                .value()
+                .repr(),
+            &r::<10>(1, 0)
+        );
+        assert_eq!(
+            Context::<mode::Zero>::new(1)
+                .sub(&r::<10>(1, 0), &r::<10>(5, -2))
+                .unwrap()
+                .value()
+                .repr(),
+            &r::<10>(9, -1)
+        );
+    }
+
+    // Exact differences across the step keep reporting Exact: the fold consumes the
+    // whole low part and returns without a rounding adjustment.
+    #[test]
+    fn sub_base_power_step_exact() {
+        // 100 - 0.2 = 99.8 exactly representable at precision 3
+        let ctx = Context::<HalfAway>::new(3);
+        let sum = ctx.sub(&r::<10>(100, 0), &r::<10>(2, -1)).unwrap();
+        assert!(matches!(sum, Rounded::Exact(_)));
+        assert_eq!(sum.value().repr(), &r::<10>(998, -1));
+        // binary: 256 - 0.5 = 255.5 exactly representable at precision 9
+        let ctx = Context::<HalfEven>::new(9);
+        let sum = ctx.sub(&r::<2>(1, 8), &r::<2>(1, -1)).unwrap();
+        assert!(matches!(sum, Rounded::Exact(_)));
+        assert_eq!(sum.value().repr(), &r::<2>(511, -1));
     }
 
     // Regression for the branch-1 signum-proxy bug (SUM-BUG.md §2c): when the larger

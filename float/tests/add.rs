@@ -134,12 +134,6 @@ fn test_add_decimal() {
         (dbig!(00001e2), dbig!(00001e-2), dbig!(10001e-2)),
         (dbig!(123e2), dbig!(-123e2), dbig!(0)),
         (dbig!(995), dbig!(005), dbig!(100e1)),
-        // effective subtractions whose smaller operand reaches the precision
-        // window edge: formed exactly at full width, the result carries one guard
-        // digit (precision+1) and is exact — see AGENTS.md on the guard digit.
-        (dbig!(100), dbig!(-12e-2), dbig!(9988e-2)),
-        (dbig!(100), dbig!(-15e-2), dbig!(9985e-2)),
-        (dbig!(100), dbig!(-18e-2), dbig!(9982e-2)),
     ];
 
     for (a, b, c) in &exact_cases {
@@ -176,6 +170,9 @@ fn test_add_decimal() {
         (dbig!(100), dbig!(-2e-2), dbig!(100), NoOp),
         (dbig!(100), dbig!(-5e-2), dbig!(100), NoOp),
         (dbig!(100), dbig!(-8e-2), dbig!(999e-1), SubOne),
+        (dbig!(100), dbig!(-12e-2), dbig!(999e-1), AddOne),
+        (dbig!(100), dbig!(-15e-2), dbig!(999e-1), AddOne),
+        (dbig!(100), dbig!(-18e-2), dbig!(998e-1), NoOp),
         (dbig!(100), dbig!(-1e-10), dbig!(100), NoOp),
         (dbig!(100), dbig!(-1e-100), dbig!(100), NoOp),
         (dbig!(995), dbig!(8), dbig!(100e1), NoOp),
@@ -224,17 +221,11 @@ fn test_sub_binary() {
 
 #[test]
 fn test_sub_decimal() {
-    // in these cases, the output significand can have one more digit than the precision
     let exact_cases = [
         (dbig!(100), dbig!(2e-1), dbig!(998e-1)),
-        (dbig!(101), dbig!(2e-1), dbig!(1008e-1)),
-        (dbig!(101), dbig!(5e-1), dbig!(1005e-1)),
-        (dbig!(101), dbig!(8e-1), dbig!(1002e-1)),
         (dbig!(101), dbig!(12e-1), dbig!(998e-1)),
-        (dbig!(102), dbig!(2e-1), dbig!(1018e-1)),
         (dbig!(100e1), dbig!(8), dbig!(992)),
         (dbig!(101e1), dbig!(13), dbig!(997)),
-        (dbig!(999), dbig!(2e-1), dbig!(9988e-1)),
     ];
 
     for (a, b, c) in &exact_cases {
@@ -248,6 +239,11 @@ fn test_sub_decimal() {
     }
 
     let inexact_cases = [
+        (dbig!(101), dbig!(2e-1), dbig!(101), AddOne),
+        (dbig!(101), dbig!(5e-1), dbig!(101), AddOne),
+        (dbig!(101), dbig!(8e-1), dbig!(100), NoOp),
+        (dbig!(102), dbig!(2e-1), dbig!(102), AddOne),
+        (dbig!(999), dbig!(2e-1), dbig!(999), AddOne),
         (dbig!(100), dbig!(1e-10), dbig!(100), NoOp),
         (dbig!(100), dbig!(1e-100), dbig!(100), NoOp),
         (dbig!(100), dbig!(-2e-2), dbig!(100), NoOp),
@@ -460,7 +456,9 @@ fn test_add_sub_exponent_gap_beyond_isize() {
         Below,
     }
 
-    // `precision` is the number of working digits: 256, or 257 with the subtraction guard digit.
+    // Adjacent `precision`-digit representable values around `±a·B^e1`. When `a == 1`
+    // (an exact power of B), the neighbor strictly below lies in the finer binade where
+    // the ULP is `B` times smaller.
     fn neighbor<const B: Word>(
         neighbor: Neighbor,
         neg: bool,
@@ -470,8 +468,13 @@ fn test_add_sub_exponent_gap_beyond_isize() {
     ) -> Repr<B> {
         let base = UBig::from_word(B);
         let d = a.ilog(&base) + 1; // digits of `a`
-        let unit = IBig::from(base.pow(precision - d));
-        let offset = precision as isize - d as isize;
+        let step = if matches!(neighbor, Neighbor::Below) && *a == IBig::ONE {
+            precision + 1 - d
+        } else {
+            precision - d
+        };
+        let unit = IBig::from(base.pow(step));
+        let offset = step as isize;
         let (significand, exponent) = match neighbor {
             Neighbor::Mid => (a.clone(), e1),
             Neighbor::Above => (a * &unit + IBig::ONE, e1 - offset),
@@ -499,10 +502,8 @@ fn test_add_sub_exponent_gap_beyond_isize() {
     ) {
         let (e1, e2) = exponents;
         let (large, small) = (Repr::<B>::new(a.clone(), e1), Repr::<B>::new(b.clone(), e2));
-        // a sum has no guard digit; the two differences work one digit wider
-        let expected = [(expected[0], 256), (expected[1], 257), (expected[2], 257)].map(
-            |((n, neg), precision)| (neighbor::<B>(n, neg, a, e1, precision), rounding(n, neg)),
-        );
+        let expected =
+            expected.map(|(n, neg)| (neighbor::<B>(n, neg, a, e1, 256), rounding(n, neg)));
         let context = Context::<R>::new(256);
 
         let cases = [
@@ -619,4 +620,157 @@ fn test_add_sub_exponent_gap_beyond_isize() {
     assert_eq!(context.add(&small, &large), Err(FpError::Overflow(Positive)));
     assert_eq!(context.sub(&large, &small), Err(FpError::Overflow(Positive)));
     assert_eq!(context.sub(&small, &large), Err(FpError::Overflow(Negative)));
+}
+
+/// Regression for [#152](https://github.com/cmpute/dashu/issues/152): `Context::add`/`sub`
+/// (and `FBig` `+`/`-`) must return a correctly-rounded `p`-digit result, never a
+/// `(p + 1)`-digit guard-digit value that causes double rounding when rounded to `p`.
+#[test]
+fn test_issue_152_correctly_rounded_no_guard_digit() {
+    use dashu_float::{round::mode::HalfEven, FBig, Repr};
+    use dashu_int::IBig;
+
+    type F = FBig<HalfEven, 2>;
+
+    // Issue #152 minimal reproducer: (-24) + 3 = -21, rounded to 2 bits (HalfEven) is -24.
+    let ctx = Context::<HalfEven>::new(2);
+    let a = Repr::<2>::new(IBig::from(-3), 3); // -24
+    let b = Repr::<2>::new(IBig::from(3), 0); // 3
+    let sum = ctx.add(&a, &b).unwrap().value();
+    assert_eq!(sum.repr(), &Repr::<2>::new(IBig::from(-3), 3));
+    assert!(sum.digits() <= 2);
+
+    let z = F::from_repr(a, ctx) + F::from_repr(b, ctx);
+    assert_eq!(z.repr(), &Repr::<2>::new(IBig::from(-3), 3));
+    assert!(z.digits() <= 2);
+
+    // Issue #152 larger reproducer: p = 11, 3*2^6 + (-4500323)*2^4 → -1099*2^16.
+    let ctx11 = Context::<HalfEven>::new(11);
+    let a = Repr::<2>::new(IBig::from(3), 6);
+    let b = Repr::<2>::new(IBig::from(-4_500_323), 4);
+    let sum = ctx11.add(&a, &b).unwrap().value();
+    assert_eq!(sum.repr(), &Repr::<2>::new(IBig::from(-1099), 16));
+    assert!(sum.digits() <= 11);
+}
+
+/// Exact-oracle verification of `Context::add`/`sub` at power-of-base boundaries,
+/// near-boundaries, and Branch-3 cancellation onto a power of base, across all six
+/// rounding modes, five bases (binary, hex, decimal, odd bases 3 and 7), and the full
+/// required precision ladder (`1, 2, 3, 20, 50, 100, 500`).
+#[test]
+fn test_add_sub_strict_rounding_boundary_oracle() {
+    use dashu_float::round::{mode, Round};
+    use dashu_float::{FBig, Repr, Word};
+    use dashu_int::{IBig, UBig};
+
+    fn check_exact_oracle<R: Round, const B: Word>(a: &Repr<B>, b: &Repr<B>, p: usize, tag: &str) {
+        let ctx = Context::<R>::new(p);
+        let exact = Context::<R>::new(0);
+
+        let got_add = ctx.add(a, b).unwrap().value();
+        let want_add = exact.add(a, b).unwrap().value().with_precision(p).value();
+        assert!(
+            got_add.digits() <= p,
+            "add exceeded p={p} ({tag}): digits={} got={got_add:?}",
+            got_add.digits()
+        );
+        assert_eq!(got_add.repr(), want_add.repr(), "add mismatch p={p} ({tag}) a={a:?} b={b:?}");
+
+        let got_sub = ctx.sub(a, b).unwrap().value();
+        let want_sub = exact.sub(a, b).unwrap().value().with_precision(p).value();
+        assert!(
+            got_sub.digits() <= p,
+            "sub exceeded p={p} ({tag}): digits={} got={got_sub:?}",
+            got_sub.digits()
+        );
+        assert_eq!(got_sub.repr(), want_sub.repr(), "sub mismatch p={p} ({tag}) a={a:?} b={b:?}");
+
+        // Commutativity / antisymmetry with swapped operand order (exercises `small_large`).
+        let got_add_sw = ctx.add(b, a).unwrap().value();
+        assert_eq!(got_add_sw.repr(), want_add.repr(), "add swap mismatch p={p} ({tag})");
+
+        let got_sub_sw = ctx.sub(b, a).unwrap().value();
+        let want_sub_sw = exact.sub(b, a).unwrap().value().with_precision(p).value();
+        assert!(got_sub_sw.digits() <= p);
+        assert_eq!(got_sub_sw.repr(), want_sub_sw.repr(), "sub swap mismatch p={p} ({tag})");
+
+        // Operator path on `FBig` agrees when operands fit in `p`.
+        let fa = FBig::<R, B>::from_repr(a.clone(), Context::new(0))
+            .with_precision(p)
+            .value();
+        let fb = FBig::<R, B>::from_repr(b.clone(), Context::new(0))
+            .with_precision(p)
+            .value();
+        if fa.repr() == a && fb.repr() == b {
+            assert_eq!((&fa + &fb).repr(), want_add.repr());
+            assert_eq!((&fa - &fb).repr(), want_sub.repr());
+        }
+    }
+
+    fn check_all_modes<const B: Word>(a: &Repr<B>, b: &Repr<B>, p: usize, tag: &str) {
+        check_exact_oracle::<mode::Zero, B>(a, b, p, tag);
+        check_exact_oracle::<mode::Away, B>(a, b, p, tag);
+        check_exact_oracle::<mode::Up, B>(a, b, p, tag);
+        check_exact_oracle::<mode::Down, B>(a, b, p, tag);
+        check_exact_oracle::<mode::HalfEven, B>(a, b, p, tag);
+        check_exact_oracle::<mode::HalfAway, B>(a, b, p, tag);
+    }
+
+    fn sweep_base<const B: Word>(precisions: &[usize]) {
+        let base = UBig::from_word(B);
+        let half = (B / 2).max(1) as i64;
+        for &p in precisions {
+            let bp1 = IBig::from(base.pow(p - 1)); // B^(p-1)
+            let b_val = IBig::from(B);
+
+            // 1. Exact power of B minus perturbations around the finer-grid half-ULP,
+            //    full-ULP, and far below the window (sticky path), both signs.
+            let large_pow = Repr::<B>::new(IBig::ONE, p as isize + 5);
+            let neg_large_pow = Repr::<B>::new(IBig::NEG_ONE, p as isize + 5);
+            let deltas: &[(i64, isize)] = &[
+                (1, 4),                   // 1/B of coarse ULP
+                (half, 3),                // exact half of finer ULP (for even B)
+                (half * B as i64 + 1, 2), // just above half of finer ULP
+                (half * B as i64 - 1, 2), // just below half of finer ULP
+                (1, 0),                   // small inside window
+                (1, -20),                 // far below window (sticky path)
+                ((B - 1) as i64, 3),      // nearly 1 finer ULP
+            ];
+            for &(d, de) in deltas {
+                if d == 0 {
+                    continue;
+                }
+                let small = Repr::<B>::new(IBig::from(d), de);
+                check_all_modes(&large_pow, &small, p, "pow - small");
+                check_all_modes(&neg_large_pow, &small, p, "-pow + small");
+            }
+
+            // 2. Just above B^(p-1) (no binade crossing) and just below B^p.
+            let above_pow = Repr::<B>::new(&bp1 + IBig::ONE, 6);
+            let near_top = Repr::<B>::new(&bp1 * &b_val - IBig::ONE, 6);
+            for &(d, de) in &[(half, 5), (half * B as i64 + 1, 4), (1, -15)] {
+                let small = Repr::<B>::new(IBig::from(d), de);
+                check_all_modes(&above_pow, &small, p, "above_pow");
+                check_all_modes(&near_top, &small, p, "near_top");
+            }
+
+            // 3. Branch-3 cancellation landing squarely on B^(p-1) with `signif_lo == 0`
+            //    and opposite-sign `low` (e.g. `1000999*10 - 9999` for B=10, p=3):
+            //    `lhs = (B^(p+3) + B^3 - 1) * B^1`, `rhs = (B^4 - 1) * B^0`.
+            let b3 = IBig::from(base.pow(3));
+            let b4 = IBig::from(base.pow(4));
+            let lhs_b3 = Repr::<B>::new(&bp1 * &b4 + &b3 - IBig::ONE, 1);
+            let rhs_b3 = Repr::<B>::new(&b4 - IBig::ONE, 0);
+            check_all_modes(&lhs_b3, &rhs_b3, p, "branch3-cancel-to-pow");
+            // Same with exact half-finer-ULP remainder in `r`:
+            let rhs_b3_tie = Repr::<B>::new((&b3 - IBig::ONE) * &b_val + IBig::from(half), 0);
+            check_all_modes(&lhs_b3, &rhs_b3_tie, p, "branch3-cancel-to-pow-tie");
+        }
+    }
+
+    sweep_base::<2>(&[1, 2, 3, 20, 50, 100, 500]);
+    sweep_base::<10>(&[1, 2, 3, 20, 50, 100, 500]);
+    sweep_base::<16>(&[1, 2, 3, 20, 50, 100]);
+    sweep_base::<3>(&[1, 2, 3, 20, 50]);
+    sweep_base::<7>(&[1, 2, 3, 20, 50]);
 }
