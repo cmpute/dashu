@@ -1,6 +1,6 @@
 //! Montgomery addition and subtraction.
 
-use super::repr::{Montgomery, MontgomeryInner, MontgomeryLargeRepr, MontgomeryLargeVal};
+use super::repr::{Montgomery, MontgomeryInner, MontgomeryLargeRepr};
 use crate::{
     add, arch::word::Word, cmp, error::panic_different_rings,
     helper_macros::forward_modular_binop_to_assign,
@@ -19,7 +19,7 @@ impl<'a> Neg for Montgomery<'a> {
             MontgomeryInner::Single(raw, ring) => Montgomery::from_single(ring.0.neg(raw), ring),
             MontgomeryInner::Double(raw, ring) => Montgomery::from_double(ring.0.neg(raw), ring),
             MontgomeryInner::Large(mut raw, ring) => {
-                negate_in_place_large(ring, &mut raw);
+                negate_in_place_large(ring, &mut raw.0);
                 Montgomery::from_large(raw, ring)
             }
         }
@@ -53,7 +53,7 @@ impl<'a> AddAssign<&Montgomery<'a>> for Montgomery<'a> {
             }
             (MontgomeryInner::Large(raw0, ring), MontgomeryInner::Large(raw1, ring1)) => {
                 Montgomery::check_same_ring_large(ring, ring1);
-                add_in_place_large(ring, raw0, raw1);
+                add_in_place_large(ring, &mut raw0.0, &raw1.0);
             }
             _ => panic_different_rings(),
         }
@@ -79,7 +79,7 @@ impl<'a> Sub<Montgomery<'a>> for &Montgomery<'a> {
             }
             (MontgomeryInner::Large(raw0, ring), MontgomeryInner::Large(raw1, ring1)) => {
                 Montgomery::check_same_ring_large(ring, ring1);
-                sub_in_place_large_swap(ring, raw0, raw1);
+                sub_in_place_large_swap(ring, &raw0.0, &mut raw1.0);
             }
             _ => panic_different_rings(),
         }
@@ -101,7 +101,7 @@ impl<'a> SubAssign<&Montgomery<'a>> for Montgomery<'a> {
             }
             (MontgomeryInner::Large(raw0, ring), MontgomeryInner::Large(raw1, ring1)) => {
                 Montgomery::check_same_ring_large(ring, ring1);
-                sub_in_place_large(ring, raw0, raw1);
+                sub_in_place_large(ring, &mut raw0.0, &raw1.0);
             }
             _ => panic_different_rings(),
         }
@@ -124,18 +124,14 @@ impl<'a> Montgomery<'a> {
             MontgomeryInner::Single(raw, ring) => Montgomery::from_single(ring.0.dbl(raw), ring),
             MontgomeryInner::Double(raw, ring) => Montgomery::from_double(ring.0.dbl(raw), ring),
             MontgomeryInner::Large(mut raw, ring) => {
-                dbl_in_place_large(ring, &mut raw);
+                dbl_in_place_large(ring, &mut raw.0);
                 Montgomery::from_large(raw, ring)
             }
         }
     }
 }
 
-pub(crate) fn negate_in_place_large(ring: &MontgomeryLargeRepr, raw: &mut MontgomeryLargeVal) {
-    negate_slice_in_place_large(ring, &mut raw.0);
-}
-
-pub(super) fn negate_slice_in_place_large(ring: &MontgomeryLargeRepr, raw: &mut [Word]) {
+pub(crate) fn negate_in_place_large(ring: &MontgomeryLargeRepr, raw: &mut [Word]) {
     let modulus = &ring.modulus;
     if !raw.iter().all(|w| *w == 0) {
         let overflow = add::sub_same_len_in_place_swap(modulus, raw);
@@ -143,15 +139,7 @@ pub(super) fn negate_slice_in_place_large(ring: &MontgomeryLargeRepr, raw: &mut 
     }
 }
 
-fn add_in_place_large(
-    ring: &MontgomeryLargeRepr,
-    lhs: &mut MontgomeryLargeVal,
-    rhs: &MontgomeryLargeVal,
-) {
-    add_slice_in_place_large(ring, &mut lhs.0, &rhs.0);
-}
-
-pub(super) fn add_slice_in_place_large(ring: &MontgomeryLargeRepr, lhs: &mut [Word], rhs: &[Word]) {
+pub(super) fn add_in_place_large(ring: &MontgomeryLargeRepr, lhs: &mut [Word], rhs: &[Word]) {
     let modulus = &ring.modulus;
     let overflow = add::add_same_len_in_place(lhs, rhs);
     if overflow || cmp::cmp_same_len(lhs, modulus).is_ge() {
@@ -160,11 +148,7 @@ pub(super) fn add_slice_in_place_large(ring: &MontgomeryLargeRepr, lhs: &mut [Wo
     }
 }
 
-fn dbl_in_place_large(ring: &MontgomeryLargeRepr, raw: &mut MontgomeryLargeVal) {
-    dbl_slice_in_place_large(ring, &mut raw.0);
-}
-
-pub(super) fn dbl_slice_in_place_large(ring: &MontgomeryLargeRepr, raw: &mut [Word]) {
+pub(super) fn dbl_in_place_large(ring: &MontgomeryLargeRepr, raw: &mut [Word]) {
     let modulus = &ring.modulus;
     let overflow = shift::shl_in_place(raw, 1) > 0;
     if overflow || cmp::cmp_same_len(raw, modulus).is_ge() {
@@ -173,15 +157,7 @@ pub(super) fn dbl_slice_in_place_large(ring: &MontgomeryLargeRepr, raw: &mut [Wo
     }
 }
 
-fn sub_in_place_large(
-    ring: &MontgomeryLargeRepr,
-    lhs: &mut MontgomeryLargeVal,
-    rhs: &MontgomeryLargeVal,
-) {
-    sub_slice_in_place_large(ring, &mut lhs.0, &rhs.0);
-}
-
-pub(super) fn sub_slice_in_place_large(ring: &MontgomeryLargeRepr, lhs: &mut [Word], rhs: &[Word]) {
+pub(super) fn sub_in_place_large(ring: &MontgomeryLargeRepr, lhs: &mut [Word], rhs: &[Word]) {
     let modulus = &ring.modulus;
     let overflow = add::sub_same_len_in_place(lhs, rhs);
     if overflow {
@@ -191,15 +167,11 @@ pub(super) fn sub_slice_in_place_large(ring: &MontgomeryLargeRepr, lhs: &mut [Wo
 }
 
 /// rhs = self - rhs
-fn sub_in_place_large_swap(
-    ring: &MontgomeryLargeRepr,
-    lhs: &MontgomeryLargeVal,
-    rhs: &mut MontgomeryLargeVal,
-) {
+fn sub_in_place_large_swap(ring: &MontgomeryLargeRepr, lhs: &[Word], rhs: &mut [Word]) {
     let modulus = &ring.modulus;
-    let overflow = add::sub_same_len_in_place_swap(&lhs.0, &mut rhs.0);
+    let overflow = add::sub_same_len_in_place_swap(lhs, rhs);
     if overflow {
-        let overflow2 = add::add_same_len_in_place(&mut rhs.0, modulus);
+        let overflow2 = add::add_same_len_in_place(rhs, modulus);
         debug_assert!(overflow2);
     }
 }

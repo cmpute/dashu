@@ -265,8 +265,7 @@ mod large {
     use dashu_base::BitTest;
 
     use super::super::add::{
-        add_slice_in_place_large, dbl_slice_in_place_large, negate_slice_in_place_large,
-        sub_slice_in_place_large,
+        add_in_place_large, dbl_in_place_large, negate_in_place_large, sub_in_place_large,
     };
     use super::super::mul::{
         mul_memory_requirement, mul_normalized_large, mul_sub_normalized_large,
@@ -361,17 +360,17 @@ mod large {
             1 => dst.copy_from_slice(src),
             2 => {
                 dst.copy_from_slice(src);
-                dbl_slice_in_place_large(ring, dst);
+                dbl_in_place_large(ring, dst);
             }
             3 => {
                 dst.copy_from_slice(src);
-                dbl_slice_in_place_large(ring, dst);
-                add_slice_in_place_large(ring, dst, src);
+                dbl_in_place_large(ring, dst);
+                add_in_place_large(ring, dst, src);
             }
             4 => {
                 dst.copy_from_slice(src);
-                dbl_slice_in_place_large(ring, dst);
-                dbl_slice_in_place_large(ring, dst);
+                dbl_in_place_large(ring, dst);
+                dbl_in_place_large(ring, dst);
             }
             _ => {
                 let (norm_m, norm_shift, fast_div) =
@@ -381,7 +380,7 @@ mod large {
             }
         }
         if c < 0 {
-            negate_slice_in_place_large(ring, dst);
+            negate_in_place_large(ring, dst);
         }
     }
 
@@ -483,7 +482,7 @@ mod large {
         let monty = mul_normalized_large(ring, dst, &ring.r2_mod_m, memory);
         dst.copy_from_slice(monty);
         if x < 0 {
-            negate_slice_in_place_large(ring, dst);
+            negate_in_place_large(ring, dst);
         }
     }
 
@@ -556,7 +555,7 @@ mod large {
 
         out.copy_from_slice(mul_normalized_large(ring, bezout, &ring.r2_mod_m, memory));
         if (b_sign == Sign::Negative) ^ (d < 0) {
-            negate_slice_in_place_large(ring, out);
+            negate_in_place_large(ring, out);
         }
         true
     }
@@ -575,7 +574,7 @@ mod large {
             let one = residue_normalized_large(ring, &ring.r2_mod_m, &mut memory);
             let zero = vec![0 as Word; s].into_boxed_slice();
             let mut two: Box<[Word]> = Box::from(one);
-            dbl_slice_in_place_large(ring, &mut two);
+            dbl_in_place_large(ring, &mut two);
             return (MontgomeryLargeVal(zero), MontgomeryLargeVal(two), to_val(one));
         }
 
@@ -592,7 +591,7 @@ mod large {
             let (v, qk) = rest.split_at_mut(s);
             one.copy_from_slice(residue_normalized_large(ring, &ring.r2_mod_m, &mut memory));
             neg_one.copy_from_slice(one);
-            negate_slice_in_place_large(ring, neg_one);
+            negate_in_place_large(ring, neg_one);
             reduce_i64_into_large(ring, p as i64, one, neg_one, v, &mut memory);
             reduce_i64_into_large(ring, q as i64, one, neg_one, qk, &mut memory);
             return (to_val(one), to_val(v), to_val(qk));
@@ -633,7 +632,7 @@ mod large {
 
         one.copy_from_slice(residue_normalized_large(ring, &ring.r2_mod_m, &mut memory));
         neg_one.copy_from_slice(one);
-        negate_slice_in_place_large(ring, neg_one);
+        negate_in_place_large(ring, neg_one);
 
         if need_p_monty {
             reduce_i64_into_large(ring, p as i64, one, neg_one, p_monty_slot, &mut memory);
@@ -720,7 +719,7 @@ mod large {
                 1 => x.copy_from_slice(mul_sub_normalized_large(ring, v, w, qk, 1, memory)),
                 -1 => {
                     x.copy_from_slice(mul_normalized_large(ring, v, w, memory));
-                    add_slice_in_place_large(ring, x, qk);
+                    add_in_place_large(ring, x, qk);
                 }
                 2 => x.copy_from_slice(mul_sub_normalized_large(ring, v, w, qk, 2, memory)),
                 _ => {
@@ -744,14 +743,14 @@ mod large {
         }
 
         // (v, w, qk) = (V_k, V_{k+1}, Q^k). Recover U_k = (2·V_{k+1} − P·V_k) · D^{-1}.
-        dbl_slice_in_place_large(ring, w);
+        dbl_in_place_large(ring, w);
         match p {
             0 => {}
-            1 => sub_slice_in_place_large(ring, w, v),
-            -1 => add_slice_in_place_large(ring, w, v),
+            1 => sub_in_place_large(ring, w, v),
+            -1 => add_in_place_large(ring, w, v),
             _ => {
                 mul_i32_into_large(ring, t, v, p, p_monty, norm, memory);
-                sub_slice_in_place_large(ring, w, t);
+                sub_in_place_large(ring, w, t);
             }
         }
         w.copy_from_slice(mul_normalized_large(ring, w, d_inv, memory));
@@ -795,13 +794,13 @@ mod large {
                 // U_{2j+1} = (P·U_{2j} + V_{2j}) / 2
                 // V_{2j+1} = (D·U_{2j} + P·V_{2j}) / 2
                 mul_i32_into_large(ring, x, u, p, p_monty, norm, memory);
-                add_slice_in_place_large(ring, x, v);
+                add_in_place_large(ring, x, v);
                 halve_slice_large(ring, x);
 
                 mul_i32_into_large(ring, t, v, p, p_monty, norm, memory);
                 {
                     let du = mul_normalized_large(ring, d_monty, u, memory);
-                    add_slice_in_place_large(ring, t, du);
+                    add_in_place_large(ring, t, du);
                 }
                 halve_slice_large(ring, t);
 
@@ -858,7 +857,7 @@ mod large {
 
         one.copy_from_slice(residue_normalized_large(ring, &ring.r2_mod_m, &mut memory));
         neg_one.copy_from_slice(one);
-        negate_slice_in_place_large(ring, neg_one);
+        negate_in_place_large(ring, neg_one);
         if need_p_monty {
             reduce_i64_into_large(ring, p as i64, one, neg_one, p_monty, &mut memory);
         }
