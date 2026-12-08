@@ -1,6 +1,10 @@
 //! Conversion between Montgomery form, UBig and IBig.
 
-use crate::{buffer::Buffer, ibig::IBig, memory::MemoryAllocation, repr::Repr, ubig::UBig, Sign};
+use crate::{
+    buffer::Buffer, error::panic_different_rings, ibig::IBig, memory::MemoryAllocation, repr::Repr,
+    ubig::UBig, Sign,
+};
+use core::ptr;
 use dashu_base::UnsignedAbs;
 use num_modular::Reducer;
 
@@ -130,6 +134,29 @@ impl<'a> IntoMontgomeryRing<'a, MontgomeryRepr> for IBig {
             Sign::Positive => modulo,
             Sign::Negative => -modulo,
         }
+    }
+}
+
+/// A value is already in the Montgomery form of its ring, so the transformation is the identity.
+///
+/// # Panics
+///
+/// Panics if the value belongs to a different ring than the one it's transformed into.
+impl<'a> IntoMontgomeryRing<'a, MontgomeryRepr> for Montgomery<'a> {
+    type RingElement = Montgomery<'a>;
+
+    #[inline]
+    fn into_monty(self, ring: &'a MontgomeryRepr) -> Montgomery<'a> {
+        let same_ring = match (self.repr(), ring.data()) {
+            (MontgomeryInner::Single(_, r0), MontgomeryReprData::Single(r1)) => ptr::eq(*r0, r1),
+            (MontgomeryInner::Double(_, r0), MontgomeryReprData::Double(r1)) => ptr::eq(*r0, r1),
+            (MontgomeryInner::Large(_, r0), MontgomeryReprData::Large(r1)) => ptr::eq(*r0, r1),
+            _ => false,
+        };
+        if !same_ring {
+            panic_different_rings();
+        }
+        self
     }
 }
 

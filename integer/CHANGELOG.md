@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Add
+- `monty::MontgomeryArena` and `monty::Value`: in-place Montgomery arithmetic over one scratch
+  allocation. `MontgomeryRepr::arena` reserves the scratch space of the ring's products once;
+  the arena's `sqr_into`, `mul_into`, `mul_sub_into`, `sqr_sub_dbl_into`, `add_into` and
+  `sub_into` write their result into an existing value, their `_in_place` forms update their
+  first operand, `neg_in_place` and `dbl_in_place` complete the linear operations, and no
+  operation allocates. The products with a subtraction fold it into the reduction, so
+  `a·b − c` and `a² − 2c` cost no more than the product. A product of a chain costs 40% less
+  than on the `Montgomery` operators at 256 bits, a sixth less at 1024, and no less at 4096,
+  where the reduction dominates (measured on one machine).
+- `MontgomeryArena::lucas_uv`: the terms `(U_k, V_k, Q^k)` of a Lucas sequence with
+  parameters `P` and `Q` in Montgomery form, at three Montgomery products per bit of `k` and a
+  fourth on each set bit. A strong Lucas test built on it is 2.3× faster at 256 bits, 1.9× at
+  512, 1.7× at 1024, 1.55× at 2048 and 1.5× at 4096 than the same test written on the
+  operators. The sequence is computed over the ring only; what it says about the integers is
+  left to the caller.
+- `IntoMontgomeryRing` is implemented for `Montgomery` itself: a value of the ring passes
+  through `reduce` unchanged, so values move between a `Montgomery` ring and its arena
+  without allocation. A value of another ring panics.
+- `MemoryAllocation` is `Send`.
+
 ## 0.6.3
 
 ### Change

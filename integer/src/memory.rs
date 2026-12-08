@@ -10,6 +10,10 @@ pub struct MemoryAllocation {
     start: *mut u8,
 }
 
+// SAFETY: the chunk is owned by this value alone, and the global allocator that holds it
+// serves every thread, so the owner can be moved to another thread before the chunk is used.
+unsafe impl Send for MemoryAllocation {}
+
 /// Chunk of memory.
 pub struct Memory<'a> {
     /// Start pointer.

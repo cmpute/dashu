@@ -26,6 +26,26 @@
 //! [Montgomery form]: https://en.wikipedia.org/wiki/Montgomery_modular_multiplication
 //! [`modular::Reduced`]: crate::modular::Reduced
 //!
+//! # Many operations in one ring
+//!
+//! Each product of a [`Montgomery`] value in a multi-word ring reserves scratch space and
+//! allocates its result. A workload that chains many operations in the same ring — a primality
+//! test's ladder, for one — avoids both with a [`MontgomeryArena`]: it reserves the scratch
+//! space once and updates [`Value`]s in place, and provides
+//! [`lucas_uv`](MontgomeryArena::lucas_uv) for Lucas sequences.
+//!
+//! ```
+//! # use dashu_int::{monty::MontgomeryRepr, UBig};
+//! let ring = MontgomeryRepr::new(UBig::from(0x1234_5679u32));
+//! let mut arena = ring.arena();
+//!
+//! // U_100 and V_100 of the Lucas sequence with P = 1, Q = -1: the 100th Fibonacci and
+//! // Lucas numbers, modulo 0x1234_5679.
+//! let (u, v, _) = arena.lucas_uv(1, -1, &UBig::from(100u8));
+//! assert_eq!(u.residue(), UBig::from(65_700_946u32));
+//! assert_eq!(v.residue(), UBig::from(182_513_175u32));
+//! ```
+//!
 //! # Examples
 //!
 //! ```
@@ -38,15 +58,17 @@
 //! assert_eq!(a.pow(&(p - UBig::ONE)), ring.reduce(1));
 //! ```
 
-pub use convert::IntoMontgomeryRing;
-pub use repr::{Montgomery, MontgomeryRepr};
-
 mod add;
-pub(crate) mod convert;
+mod arena;
+pub use arena::{MontgomeryArena, Value};
+mod convert;
+pub use convert::IntoMontgomeryRing;
 mod div;
 mod fmt;
+mod lucas;
 mod mul;
 mod pow;
 mod reducer;
-pub(crate) mod repr;
+mod repr;
+pub use repr::{Montgomery, MontgomeryRepr};
 mod sqrt;

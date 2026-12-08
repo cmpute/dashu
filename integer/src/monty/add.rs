@@ -138,7 +138,7 @@ pub(crate) fn negate_in_place_large(ring: &MontgomeryLargeRepr, raw: &mut Montgo
     }
 }
 
-fn add_in_place_large(
+pub(super) fn add_in_place_large(
     ring: &MontgomeryLargeRepr,
     lhs: &mut MontgomeryLargeVal,
     rhs: &MontgomeryLargeVal,
@@ -151,7 +151,7 @@ fn add_in_place_large(
     }
 }
 
-fn dbl_in_place_large(ring: &MontgomeryLargeRepr, raw: &mut MontgomeryLargeVal) {
+pub(super) fn dbl_in_place_large(ring: &MontgomeryLargeRepr, raw: &mut MontgomeryLargeVal) {
     let modulus = &ring.modulus;
     let overflow = shift::shl_in_place(&mut raw.0, 1) > 0;
     if overflow || cmp::cmp_same_len(&raw.0, modulus).is_ge() {
@@ -160,7 +160,7 @@ fn dbl_in_place_large(ring: &MontgomeryLargeRepr, raw: &mut MontgomeryLargeVal) 
     }
 }
 
-fn sub_in_place_large(
+pub(super) fn sub_in_place_large(
     ring: &MontgomeryLargeRepr,
     lhs: &mut MontgomeryLargeVal,
     rhs: &MontgomeryLargeVal,

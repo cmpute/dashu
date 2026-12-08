@@ -192,12 +192,91 @@ fn canonicalize<'a>(t: &'a mut [Word], ring: &MontgomeryLargeRepr) -> &'a [Word]
     &t[s..2 * s]
 }
 
+/// Subtract `sub` from the value `T` in `product[s..2s+1]` (given as `s + 1` little-endian
+/// words) and reduce the difference modulo `m`, in place. The result is again a value in
+/// `[0, 2m)` in the same place, so the step can be repeated.
+///
+/// With `T` in `[0, 2m)` and `sub` in `[0, m)`, the difference `T - sub` is in `(-m, 2m)` and
+/// one correction settles it: `m` is added when it went negative, and subtracted when it stayed
+/// above the modulus. Each correction is conditional, so the subtraction rides on the
+/// reduction without a pass of its own.
+fn subtract_in_place(product: &mut [Word], ring: &MontgomeryLargeRepr, sub: &[Word]) {
+    let s = ring.modulus.len();
+    let modulus = &ring.modulus;
+    if add::sub_in_place(&mut product[s..], sub) {
+        // The difference is negative, and the subtraction left it in two's complement over the
+        // s + 1 words, with the carry word holding -1. Adding m to that wraps around to
+        // T - sub + m in [0, m), and the carry out cancels the -1.
+        let overflow = add::add_in_place(&mut product[s..], modulus);
+        debug_assert!(overflow);
+    } else if product[2 * s] != 0 || cmp::cmp_same_len(&product[s..2 * s], modulus).is_ge() {
+        let borrow = add::sub_in_place(&mut product[s..2 * s + 1], modulus);
+        debug_assert!(!borrow);
+    }
+    debug_assert_eq!(product[2 * s], 0);
+}
+
 /// REDC + canonicalize — the shared tail of `mul_normalized_large` and
 /// `sqr_normalized_large`.
 #[inline]
 fn finish_monty_product<'a>(product: &'a mut [Word], ring: &MontgomeryLargeRepr) -> &'a [Word] {
     redc_in_place(product, ring);
     canonicalize(product, ring)
+}
+
+/// REDC + subtract `times * sub` — the shared tail of `mul_sub_normalized_large` and
+/// `sqr_sub_normalized_large`. The subtractions take the place of the canonicalization: the
+/// unreduced REDC output is subtracted from directly and corrected in the same step.
+#[inline]
+fn finish_monty_product_sub<'a>(
+    product: &'a mut [Word],
+    ring: &MontgomeryLargeRepr,
+    sub: &[Word],
+    times: u32,
+) -> &'a [Word] {
+    redc_in_place(product, ring);
+    let s = ring.modulus.len();
+    for _ in 0..times {
+        subtract_in_place(product, ring, sub);
+    }
+    &product[s..2 * s]
+}
+
+/// `product = a * b` in a zero-filled `(2s+1)`-word buffer. Returns whether the product is
+/// nonzero (a zero product needs no reduction: its high half is already the result 0).
+fn fill_mul_product(product: &mut [Word], a: &[Word], b: &[Word], memory: &mut Memory) -> bool {
+    let na = locate_top_word_plus_one(a);
+    let nb = locate_top_word_plus_one(b);
+
+    if na | nb == 0 {
+        false
+    } else if na == 1 && nb == 1 {
+        let (lo, hi) = split_dword(extend_word(a[0]) * extend_word(b[0]));
+        product[0] = lo;
+        product[1] = hi;
+        true
+    } else {
+        mul::multiply(&mut product[..na + nb], &a[..na], &b[..nb], memory);
+        true
+    }
+}
+
+/// `product = a^2` in a zero-filled `(2s+1)`-word buffer. Returns whether the product is
+/// nonzero.
+fn fill_sqr_product(product: &mut [Word], a: &[Word], memory: &mut Memory) -> bool {
+    let na = locate_top_word_plus_one(a);
+
+    if na == 0 {
+        false
+    } else if na == 1 {
+        let (lo, hi) = split_dword(extend_word(a[0]) * extend_word(a[0]));
+        product[0] = lo;
+        product[1] = hi;
+        true
+    } else {
+        sqr::sqr(&mut product[..2 * na], &a[..na], memory);
+        true
+    }
 }
 
 /// Returns `a * b` (Montgomery product) as an `s`-word slice allocated in `memory`.
@@ -210,19 +289,10 @@ pub(crate) fn mul_normalized_large<'a>(
     let s = ring.modulus.len();
     debug_assert!(a.len() == s && b.len() == s);
 
-    let na = locate_top_word_plus_one(a);
-    let nb = locate_top_word_plus_one(b);
-
     // product = a * b (2s words + 1 carry word, zero-filled)
     let (product, mut memory) = memory.allocate_slice_fill::<Word>(2 * s + 1, 0);
-    if na | nb == 0 {
+    if !fill_mul_product(product, a, b, &mut memory) {
         return &product[s..2 * s];
-    } else if na == 1 && nb == 1 {
-        let (lo, hi) = split_dword(extend_word(a[0]) * extend_word(b[0]));
-        product[0] = lo;
-        product[1] = hi;
-    } else {
-        mul::multiply(&mut product[..na + nb], &a[..na], &b[..nb], &mut memory);
     }
 
     finish_monty_product(product, ring)
@@ -237,21 +307,64 @@ pub(crate) fn sqr_normalized_large<'a>(
     let s = ring.modulus.len();
     debug_assert!(a.len() == s);
 
-    let na = locate_top_word_plus_one(a);
-
     // product = a * a
     let (product, mut memory) = memory.allocate_slice_fill::<Word>(2 * s + 1, 0);
-    if na == 0 {
+    if !fill_sqr_product(product, a, &mut memory) {
         return &product[s..2 * s];
-    } else if na == 1 {
-        let (lo, hi) = split_dword(extend_word(a[0]) * extend_word(a[0]));
-        product[0] = lo;
-        product[1] = hi;
-    } else {
-        sqr::sqr(&mut product[..2 * na], &a[..na], &mut memory);
     }
 
     finish_monty_product(product, ring)
+}
+
+/// Returns `a * b - times * sub` (mod m, Montgomery form) as an `s`-word slice allocated in
+/// `memory`. `times` is 1 or 2, and `sub` must be an `s`-word value in `[0, m)`.
+pub(crate) fn mul_sub_normalized_large<'a>(
+    ring: &MontgomeryLargeRepr,
+    a: &[Word],
+    b: &[Word],
+    sub: &[Word],
+    times: u32,
+    memory: &'a mut Memory,
+) -> &'a [Word] {
+    let s = ring.modulus.len();
+    debug_assert!(a.len() == s && b.len() == s && sub.len() == s);
+    debug_assert!(times == 1 || times == 2);
+
+    let (product, mut memory) = memory.allocate_slice_fill::<Word>(2 * s + 1, 0);
+    if fill_mul_product(product, a, b, &mut memory) {
+        return finish_monty_product_sub(product, ring, sub, times);
+    }
+
+    // A zero product is its own reduction, but the subtrahend still applies.
+    for _ in 0..times {
+        subtract_in_place(product, ring, sub);
+    }
+    &product[s..2 * s]
+}
+
+/// Returns `a^2 - times * sub` (mod m, Montgomery form) as an `s`-word slice allocated in
+/// `memory`. `times` is 1 or 2, and `sub` must be an `s`-word value in `[0, m)`.
+pub(crate) fn sqr_sub_normalized_large<'a>(
+    ring: &MontgomeryLargeRepr,
+    a: &[Word],
+    sub: &[Word],
+    times: u32,
+    memory: &'a mut Memory,
+) -> &'a [Word] {
+    let s = ring.modulus.len();
+    debug_assert!(a.len() == s && sub.len() == s);
+    debug_assert!(times == 1 || times == 2);
+
+    let (product, mut memory) = memory.allocate_slice_fill::<Word>(2 * s + 1, 0);
+    if fill_sqr_product(product, a, &mut memory) {
+        return finish_monty_product_sub(product, ring, sub, times);
+    }
+
+    // A zero product is its own reduction, but the subtrahend still applies.
+    for _ in 0..times {
+        subtract_in_place(product, ring, sub);
+    }
+    &product[s..2 * s]
 }
 
 /// Returns the plain residue `a * R^{-1} mod m` (i.e. exit Montgomery form) as an `s`-word
@@ -308,4 +421,65 @@ pub(crate) fn sqr_in_place_large(
 ) {
     let prod = sqr_normalized_large(ring, &raw.0, memory);
     raw.0.copy_from_slice(prod);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        monty::repr::{MontgomeryRepr, MontgomeryReprData},
+        ubig::UBig,
+    };
+    use alloc::vec;
+
+    /// `subtract_in_place` on an explicit buffer, through each of its three outcomes — the
+    /// difference goes negative and `m` is added, it stays below the modulus untouched, or it
+    /// reaches the modulus and `m` is subtracted — and through a repeated subtraction. The
+    /// modulus is dense, so the values in `[m, 2m)` have the carry word above the result set.
+    #[test]
+    fn test_subtract_in_place() {
+        let m = (UBig::ONE << 193) - UBig::from(159u8);
+        let ring = MontgomeryRepr::new(m.clone());
+        let r = match ring.data() {
+            MontgomeryReprData::Large(r) => r,
+            _ => unreachable!("a 193-bit modulus is multi-word"),
+        };
+        let s = r.modulus.len();
+        let one = UBig::ONE;
+        let two_m = &m + &m;
+
+        // (value before, subtrahend, number of subtractions)
+        let cases = vec![
+            (UBig::ZERO, one.clone(), 1),          // 0 - 1
+            (UBig::from(3u8), UBig::from(4u8), 1), // negative
+            (UBig::from(5u8), UBig::from(5u8), 1), // zero, uncorrected
+            (&m - &one, &m - 2u8, 1),              // 1, uncorrected
+            (&m + 7u8, UBig::from(3u8), 1),        // above the modulus
+            (&two_m - &one, &m - &one, 1),         // above the modulus, carry word set
+            (m.clone(), UBig::ZERO, 1),            // m itself
+            (&two_m - &one, UBig::ZERO, 1),        // the largest value, uncorrected
+            (&m + 5u8, UBig::from(5u8), 1),        // down to zero from above
+            (UBig::from(5u8), UBig::from(7u8), 2), // 5 - 14
+            (&m + 10u8, UBig::from(7u8), 2),       // above, then below
+            (&two_m - &one, &m - &one, 2),         // 1
+            (UBig::ZERO, &m - &one, 2),            // 2
+            (&m + &one, one, 2),                   // m - 1
+        ];
+        for (value, sub, times) in cases {
+            let mut product = vec![0 as Word; 2 * s + 1];
+            let value_words = value.as_words();
+            product[s..s + value_words.len()].copy_from_slice(value_words);
+            for _ in 0..times {
+                subtract_in_place(&mut product, r, sub.as_words());
+            }
+
+            let times = UBig::from(times as u8);
+            let expected = (&value + &m * &times - &sub * &times) % &m;
+            let mut expected_words = vec![0 as Word; s];
+            let expected_len = expected.as_words().len();
+            expected_words[..expected_len].copy_from_slice(expected.as_words());
+            assert_eq!(&product[s..2 * s], &expected_words[..], "value = {value}, sub = {sub}");
+            assert_eq!(product[2 * s], 0, "value = {value}, sub = {sub}");
+        }
+    }
 }
