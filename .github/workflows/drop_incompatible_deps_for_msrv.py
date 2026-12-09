@@ -63,11 +63,24 @@ for manifest in ['Cargo.toml', 'integer/Cargo.toml', 'float/Cargo.toml', 'ration
 # Strip rkyv 0.8: it declares rust-version 1.81 (> our 1.68 MSRV), so even an
 # un-enabled optional dep (or its dev-dependency twin) fails the 1.68 resolver.
 # As with `rand`, re-point the unversioned `rkyv` alias at rkyv_v07 (the surviving
-# version); rkyv_v08 is covered by the stable `--all-features` jobs.
+# version); rkyv_v08 is covered by the stable / 1.85 `--all-features` jobs.
 for manifest in ['Cargo.toml', 'integer/Cargo.toml', 'float/Cargo.toml', 'rational/Cargo.toml', 'complex/Cargo.toml']:
     text = open(manifest).read()
     text = re.sub(r'^rkyv_v08 = .*\n', '', text, flags=re.MULTILINE)
     text = re.sub(r'^rkyv = \["rkyv_v08"\]\n', 'rkyv = ["rkyv_v07"]\n', text, flags=re.MULTILINE)
+    open(manifest, 'w').write(text)
+
+# Strip `wide` and the `fma-ntt` feature: wide 1.7.1 declares rust-version
+# 1.89 and uses edition = "2024", so (like rand 0.10 / rkyv 0.8) even the
+# un-enabled optional dep breaks the 1.68 resolver. The feature stays
+# disabled by default, so no alias re-pointing is needed; the whole backend
+# is cfg-gated on the feature and compiles out with it. The feature build is
+# covered by the stable jobs.
+for manifest in ['Cargo.toml', 'integer/Cargo.toml']:
+    text = open(manifest).read()
+    text = re.sub(r'^# SIMD-accelerated FMA-NTT.*\n', '', text, flags=re.MULTILINE)
+    text = re.sub(r'^fma-ntt = \[".*\n', '', text, flags=re.MULTILINE)
+    text = re.sub(r'^wide = \{ optional = true,.*\n', '', text, flags=re.MULTILINE)
     open(manifest, 'w').write(text)
 
 # Drop the postgres submodule (its cfg-gated children reference

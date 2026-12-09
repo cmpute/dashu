@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Add
+- Experimental `fma-ntt` feature: a single-threaded multiplication/squaring backend for 64-bit
+  words that runs two radix-2 NTTs over Proth primes near 2⁵⁰ with the modular arithmetic
+  performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time via `wide::f64x8`).
+  Digit packing, bit reversal and the coefficient write-back are shared with the existing integer
+  NTT; the two-prime Garner reconstruction, the shape planner and the scratch budget are new. The
+  backend requires Rust ≥ 1.89 (the `wide` dependency) and a target with fused f64 multiply-add;
+  it is disabled in the dispatch by default until the benchmarked crossover ranges are measured,
+  and can be forced on for tuning via `DASHU_THRESHOLD_FMA_NTT_MUL` / `DASHU_THRESHOLD_FMA_NTT_SQR`.
 - `MontgomeryRepr::new_with_spectra(m)`: like `new`, but a multi-word ring additionally
   packs the forward spectra of the mul_low-based REDC's two fixed multipliers at
   construction (about `O(m)` words of memory), so each reduction transforms only the

@@ -16,6 +16,8 @@ const WORD_BITS: usize = Word::BITS as usize;
 
 /// Every threshold variable read by the multiplication, squaring, short product and
 /// Montgomery reduction kernels.
+/// The FMA-NTT variables are only read with the `fma-ntt` feature; setting them
+/// is harmless (they go unread) when it is off.
 const VARS: [&str; 15] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
@@ -24,10 +26,12 @@ const VARS: [&str; 15] = [
     "DASHU_THRESHOLD_NTT_MUL",
     "DASHU_THRESHOLD_NTT_ASYM_MIN",
     "DASHU_THRESHOLD_NTT_ASYM_RATIO",
+    "DASHU_THRESHOLD_FMA_NTT_MUL",
     "DASHU_THRESHOLD_SIMPLE_SQR",
     "DASHU_THRESHOLD_KARATSUBA_SQR",
     "DASHU_THRESHOLD_TOOM4_SQR",
     "DASHU_THRESHOLD_NTT_SQR",
+    "DASHU_THRESHOLD_FMA_NTT_SQR",
     "DASHU_THRESHOLD_MULHIGH_SIMPLE",
     "DASHU_THRESHOLD_SQRHIGH_SIMPLE",
     "DASHU_THRESHOLD_MUL_LOW_SIMPLE",
@@ -196,6 +200,20 @@ fn test_threshold_overrides_never_fail() {
     with_env(&[("DASHU_THRESHOLD_NTT_ASYM_RATIO", "18446744073709551615")], || {
         check_products(&[(2600, 2600)])
     });
+    // the FMA-NTT backend entered at its clamp (the Toom-4 threshold), so it
+    // takes every balanced product from 1000 words up — including the
+    // Toom-4x2 band shapes — while the ladder below stays untouched
+    #[cfg(feature = "fma-ntt")]
+    with_env(
+        &[
+            ("DASHU_THRESHOLD_FMA_NTT_MUL", "10"),
+            ("DASHU_THRESHOLD_FMA_NTT_SQR", "10"),
+        ],
+        || {
+            check_products(&[(1000, 1000), (1100, 900), (2999, 1000), (1000, 1100)]);
+            check_squares(&[1000, 1101]);
+        },
+    );
 
     // the short products split windows that are too short
     for value in ["0", "1", "2", "3", "5"] {
