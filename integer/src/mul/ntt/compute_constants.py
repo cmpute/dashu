@@ -143,7 +143,55 @@ def print_results(name, primes_data, max_log_n):
     print()
 
 
+def find_fma_ntt_primes():
+    """Search two Proth primes just below 2^50 with order-2^32 roots of unity.
+
+    Candidates are `p = k * 2^32 + 1` with odd k descending from 2^18 - 1, so
+    `p < 2^50` and `p - 1` carries the factor 2^32 needed by the transform.
+    For such p (k odd, k < 2^32), a witness g with g^((p-1)/2) = -1 (mod p)
+    proves p prime by Proth's theorem, and omega = g^k then has order exactly
+    2^32 (verified below).
+    """
+    primes = []
+    for k in range(2**18 - 1, 0, -2):
+        p = k * 2**32 + 1
+        for g in range(2, 32):
+            if mod_pow(g, (p - 1) // 2, p) == p - 1:
+                omega = mod_pow(g, k, p)
+                verify_omega(omega, p, 32)
+                primes.append((k, p, g, omega))
+                break
+        if len(primes) == 2:
+            break
+    return primes
+
+
+def print_fma_ntt_results():
+    """Pretty-print the two-prime constants for the FMA-NTT backend."""
+    print("===== FMA-NTT (two primes near 2^50, order-2^32 roots) =====")
+    assert 2**50 > (2**18 - 1) * 2**32 + 1
+    primes_data = find_fma_ntt_primes()
+    assert len(primes_data) == 2
+    p0, p1 = primes_data[0][1], primes_data[1][1]
+
+    for i, (k, p, g, omega) in enumerate(primes_data):
+        omega_inv = mod_inv(omega, p)
+        print(f"  PI={i}: p = {p}  ({k} * 2^32 + 1)")
+        print(f"        witness g = {g}")
+        print(f"        omega     = {omega}")
+        print(f"        omega_inv = {omega_inv}")
+        print(f"        pinv      = {1.0 / p!r}  (binary64, nearest-even)")
+        print(f"        p as f64 is exact (< 2^53): {p < 2**53}")
+
+    inv01 = mod_inv(p0 % p1, p1)
+    print(f"  inv(p0 mod p1) mod p1 = {inv01}")
+    print(f"  p0 * p1 = {p0 * p1}")
+    print(f"  p0 * p1 < 2^100: {p0 * p1 < 2**100}")
+    print()
+
+
 # --- Main ---
 if __name__ == "__main__":
     print_results("64-bit", PRIMES_64, MAX_LOG_N_64)
     print_results("32-bit", PRIMES_32, MAX_LOG_N_32)
+    print_fma_ntt_results()

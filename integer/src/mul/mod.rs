@@ -249,6 +249,20 @@ pub(crate) mod toom_3;
 mod toom_4;
 mod toom_4_2;
 
+/// FMA-NTT backend: exact modular arithmetic on `f64` lanes over two Proth
+/// primes near `2^50`, processed eight lanes at a time with `wide::f64x8`.
+/// Only built for 64-bit words and only with the `fma-ntt` feature.
+#[cfg(all(
+    feature = "fma-ntt",
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+pub(crate) mod fma_ntt;
+
 pub use simple::{
     add_mul_dword_same_len_in_place, add_mul_word_in_place, add_mul_word_same_len_in_place,
     sub_mul_dword_same_len_in_place, sub_mul_word_same_len_in_place,

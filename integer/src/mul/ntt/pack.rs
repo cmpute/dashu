@@ -1,44 +1,110 @@
 //! Bit-level packing / unpacking of `b`-bit coefficients.
 
-use crate::arch::ntt::Lane;
 use crate::arch::word::Word;
+
+#[cfg(test)]
+use crate::arch::ntt::Lane;
+
+/// A type that can hold a `b_pack`-bit packed coefficient exactly.
+///
+/// Implementations: the integer `Lane` types (u64/u32) used by the integer
+/// NTT, and `f64` for the FMA-NTT backend (whose coefficients are at most 45
+/// bits, far below the 53-bit exact range of binary64).
+pub trait PackedCoeff: Copy {
+    /// Whether `Self` has the same layout as [`Word`], enabling the
+    /// one-coefficient-per-word fast path of [`pack`].
+    const WORD_SIZED: bool;
+
+    /// The zero coefficient.
+    fn zero() -> Self;
+
+    /// Build a coefficient from its `b_pack`-bit value. The value must be
+    /// exactly representable: at most `2^32 - 1` for `u32`, `2^53 - 1` for
+    /// `f64`.
+    fn from_bits(bits: u64) -> Self;
+}
+
+impl PackedCoeff for u64 {
+    const WORD_SIZED: bool = Word::BITS == 64;
+
+    #[inline]
+    fn zero() -> Self {
+        0
+    }
+
+    #[inline]
+    fn from_bits(bits: u64) -> Self {
+        bits
+    }
+}
+
+impl PackedCoeff for u32 {
+    const WORD_SIZED: bool = Word::BITS == 32;
+
+    #[inline]
+    fn zero() -> Self {
+        0
+    }
+
+    #[inline]
+    fn from_bits(bits: u64) -> Self {
+        debug_assert!(bits <= u32::MAX as u64);
+        bits as u32
+    }
+}
+
+impl PackedCoeff for f64 {
+    const WORD_SIZED: bool = false;
+
+    #[inline]
+    fn zero() -> Self {
+        0.0
+    }
+
+    #[inline]
+    fn from_bits(bits: u64) -> Self {
+        debug_assert!(bits < (1u64 << 53), "coefficient not exact in binary64");
+        bits as f64
+    }
+}
 
 /// Pack a big integer (given as `&[Word]`, little-endian) into `out`,
 /// producing `n` coefficients of `b_pack` bits each, zero-padded.
 ///
 /// Each coefficient `c_i` satisfies `0 ≤ c_i < 2^{b_pack}`.
 /// Panics if `out.len() < n`.
-pub fn pack(out: &mut [Lane], words: &[Word], b_pack: u32, n: usize) {
+pub fn pack<T: PackedCoeff>(out: &mut [T], words: &[Word], b_pack: u32, n: usize) {
     assert!(out.len() >= n);
 
     // Fast path: one coefficient per word, no bit shifting needed.
-    if b_pack == Word::BITS {
+    if b_pack == Word::BITS && T::WORD_SIZED {
         let len = words.len().min(n);
-        // SAFETY: NTT path requires Word and Lane have the same size.
+        // SAFETY: T::WORD_SIZED guarantees T and Word have the same size and
+        // alignment (both are the arch-defined Lane/Word types).
         #[allow(clippy::unnecessary_cast)]
-        let words_lane = unsafe { &*(words as *const [Word] as *const [Lane]) };
-        out[..len].copy_from_slice(&words_lane[..len]);
-        out[len..n].fill(0);
+        let words_t = unsafe { &*(words as *const [Word] as *const [T]) };
+        out[..len].copy_from_slice(&words_t[..len]);
+        out[len..n].fill(T::zero());
         return;
     }
 
     let word_bits = Word::BITS;
-    let mask: Word = if b_pack < word_bits {
-        (1 << b_pack) - 1
+    let mask: u64 = if b_pack < 64 {
+        (1u64 << b_pack) - 1
     } else {
-        Word::MAX
+        u64::MAX
     };
     let mut word_idx = 0usize;
     let mut bit_offset = 0u32;
 
     for coeff in out.iter_mut().take(n) {
         if word_idx >= words.len() {
-            *coeff = 0;
+            *coeff = T::zero();
             continue;
         }
 
         if bit_offset + b_pack <= word_bits {
-            *coeff = (words[word_idx] >> bit_offset) & mask;
+            *coeff = T::from_bits(((words[word_idx] >> bit_offset) as u64) & mask);
             bit_offset += b_pack;
             if bit_offset == word_bits {
                 bit_offset = 0;
@@ -47,12 +113,12 @@ pub fn pack(out: &mut [Lane], words: &[Word], b_pack: u32, n: usize) {
         } else {
             let bits_first = word_bits - bit_offset;
             let bits_second = b_pack - bits_first;
-            let mut val = (words[word_idx] >> bit_offset) & ((1 << bits_first) - 1);
+            let mut val = ((words[word_idx] >> bit_offset) as u64) & ((1u64 << bits_first) - 1);
             word_idx += 1;
             if word_idx < words.len() {
-                val |= (words[word_idx] & ((1 << bits_second) - 1)) << bits_first;
+                val |= ((words[word_idx] as u64) & ((1u64 << bits_second) - 1)) << bits_first;
             }
-            *coeff = val;
+            *coeff = T::from_bits(val);
             bit_offset = bits_second;
         }
     }
@@ -165,6 +231,27 @@ mod tests {
         let mut packed: Vec<Lane> = vec![0; 8];
         pack(&mut packed, &[], 16, 8);
         assert_eq!(packed, vec![0; 8]);
+    }
+
+    #[test]
+    fn test_pack_f64_matches_integer() {
+        // The f64 destination (FMA-NTT backend) must produce exactly the same
+        // coefficients as the integer Lane destination, for widths that cross
+        // word boundaries and widths that do not.
+        let test_words: Vec<Word> = vec![0xDEADBEEF, 0x12345678, 0x0F0F0F0F];
+        for &b in &[7u32, 13, 16, 24, 31] {
+            let n = ((test_words.len() as u64 * Word::BITS as u64) / b as u64) as usize;
+            let mut packed_int: Vec<Lane> = vec![0; n + 4];
+            let mut packed_f64: Vec<f64> = vec![0.0; n + 4];
+            pack(&mut packed_int, &test_words, b, n);
+            pack(&mut packed_f64, &test_words, b, n);
+            for i in 0..n {
+                assert_eq!(packed_f64[i], packed_int[i] as u64 as f64, "b={b} i={i}");
+            }
+            for coeff in &packed_f64[n..] {
+                assert_eq!(*coeff, 0.0);
+            }
+        }
     }
 
     #[test]

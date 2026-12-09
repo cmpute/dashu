@@ -32,6 +32,9 @@ num-integer = ["num-integer_v01"]
 # `num-traits_v02`, so the latter must be enabled alongside
 num-integer_v01 = ["dep:num-integer_v01", "num-traits_v02"]
 rkyv = ["rkyv_v08"]
+# SIMD-accelerated FMA-NTT multiplication backend (requires Rust >= 1.89,
+# 64-bit words, and a target with a fused f64 multiply-add)
+fma-ntt = ["dep:wide"]
 
 [dependencies]
 dashu-base = { version = "0.6.2", default-features = false, path = "../base" }
@@ -52,6 +55,8 @@ num-traits_v02 = { optional = true, version = "0.2.14", package = "num-traits", 
 num-integer_v01 = { optional = true, version = "0.1.45", package = "num-integer", default-features = false }
 rkyv_v07 = { optional = true, version = "0.7", package = "rkyv", default-features = false, features = ["alloc", "size_32"] }
 rkyv_v08 = { optional = true, version = "0.8", package = "rkyv", default-features = false, features = ["alloc", "pointer_width_32"] }
+# pinned exactly: the FMA-NTT mulmod proof audits the generated fused code
+wide = { optional = true, version = "=1.7.1", default-features = false }
 
 [dev-dependencies]
 rand_v08 = { version = "0.8.3", package = "rand" }
