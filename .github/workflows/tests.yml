@@ -38,6 +38,23 @@ jobs:
           toolchain: stable
       - run: cargo test --all-features --workspace --exclude dashu-python --no-fail-fast
 
+  test-x86_64-fma:
+    name: Test x86_64 (fma)
+    runs-on: ubuntu-latest
+    env:
+      RUST_BACKTRACE: 1
+      RUSTFLAGS: -D warnings -C target-feature=+fma
+      PROPTEST_CASES: 256
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      # The FMA-NTT engine compiles only where the target has a fused
+      # f64 fma (see `mul::transform`); this job keeps its x86 fused path
+      # tested — the plain x86_64 job compiles it out.
+      - run: cargo test --all-features --workspace --exclude dashu-python --no-fail-fast
+
   test-x86:
     name: Test x86
     runs-on: ubuntu-latest

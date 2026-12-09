@@ -28,6 +28,10 @@ use alloc::alloc::Layout;
 
 #[cfg(all(
     feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
     not(any(
         force_bits = "16",
         force_bits = "32",
@@ -63,6 +67,10 @@ pub(crate) enum TransformPlan {
     /// The FMA-NTT as a single convolution.
     #[cfg(all(
         feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
         not(any(
             force_bits = "16",
             force_bits = "32",
@@ -74,6 +82,10 @@ pub(crate) enum TransformPlan {
     /// The FMA-NTT chunked pipeline for heavily unbalanced shapes.
     #[cfg(all(
         feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
         not(any(
             force_bits = "16",
             force_bits = "32",
@@ -114,6 +126,10 @@ pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
     let _ = op;
     #[cfg(all(
         feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
         not(any(
             force_bits = "16",
             force_bits = "32",
@@ -132,6 +148,10 @@ pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
     }
     #[cfg(all(
         feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
         not(any(
             force_bits = "16",
             force_bits = "32",
@@ -162,6 +182,10 @@ pub(crate) fn execute(
         TransformPlan::IntegerNtt => ntt::add_signed_mul(c, sign, a, b, memory),
         #[cfg(all(
             feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
             not(any(
                 force_bits = "16",
                 force_bits = "32",
@@ -174,6 +198,10 @@ pub(crate) fn execute(
         }
         #[cfg(all(
             feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
             not(any(
                 force_bits = "16",
                 force_bits = "32",
@@ -205,6 +233,10 @@ pub(crate) fn execute_sqr(
         }
         #[cfg(all(
             feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
             not(any(
                 force_bits = "16",
                 force_bits = "32",
@@ -217,6 +249,10 @@ pub(crate) fn execute_sqr(
         // never claims one.
         #[cfg(all(
             feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
             not(any(
                 force_bits = "16",
                 force_bits = "32",
@@ -254,6 +290,10 @@ pub(crate) fn memory_requirement(plan: &TransformPlan, a: usize, b: usize) -> La
         }
         #[cfg(all(
             feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
             not(any(
                 force_bits = "16",
                 force_bits = "32",
@@ -264,6 +304,10 @@ pub(crate) fn memory_requirement(plan: &TransformPlan, a: usize, b: usize) -> La
         TransformPlan::FmaBalanced(plan) => fma_ntt::memory_requirement_plan(plan, a + b),
         #[cfg(all(
             feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
             not(any(
                 force_bits = "16",
                 force_bits = "32",
@@ -310,6 +354,10 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma
     }
     #[cfg(all(
         feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
         not(any(
             force_bits = "16",
             force_bits = "32",
@@ -360,6 +408,10 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma
 /// right after a transform-length doubling).
 #[cfg(all(
     feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
     not(any(
         force_bits = "16",
         force_bits = "32",
@@ -410,6 +462,10 @@ fn fma_balanced_candidate(a: usize, b: usize, op: Op) -> Option<fma_ntt::Plan> {
 /// the heavily unbalanced shapes (ratio >= 3).
 #[cfg(all(
     feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
     not(any(
         force_bits = "16",
         force_bits = "32",

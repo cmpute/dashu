@@ -76,25 +76,6 @@ const_assert!(THRESHOLD_NTT_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
 ))]
 const THRESHOLD_FMA_NTT_MUL_DEFAULT: usize = 700;
 
-/// On targets without a fused-f64-fma instruction the lanes fall back to
-/// the exact but slower per-lane path, and the dispatch stays closed: x86
-/// baseline builds keep the pure integer ladder, and the windows reopen
-/// under `-C target-cpu=native` (or `+fma`), where the engine is fused.
-#[cfg(all(
-    feature = "fma-ntt",
-    not(any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    )),
-    not(any(
-        force_bits = "16",
-        force_bits = "32",
-        target_pointer_width = "16",
-        target_pointer_width = "32"
-    ))
-))]
-const THRESHOLD_FMA_NTT_MUL_DEFAULT: usize = usize::MAX;
-
 /// Smaller operand length at or above which balanced products (ratio at or
 /// below 1.5:1) go to the FMA-NTT backend instead of the Toom-4/NTT tiers,
 /// and above which band products route even with a low-utilization
@@ -290,6 +271,10 @@ pub(crate) mod threshold {
     /// falls through to the ladder, so any value only skews the dispatch.
     #[cfg(all(
         feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
         not(any(
             force_bits = "16",
             force_bits = "32",
@@ -323,6 +308,10 @@ pub(crate) mod threshold {
     /// budgets the chain models exactly).
     #[cfg(all(
         feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
         not(any(
             force_bits = "16",
             force_bits = "32",
@@ -350,6 +339,10 @@ pub(crate) mod threshold {
     /// the chain models exactly).
     #[cfg(all(
         feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
         not(any(
             force_bits = "16",
             force_bits = "32",
@@ -494,6 +487,10 @@ mod toom_4_2;
 /// Only built for 64-bit words and only with the `fma-ntt` feature.
 #[cfg(all(
     feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
     not(any(
         force_bits = "16",
         force_bits = "32",
@@ -972,6 +969,10 @@ pub fn add_signed_mul_same_len(
         // ladder below.
         #[cfg(all(
             feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
             not(any(
                 force_bits = "16",
                 force_bits = "32",

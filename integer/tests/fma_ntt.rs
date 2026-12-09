@@ -6,7 +6,14 @@
 //! overrides. Environment variables are process-global: this file must
 //! contain exactly one `#[test]` function.
 
-#![cfg(all(feature = "fma-ntt", feature = "tuning"))]
+#![cfg(all(
+    feature = "fma-ntt",
+    feature = "tuning",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )
+))]
 
 use dashu_int::{UBig, Word};
 
