@@ -257,6 +257,19 @@ impl Mag {
         }
     }
 
+    /// `self / 2`, exact; sentinels pass through unchanged. The twin of
+    /// [`mul2`](Self::mul2): halving the *value* is a bare exponent decrement on the
+    /// normalized significand. `#[inline]` like `mul2` — the half-ulp ε of the ball
+    /// unpacker sits on the same hot radius path.
+    #[inline]
+    pub const fn half(&self) -> Mag {
+        if self.is_special() {
+            *self
+        } else {
+            Mag::new(self.man, self.exp.saturating_sub(1))
+        }
+    }
+
     /// `self · 2^e`, exact; sentinels pass through unchanged. The exponent is taken at the
     /// internal `i128` width — the fold helpers (`from_repr`'s base scaling, `ulp_mag`,
     /// `Ball::shift`) work at exponent scales past `isize`. For the ×2 cross-terms prefer

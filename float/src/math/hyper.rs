@@ -13,7 +13,7 @@
 //! and `asinh`; `acosh(x<1)` and `atanh(|x|>1)` are domain errors.
 
 use crate::{
-    ball::{ulp_mag, ulps, Ball},
+    ball::{ulps, Ball},
     cmp::repr_cmp_same_base,
     error::{assert_limited_precision, FpError},
     exp::pow_chain_guard,
@@ -65,7 +65,7 @@ impl<R: ErrorBounds> Context<R> {
             let em =
                 work.exp_compute::<B>(&neg_x, work.precision, true, n, reborrow_cache(&mut cache))?;
             let wp = work.precision;
-            let s2 = addsub_guarded(&ep, &em, true, wp)?;
+            let s2 = ep.sub(&em, wp)?;
             let d2 = s2.div_int(2, wp)?;
             Ok(d2.to_value_radius::<R>(&Context::<R>::new(wp)))
         })
@@ -109,8 +109,9 @@ impl<R: ErrorBounds> Context<R> {
                 work.exp_compute::<B>(&neg_x, work.precision, true, n, reborrow_cache(&mut cache))?;
             let wp = work.precision;
             let one = Ball::exact_int(IBig::ONE, wp);
-            let half_sum = addsub_guarded(&ep, &em, false, wp)?.div_int(2, wp)?;
-            Ok(addsub_guarded(&half_sum, &one, false, wp)?
+            let half_sum = ep.add(&em, wp)?.div_int(2, wp)?;
+            Ok(half_sum
+                .add(&one, wp)?
                 .to_value_radius::<R>(&Context::<R>::new(wp)))
         })
         .map_err(|_| FpError::Overflow(Sign::Positive))
@@ -161,9 +162,9 @@ impl<R: ErrorBounds> Context<R> {
                 work.exp_compute::<B>(&neg_x, work.precision, true, n, reborrow_cache(&mut cache))?;
             let wp = work.precision;
             let one = Ball::exact_int(IBig::ONE, wp);
-            let sinh_ball = addsub_guarded(&ep, &em, true, wp)?.div_int(2, wp)?;
-            let half_sum = addsub_guarded(&ep, &em, false, wp)?.div_int(2, wp)?;
-            let cosh_ball = addsub_guarded(&half_sum, &one, false, wp)?;
+            let sinh_ball = ep.sub(&em, wp)?.div_int(2, wp)?;
+            let half_sum = ep.add(&em, wp)?.div_int(2, wp)?;
+            let cosh_ball = half_sum.add(&one, wp)?;
             let ctx = Context::<R>::new(wp);
             Ok((sinh_ball.to_value_radius::<R>(&ctx), cosh_ball.to_value_radius::<R>(&ctx)))
         });
@@ -214,7 +215,7 @@ impl<R: ErrorBounds> Context<R> {
             } else {
                 let ep = work.exp_ball::<B>(&t, wp, reborrow_cache(&mut cache))?;
                 let em = work.exp_ball::<B>(&-t.clone(), wp, reborrow_cache(&mut cache))?;
-                addsub_guarded(&ep, &em, true, wp)?.div_int(2, wp)?
+                ep.sub(&em, wp)?.div_int(2, wp)?
             };
             Ok(val.to_value_radius::<R>(&Context::<R>::new(wp)))
         })
@@ -261,7 +262,7 @@ impl<R: ErrorBounds> Context<R> {
                 // to the exp_m1 form `cosh` uses below on the radian side).
                 let ep = work.exp_ball::<B>(&t, wp, reborrow_cache(&mut cache))?;
                 let em = work.exp_ball::<B>(&-t.clone(), wp, reborrow_cache(&mut cache))?;
-                addsub_guarded(&ep, &em, false, wp)?.div_int(2, wp)?
+                ep.add(&em, wp)?.div_int(2, wp)?
             };
             Ok(val.to_value_radius::<R>(&Context::<R>::new(wp)))
         })
@@ -311,10 +312,7 @@ impl<R: ErrorBounds> Context<R> {
                 // true exponentials — no `+1` (see `cosh_pi`)
                 let ep = work.exp_ball::<B>(&t, wp, reborrow_cache(&mut cache))?;
                 let em = work.exp_ball::<B>(&-t.clone(), wp, reborrow_cache(&mut cache))?;
-                (
-                    addsub_guarded(&ep, &em, true, wp)?.div_int(2, wp)?,
-                    addsub_guarded(&ep, &em, false, wp)?.div_int(2, wp)?,
-                )
+                (ep.sub(&em, wp)?.div_int(2, wp)?, ep.add(&em, wp)?.div_int(2, wp)?)
             };
             let ctx = Context::<R>::new(wp);
             Ok((sh.to_value_radius::<R>(&ctx), ch.to_value_radius::<R>(&ctx)))
@@ -815,47 +813,12 @@ fn signed_zero_repr<const B: Word>(x: &Repr<B>) -> Repr<B> {
     }
 }
 
-/// `a ± b` with a magnitude guard: when one operand sits more than `prec + 2` digits below the
-/// other, it is dropped and the radius inflated by one ulp instead — a sound substitute (the
-/// dropped term is < 1 ulp of the dominant one) for the plain ball add/sub, whose midpoint
-/// alignment would try to materialize the astronomically large digit gap between the two
-/// exponentials of `(exp(t) ± exp(−t))/2` (an out-of-memory panic for large |t|, e.g.
-/// `sinh(1e14)`).
-///
-/// The guard is a caller-side shortcut, not the only defence — `repr_round_sum` also collapses
-/// an astronomically low sticky — but it avoids the alignment entirely, which is the expensive
-/// half of the operation.
-fn addsub_guarded<const B: Word>(
-    a: &Ball<B>,
-    b: &Ball<B>,
-    sub: bool,
-    prec: usize,
-) -> Result<Ball<B>, FpError> {
-    let a_dominant = repr_cmp_same_base::<B, true>(&a.mid, &b.mid, None).is_ge();
-    let (big, small) = if a_dominant { (a, b) } else { (b, a) };
-    // `small ≤ big·B^−(prec+2)`, checked against an exponent-only shifted threshold (the log2
-    // comparison inside `abs_cmp` short-circuits the astronomical gaps — no allocation).
-    let threshold = Repr::<B>::new(
-        big.mid.significand().clone(),
-        big.mid
-            .exponent()
-            .saturating_sub(prec.saturating_add(2) as isize),
-    );
-    if repr_cmp_same_base::<B, true>(&small.mid, &threshold, None).is_le() {
-        let mut r = if sub && !a_dominant {
-            -big.clone()
-        } else {
-            big.clone()
-        };
-        // Drop the below-ulp term, replacing it with its bound: one ulp of the dominant value.
-        r.add_error(ulp_mag::<B>(&r.mid, prec));
-        Ok(r)
-    } else if sub {
-        a.sub(b, prec)
-    } else {
-        a.add(b, prec)
-    }
-}
+// The compositions below add/subtract balls whose midpoints can sit an astronomical number
+// of digits apart (the two exponentials of `(exp(t) ± exp(−t))/2` for large |t|, e.g.
+// `sinh(1e14)`). The plain ball add/sub handles that without materializing the gap: the
+// alignment kernel reduces the far-below-window operand to a sign-only sticky and
+// `repr_round_sum` collapses it to a bounded position, so no caller-side magnitude guard
+// is needed.
 
 #[cfg(test)]
 mod tests {
