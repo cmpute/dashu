@@ -40,6 +40,40 @@ pub const OMEGA_INV0: u64 = 269_241_624_782_017;
 /// The inverse of [`OMEGA1`] modulo [`P1`].
 pub const OMEGA_INV1: u64 = 1_058_844_205_417_056;
 
+/// The prime `p2 = 262123 * 2^32 + 1`, third of the four banked primes.
+///
+/// Reserved for a multi-prime mode (3/4-prime capacity of 150/200 bits
+/// lifts the digit width from 45 to at most 50 bits - the f64 lanes cap
+/// digits at the canonical range `x < p < 2^50`); see `PERF.md` for the
+/// cost/benefit analysis. Not wired into any pipeline yet.
+#[allow(dead_code)]
+pub const P2: u64 = 1_125_809_712_529_409;
+/// The prime `p3 = 262081 * 2^32 + 1`, fourth of the four banked primes.
+#[allow(dead_code)]
+pub const P3: u64 = 1_125_629_323_902_977;
+
+/// A root of unity of order `2^32` modulo [`P2`].
+#[allow(dead_code)]
+pub const OMEGA2: u64 = 981_578_757_977_294;
+/// A root of unity of order `2^32` modulo [`P3`].
+#[allow(dead_code)]
+pub const OMEGA3: u64 = 471_535_527_357_524;
+/// The inverse of [`OMEGA2`] modulo [`P2`].
+#[allow(dead_code)]
+pub const OMEGA_INV2: u64 = 456_410_270_743_755;
+/// The inverse of [`OMEGA3`] modulo [`P3`].
+#[allow(dead_code)]
+pub const OMEGA_INV3: u64 = 264_721_987_668_788;
+
+/// `inv(p0 * p1 mod p2) mod p2`, the incremental CRT constant for the
+/// third prime.
+#[allow(dead_code)]
+pub const INV_P01_MOD_P2: u64 = 492_546_043_510_812;
+/// `inv(p0 * p1 * p2 mod p3) mod p3`, the incremental CRT constant for the
+/// fourth prime.
+#[allow(dead_code)]
+pub const INV_P012_MOD_P3: u64 = 945_540_907_888_640;
+
 /// `inv(p0 mod p1) mod p1`, for the two-prime Garner reconstruction.
 pub const INV_P0_MOD_P1: u64 = 562_909_151_188_313;
 
@@ -47,11 +81,23 @@ pub const INV_P0_MOD_P1: u64 = 562_909_151_188_313;
 const P0F: f64 = 1_125_844_072_267_777.0;
 /// [`P1`] as `f64` (exact).
 const P1F: f64 = 1_125_818_302_464_001.0;
+/// [`P2`] as `f64` (exact).
+#[allow(dead_code)]
+const P2F: f64 = 1_125_809_712_529_409.0;
+/// [`P3`] as `f64` (exact).
+#[allow(dead_code)]
+const P3F: f64 = 1_125_629_323_902_977.0;
 
 /// `1.0 / p0` in nearest-even binary64 (verified bit-exact in tests).
 const PINV0: f64 = 8.882224675977637e-16;
 /// `1.0 / p1` in nearest-even binary64 (verified bit-exact in tests).
 const PINV1: f64 = 8.882427988702696e-16;
+/// `1.0 / p2` in nearest-even binary64 (verified bit-exact in tests).
+#[allow(dead_code)]
+const PINV2: f64 = 8.882495761679418e-16;
+/// `1.0 / p3` in nearest-even binary64 (verified bit-exact in tests).
+#[allow(dead_code)]
+const PINV3: f64 = 8.883919233132865e-16;
 
 /// Fused `x * y + z` with a single rounding (scalar lane).
 ///
@@ -104,6 +150,18 @@ impl Field {
         p: P1F,
         pinv: PINV1,
     };
+    /// The field over [`P2`] (reserved for the multi-prime mode).
+    #[allow(dead_code)]
+    pub const P2: Field = Field {
+        p: P2F,
+        pinv: PINV2,
+    };
+    /// The field over [`P3`] (reserved for the multi-prime mode).
+    #[allow(dead_code)]
+    pub const P3: Field = Field {
+        p: P3F,
+        pinv: PINV3,
+    };
 
     /// The modulus as `f64`.
     #[inline]
@@ -116,8 +174,12 @@ impl Field {
     pub const fn modulus_u64(self) -> u64 {
         if self.p == P0F {
             P0
-        } else {
+        } else if self.p == P1F {
             P1
+        } else if self.p == P2F {
+            P2
+        } else {
+            P3
         }
     }
 
@@ -264,19 +326,25 @@ mod tests {
         assert_eq!(P1F.to_bits(), 0x430f_ff68_0000_0008);
         assert_eq!(PINV0.to_bits(), 0x3cd0_0034_00a9_0221);
         assert_eq!(PINV1.to_bits(), 0x3cd0_004c_0169_06af);
+        assert_eq!(P2F.to_bits(), 0x430f_ff58_0000_0008);
+        assert_eq!(P3F.to_bits(), 0x430f_fe08_0000_0008);
+        assert_eq!(PINV2.to_bits(), 0x3cd0_0054_01b9_0907);
+        assert_eq!(PINV3.to_bits(), 0x3cd0_00fc_0f81_f43b);
     }
 
     #[test]
     fn test_modulus_accessors() {
         assert_eq!(Field::P0.modulus_u64(), P0);
         assert_eq!(Field::P1.modulus_u64(), P1);
+        assert_eq!(Field::P2.modulus_u64(), P2);
+        assert_eq!(Field::P3.modulus_u64(), P3);
         assert_eq!(Field::P0.modulus(), P0 as f64);
         assert_eq!(Field::P1.modulus(), P1 as f64);
     }
 
     #[test]
     fn test_mulmod_edge_values() {
-        for field in [Field::P0, Field::P1] {
+        for field in [Field::P0, Field::P1, Field::P2, Field::P3] {
             let p = field.modulus_u64();
             // Values chosen to straddle the hard spots: quotients near
             // half-integers, operands near p/2 and near 2^49.
@@ -310,7 +378,7 @@ mod tests {
 
     #[test]
     fn test_mulmod_random_against_oracle() {
-        for field in [Field::P0, Field::P1] {
+        for field in [Field::P0, Field::P1, Field::P2, Field::P3] {
             let p = field.modulus_u64();
             let mut state = 0x1234_5678_9abc_def0u64;
             for _ in 0..10_000 {
@@ -330,7 +398,7 @@ mod tests {
 
     #[test]
     fn test_addmod_submod_edges() {
-        for field in [Field::P0, Field::P1] {
+        for field in [Field::P0, Field::P1, Field::P2, Field::P3] {
             let p = field.modulus();
             // addmod wraps once; submod borrows once; results are canonical.
             assert_eq!(field.addmod(p - 1.0, 1.0), 0.0);
@@ -348,7 +416,7 @@ mod tests {
 
     #[test]
     fn test_lanes_match_scalar() {
-        for field in [Field::P0, Field::P1] {
+        for field in [Field::P0, Field::P1, Field::P2, Field::P3] {
             let p = field.modulus_u64();
             let mut state = 0x0fed_cba9_8765_4321u64;
             for _ in 0..256 {

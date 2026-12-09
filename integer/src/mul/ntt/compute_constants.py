@@ -161,7 +161,7 @@ def find_fma_ntt_primes():
                 verify_omega(omega, p, 32)
                 primes.append((k, p, g, omega))
                 break
-        if len(primes) == 2:
+        if len(primes) == 4:
             break
     return primes
 
@@ -171,7 +171,7 @@ def print_fma_ntt_results():
     print("===== FMA-NTT (two primes near 2^50, order-2^32 roots) =====")
     assert 2**50 > (2**18 - 1) * 2**32 + 1
     primes_data = find_fma_ntt_primes()
-    assert len(primes_data) == 2
+    assert len(primes_data) == 4
     p0, p1 = primes_data[0][1], primes_data[1][1]
 
     for i, (k, p, g, omega) in enumerate(primes_data):
@@ -187,6 +187,16 @@ def print_fma_ntt_results():
     print(f"  inv(p0 mod p1) mod p1 = {inv01}")
     print(f"  p0 * p1 = {p0 * p1}")
     print(f"  p0 * p1 < 2^100: {p0 * p1 < 2**100}")
+
+    # Incremental CRT constants for the 3/4-prime modes:
+    # inv(prod_{j<i} p_j mod p_i) mod p_i, for i = 2, 3.
+    p2, p3 = primes_data[2][1], primes_data[3][1]
+    c2 = mod_inv(p0 * p1 % p2, p2)
+    c3 = mod_inv(p0 * p1 % p3 * p2 % p3, p3)
+    print(f"  inv(p0*p1 mod p2) mod p2 = {c2}")
+    print(f"  inv(p0*p1*p2 mod p3) mod p3 = {c3}")
+    print(f"  3-prime product bits = {(p0 * p1 * p2).bit_length()}")
+    print(f"  4-prime product bits = {(p0 * p1 * p2 * p3).bit_length()}")
     print()
 
 
