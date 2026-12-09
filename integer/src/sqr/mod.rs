@@ -45,6 +45,21 @@ const THRESHOLD_NTT_SQR_DEFAULT: usize = usize::MAX;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 const_assert!(THRESHOLD_NTT_SQR_DEFAULT > THRESHOLD_TOOM4_SQR_DEFAULT);
 
+/// Operand length at or above which squaring goes to the FMA-NTT backend
+/// instead of the Toom-4/NTT tiers. Compiled only with the `fma-ntt`
+/// feature on 64-bit words. Disabled by default; the benchmarked crossover
+/// region replaces this once measured.
+#[cfg(all(
+    feature = "fma-ntt",
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = usize::MAX;
+
 /// Environment-variable overrides for squaring thresholds.
 ///
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_SQR`,
@@ -107,6 +122,29 @@ mod threshold {
         }
         super::THRESHOLD_NTT_SQR_DEFAULT
     }
+    /// FMA-NTT backend dispatch threshold, only compiled with the `fma-ntt`
+    /// feature on 64-bit words.
+    #[cfg(all(
+        feature = "fma-ntt",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))]
+    #[inline]
+    pub fn fma_ntt_sqr() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_SQR") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v.max(toom4());
+                }
+            }
+        }
+        super::THRESHOLD_FMA_NTT_SQR_DEFAULT
+    }
 }
 
 pub fn memory_requirement_exact(len: usize) -> Layout {
@@ -114,24 +152,44 @@ pub fn memory_requirement_exact(len: usize) -> Layout {
         memory::zero_layout()
     } else if len <= threshold::karatsuba() {
         karatsuba::memory_requirement_up_to(len)
-    } else if len <= threshold::toom4() {
-        toom_3::memory_requirement_up_to(len)
-    } else if len <= threshold::ntt() {
-        toom_4::memory_requirement_up_to(len)
     } else {
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        {
-            if crate::mul::ntt::fits(len, len) {
-                crate::mul::ntt::memory_requirement_up_to(2 * len, len)
-            } else {
-                // beyond the largest transform: multiplied piecewise
-                crate::mul::memory_requirement_exact(2 * len, len)
+        // FMA-NTT candidate before the Toom-4/NTT tiers, mirroring the
+        // dispatch in [`sqr`].
+        #[cfg(all(
+            feature = "fma-ntt",
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))]
+        if len >= threshold::fma_ntt_sqr() {
+            if let Some(layout) =
+                crate::mul::fma_ntt::memory_requirement(len, len, crate::mul::fma_ntt::Op::Sqr)
+            {
+                return layout;
             }
         }
-        #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-        {
-            let _ = len;
-            unreachable!("NTT unavailable on 16/32-bit targets");
+        if len <= threshold::toom4() {
+            toom_3::memory_requirement_up_to(len)
+        } else if len <= threshold::ntt() {
+            toom_4::memory_requirement_up_to(len)
+        } else {
+            #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+            {
+                if crate::mul::ntt::fits(len, len) {
+                    crate::mul::ntt::memory_requirement_up_to(2 * len, len)
+                } else {
+                    // beyond the largest transform: multiplied piecewise
+                    crate::mul::memory_requirement_exact(2 * len, len)
+                }
+            }
+            #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+            {
+                let _ = len;
+                unreachable!("NTT unavailable on 16/32-bit targets");
+            }
         }
     }
 }
@@ -161,30 +219,52 @@ pub fn sqr(b: &mut [Word], a: &[Word], memory: &mut Memory) {
         simple::square(b, a);
     } else if a.len() <= threshold::karatsuba() {
         karatsuba::square(b, a, memory);
-    } else if a.len() <= threshold::toom4() {
-        toom_3::square(b, a, memory);
-    } else if a.len() <= threshold::ntt() {
-        toom_4::square(b, a, memory);
     } else {
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        {
-            if crate::mul::ntt::fits(a.len(), a.len()) {
-                debug_assert_zero!(ntt::add_signed_sqr_same_len(b, Sign::Positive, a, memory));
-            } else {
-                // beyond the largest transform: multiplied piecewise
-                debug_assert_zero!(crate::mul::add_signed_mul_same_len(
-                    b,
-                    Sign::Positive,
-                    a,
-                    a,
-                    memory
-                ));
+        // FMA-NTT candidate before the Toom-4/NTT tiers. Only compiled with
+        // the `fma-ntt` feature on 64-bit words; an infeasible plan falls
+        // through to the ladder below.
+        #[cfg(all(
+            feature = "fma-ntt",
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))]
+        if a.len() >= threshold::fma_ntt_sqr() {
+            if let Some(plan) =
+                crate::mul::fma_ntt::plan(a.len(), a.len(), crate::mul::fma_ntt::Op::Sqr)
+            {
+                debug_assert_zero!(crate::mul::fma_ntt::square_into_zeroed(b, a, &plan, memory));
+                return;
             }
         }
-        #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-        {
-            let _ = (b, a, memory);
-            unreachable!("NTT unavailable on 16/32-bit targets");
+        if a.len() <= threshold::toom4() {
+            toom_3::square(b, a, memory);
+        } else if a.len() <= threshold::ntt() {
+            toom_4::square(b, a, memory);
+        } else {
+            #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+            {
+                if crate::mul::ntt::fits(a.len(), a.len()) {
+                    debug_assert_zero!(ntt::add_signed_sqr_same_len(b, Sign::Positive, a, memory));
+                } else {
+                    // beyond the largest transform: multiplied piecewise
+                    debug_assert_zero!(crate::mul::add_signed_mul_same_len(
+                        b,
+                        Sign::Positive,
+                        a,
+                        a,
+                        memory
+                    ));
+                }
+            }
+            #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+            {
+                let _ = (b, a, memory);
+                unreachable!("NTT unavailable on 16/32-bit targets");
+            }
         }
     }
 }

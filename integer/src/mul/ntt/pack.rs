@@ -73,6 +73,9 @@ impl PackedCoeff for f64 {
 ///
 /// Each coefficient `c_i` satisfies `0 ≤ c_i < 2^{b_pack}`.
 /// Panics if `out.len() < n`.
+// The widening casts to u64 are necessary on 32-bit-word builds and no-ops
+// on 64-bit ones, hence the allow.
+#[allow(clippy::unnecessary_cast)]
 pub fn pack<T: PackedCoeff>(out: &mut [T], words: &[Word], b_pack: u32, n: usize) {
     assert!(out.len() >= n);
 

@@ -18,6 +18,11 @@
 //! it back to the canonical range. The second `mul_add` and the final sum
 //! are exact because `|h − q·p| < p + 2^46 < 2^53`.
 
+// The fma-ntt feature (and thus this whole module) requires Rust 1.89
+// through its `wide` dependency, so `round_ties_even` (stable since 1.77)
+// is fine here despite the crate's 1.68 MSRV covering the default build.
+#![allow(clippy::incompatible_msrv)]
+
 use wide::f64x8;
 
 /// The prime `p0 = 262131 * 2^32 + 1`.

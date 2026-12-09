@@ -144,26 +144,22 @@ pub(crate) fn garner_two(r0: u64, r1: u64) -> u128 {
 /// 64-word safety margin the integer NTT budget carries.
 pub(crate) fn memory_requirement(la_words: usize, lb_words: usize, op: Op) -> Option<Layout> {
     let plan = plan(la_words, lb_words, op)?;
-    memory_requirement_plan(&plan, la_words + lb_words)
+    Some(memory_requirement_plan(&plan, la_words + lb_words))
 }
 
-fn memory_requirement_plan(plan: &Plan, total_words: usize) -> Option<Layout> {
+/// Exact scratch layout of one call under this plan. Infallible: a feasible
+/// plan bounds `t` and `len` by `2^32`, so the sum always fits.
+pub(crate) fn memory_requirement_plan(plan: &Plan, total_words: usize) -> Layout {
     // f64 and u64 slices both occupy one Word per element at 64-bit words.
     let lane_words = mem::size_of::<f64>() / mem::size_of::<Word>();
     // product + residues + work array A + twiddles + margin
-    let mut total = total_words
-        .checked_add(2 * plan.t)?
-        .checked_add(plan.len * lane_words)?
-        .checked_add(plan.len / 2 * lane_words)?
-        .checked_add(64)?;
+    let mut total =
+        total_words + 2 * plan.t + plan.len * lane_words + plan.len / 2 * lane_words + 64;
     if plan.op == Op::Mul {
         // work array B, only for a plain multiplication
-        total = total.checked_add(plan.len * lane_words)?;
+        total += plan.len * lane_words;
     }
-    if total > isize::MAX as usize {
-        return None;
-    }
-    Some(memory::array_layout::<Word>(total))
+    memory::array_layout::<Word>(total)
 }
 
 /// Monotone upper bound of [`memory_requirement`] over every shape with
@@ -173,26 +169,23 @@ fn memory_requirement_plan(plan: &Plan, total_words: usize) -> Option<Layout> {
 /// `ceil(x) + ceil(y) - 1 <= ceil(x + y)`; the transform length is the next
 /// power of two above `t`, capped like any plan. Monotone in `total_cap`,
 /// so it also bounds the tail shapes that recursive chunked callers may
-/// re-dispatch into this backend.
-pub(crate) fn memory_requirement_envelope(total_cap: usize) -> Option<Layout> {
-    let bits = total_cap as u64 * u64::from(Word::BITS);
-    let t_cap = (bits + 39) / 40;
-    let t_cap = t_cap.min(MAX_LEN_POINTS);
-    let len_cap = t_cap
-        .max(2)
-        .checked_next_power_of_two()
-        .unwrap_or(MAX_LEN_POINTS)
+/// re-dispatch into this backend. A square needs strictly less than the
+/// multiplication layout, so the bound covers both operations.
+pub(crate) fn memory_requirement_envelope(total_cap: usize) -> Layout {
+    // u128 so that even a `usize::MAX` cap cannot overflow the bit count;
+    // the saturating conversion happens before the clamp, never after it.
+    let bits = total_cap as u128 * u128::from(Word::BITS);
+    let t_cap = u64::try_from((bits + 39) / 40)
+        .unwrap_or(u64::MAX)
         .min(MAX_LEN_POINTS);
+    let len_cap = t_cap.max(2).next_power_of_two().min(MAX_LEN_POINTS);
     let lane_words = mem::size_of::<f64>() / mem::size_of::<Word>();
-    let total = total_cap
-        .checked_add(2 * t_cap as usize)?
-        .checked_add(2 * len_cap as usize * lane_words)?
-        .checked_add(len_cap as usize / 2 * lane_words)?
-        .checked_add(64)?; // square needs less than this: the bound stays valid
-    if total > isize::MAX as usize {
-        return None;
-    }
-    Some(memory::array_layout::<Word>(total))
+    let total_words = total_cap
+        + 2 * t_cap as usize
+        + 2 * len_cap as usize * lane_words
+        + len_cap as usize / 2 * lane_words
+        + 64;
+    memory::array_layout::<Word>(total_words)
 }
 
 /// `c += sign * a * b` under the given plan (a and b as presented to
@@ -211,6 +204,15 @@ pub(crate) fn add_signed_product(
     memory: &mut Memory<'_>,
 ) -> SignedWord {
     debug_assert!(c.len() == a.len() + b.len());
+    // The plan must describe exactly these operand lengths.
+    debug_assert_eq!(
+        crate::mul::ntt::coeff_count(a.len() as u64 * u64::from(Word::BITS), plan.b),
+        plan.m
+    );
+    debug_assert_eq!(
+        crate::mul::ntt::coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.b),
+        plan.n
+    );
     // Reachable when callers pass conservatively-sized slices (e.g. modular
     // residues with leading zeros): a zero operand changes nothing.
     if crate::mul::ntt::bit_len(a) == 0 || crate::mul::ntt::bit_len(b) == 0 {
@@ -267,6 +269,10 @@ pub(crate) fn square_into_zeroed(
 ) -> SignedWord {
     debug_assert!(out.len() == 2 * a.len());
     debug_assert!(out.iter().all(|&v| v == 0));
+    debug_assert_eq!(
+        crate::mul::ntt::coeff_count(a.len() as u64 * u64::from(Word::BITS), plan.b),
+        plan.m
+    );
     if crate::mul::ntt::bit_len(a) == 0 {
         return 0;
     }
@@ -427,7 +433,7 @@ mod tests {
         // value 0
         assert_eq!(garner_two(0, 0), 0);
         // value P - 1
-        assert_eq!(garner_two((P0 - 1) as u64, (P1 - 1) as u64), capacity - 1);
+        assert_eq!(garner_two(P0 - 1, P1 - 1), capacity - 1);
         // value p0: r0 = 0, r1 = p0 mod p1
         assert_eq!(garner_two(0, (p0 % p1) as u64), p0);
         // value p1: r0 = p1 mod p0, r1 = 0
@@ -556,10 +562,13 @@ mod tests {
                 let mut c = vec![0 as Word; 2 * len];
                 match op {
                     Op::Mul => {
-                        add_signed_product(&mut c, Sign::Positive, &a, &a, &plan, &mut memory);
+                        let carry =
+                            add_signed_product(&mut c, Sign::Positive, &a, &a, &plan, &mut memory);
+                        assert_eq!(carry, 0);
                     }
                     Op::Sqr => {
-                        square_into_zeroed(&mut c, &a, &plan, &mut memory);
+                        let carry = square_into_zeroed(&mut c, &a, &plan, &mut memory);
+                        assert_eq!(carry, 0);
                     }
                 }
                 assert_eq!(c, words_from_digits(&schoolbook_mul(&a, &a)));
@@ -574,7 +583,8 @@ mod tests {
             let mut alloc = MemoryAllocation::new(layout);
             let mut memory = alloc.memory();
             let mut c = vec![0 as Word; la + lb];
-            add_signed_product(&mut c, Sign::Positive, &a, &b, &plan, &mut memory);
+            let carry = add_signed_product(&mut c, Sign::Positive, &a, &b, &plan, &mut memory);
+            assert_eq!(carry, 0);
             assert_eq!(c, words_from_digits(&schoolbook_mul(&a, &b)));
         }
     }
@@ -584,7 +594,7 @@ mod tests {
         // The envelope must dominate the exact budget of every shape within
         // its cap (dispatch may route any of them to this backend).
         for &cap in &[2usize, 3, 8, 64, 1000, 4096] {
-            let envelope = memory_requirement_envelope(cap).expect("envelope");
+            let envelope = memory_requirement_envelope(cap);
             for &la in &[1usize, 2, cap / 2, cap] {
                 let lb = cap - la;
                 if lb == 0 {

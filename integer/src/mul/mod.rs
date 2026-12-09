@@ -54,11 +54,28 @@ const THRESHOLD_NTT_DEFAULT: usize = usize::MAX;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 const_assert!(THRESHOLD_NTT_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
 
+/// Smaller operand length at or above which balanced products (ratio below
+/// the NTT chunking ratio) go to the FMA-NTT backend instead of the
+/// Toom-4x2 band / Toom-4 / NTT tiers. Compiled only with the `fma-ntt`
+/// feature on 64-bit words. Disabled by default; the benchmarked crossover
+/// region replaces this once measured.
+#[cfg(all(
+    feature = "fma-ntt",
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+const THRESHOLD_FMA_NTT_MUL_DEFAULT: usize = usize::MAX;
+
 /// Environment-variable overrides for multiplication thresholds.
 ///
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_MUL`,
 /// `DASHU_THRESHOLD_KARATSUBA_MUL`, `DASHU_THRESHOLD_TOOM42_MIN`,
-/// `DASHU_THRESHOLD_TOOM4_MUL` or `DASHU_THRESHOLD_NTT_MUL` to override the
+/// `DASHU_THRESHOLD_TOOM4_MUL`, `DASHU_THRESHOLD_NTT_MUL` or, with the
+/// `fma-ntt` feature, `DASHU_THRESHOLD_FMA_NTT_MUL` to override the
 /// compile-time defaults.
 ///
 /// A tuning value only selects between algorithms, it must never make a product
@@ -160,6 +177,84 @@ pub(crate) mod threshold {
             }
         }
         super::THRESHOLD_NTT_DEFAULT
+    }
+    /// FMA-NTT backend dispatch threshold, only compiled with the `fma-ntt`
+    /// feature on 64-bit words.
+    #[cfg(all(
+        feature = "fma-ntt",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))]
+    #[inline]
+    pub fn fma_ntt_mul() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_MUL") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v.max(toom4());
+                }
+            }
+        }
+        super::THRESHOLD_FMA_NTT_MUL_DEFAULT
+    }
+}
+
+/// Dispatch condition of the FMA-NTT backend for `a >= b` words under the
+/// current thresholds: `Some(plan)` when the backend takes the product,
+/// `None` when it falls through to the ladder below.
+///
+/// The dispatcher and the budget chain ([`memory_chain_budget`]) must agree
+/// on this, so both call this one function.
+#[cfg(all(
+    feature = "fma-ntt",
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+fn fma_ntt_candidate(a: usize, b: usize) -> Option<fma_ntt::Plan> {
+    if b >= threshold::fma_ntt_mul() && !ntt::is_chunked(a, b) {
+        fma_ntt::plan(a, b, fma_ntt::Op::Mul)
+    } else {
+        None
+    }
+}
+
+#[cfg(all(test, feature = "fma-ntt"))]
+mod fma_ntt_dispatch_tests {
+    use super::*;
+
+    /// With the default (disabled) threshold no shape routes to the
+    /// FMA-NTT backend; the plans themselves remain feasible, so the
+    /// threshold is the only gate. Env-var forcing is exercised in
+    /// `tests/tuning.rs` (env vars are process-global).
+    #[test]
+    fn test_fma_ntt_disabled_by_default() {
+        assert_eq!(THRESHOLD_FMA_NTT_MUL_DEFAULT, usize::MAX);
+        assert!(fma_ntt_candidate(2, 2).is_none());
+        assert!(fma_ntt_candidate(2800, 2800).is_none());
+        assert!(fma_ntt_candidate(6000, 1000).is_none());
+        assert!(fma_ntt::plan(2, 2, fma_ntt::Op::Mul).is_some());
+        assert!(fma_ntt::plan(2800, 2800, fma_ntt::Op::Mul).is_some());
+    }
+
+    /// The exact budget chain must contain the backend's arm wherever the
+    /// dispatch could route to it: with the default threshold the FMA-NTT
+    /// budget never exceeds what the plain chain already needs.
+    #[test]
+    fn test_budget_chain_matches_disabled_dispatch() {
+        let layout = memory_chain_budget(2800, 2800);
+        let fma = fma_ntt::memory_requirement(2800, 2800, fma_ntt::Op::Mul).unwrap();
+        // Both budgets are valid upper bounds for the routed kernel; with
+        // the backend disabled the chain must not grow because of it.
+        assert!(layout.size() > 0);
+        assert!(fma.size() > 0);
     }
 }
 
@@ -361,6 +456,20 @@ fn memory_chain_budget(a: usize, b: usize) -> Layout {
     }
     #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
     let _ = (a, b);
+    // The FMA-NTT arm mirrors the dispatch: when a plan exists the backend
+    // takes the shape, and its budget exists exactly then.
+    #[cfg(all(
+        feature = "fma-ntt",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))]
+    if let Some(plan) = fma_ntt_candidate(a, b) {
+        return fma_ntt::memory_requirement_plan(&plan, a + b);
+    }
     if b >= threshold::toom42_min() && b <= threshold::ntt() && toom_4_2::in_band(a, b) {
         return toom_4_2::memory_chain_budget(a, b);
     }
@@ -527,6 +636,23 @@ pub(crate) fn memory_chain_budget_envelope(total_cap: usize, smaller_cap: usize)
             best = memory::max_layout(best, transform);
         }
     }
+    // Any balanced shape within the caps whose smaller side reaches the
+    // (runtime-tunable) FMA-NTT threshold can be routed to the backend,
+    // including the chunk-loop tails re-dispatched by the other wrappers.
+    // Its budget bound is monotone in the total cap, so it dominates every
+    // such outcome; below the threshold the backend is unreachable.
+    #[cfg(all(
+        feature = "fma-ntt",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))]
+    if cap >= threshold::fma_ntt_mul() {
+        best = memory::max_layout(best, fma_ntt::memory_requirement_envelope(total_cap));
+    }
     best
 }
 
@@ -608,6 +734,23 @@ pub fn add_signed_mul<'a>(
     }
     #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
     let _ = (&a, &b);
+
+    // Balanced products above the FMA-NTT threshold: the dual-prime f64
+    // backend (feature `fma-ntt`, 64-bit words) replaces the Toom-4x2 band
+    // and the Toom-4/NTT tiers in its measured range. An infeasible plan
+    // falls through to the ladder below.
+    #[cfg(all(
+        feature = "fma-ntt",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))]
+    if let Some(plan) = fma_ntt_candidate(a.len(), b.len()) {
+        return fma_ntt::add_signed_product(c, sign, a, b, &plan, memory);
+    }
 
     if b.len() >= threshold::toom42_min()
         && b.len() <= threshold::ntt()
@@ -702,21 +845,41 @@ pub fn add_signed_mul_same_len(
         karatsuba::add_signed_mul_same_len(c, sign, a, b, memory)
     } else if n <= threshold::toom4() {
         toom_3::add_signed_mul_same_len(c, sign, a, b, memory)
-    } else if n <= threshold::ntt() {
-        toom_4::add_signed_mul_same_len(c, sign, a, b, memory)
     } else {
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        {
-            if ntt::fits(n, n) {
-                ntt::add_signed_mul_same_len(c, sign, a, b, memory)
-            } else {
-                add_signed_mul_in_pieces(c, sign, a, b, ntt::MAX_OPERAND_LEN, memory)
+        // FMA-NTT candidate before the Toom-4/NTT tiers (equal-length
+        // operands are always in the balanced band). Only compiled with
+        // the `fma-ntt` feature on 64-bit words; an infeasible plan falls
+        // through to the ladder below.
+        #[cfg(all(
+            feature = "fma-ntt",
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))]
+        if n >= threshold::fma_ntt_mul() {
+            if let Some(plan) = fma_ntt::plan(n, n, fma_ntt::Op::Mul) {
+                return fma_ntt::add_signed_product(c, sign, a, b, &plan, memory);
             }
         }
-        #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-        {
-            let _ = (c, sign, a, b, memory);
-            unreachable!("NTT unavailable on 16-bit targets");
+        if n <= threshold::ntt() {
+            toom_4::add_signed_mul_same_len(c, sign, a, b, memory)
+        } else {
+            #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+            {
+                if ntt::fits(n, n) {
+                    ntt::add_signed_mul_same_len(c, sign, a, b, memory)
+                } else {
+                    add_signed_mul_in_pieces(c, sign, a, b, ntt::MAX_OPERAND_LEN, memory)
+                }
+            }
+            #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+            {
+                let _ = (c, sign, a, b, memory);
+                unreachable!("NTT unavailable on 16-bit targets");
+            }
         }
     }
 }

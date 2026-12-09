@@ -138,13 +138,13 @@ fn transform_pair_impl(
         roots[i] = field.mulmod(roots[i + 1], roots[i + 1]);
     }
 
-    for stage in 1..=log_len as usize {
+    for (stage, &root) in roots[..=log_len as usize].iter().enumerate().skip(1) {
         let m = 1 << stage;
         let h = m / 2;
         // W[j] = w_m^j for j in 0..h.
         scratch[0] = 1.0;
         for j in 1..h {
-            scratch[j] = field.mulmod(scratch[j - 1], roots[stage]);
+            scratch[j] = field.mulmod(scratch[j - 1], root);
         }
 
         if m < 16 {
