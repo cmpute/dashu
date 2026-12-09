@@ -109,10 +109,10 @@ pub(crate) enum TransformPlan {
 ///
 /// 1. the chunked FMA-NTT for ratio >= 3 shapes from the short-side
 ///    threshold up, except the measured 4:1-5:1 hole above the Toom-4x2
-///    band (see [`fma_chunked_candidate`]) — multiplication only;
+///    band (see `fma_chunked_candidate`) — multiplication only;
 /// 2. the chunked integer NTT for ratio >= 3 shapes from the asymmetry
 ///    floor (`THRESHOLD_NTT_ASYM_MIN_DEFAULT`) up — multiplication only;
-/// 3. the balanced FMA-NTT (see [`fma_balanced_candidate`]; squares take
+/// 3. the balanced FMA-NTT (see `fma_balanced_candidate`; squares take
 ///    a dedicated utilization window measured in `sqr`'s tests);
 /// 4. the balanced integer NTT for everything above the transform
 ///    threshold that fits one transform — the ladder's historical tail

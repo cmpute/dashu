@@ -98,25 +98,6 @@ const THRESHOLD_FMA_NTT_MUL_DEFAULT: usize = 700;
 ))]
 const THRESHOLD_FMA_NTT_BALANCED_DEFAULT: usize = 1_300;
 
-/// On targets without a fused-f64-fma instruction the lanes fall back to
-/// the exact but slower per-lane path, and the dispatch stays closed: x86
-/// baseline builds keep the pure integer ladder, and the windows reopen
-/// under `-C target-cpu=native` (or `+fma`), where the engine is fused.
-#[cfg(all(
-    feature = "fma-ntt",
-    not(any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    )),
-    not(any(
-        force_bits = "16",
-        force_bits = "32",
-        target_pointer_width = "16",
-        target_pointer_width = "32"
-    ))
-))]
-const THRESHOLD_FMA_NTT_BALANCED_DEFAULT: usize = usize::MAX;
-
 /// Smaller operand length at or above which heavily unbalanced products
 /// (ratio >= 3, the chunking territory) go to the chunked FMA-NTT
 /// pipeline instead of the chunked integer NTT / chunked Toom-4.
@@ -137,25 +118,6 @@ const THRESHOLD_FMA_NTT_BALANCED_DEFAULT: usize = usize::MAX;
     ))
 ))]
 const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
-
-/// On targets without a fused-f64-fma instruction the lanes fall back to
-/// the exact but slower per-lane path, and the dispatch stays closed: x86
-/// baseline builds keep the pure integer ladder, and the windows reopen
-/// under `-C target-cpu=native` (or `+fma`), where the engine is fused.
-#[cfg(all(
-    feature = "fma-ntt",
-    not(any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    )),
-    not(any(
-        force_bits = "16",
-        force_bits = "32",
-        target_pointer_width = "16",
-        target_pointer_width = "32"
-    ))
-))]
-const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = usize::MAX;
 
 /// Environment-variable overrides for multiplication thresholds.
 ///
@@ -744,7 +706,7 @@ pub(crate) fn memory_chain_budget_envelope(total_cap: usize, smaller_cap: usize)
 /// nested tail re-dispatch without circular recursion (a nested chunked
 /// tail is followed by another tail below the chunking ratio, so one
 /// chunk-free level is exact — see
-/// [`fma_ntt::memory_requirement_chunked_envelope`]). The other arms are
+/// `fma_ntt::memory_requirement_chunked_envelope`). The other arms are
 /// closed-form bounds without recursion, so the full ladder/band/transform
 /// coverage stays in place.
 // Dead on 16-bit configurations, where the tier (its only caller) is
