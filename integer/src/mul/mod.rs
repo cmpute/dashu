@@ -676,6 +676,9 @@ pub(crate) fn memory_chain_budget_envelope(total_cap: usize, smaller_cap: usize)
 /// [`fma_ntt::memory_requirement_chunked_envelope`]). The other arms are
 /// closed-form bounds without recursion, so the full ladder/band/transform
 /// coverage stays in place.
+// Dead on 16-bit configurations, where the tier (its only caller) is
+// compiled out.
+#[cfg_attr(any(force_bits = "16", target_pointer_width = "16"), allow(dead_code))]
 pub(crate) fn memory_chain_budget_envelope_without_chunked(
     total_cap: usize,
     smaller_cap: usize,
@@ -688,6 +691,9 @@ fn memory_chain_budget_envelope_inner(
     smaller_cap: usize,
     include_chunked_fma: bool,
 ) -> Layout {
+    // The flag only feeds the tier envelope's chunked FMA arm; on
+    // force_bits/pointer widths without the tier there is nothing to feed.
+    let _ = include_chunked_fma;
     let cap = smaller_cap.min(total_cap / 2);
     if cap == 0 {
         return memory::zero_layout();
