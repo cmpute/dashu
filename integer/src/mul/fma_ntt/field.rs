@@ -53,6 +53,35 @@ const PINV0: f64 = 8.882224675977637e-16;
 /// `1.0 / p1` in nearest-even binary64 (verified bit-exact in tests).
 const PINV1: f64 = 8.882427988702696e-16;
 
+/// Fused `x * y + z` with a single rounding (scalar lane).
+///
+/// std's `f64::mul_add` is unavailable in a `no_std` build; `libm::fma`
+/// provides the same single-rounding contract there.
+#[inline]
+fn fused_mul_add(x: f64, y: f64, z: f64) -> f64 {
+    #[cfg(feature = "std")]
+    {
+        x.mul_add(y, z)
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        libm::fma(x, y, z)
+    }
+}
+
+/// Round to the nearest integer, ties to even (scalar lane).
+#[inline]
+fn round_ties_even_scalar(x: f64) -> f64 {
+    #[cfg(feature = "std")]
+    {
+        x.round_ties_even()
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        libm::roundeven(x)
+    }
+}
+
 /// Per-prime constants for exact modular arithmetic on `f64` values.
 ///
 /// All operations take canonical inputs (`0 ≤ x < p`) and return canonical
@@ -109,10 +138,10 @@ impl Field {
     pub fn mulmod(self, a: f64, b: f64) -> f64 {
         let h = a * b;
         // e is the exact residual a*b - h, representable in f64.
-        let e = a.mul_add(b, -h);
+        let e = fused_mul_add(a, b, -h);
         // q differs from a*b/p by less than 1, in the round-to-nearest sense.
-        let q = (h * self.pinv).round_ties_even();
-        let d = (-q).mul_add(self.p, h);
+        let q = round_ties_even_scalar(h * self.pinv);
+        let d = fused_mul_add(-q, self.p, h);
         let r = d + e;
         if r < 0.0 {
             r + self.p
@@ -189,6 +218,23 @@ mod tests {
     fn oracle(field: Field, a: u64, b: u64) -> f64 {
         let p = field.modulus_u64();
         ((a as u128 * b as u128) % p as u128) as f64
+    }
+
+    /// The mulmod body forced through the `libm` calls that `no_std` builds
+    /// use instead of std's `f64::mul_add`/`round_ties_even`; validated
+    /// against the same integer oracle so the libm path is covered on
+    /// every test build.
+    fn mulmod_libm(field: Field, a: f64, b: f64) -> f64 {
+        let h = a * b;
+        let e = libm::fma(a, b, -h);
+        let q = libm::roundeven(h * field.pinv);
+        let d = libm::fma(-q, field.p, h);
+        let r = d + e;
+        if r < 0.0 {
+            r + field.p
+        } else {
+            r
+        }
     }
 
     #[test]
@@ -270,8 +316,14 @@ mod tests {
             for _ in 0..10_000 {
                 let a = lcg(&mut state) % p;
                 let b = lcg(&mut state) % p;
-                let got = field.mulmod(a as f64, b as f64);
-                assert_eq!(got, oracle(field, a, b), "mulmod({a}, {b})");
+                let af = a as f64;
+                let bf = b as f64;
+                assert_eq!(field.mulmod(af, bf), oracle(field, a, b), "mulmod({a}, {b})");
+                assert_eq!(
+                    mulmod_libm(field, af, bf),
+                    oracle(field, a, b),
+                    "mulmod_libm({a}, {b})"
+                );
             }
         }
     }
