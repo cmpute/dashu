@@ -223,6 +223,7 @@ mod tests {
         ubig::UBig,
     };
     use alloc::vec;
+    use alloc::vec::Vec;
 
     /// Normalized divisor patterns: a carry-rich fixed pattern, the largest divisor
     /// (B − 1, whose preinverse is 0), the smallest normalized divisor (B/2), and a
