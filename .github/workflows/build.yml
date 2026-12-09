@@ -45,6 +45,11 @@ jobs:
       - name: Pin transitive deps for MSRV
         if: matrix.rust != 'stable'
         run: |
+          # materialize the full dependency graph first: the optional serde
+          # dependency only enters the resolution once its feature is enabled,
+          # and the unpinned serde 1.0.230 (rustc 1.71) fails the check below —
+          # tolerate that here; the pins downgrade it before the real check
+          cargo check --workspace --features "std,num-order,serde,zeroize,rand,num-traits_v02" --quiet || true
           if [ "${{ matrix.rust }}" = "1.68" ]; then
             echo "Pinning packages for Rust 1.68:"
             echo "  proc-macro2   -> 1.0.106"
