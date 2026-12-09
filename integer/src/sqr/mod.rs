@@ -46,9 +46,13 @@ const THRESHOLD_NTT_SQR_DEFAULT: usize = usize::MAX;
 const_assert!(THRESHOLD_NTT_SQR_DEFAULT > THRESHOLD_TOOM4_SQR_DEFAULT);
 
 /// Operand length at or above which squaring goes to the FMA-NTT backend
-/// instead of the Toom-4/NTT tiers. Compiled only with the `fma-ntt`
-/// feature on 64-bit words. Disabled by default; the benchmarked crossover
-/// region replaces this once measured.
+/// instead of the Toom-4/NTT tiers (within the utilization window of
+/// [`crate::mul::fma_ntt::Plan::utilized`]). Compiled only with the
+/// `fma-ntt` feature on 64-bit words. The value is the smallest confirmed
+/// winning shape on Apple M1 (NEON, native codegen): inside the windows
+/// (2660-2810 words and around each transform-length doubling) squaring
+/// measured 17-23% faster end to end than the Toom-4 tier it replaces,
+/// while at 1400 words it measured 5% slower.
 #[cfg(all(
     feature = "fma-ntt",
     not(any(
@@ -58,7 +62,7 @@ const_assert!(THRESHOLD_NTT_SQR_DEFAULT > THRESHOLD_TOOM4_SQR_DEFAULT);
         target_pointer_width = "32"
     ))
 ))]
-const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = usize::MAX;
+const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 2_600;
 
 /// Environment-variable overrides for squaring thresholds.
 ///
@@ -154,7 +158,7 @@ pub fn memory_requirement_exact(len: usize) -> Layout {
         karatsuba::memory_requirement_up_to(len)
     } else {
         // FMA-NTT candidate before the Toom-4/NTT tiers, mirroring the
-        // dispatch in [`sqr`].
+        // dispatch in [`sqr`] (threshold + utilization window).
         #[cfg(all(
             feature = "fma-ntt",
             not(any(
@@ -165,10 +169,10 @@ pub fn memory_requirement_exact(len: usize) -> Layout {
             ))
         ))]
         if len >= threshold::fma_ntt_sqr() {
-            if let Some(layout) =
-                crate::mul::fma_ntt::memory_requirement(len, len, crate::mul::fma_ntt::Op::Sqr)
+            if let Some(plan) = crate::mul::fma_ntt::plan(len, len, crate::mul::fma_ntt::Op::Sqr)
+                .filter(crate::mul::fma_ntt::Plan::utilized)
             {
-                return layout;
+                return crate::mul::fma_ntt::memory_requirement_plan(&plan, 2 * len);
             }
         }
         if len <= threshold::toom4() {
@@ -220,8 +224,10 @@ pub fn sqr(b: &mut [Word], a: &[Word], memory: &mut Memory) {
     } else if a.len() <= threshold::karatsuba() {
         karatsuba::square(b, a, memory);
     } else {
-        // FMA-NTT candidate before the Toom-4/NTT tiers. Only compiled with
-        // the `fma-ntt` feature on 64-bit words; an infeasible plan falls
+        // FMA-NTT candidate before the Toom-4/NTT tiers (squaring shapes are
+        // ratio 1, so only the utilization window applies; see the
+        // multiplication dispatch for the measurement notes). Only compiled
+        // with the `fma-ntt` feature on 64-bit words; a rejected plan falls
         // through to the ladder below.
         #[cfg(all(
             feature = "fma-ntt",
@@ -235,6 +241,7 @@ pub fn sqr(b: &mut [Word], a: &[Word], memory: &mut Memory) {
         if a.len() >= threshold::fma_ntt_sqr() {
             if let Some(plan) =
                 crate::mul::fma_ntt::plan(a.len(), a.len(), crate::mul::fma_ntt::Op::Sqr)
+                    .filter(crate::mul::fma_ntt::Plan::utilized)
             {
                 debug_assert_zero!(crate::mul::fma_ntt::square_into_zeroed(b, a, &plan, memory));
                 return;
@@ -331,6 +338,119 @@ mod threshold_tests {
 
             assert_eq!(&b3[..], &b4[..], "mismatch at n={n}");
             println!("{:>8} {:>14.1} {:>14.1} {:>9.2}x", n, t3, t4, t4 / t3);
+        }
+    }
+
+    /// Benchmark the forced FMA-NTT squaring backend against the dedicated
+    /// Toom-4 squaring, the integer-NTT squaring and the default dispatch
+    /// (which has the backend disabled by default).
+    ///
+    /// Run on the target machine with native codegen:
+    /// ```sh
+    /// RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
+    ///   --features fma-ntt,tuning --lib crossover_fma_ntt_sqr \
+    ///   -- --ignored --nocapture
+    /// ```
+    ///
+    /// Only ranges where the fma column beats the default column end to end
+    /// get written into `THRESHOLD_FMA_NTT_SQR_DEFAULT`.
+    #[test]
+    #[ignore]
+    #[allow(clippy::let_underscore_must_use)]
+    #[cfg(all(
+        feature = "std",
+        feature = "fma-ntt",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))]
+    fn crossover_fma_ntt_sqr() {
+        use std::time::Instant;
+
+        let sizes: &[usize] = &[
+            512, 724, 1024, 1340, 1370, 1400, 1448, 2048, 2660, 2700, 2740, 2780, 2800, 2810, 2896,
+            4000, 5657, 8000, 11314, 16000, 22627, 32000,
+        ];
+
+        fn best_time_ms(mut f: impl FnMut()) -> f64 {
+            f(); // warmup
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let start = Instant::now();
+                f();
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                if ms < best {
+                    best = ms;
+                }
+            }
+            best
+        }
+
+        let mut state = 0x5EED_F00D_D00D_5678u64;
+        let mut words = |n: usize| -> Vec<Word> {
+            (0..n)
+                .map(|i| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(42);
+                    (state >> 11) ^ (i as u64).wrapping_mul(0xC6A4_A793_5BD1_E995)
+                })
+                .collect()
+        };
+
+        println!("=== squaring, balanced (n x n) ===");
+        println!(
+            "{:>7} {:>3} {:>7} {:>10} {:>10} {:>10} {:>10}",
+            "words", "b", "L", "toom4(ms)", "intntt(ms)", "fma(ms)", "default(ms)"
+        );
+        println!("{}", "-".repeat(66));
+        for &n in sizes {
+            let a = words(n);
+            // one scratch block covering every measured kernel
+            let layout = {
+                let fma =
+                    crate::mul::fma_ntt::memory_requirement(n, n, crate::mul::fma_ntt::Op::Sqr)
+                        .expect("fma budget");
+                let ntt = crate::mul::ntt::memory_requirement_up_to(2 * n, n);
+                let t4 = toom_4::memory_requirement_up_to(n);
+                let t3 = toom_3::memory_requirement_up_to(n);
+                [fma, ntt, t4, t3]
+                    .into_iter()
+                    .reduce(memory::max_layout)
+                    .expect("non-empty")
+            };
+            let plan = crate::mul::fma_ntt::plan(n, n, crate::mul::fma_ntt::Op::Sqr)
+                .expect("feasible plan");
+
+            let t_toom4 = best_time_ms(|| {
+                let mut alloc = crate::memory::MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut b = vec![0 as Word; 2 * n];
+                toom_4::square(&mut b, &a, &mut mem);
+            });
+            let t_ntt = best_time_ms(|| {
+                let mut alloc = crate::memory::MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut b = vec![0 as Word; 2 * n];
+                let _ = ntt::add_signed_sqr_same_len(&mut b, Sign::Positive, &a, &mut mem);
+            });
+            let t_fma = best_time_ms(|| {
+                let mut alloc = crate::memory::MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut b = vec![0 as Word; 2 * n];
+                let _ = crate::mul::fma_ntt::square_into_zeroed(&mut b, &a, &plan, &mut mem);
+            });
+            let t_default = best_time_ms(|| {
+                let mut alloc = crate::memory::MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut b = vec![0 as Word; 2 * n];
+                sqr(&mut b, &a, &mut mem);
+            });
+            println!(
+                "{:>7} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3} {:>10.3}",
+                n, plan.b, plan.len, t_toom4, t_ntt, t_fma, t_default
+            );
         }
     }
 }

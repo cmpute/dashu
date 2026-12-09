@@ -8,40 +8,14 @@
   performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time via `wide::f64x8`).
   Digit packing, bit reversal and the coefficient write-back are shared with the existing integer
   NTT; the two-prime Garner reconstruction, the shape planner and the scratch budget are new. The
-  backend requires Rust ≥ 1.89 (the `wide` dependency) and a target with fused f64 multiply-add;
-  it is disabled in the dispatch by default until the benchmarked crossover ranges are measured,
-  and can be forced on for tuning via `DASHU_THRESHOLD_FMA_NTT_MUL` / `DASHU_THRESHOLD_FMA_NTT_SQR`.
-- `MontgomeryRepr::new_with_spectra(m)`: like `new`, but a multi-word ring additionally
-  packs the forward spectra of the mul_low-based REDC's two fixed multipliers at
-  construction (about `O(m)` words of memory), so each reduction transforms only the
-  varying sides (~1.3× further in the transform band). Spectra are prepared only when
-  the products dispatch to the transform kernels; below that band the request is a no-op.
-- `high::mul_low(a, b, out_words)` computes the low `out_words` words of a product
-  **exactly** (dropped terms never influence the kept columns, unlike `high::mul_high`),
-  with a flag reporting whether any product content lies above the window. Below ~256
-  words of window it sweeps the product triangle at about half the cost of a full
-  schoolbook multiplication (2.4× at 40 words); above that it falls back to the
-  subquadratic full multiplication of the window-trimmed operands.
-- `high::sqr_low(a, out_words)`: the squaring counterpart — the exact low `out_words`
-  words of `a²` with the same sticky flag. Unlike `mul_low` it ships without a
-  windowed sweep band: squaring already exploits its symmetric triangle recursively
-  (Karatsuba/Toom square cheaper than the equivalent multiply), and a quarter-square
-  windowed sweep measured break-even at best against the dispatching `sqr`, so the
-  kernel computes the full square of the window-trimmed operand and keeps the low
-  words; the value here is the exact-window API, not a speedup.
-- The constant-divisor block kernel (`ConstDivisor::new_with_full_preinv`) recovers the
-  exact residual of each block from the low `n + 1` words of `q̂·d` through `mul_low`
-  instead of multiplying the full product, halving that step for divisors up to ~256
-  words (block reductions with e.g. 200-word divisors measure ~3% faster end to end;
-  larger divisors are unchanged — they were already bound by the high-half product and
-  the transform-range multiplication).
-- In the transform range (divisors ≥ 4 000 words) the block kernel pre-transforms its
-  two fixed multipliers — the divisor and the reciprocal's high words — and reuses the
-  spectra across all blocks of a reduction. This drops one of the three transforms of
-  every per-block NTT multiplication: the 48M/4M-bit reduction measures 0.87s → 0.77s
-  (~12% faster end to end), exactness unchanged. (Within this same release the spectra
-  moved to the divisor itself — packed once per divisor at construction, see the
-  `new_with_full_preinv` change below — and the per-call entry point was removed.)
+  backend requires Rust ≥ 1.89 (the `wide` dependency) and a target with fused f64 multiply-add.
+  The dispatch enables it inside two shape windows measured end-to-end on Apple M1 (NEON, native
+  codegen): products above the Toom-4x2 band (2.5:1 to just under 3:1) with a moderately-filled
+  transform from 1400 words of the smaller operand (18-37% faster than the chunked Toom-4 tier
+  they replace), and balanced near-full-transform products/squares from 2600 words (15-23%
+  faster than the Toom-4/NTT tiers). Everything outside the windows measured slower and stays on
+  the existing dispatch; thresholds can be re-tuned per machine via
+  `DASHU_THRESHOLD_FMA_NTT_MUL` / `DASHU_THRESHOLD_FMA_NTT_BALANCED` / `DASHU_THRESHOLD_FMA_NTT_SQR`.
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas

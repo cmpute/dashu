@@ -18,7 +18,7 @@ const WORD_BITS: usize = Word::BITS as usize;
 /// Montgomery reduction kernels.
 /// The FMA-NTT variables are only read with the `fma-ntt` feature; setting them
 /// is harmless (they go unread) when it is off.
-const VARS: [&str; 15] = [
+const VARS: [&str; 16] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
@@ -27,6 +27,7 @@ const VARS: [&str; 15] = [
     "DASHU_THRESHOLD_NTT_ASYM_MIN",
     "DASHU_THRESHOLD_NTT_ASYM_RATIO",
     "DASHU_THRESHOLD_FMA_NTT_MUL",
+    "DASHU_THRESHOLD_FMA_NTT_BALANCED",
     "DASHU_THRESHOLD_SIMPLE_SQR",
     "DASHU_THRESHOLD_KARATSUBA_SQR",
     "DASHU_THRESHOLD_TOOM4_SQR",
@@ -200,18 +201,28 @@ fn test_threshold_overrides_never_fail() {
     with_env(&[("DASHU_THRESHOLD_NTT_ASYM_RATIO", "18446744073709551615")], || {
         check_products(&[(2600, 2600)])
     });
-    // the FMA-NTT backend entered at its clamp (the Toom-4 threshold), so it
-    // takes every balanced product from 1000 words up — including the
-    // Toom-4x2 band shapes — while the ladder below stays untouched
+    // the FMA-NTT backend entered at its clamp (the Toom-4 threshold), so
+    // both shape windows open at 1000 words: products above the Toom-4x2
+    // band (2.5:1 to 3:1) with a moderately-filled transform, and balanced
+    // near-full-transform products. The ladder below and the band stay
+    // untouched.
     #[cfg(feature = "fma-ntt")]
     with_env(
         &[
             ("DASHU_THRESHOLD_FMA_NTT_MUL", "10"),
+            ("DASHU_THRESHOLD_FMA_NTT_BALANCED", "10"),
             ("DASHU_THRESHOLD_FMA_NTT_SQR", "10"),
         ],
         || {
-            check_products(&[(1000, 1000), (1100, 900), (2999, 1000), (1000, 1100)]);
-            check_squares(&[1000, 1101]);
+            check_products(&[
+                (1400, 1400),
+                (2999, 1000),
+                (4197, 1400),
+                (5399, 1800),
+                (1500, 700),
+                (3001, 1000),
+            ]);
+            check_squares(&[1400, 2800]);
         },
     );
 

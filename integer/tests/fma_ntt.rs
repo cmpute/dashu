@@ -33,11 +33,12 @@ fn with_env<T>(vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
     }
 }
 
-/// Force both FMA-NTT thresholds below the Toom-4 clamp, so the backend
-/// takes every product/square from `toom4()` words up (where plans exist).
+/// Force all FMA-NTT thresholds below the Toom-4 clamp, so both shape
+/// windows open at `toom4()` words (where plans exist).
 fn forced_on() -> Vec<(&'static str, &'static str)> {
     vec![
         ("DASHU_THRESHOLD_FMA_NTT_MUL", "10"),
+        ("DASHU_THRESHOLD_FMA_NTT_BALANCED", "10"),
         ("DASHU_THRESHOLD_FMA_NTT_SQR", "10"),
     ]
 }
@@ -66,18 +67,23 @@ fn square(p: usize) -> UBig {
 
 #[test]
 fn test_fma_ntt_end_to_end() {
-    // Closed-form oracles with the backend forced on: the clamp boundary
-    // (1000 words), the 3:1 chunking boundary on both sides, and both
-    // operand orders. Everything below the Toom-4 threshold still goes
-    // through the untouched ladder, so this also covers the transition.
+    // Closed-form oracles with the backend forced on: shapes inside both
+    // dispatch windows (above the Toom-4x2 band with a moderately-filled
+    // transform; balanced near-full-transform products), the 3:1 chunking
+    // boundary on both sides, and shapes that stay on the ladder. Forced
+    // thresholds clamp to the Toom-4 tier (1000 words), so both windows
+    // open there.
     let shapes = [
-        (1000, 1000),
-        (1001, 999),
-        (999, 1001),
-        (2999, 1000),
-        (3001, 1000),
-        (1000, 3001),
-        (1500, 700),
+        (1000, 1000), // ladder: below the utilization floor
+        (1001, 999),  // ladder
+        (999, 1001),  // ladder
+        (2999, 1000), // fma: above the band, moderately filled
+        (3001, 1000), // ladder: chunked (ratio >= 3)
+        (1000, 3001), // ladder: chunked
+        (1500, 700),  // ladder: inside the Toom-4x2 band
+        (1400, 1400), // fma: balanced, near-full transform
+        (1400, 4197), // fma: above the band
+        (4197, 1400), // fma: above the band
     ];
     with_env(&forced_on(), || {
         for &(p, q) in &shapes {
@@ -85,7 +91,7 @@ fn test_fma_ntt_end_to_end() {
             assert_eq!(&a * &b, product(p, q), "{p} x {q} words");
             assert_eq!(&b * &a, product(p, q), "{q} x {p} words");
         }
-        for &p in &[1000usize, 1001, 1448] {
+        for &p in &[1000usize, 1400, 1448, 2800] {
             let (a, _) = operands(p, 1);
             assert_eq!(a.sqr(), square(p), "{p} words squared");
             assert_eq!(&a * &a, square(p), "{p} words squared via mul");
@@ -107,14 +113,14 @@ fn test_fma_ntt_end_to_end() {
         assert_eq!((&a * &b) % &m, (&a % &m) * (&b % &m) % &m);
     });
 
-    // With no overrides (the default, disabled thresholds) the same shapes
-    // go through the original ladder and must produce identical results.
+    // With no overrides (the default thresholds) the same shapes must
+    // produce identical results through whichever route each takes.
     for &(p, q) in &shapes {
         let (a, b) = operands(p, q);
         assert_eq!(&a * &b, product(p, q), "default route {p} x {q}");
         assert_eq!(&b * &a, product(p, q), "default route {q} x {p}");
     }
-    for &p in &[1000usize, 1448] {
+    for &p in &[1000usize, 1400, 2800] {
         let (a, _) = operands(p, 1);
         assert_eq!(a.sqr(), square(p), "default route {p} words squared");
     }

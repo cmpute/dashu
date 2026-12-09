@@ -66,6 +66,28 @@ pub(crate) struct Plan {
     pub(crate) op: Op,
 }
 
+impl Plan {
+    /// Near-full transform (at least 3/4 of the coefficients significant).
+    /// Balanced shapes only measure faster than the ladder they replace
+    /// inside these windows (Apple M1, NEON, native codegen: 17-23% at
+    /// 2660-2810 words); below it the fixed O(len log len) transform cost
+    /// dominates and the size-proportional kernels win.
+    #[inline]
+    pub(crate) fn utilized(&self) -> bool {
+        self.t * 4 >= 3 * self.len
+    }
+
+    /// Moderately-filled transform (at least 5/8 significant). Products
+    /// above the Toom-4x2 band (2.5:1 to 3:1) face a chunked Toom-4
+    /// fallback there and already win at this utilization (18-37% on
+    /// Apple M1, NEON); right after a transform-length cliff they still
+    /// lose, hence the lower floor than [`Plan::utilized`].
+    #[inline]
+    pub(crate) fn moderately_utilized(&self) -> bool {
+        self.t * 8 >= 5 * self.len
+    }
+}
+
 /// Select the transform parameters for operands of `la >= 0`, `lb >= 0`
 /// words, or `None` when no width in `[`MIN_DIGIT_BITS`, `MAX_DIGIT_BITS`]`
 /// fits the two-prime capacity.
@@ -142,6 +164,10 @@ pub(crate) fn garner_two(r0: u64, r1: u64) -> u128 {
 /// residues (`2 * t`), the work arrays (`2 * len` for a multiplication, one
 /// `len` for a square) and the twiddle workspace (`len / 2`), plus the same
 /// 64-word safety margin the integer NTT budget carries.
+///
+/// The dispatcher and the budget chain go through [`fma_ntt_candidate`]
+/// and [`memory_requirement_plan`] instead; this wrapper is for tests.
+#[cfg(test)]
 pub(crate) fn memory_requirement(la_words: usize, lb_words: usize, op: Op) -> Option<Layout> {
     let plan = plan(la_words, lb_words, op)?;
     Some(memory_requirement_plan(&plan, la_words + lb_words))
@@ -607,6 +633,189 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Benchmark the forced FMA-NTT backend against the kernels it would
+    /// replace (Toom-4, the integer NTT) and against the default dispatch
+    /// (which has the backend disabled by default), for balanced shapes and
+    /// shapes just inside the 3:1 chunking boundary. The squaring table
+    /// lives in `sqr`'s tests (`crossover_fma_ntt_sqr`).
+    ///
+    /// Run on the target machine with native codegen:
+    /// ```sh
+    /// RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
+    ///   --features fma-ntt,tuning --lib crossover_fma_ntt \
+    ///   -- --ignored --nocapture
+    /// ```
+    ///
+    /// The output tables (best of 5 after 1 warmup, milliseconds per call)
+    /// decide the default thresholds: only ranges where the FMA-NTT column
+    /// beats the default-dispatch column end to end get written into
+    /// `THRESHOLD_FMA_NTT_MUL_DEFAULT`.
+    #[test]
+    #[ignore]
+    #[allow(clippy::let_underscore_must_use)]
+    #[cfg(feature = "std")]
+    fn crossover_fma_ntt() {
+        use crate::Sign::Positive;
+        use std::time::Instant;
+
+        // Geometric sweep (~sqrt(2) steps) with the dispatch-critical sizes
+        // (1024/2800/4000 words) included, plus dense samples inside the
+        // utilization windows the dispatch enables (near-full transforms
+        // around every power-of-two coefficient boundary).
+        let balanced: &[usize] = &[
+            512, 724, 1024, 1340, 1370, 1400, 1448, 2048, 2660, 2700, 2740, 2780, 2800, 2810, 2896,
+            4000, 5310, 5450, 5590, 5657, 8000, 10700, 11000, 11250, 11314, 16000, 22627, 32000,
+        ];
+        // Across the 2.5:1 band edge and the 3:1 chunking boundary.
+        let near_ratio: &[(usize, usize)] = &[
+            (1000, 2999),
+            (1400, 4197),
+            (1600, 4799),
+            (1800, 5399),
+            (2000, 5997),
+            (2200, 6599),
+            (2400, 7199),
+            (2500, 7499),
+        ];
+
+        fn best_time_ms(mut f: impl FnMut()) -> f64 {
+            f(); // warmup
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let start = Instant::now();
+                f();
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                if ms < best {
+                    best = ms;
+                }
+            }
+            best
+        }
+
+        // One scratch block covering every kernel measured at this shape
+        // (allocation itself is not timed).
+        fn combined_layout(la: usize, lb: usize) -> alloc::alloc::Layout {
+            let smaller = la.min(lb);
+            let candidates = [
+                memory_requirement(la, lb, Op::Mul),
+                Some(crate::mul::ntt::memory_requirement_up_to(la + lb, smaller)),
+                Some(crate::mul::toom_4::memory_requirement_up_to(smaller)),
+                Some(crate::mul::toom_3::memory_requirement_up_to(smaller)),
+                Some(memory_requirement_envelope(la + lb)),
+            ];
+            candidates
+                .into_iter()
+                .flatten()
+                .reduce(max_layout_of)
+                .expect("non-empty")
+        }
+
+        fn max_layout_of(a: alloc::alloc::Layout, b: alloc::alloc::Layout) -> alloc::alloc::Layout {
+            crate::memory::max_layout(a, b)
+        }
+
+        let mut state = 0xBEEF_CAFE_F00D_1234u64;
+        let mut words = |n: usize, salt: u64| -> Vec<Word> {
+            (0..n)
+                .map(|i| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(salt);
+                    (state >> 11) ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                })
+                .collect()
+        };
+
+        println!("=== multiplication, balanced (n x n) ===");
+        println!(
+            "{:>7} {:>3} {:>7} {:>10} {:>10} {:>10} {:>10}",
+            "words", "b", "L", "toom4(ms)", "intntt(ms)", "fma(ms)", "default(ms)"
+        );
+        println!("{}", "-".repeat(66));
+        for &n in balanced {
+            let a = words(n, 1);
+            let b = words(n, 2);
+            let layout = combined_layout(n, n);
+            let plan = plan(n, n, Op::Mul).expect("feasible plan");
+
+            let t_toom4 = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; 2 * n];
+                let _ = crate::mul::toom_4::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
+            });
+            let t_ntt = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; 2 * n];
+                let _ = crate::mul::ntt::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
+            });
+            let t_fma = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; 2 * n];
+                let _ = add_signed_product(&mut c, Positive, &a, &b, &plan, &mut mem);
+            });
+            let t_default = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; 2 * n];
+                let _ = crate::mul::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
+            });
+            println!(
+                "{:>7} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3} {:>10.3}",
+                n, plan.b, plan.len, t_toom4, t_ntt, t_fma, t_default
+            );
+        }
+
+        println!();
+        println!("=== multiplication, ratio 2.99:1 (short x long) ===");
+        println!(
+            "{:>12} {:>3} {:>7} {:>10} {:>10} {:>10} {:>10}",
+            "words", "b", "L", "toom4(ms)", "intntt(ms)", "fma(ms)", "default(ms)"
+        );
+        println!("{}", "-".repeat(71));
+        for &(s, l) in near_ratio {
+            let a = words(l, 3);
+            let b = words(s, 4);
+            let layout = combined_layout(l, s);
+            let plan = plan(l, s, Op::Mul).expect("feasible plan");
+
+            let t_toom4 = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; l + s];
+                let _ = crate::mul::toom_4::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
+            });
+            let t_ntt = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; l + s];
+                let _ = crate::mul::ntt::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
+            });
+            let t_fma = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; l + s];
+                let _ = add_signed_product(&mut c, Positive, &a, &b, &plan, &mut mem);
+            });
+            let t_default = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; l + s];
+                let _ = crate::mul::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
+            });
+            println!(
+                "{:>12} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3} {:>10.3}",
+                format!("{s}x{l}"),
+                plan.b,
+                plan.len,
+                t_toom4,
+                t_ntt,
+                t_fma,
+                t_default
+            );
         }
     }
 }
