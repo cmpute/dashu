@@ -74,13 +74,13 @@ fn test_mul_low_matches_full_product() {
         check_low(&b, &a, n + 1);
         // dense patterns through the recursive split
         let da = {
-            let mut w = vec![0x0123_4567_89ab_cdef_u64; n];
-            w[0] ^= 0xdead_beef;
+            let mut w = vec![Word::MAX; n];
+            w[0] ^= 0x1234;
             UBig::from_words(&w)
         };
         let db = {
-            let mut w = vec![0xfedc_ba98_7654_3211_u64; n];
-            w[n - 1] ^= 0x0f0f_0f0f;
+            let mut w = vec![Word::MAX ^ (Word::MAX / 3); n];
+            w[n - 1] ^= 0x0f0f as Word;
             UBig::from_words(&w)
         };
         check_low(&da, &db, n + 1);
@@ -103,8 +103,8 @@ fn test_mul_low_boundaries() {
     assert!(!sticky);
     // a product with content above the window: a two-word window of a
     // two-word-by-two-word product
-    let two = UBig::from_words(&[u64::MAX, u64::MAX]);
+    let two = UBig::from_words(&[Word::MAX; 2]);
     let (v, sticky) = high::mul_low(&two, &two, 2);
-    assert_eq!(v, &(&two * &two) & &((UBig::ONE << 128) - 1u32));
+    assert_eq!(v, &(&two * &two) & &((UBig::ONE << (2 * Word::BITS as usize)) - 1u32));
     assert!(sticky);
 }
