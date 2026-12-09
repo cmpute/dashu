@@ -142,6 +142,32 @@ pub trait ExtendedGcd<Rhs = Self> {
     fn gcd_ext(self, rhs: Rhs) -> (Self::OutputGcd, Self::OutputCoeff, Self::OutputCoeff);
 }
 
+/// Run the Euclidean algorithm with an early stop once the remainder drops
+/// to (or below) a given bound.
+///
+/// This is useful when only the neighborhood of a specific remainder in the
+/// Euclid sequence is needed, instead of running the algorithm to the very
+/// end. For example, Cornacchia's method for solving `x^2 + d*y^2 = m` only
+/// needs the adjacent remainder pair of `(m, r)` at the moment when the
+/// second element drops below `sqrt(m)`.
+///
+/// Returns the adjacent remainder pair `(prev, curr)` in the standard Euclid
+/// sequence of `(a, b)` at the first position where `curr <= bound`, i.e.
+/// `prev > bound >= curr`. If `b` already satisfies the bound, `(a, b)` is
+/// returned directly. If the sequence terminates (`curr == 0`) before the
+/// bound is crossed, the pair `(gcd, 0)` is returned.
+///
+/// # Panics
+///
+/// Panics if `a <= b` or `a <= bound`.
+pub trait PartialEuclid: Sized {
+    /// Perform the Euclidean algorithm on `(a, b)` and stop at the first
+    /// adjacent remainder pair `(prev, curr)` where `curr <= bound`.
+    ///
+    /// Panics if `a <= b` or `a <= bound`
+    fn partial_euclid(self, rhs: Self, bound: &Self) -> (Self, Self);
+}
+
 /// Computer the floored square root of the number and return the remainder at the same time.
 pub trait SquareRootRem {
     /// The type of the (floored) root and the remainder.

@@ -9,7 +9,7 @@ use crate::{
     ubig::UBig,
     Sign,
 };
-use dashu_base::ring::{ExtendedGcd, Gcd};
+use dashu_base::ring::{ExtendedGcd, Gcd, PartialEuclid};
 
 forward_ubig_binop_to_repr!(impl Gcd, gcd);
 macro_rules! impl_ubig_gcd_ext {
@@ -48,6 +48,42 @@ forward_ibig_ubig_binop_to_repr!(impl Gcd, gcd, Output = UBig, impl_ibig_gcd);
 forward_ubig_ibig_binop_to_repr!(impl ExtendedGcd, gcd_ext -> (UBig, IBig, IBig), OutputGcd = UBig, OutputCoeff = IBig, impl_ibig_gcd_ext);
 forward_ibig_ubig_binop_to_repr!(impl ExtendedGcd, gcd_ext -> (UBig, IBig, IBig), OutputGcd = UBig, OutputCoeff = IBig, impl_ibig_gcd_ext);
 
+impl PartialEuclid for UBig {
+    /// Perform the Euclidean algorithm on `(self, rhs)` and stop at the first
+    /// adjacent remainder pair `(prev, curr)` where `curr <= bound`, i.e.
+    /// `prev > bound >= curr`. This is useful for Cornacchia's method, which
+    /// inspects the remainder pair when the second element drops below
+    /// `sqrt(m)`.
+    ///
+    /// # Examples
+    /// ```
+    /// use dashu_base::PartialEuclid;
+    /// use dashu_int::UBig;
+    ///
+    /// // The Euclid sequence of (34889, 12125) is
+    /// // 34889, 12125, 10639, 1486, 237, 64, 45, ...
+    /// // with bound = 186 the first crossing pair is (237, 64)
+    /// let a = UBig::from(34889u32);
+    /// let b = UBig::from(12125u32);
+    /// let bound = UBig::from(186u32);
+    /// let (prev, curr) = a.partial_euclid(b, &bound);
+    /// assert_eq!(prev, UBig::from(237u32));
+    /// assert_eq!(curr, UBig::from(64u32));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if `a <= b` or `a <= bound`.
+    #[inline]
+    fn partial_euclid(self, rhs: UBig, bound: &UBig) -> (UBig, UBig) {
+        assert!(self > rhs, "partial_euclid requires a > b");
+        assert!(self > *bound, "partial_euclid requires a > bound");
+        let (prev, curr) =
+            repr::partial_euclid_repr(self.into_repr(), rhs.into_repr(), bound.repr());
+        (UBig(prev), UBig(curr))
+    }
+}
+
 mod repr {
     use super::*;
     use crate::{
@@ -57,7 +93,9 @@ mod repr {
         cmp, div, gcd, memory,
         memory::MemoryAllocation,
         mul,
-        primitive::{locate_top_word_plus_one, shrink_dword, PrimitiveSigned},
+        primitive::{
+            extend_word, locate_top_word_plus_one, shrink_dword, split_dword, PrimitiveSigned,
+        },
         repr::{
             Repr,
             TypedRepr::{self, *},
@@ -147,6 +185,93 @@ mod repr {
         } else {
             lhs.truncate(len);
             Repr::from_buffer(lhs)
+        }
+    }
+
+    /// Perform the partial Euclidean algorithm, stopping at the first
+    /// adjacent remainder pair `(prev, curr)` of the standard Euclid sequence
+    /// with `curr <= bound`.
+    ///
+    /// The caller must guarantee `lhs > rhs` and `lhs > bound`.
+    pub(super) fn partial_euclid_repr(
+        lhs: TypedRepr,
+        rhs: TypedRepr,
+        bound: TypedReprRef<'_>,
+    ) -> (Repr, Repr) {
+        debug_assert!(lhs.as_ref() > rhs.as_ref() && lhs.as_ref() > bound);
+
+        match (lhs, rhs) {
+            (Small(dword0), Small(dword1)) => {
+                let bound = match bound {
+                    RefSmall(dword) => dword,
+                    RefLarge(_) => unreachable!("bound < lhs fits in a double word"),
+                };
+                let (mut x, mut y) = (dword0, dword1);
+                while y > bound {
+                    let r = x % y;
+                    (x, y) = (y, r);
+                }
+                (Repr::from_dword(x), Repr::from_dword(y))
+            }
+            (Large(buffer0), Small(dword1)) => {
+                let bound = match bound {
+                    // a bound above the double word range is above rhs too,
+                    // so the first pair (lhs, rhs) is already the answer
+                    RefLarge(_) => {
+                        return (Repr::from_buffer(buffer0), Repr::from_dword(dword1));
+                    }
+                    RefSmall(dword) => dword,
+                };
+                if dword1 <= bound {
+                    // the first pair (lhs, rhs) is already the crossing pair
+                    return (Repr::from_buffer(buffer0), Repr::from_dword(dword1));
+                }
+                // one exact step with the large number, then the pair stays
+                // in the double word range (all following values are < rhs)
+                let r = match shrink_dword(dword1) {
+                    Some(word) => extend_word(div::rem_by_word(&buffer0, word)),
+                    None => div::rem_by_dword(&buffer0, dword1),
+                };
+                let (mut x, mut y) = (dword1, r);
+                while y > bound {
+                    let q = x % y;
+                    (x, y) = (y, q);
+                }
+                (Repr::from_dword(x), Repr::from_dword(y))
+            }
+            (Large(mut lhs), Large(mut rhs)) => {
+                debug_assert!(cmp::cmp_in_place(&lhs, &rhs).is_gt());
+                // spill a small bound into a stack buffer, so that the kernel
+                // can access the bound as a word slice
+                let bound_storage;
+                let bound_words: &[Word] = match bound {
+                    RefLarge(words) => words,
+                    RefSmall(dword) => {
+                        let (lo, hi) = split_dword(dword);
+                        bound_storage = [lo, hi];
+                        &bound_storage[..locate_top_word_plus_one(&bound_storage)]
+                    }
+                };
+
+                let mut allocation =
+                    MemoryAllocation::new(gcd::memory_requirement_exact(lhs.len(), rhs.len()));
+                let (prev_len, curr_len, curr_in_rhs) = gcd::partial_gcd_in_place(
+                    &mut lhs,
+                    &mut rhs,
+                    bound_words,
+                    &mut allocation.memory(),
+                );
+                if curr_in_rhs {
+                    rhs.truncate(curr_len);
+                    lhs.truncate(prev_len);
+                    (Repr::from_buffer(lhs), Repr::from_buffer(rhs))
+                } else {
+                    lhs.truncate(curr_len);
+                    rhs.truncate(prev_len);
+                    (Repr::from_buffer(rhs), Repr::from_buffer(lhs))
+                }
+            }
+            (Small(_), Large(_)) => unreachable!("lhs > rhs is guaranteed by the caller"),
         }
     }
 

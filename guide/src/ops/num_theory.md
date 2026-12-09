@@ -13,6 +13,36 @@ let b = UBig::from(8u8);
 assert_eq!((&a).gcd(&b), UBig::from(4u8));
 ```
 
+## Partial Euclid
+
+The `PartialEuclid` trait (from `dashu-base`, implemented for `UBig`) runs the Euclidean
+algorithm on `(a, b)` with an early stop: it returns the adjacent remainder pair `(prev, curr)`
+at the first position of the standard Euclid sequence where `curr <= bound`, so
+`prev > bound >= curr`. If `b` is already within the bound, `(a, b)` is returned directly; if
+the sequence terminates first, the pair is `(gcd, 0)`. Panics if `a <= b` or `a <= bound`.
+
+This is the remainder oracle for [Cornacchia's method], which solves $x^2 + d\,y^2 = m$: run
+the partial Euclid on `(m, r)` — where $r^2 \equiv -d \pmod m$ — with `bound = √m`, then check
+whether `m - curr²` is a perfect-square multiple of `d`.
+
+```rust
+use dashu::base::PartialEuclid;
+use dashu::integer::UBig;
+
+// The Euclid sequence of (34889, 12125) is 34889, 12125, 10639, 1486, 237, 64, ...
+let (prev, curr) = UBig::from(34889u32)
+    .partial_euclid(UBig::from(12125u32), &UBig::from(186u32)); // bound = ⌊√34889⌋
+assert_eq!(prev, UBig::from(237u32));
+assert_eq!(curr, UBig::from(64u32));
+```
+
+The multi-word kernel shares the Lehmer machinery with `gcd`. Because one Lehmer step composes
+several Euclid sub-steps, the composed guesses abort with a certified margin before the true
+remainder can reach the bound, so the returned pair is the exact crossing pair even when a
+single step would otherwise jump over it.
+
+[Cornacchia's method]: https://en.wikipedia.org/wiki/Cornacchia%27s_algorithm
+
 ## Exact division
 
 The `DivExact` / `DivExactAssign` traits (re-exported through `dashu-base` from `num-modular`, with the empty precomputation `()`) compute an exact quotient: `div_exact` consumes the dividend and returns `Some(self / rhs)` when `rhs` divides exactly, `None` otherwise; `div_exact_assign` replaces the dividend in place, returning `true` on success (leaving it unchanged otherwise). Both take the precomputation as an extra `&()` argument. On `UBig`, dividing by a single-word factor uses Hensel (2-adic) division and runs in place with no scratch allocation.

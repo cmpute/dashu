@@ -13,7 +13,7 @@ use crate::{
     mul,
     primitive::{
         extend_word, highest_dword, locate_top_word_plus_one, signed_extend_word, split_dword,
-        split_signed_dword, WORD_BITS,
+        split_signed_dword, WORD_BITS, WORD_BITS_USIZE,
     },
     shift, Sign,
 };
@@ -33,12 +33,30 @@ pub const MIN_DWORD_GUESS_LEN: usize = 300;
 /// return the coefficients (a, b, c, d) such that gcd(x, y) = gcd(ax - by, dy - cx)
 ///
 /// If the guess has completely failed, then (b and c will be zero.)
-fn lehmer_guess(mut xbar: Word, mut ybar: Word) -> (Word, Word, Word, Word) {
+///
+/// `stop` is the optional stopping threshold for the partial Euclidean
+/// algorithm: it is the bound on the (true) smaller remainder `y`, shifted
+/// down to the same alignment as `ybar`. A sub-step is only composed while
+/// the simulated remainder resulting from it certifies that the true
+/// remainder stays above the bound (see [partial_gcd_in_place] for the
+/// margin derivation). The check happens at the top of each round and
+/// before committing the second sub-step of a round (the first sub-step
+/// keeps the remainder unchanged, so it inherits the entry certificate).
+fn lehmer_guess(mut xbar: Word, mut ybar: Word, stop: Option<Word>) -> (Word, Word, Word, Word) {
     debug_assert!(xbar >= ybar);
     const COEFF_LIMIT: Word = SignedWord::MAX as Word;
 
     let (mut a, mut b, mut c, mut d) = (1, 0, 0, 1);
     while ybar != 0 {
+        // Partial gcd stop (round entry): the first sub-step of a round keeps
+        // (ybar, c) unchanged, so it inherits this certificate. The second
+        // sub-step changes them and is guarded separately before committing.
+        if let Some(bound_bar) = stop {
+            if ybar <= bound_bar || ybar - bound_bar <= c {
+                break;
+            }
+        }
+
         let q = xbar / ybar;
         if q > COEFF_LIMIT {
             break;
@@ -77,6 +95,14 @@ fn lehmer_guess(mut xbar: Word, mut ybar: Word) -> (Word, Word, Word, Word) {
         }
         if t < s || t + r > xbar - c {
             break;
+        }
+        // Partial gcd stop: the pair produced by this sub-step is only
+        // certified to stay above the bound when the candidate (t, s) keeps
+        // the margin, so otherwise this sub-step must not be composed.
+        if let Some(bound_bar) = stop {
+            if t <= bound_bar || t - bound_bar <= s {
+                break;
+            }
         }
 
         d = r;
@@ -108,12 +134,23 @@ fn highest_word_normalized(x: &[Word], y: &[Word]) -> (Word, Word) {
 }
 
 /// Same as [lehmer_guess] but use the highest double word
-fn lehmer_guess_dword(mut xbar: DoubleWord, mut ybar: DoubleWord) -> (Word, Word, Word, Word) {
+fn lehmer_guess_dword(
+    mut xbar: DoubleWord,
+    mut ybar: DoubleWord,
+    stop: Option<DoubleWord>,
+) -> (Word, Word, Word, Word) {
     debug_assert!(xbar >= ybar);
     const COEFF_LIMIT: DoubleWord = SignedWord::MAX as DoubleWord;
 
     let (mut a, mut b, mut c, mut d) = (1, 0, 0, 1);
     while ybar != 0 {
+        // Same partial gcd stop as in [lehmer_guess].
+        if let Some(bound_bar) = stop {
+            if ybar <= bound_bar || ybar - bound_bar <= c {
+                break;
+            }
+        }
+
         let q = xbar / ybar;
 
         if q > COEFF_LIMIT {
@@ -153,6 +190,12 @@ fn lehmer_guess_dword(mut xbar: DoubleWord, mut ybar: DoubleWord) -> (Word, Word
         }
         if t < s || t + r > xbar - c {
             break;
+        }
+        // Same partial gcd stop as in [lehmer_guess].
+        if let Some(bound_bar) = stop {
+            if t <= bound_bar || t - bound_bar <= s {
+                break;
+            }
         }
 
         d = r;
@@ -188,6 +231,60 @@ fn highest_dword_normalized(x: &[Word], y: &[Word]) -> (DoubleWord, DoubleWord) 
     let x_hi = extend_word(*x0) << (shift + WORD_BITS) | x12 >> (WORD_BITS - shift);
     let y_hi = extend_word(y0) << (shift + WORD_BITS) | y12 >> (WORD_BITS - shift);
     (x_hi, y_hi)
+}
+
+/// The shift of x so that the result fits exactly in a single Word. This is
+/// the alignment used by [highest_word_normalized].
+#[inline]
+fn normalized_shift_word(x: &[Word]) -> usize {
+    (x.len() - 1) * WORD_BITS_USIZE - x.last().unwrap().leading_zeros() as usize
+}
+
+/// Same as [normalized_shift_word] but for the double word alignment used by
+/// [highest_dword_normalized].
+#[inline]
+fn normalized_shift_dword(x: &[Word]) -> usize {
+    (x.len() - 2) * WORD_BITS_USIZE - x.last().unwrap().leading_zeros() as usize
+}
+
+/// Extract the word `x >> shift`, i.e. the bits of `x` at positions
+/// `[shift, shift + WORD_BITS)`. Returns zero if `x` has no bits at or above
+/// `shift`. The caller must guarantee that the true result fits in a single
+/// word.
+#[inline]
+fn shr_to_word(x: &[Word], shift: usize) -> Word {
+    let (word_idx, bit_idx) = (shift / WORD_BITS_USIZE, (shift % WORD_BITS_USIZE) as u32);
+    let lo = match x.get(word_idx) {
+        Some(&w) => w >> bit_idx,
+        None => return 0,
+    };
+    let hi = match x.get(word_idx + 1) {
+        Some(&w) if bit_idx > 0 => w << (WORD_BITS - bit_idx),
+        _ => 0,
+    };
+    lo | hi
+}
+
+/// Extract the double word `x >> shift`, i.e. the bits of `x` at positions
+/// `[shift, shift + 2 * WORD_BITS)`. Returns zero if `x` has no bits at or
+/// above `shift`. The caller must guarantee that the true result fits in a
+/// double word.
+#[inline]
+fn shr_to_dword(x: &[Word], shift: usize) -> DoubleWord {
+    extend_word(shr_to_word(x, shift))
+        | (extend_word(shr_to_word(x, shift + WORD_BITS_USIZE)) << WORD_BITS)
+}
+
+/// Compare two numbers as slices, allowing empty (zero) slices. Unlike
+/// [cmp_in_place], this doesn't require the inputs to be non-zero.
+#[inline]
+fn cmp_zero_ok(lhs: &[Word], rhs: &[Word]) -> core::cmp::Ordering {
+    match (lhs.is_empty(), rhs.is_empty()) {
+        (true, true) => core::cmp::Ordering::Equal,
+        (true, false) => core::cmp::Ordering::Less,
+        (false, true) => core::cmp::Ordering::Greater,
+        (false, false) => cmp_in_place(lhs, rhs),
+    }
 }
 
 /// Calculate (x, y) = (a*x - b*y, d*y - c*x) in a single run.
@@ -256,10 +353,10 @@ pub(crate) fn gcd_in_place(
         // Guess the coefficients based on the highest words
         let (a, b, c, d) = if x.len() < MIN_DWORD_GUESS_LEN {
             let (x_hi, y_hi) = highest_word_normalized(x, y);
-            lehmer_guess(x_hi, y_hi)
+            lehmer_guess(x_hi, y_hi, None)
         } else {
             let (x_hi, y_hi) = highest_dword_normalized(x, y);
-            lehmer_guess_dword(x_hi, y_hi)
+            lehmer_guess_dword(x_hi, y_hi, None)
         };
 
         if b == 0 {
@@ -309,6 +406,137 @@ pub(crate) fn gcd_in_place(
             (1, swapped)
         }
     }
+}
+
+/// Partial Euclidean algorithm for two multi-digit integers, which stops
+/// before reaching the gcd
+///
+/// This function assumes `lhs > rhs > 0` and `bound < lhs`, with all the
+/// input slices trimmed. It walks the standard Euclidean sequence starting
+/// from `(lhs, rhs)` and stops at the first adjacent pair `(prev, curr)` in
+/// the sequence with `curr <= bound` (possibly with `curr == 0` when the
+/// sequence terminates before the bound is crossed).
+///
+/// The pair is stored in the input buffers: `curr` is stored in `rhs` (with
+/// `prev` in `lhs`) if the third returned value is true, and in `lhs`
+/// (with `prev` in `rhs`) otherwise. The first two returned values are the
+/// lengths of `prev` and `curr`.
+///
+/// The exactness of the stop position matters for the callers: `curr` must
+/// be the first element of the standard sequence that drops to the bound,
+/// so that `prev` is still strictly larger than the bound. However a Lehmer
+/// step composes several Euclid sub-steps at once, which could jump over the
+/// crossing point. To prevent this, the guesses below are given the bound
+/// (aligned to their normalization shift), and they only compose sub-steps
+/// while the true remainder is certified to stay above the bound:
+///
+/// With the shift `s` of the normalization, `x = 2^s * xbar + ex` and
+/// `y = 2^s * ybar + ey` where `0 <= ex, ey < 2^s`. The composed sub-steps
+/// `(a, b, c, d)` map the true remainders to
+/// `y' = d*y - c*x >= 2^s * (ybar' - c)` where `ybar' = d*ybar - c*xbar` is
+/// the simulated value (the discarded error term is bounded by `c * 2^s`).
+/// Therefore as long as `ybar' >= bound_bar + c + 1` (with
+/// `bound_bar = bound >> s`), the true `y'` stays above
+/// `2^s * bound_bar + 2^s > bound`. Sub-steps violating this margin are not
+/// composed, hence every pair reached inside a Lehmer step is certified to
+/// be still above the bound, and the exact comparison after the step
+/// pinpoints the exact crossing pair.
+pub(crate) fn partial_gcd_in_place(
+    lhs: &mut [Word],
+    rhs: &mut [Word],
+    bound: &[Word],
+    memory: &mut Memory,
+) -> (usize, usize, bool) {
+    // keep x >= y though the algorithm, and track the source of x and y
+    debug_assert!(cmp_in_place(lhs, rhs).is_ge());
+    debug_assert!(cmp_zero_ok(bound, lhs).is_lt());
+    let (mut x, mut y, mut swapped) = (lhs, rhs, false);
+
+    // if rhs is already below the bound, the first pair (lhs, rhs) is the answer
+    if cmp_zero_ok(y, bound).is_le() {
+        return (x.len(), y.len(), true);
+    }
+
+    while y.len() > 2 {
+        // Guess the coefficients based on the highest words. The bound is
+        // aligned to the same normalization shift as the guess, so that the
+        // guess stops composing sub-steps before the true remainder can
+        // reach the bound.
+        let (a, b, c, d) = if x.len() < MIN_DWORD_GUESS_LEN {
+            let (x_hi, y_hi) = highest_word_normalized(x, y);
+            lehmer_guess(x_hi, y_hi, Some(shr_to_word(bound, normalized_shift_word(x))))
+        } else {
+            let (x_hi, y_hi) = highest_dword_normalized(x, y);
+            lehmer_guess_dword(x_hi, y_hi, Some(shr_to_dword(bound, normalized_shift_dword(x))))
+        };
+
+        if b == 0 {
+            // The guess has failed (or the bound is within reach of the next
+            // sub-steps), do a euclidean step (x, y) = (y, x % y). This is a
+            // single exact step of the sequence.
+            let (shift, fast_div_top) = div::normalize(y);
+            let _rem = div::div_rem_unshifted_in_place(x, y, shift, fast_div_top, memory);
+            let mut r = &mut x[..y.len()];
+            debug_assert_zero!(shift::shr_in_place(y, shift));
+            debug_assert_zero!(shift::shr_in_place(r, shift));
+            r = trim_leading_zeros(r);
+
+            // swap: (x, y) = (y, r)
+            x = mem::replace(&mut y, r);
+            swapped = !swapped;
+        } else {
+            // The lehmer guess succeeded, use the coefficients to update x, y
+            lehmer_step(x, y, a, b, c, d);
+            x = trim_leading_zeros(x);
+            y = trim_leading_zeros(y);
+            if cmp_in_place(x, y).is_le() {
+                mem::swap(&mut x, &mut y);
+                swapped = !swapped;
+            }
+        }
+
+        // stop at the first pair with y <= bound. The margin in the guess
+        // certifies that every pair within the composed step is still above
+        // the bound, so this pair is exactly the first crossing pair.
+        if cmp_zero_ok(y, bound).is_le() {
+            return (x.len(), y.len(), !swapped);
+        }
+    }
+
+    // forward to word-sized euclidean steps: exact single steps until the
+    // bound is reached. y decreases strictly on each step, so it terminates.
+    while cmp_zero_ok(y, bound).is_gt() {
+        debug_assert!(cmp_in_place(x, y).is_ge());
+        if y.len() == 1 {
+            let y_word = *y.first().unwrap();
+            // rem_by_word requires at least two words, fall back to the
+            // primitive operation when x shrank to a single word
+            let r = if x.len() == 1 {
+                x[0] % y_word
+            } else {
+                div::rem_by_word(x, y_word)
+            };
+            x[0] = r;
+            let r_slice = trim_leading_zeros(&mut x[..1]);
+            x = mem::replace(&mut y, r_slice);
+            swapped = !swapped;
+        } else {
+            let y_dword = highest_dword(y);
+            let r = div::rem_by_dword(x, y_dword);
+            let (r_lo, r_hi) = split_dword(r);
+            x[0] = r_lo;
+            if r_hi != 0 {
+                debug_assert!(x.len() > 1);
+                x[1] = r_hi;
+            }
+            let r_len = if r_hi != 0 { 2 } else { 1 };
+            let r_slice = trim_leading_zeros(&mut x[..r_len]);
+            x = mem::replace(&mut y, r_slice);
+            swapped = !swapped;
+        }
+    }
+
+    (x.len(), y.len(), !swapped)
 }
 
 /// Calculate `(x, y) = (a*x + b*y, c*x + d*y)` in a single run, the argument `len` is used
@@ -411,10 +639,10 @@ pub fn gcd_ext_in_place(
         // Guess the coefficients based on the highest words
         let (a, b, c, d) = if x.len() < MIN_DWORD_GUESS_LEN {
             let (x_hi, y_hi) = highest_word_normalized(x, y);
-            lehmer_guess(x_hi, y_hi)
+            lehmer_guess(x_hi, y_hi, None)
         } else {
             let (x_hi, y_hi) = highest_dword_normalized(x, y);
-            lehmer_guess_dword(x_hi, y_hi)
+            lehmer_guess_dword(x_hi, y_hi, None)
         };
 
         if b == 0 {
@@ -525,4 +753,91 @@ pub fn gcd_ext_in_place(
     debug_assert_zero!(mul::add_mul_word_in_place(lhs, cy, &t1[..t1_len]));
     let sign = Sign::from(!swapped);
     (1, locate_top_word_plus_one(lhs), sign)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::MemoryAllocation;
+
+    #[test]
+    fn test_normalized_shift() {
+        // the top word 0x89ab has exactly 16 significant bits on any word size
+        let x3 = [0x111, 0x222, 0x89ab];
+        assert_eq!(normalized_shift_word(&x3), WORD_BITS_USIZE + 16);
+        assert_eq!(normalized_shift_dword(&x3), 16);
+    }
+
+    #[test]
+    fn test_shr_helpers() {
+        // keep the slice within two words, so that the u128 reference value
+        // is portable across 16/32/64-bit word sizes
+        let x = [0x111, 0x9876];
+        let v = u128::from(x[0]) | (u128::from(x[1]) << WORD_BITS);
+
+        assert_eq!(u128::from(shr_to_word(&x, 0)), u128::from(x[0]));
+        assert_eq!(u128::from(shr_to_word(&x, WORD_BITS_USIZE)), u128::from(x[1]));
+        assert_eq!(u128::from(shr_to_word(&x, 4)), (v >> 4) & u128::from(Word::MAX));
+        // funnel across the two words
+        assert_eq!(
+            u128::from(shr_to_word(&x, WORD_BITS_USIZE - 4)),
+            (v >> (WORD_BITS_USIZE - 4)) & u128::from(Word::MAX)
+        );
+        // out of range
+        assert_eq!(shr_to_word(&x, 2 * WORD_BITS_USIZE), 0);
+        assert_eq!(shr_to_word(&[], 0), 0);
+
+        // the dword variant composes the two aligned word extractions
+        let expected_d = extend_word(shr_to_word(&x, 4))
+            | (extend_word(shr_to_word(&x, 4 + WORD_BITS_USIZE)) << WORD_BITS);
+        assert_eq!(shr_to_dword(&x, 4), expected_d);
+        let expected_d0 = extend_word(x[0]) | (extend_word(x[1]) << WORD_BITS);
+        assert_eq!(shr_to_dword(&x, 0), expected_d0);
+        assert_eq!(shr_to_dword(&x, 2 * WORD_BITS_USIZE), 0);
+    }
+
+    #[test]
+    fn test_lehmer_guess_stop() {
+        // The Euclid sequence of (144, 89) has all-1 quotients; the natural
+        // (unbounded) guess composes two rounds and breaks in the third.
+        assert_eq!(lehmer_guess(144, 89, None), (2, 3, 3, 5));
+
+        // with the bound at the initial simulated remainder, nothing can be
+        // certified, so the guess returns the identity immediately
+        assert_eq!(lehmer_guess(144, 89, Some(89)), (1, 0, 0, 1));
+
+        // a bound within reach of the second sub-step stops the guess right
+        // after the first sub-step is composed (the second sub-step would
+        // bring the remainder to 34, which is not certified above 80)
+        assert_eq!(lehmer_guess(144, 89, Some(80)), (1, 1, 0, 1));
+
+        // a deeper bound allows the first round; in the second round, the
+        // second sub-step (t=13 <= 30) is not certified and not composed
+        assert_eq!(lehmer_guess(144, 89, Some(30)), (2, 3, 1, 2));
+
+        // the dword variant agrees on the same small inputs
+        assert_eq!(lehmer_guess_dword(144, 89, None), (2, 3, 3, 5));
+        assert_eq!(lehmer_guess_dword(144, 89, Some(80)), (1, 1, 0, 1));
+    }
+
+    #[test]
+    fn test_partial_gcd_in_place_small() {
+        use alloc::vec;
+
+        // the sequence of (144, 89) is 144, 89, 55, 34, 21, 13, 8, ...; with
+        // bound = 13 the first crossing pair is (21, 13)
+        let mut lhs = vec![144];
+        let mut rhs = vec![89];
+        let bound = vec![13];
+        let allocation = &mut MemoryAllocation::new(memory_requirement_up_to(1, 1));
+        let (prev_len, curr_len, curr_in_rhs) =
+            partial_gcd_in_place(&mut lhs, &mut rhs, &bound, &mut allocation.memory());
+        assert_eq!(prev_len, 1);
+        assert_eq!(curr_len, 1);
+        if curr_in_rhs {
+            assert_eq!((lhs[0], rhs[0]), (21, 13));
+        } else {
+            assert_eq!((rhs[0], lhs[0]), (21, 13));
+        }
+    }
 }
