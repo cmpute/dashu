@@ -88,7 +88,16 @@ impl Plan {
     /// transform-length doubling.
     #[inline]
     pub(crate) fn utilized(&self) -> bool {
-        self.t * 8 >= 5 * self.len
+        // Mixed-radix lengths carry the radix-3 stage's two-multiplies-
+        // per-triad cost, so they need a higher utilization floor: the
+        // len-6144 crossover measured losses up to 79% full (1700 words,
+        // 20% behind the ladder) and wins from 85% full (1800 words, 27%
+        // ahead) — the floor is 13/16 (81.25%) there, vs 5/8 for pure.
+        if self.len % 3 == 0 {
+            self.t * 16 >= 13 * self.len
+        } else {
+            self.t * 8 >= 5 * self.len
+        }
     }
 
     /// Heavily-filled transform (at least 7/10 significant). The FMA edge
@@ -97,8 +106,12 @@ impl Plan {
     /// utilization floor: at 5/8 it still loses the 1800-1900-word stretch
     /// of the 8192-point window by up to 8%, at 7/10 every admitted shape
     /// measured faster.
-    #[inline]
     pub(crate) fn heavily_utilized(&self) -> bool {
+        // Squaring runs one transform fewer, so the FMA engine wins its
+        // window at a lower utilization than multiplication — including
+        // mixed-radix lengths (the sqr crossover measured every admitted
+        // mixed shape faster than its ladder replacement, even at 67%
+        // utilization against the cliffed Toom-4x2 tier).
         self.t * 10 >= 7 * self.len
     }
 }
@@ -117,6 +130,32 @@ impl Plan {
 /// Feasibility means every non-negative convolution coefficient fits the
 /// capacity: `min(m, n) * (2^b - 1)^2 < P` (checked in the division form to
 /// avoid overflow).
+/// Smallest transform length >= `t` from `{2^j} U {3*2^j}` — the two
+/// length families the transform kernels support. The smaller candidate
+/// wins; ties go to the pure power of two, whose kernel is cheaper.
+/// Mixed lengths start at `3 * 2` (the sub-transforms need at least two
+/// points), so shapes with `t <= 4` always land on a pure length.
+fn plan_len(t: u64) -> Option<usize> {
+    let p2 = t.max(2).checked_next_power_of_two()?;
+    let s = ((t + 2) / 3).max(2).checked_next_power_of_two()?;
+    let l3 = s.checked_mul(3)?;
+    Some(if l3 < p2 { l3 as usize } else { p2 as usize })
+}
+
+/// Modular-multiply count of one transform of `len` points — the cost
+/// unit the planner scores candidates with: `len/2 * log2(len)` for a
+/// pure power-of-two length; for a mixed `3 * 2^k` length the radix-3
+/// stage costs two multiplies per triad and only `k - 1` radix-2 stages
+/// follow: `2*len/3 + len*(k-1)/2`.
+fn transform_mulmods(len: usize) -> u64 {
+    if len % 3 == 0 {
+        let k = (len / 3).trailing_zeros() as u64;
+        (2 * len as u64 / 3) + (len as u64 * (k - 1) / 2)
+    } else {
+        (len as u64 / 2) * u64::from(len.trailing_zeros())
+    }
+}
+
 pub(crate) fn plan(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
     if la_words == 0 || lb_words == 0 {
         return None;
@@ -124,7 +163,7 @@ pub(crate) fn plan(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
     let la_bits = la_words as u64 * u64::from(Word::BITS);
     let lb_bits = lb_words as u64 * u64::from(Word::BITS);
 
-    let mut best: Option<(usize, u32, u64, u64, u64, u64, u64)> = None;
+    let mut best: Option<(usize, u32, u64, u64, u64, usize, u64)> = None;
     // A three-prime arm (P0*P1*P2 ~ 2^150, digits up to 49 bits) was
     // benchmarked and rejected: at the length cliffs where its half-length
     // transform buys a 2x, the third pipeline gives the advantage back and
@@ -142,7 +181,7 @@ pub(crate) fn plan(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
             if t > MAX_LEN_POINTS {
                 continue;
             }
-            let len = t.checked_next_power_of_two()?.max(2);
+            let len = plan_len(t)?;
             if len as u128 > MAX_LEN_POINTS as u128 {
                 continue;
             }
@@ -152,7 +191,7 @@ pub(crate) fn plan(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
             if m.min(n) as u128 > coeff_bound {
                 continue;
             }
-            let cost = k as u64 * len * len.trailing_zeros() as u64;
+            let cost = k as u64 * transform_mulmods(len);
             best = match best {
                 Some((_, _, _, _, _, _, best_cost)) if best_cost <= cost => best,
                 _ => Some((k, b, m, n, t, len, cost)),
@@ -171,7 +210,7 @@ pub(crate) fn plan(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
         m: m as usize,
         n: n as usize,
         t: t as usize,
-        len: len as usize,
+        len,
         k,
         op,
     })
@@ -214,9 +253,14 @@ pub(crate) fn memory_requirement(la_words: usize, lb_words: usize, op: Op) -> Op
 pub(crate) fn memory_requirement_plan(plan: &Plan, total_words: usize) -> Layout {
     // f64 and u64 slices both occupy one Word per element at 64-bit words.
     let lane_words = mem::size_of::<f64>() / mem::size_of::<Word>();
-    // product + residues + work array A + twiddles + margin
-    let mut total =
-        total_words + plan.k * plan.t + plan.len * lane_words + plan.len / 2 * lane_words + 64;
+    // product + residues + work array A + twiddles + margin (the twiddle
+    // workspace is len/2 for pure lengths and len-1 for mixed-radix ones,
+    // where the fractional and sub-stage tables coexist).
+    let mut total = total_words
+        + plan.k * plan.t
+        + plan.len * lane_words
+        + transform::table_scratch_len(plan.len) * lane_words
+        + 64;
     if plan.op == Op::Mul {
         // work array B, only for a plain multiplication
         total += plan.len * lane_words;
@@ -247,7 +291,7 @@ pub(crate) fn memory_requirement_envelope(total_cap: usize) -> Layout {
     let total_words = total_cap
         + 3 * t_cap as usize
         + 3 * len_cap as usize * lane_words
-        + len_cap as usize / 2 * lane_words
+        + len_cap as usize * lane_words
         + 64;
     memory::array_layout::<Word>(total_words)
 }
@@ -323,8 +367,7 @@ pub(crate) fn plan_chunked(la: usize, lb: usize) -> Option<ChunkedPlan> {
 fn chunk_transform_butterflies(la: usize, chunk_words: usize, len: usize) -> u64 {
     let fulls = (la / chunk_words) as u64;
     2u64.saturating_mul(1 + 2 * fulls)
-        .saturating_mul(len as u64 / 2)
-        .saturating_mul(u64::from(len.trailing_zeros()))
+        .saturating_mul(transform_mulmods(len))
 }
 
 /// Relative cost of a plan's tail re-dispatch, on the butterfly scale of
@@ -344,7 +387,11 @@ fn tail_dispatch_cost(ta: usize, tb: usize) -> u64 {
     let digits_a = (ta as u64 * word_bits + 47) / 48;
     let digits_b = (tb as u64 * word_bits + 47) / 48;
     let t = digits_a + digits_b - 1;
-    let len = t.max(2).next_power_of_two();
+    let len = if let Some(l) = plan_len(t) {
+        l as u64
+    } else {
+        return 0;
+    };
     5u64.saturating_mul(len / 2)
         .saturating_mul(u64::from(len.trailing_zeros()))
 }
@@ -368,7 +415,7 @@ fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedP
     if t_base > MAX_LEN_POINTS {
         return None;
     }
-    let len_max = t_base.max(2).next_power_of_two();
+    let len_max = plan_len(t_base)? as u64;
 
     let mut best: Option<(u64, ChunkedPlan)> = None;
     let mut consider = |len: u64, chunk: u64| {
@@ -407,8 +454,14 @@ fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedP
         }
     };
 
-    let mut len: u64 = 2;
-    while len <= len_max {
+    // Candidate lengths: the ascending union of {2^j} and {3*2^j} up to
+    // the widest useful length (both families the kernels support).
+    let (mut p2, mut p3) = (2u64, 6u64);
+    loop {
+        let len = p2.min(p3);
+        if len > len_max {
+            break;
+        }
         if len + 1 >= n as u64 {
             // Maximum words one chunk may hold at this length.
             let cap = (len + 1 - n as u64) * bits / word_bits;
@@ -428,7 +481,12 @@ fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedP
                 }
             }
         }
-        len *= 2;
+        if p2 == len {
+            p2 *= 2;
+        }
+        if p3 == len {
+            p3 *= 2;
+        }
     }
     best.map(|(_, plan)| plan)
 }
@@ -560,10 +618,10 @@ pub(crate) fn add_signed_product_chunked(
     let (inv0, rest) = rest.split_at_mut(plan.len - 1);
     let (fwd1, inv1) = rest.split_at_mut(plan.len - 1);
     debug_assert_eq!(inv1.len(), plan.len - 1);
-    transform::build_stage_table(fwd0, plan.len, Field::P0, OMEGA0 as f64);
-    transform::build_stage_table(inv0, plan.len, Field::P0, OMEGA_INV0 as f64);
-    transform::build_stage_table(fwd1, plan.len, Field::P1, OMEGA1 as f64);
-    transform::build_stage_table(inv1, plan.len, Field::P1, OMEGA_INV1 as f64);
+    transform::build_stage_table(fwd0, plan.len, Field::P0, OMEGA0 as f64, false);
+    transform::build_stage_table(inv0, plan.len, Field::P0, OMEGA_INV0 as f64, true);
+    transform::build_stage_table(fwd1, plan.len, Field::P1, OMEGA1 as f64, false);
+    transform::build_stage_table(inv1, plan.len, Field::P1, OMEGA_INV1 as f64, true);
 
     let fields = [Field::P0, Field::P1];
 
@@ -663,7 +721,8 @@ pub(crate) fn add_signed_product(
     let (residues, mut mem) = mem.allocate_slice_fill::<u64>(k * plan.t, 0);
     let (work_a, mut mem) = mem.allocate_slice_fill::<f64>(plan.len, 0.0);
     let (work_b, mut mem) = mem.allocate_slice_fill::<f64>(plan.len, 0.0);
-    let (twiddles, _mem) = mem.allocate_slice_fill::<f64>(plan.len / 2, 0.0);
+    let (twiddles, _mem) =
+        mem.allocate_slice_fill::<f64>(transform::table_scratch_len(plan.len), 0.0);
 
     let fields = [Field::P0, Field::P1, Field::P2];
     let omega_list = [OMEGA0 as f64, OMEGA1 as f64, OMEGA2 as f64];
@@ -718,7 +777,8 @@ pub(crate) fn square_into_zeroed(
     let (prod, mut mem) = memory.allocate_slice_fill::<Word>(prod_len, 0);
     let (residues, mut mem) = mem.allocate_slice_fill::<u64>(k * plan.t, 0);
     let (work_a, mut mem) = mem.allocate_slice_fill::<f64>(plan.len, 0.0);
-    let (twiddles, _mem) = mem.allocate_slice_fill::<f64>(plan.len / 2, 0.0);
+    let (twiddles, _mem) =
+        mem.allocate_slice_fill::<f64>(transform::table_scratch_len(plan.len), 0.0);
 
     let fields = [Field::P0, Field::P1, Field::P2];
     let omega_list = [OMEGA0 as f64, OMEGA1 as f64, OMEGA2 as f64];
@@ -1073,14 +1133,13 @@ mod tests {
 
     #[test]
     fn test_plan_chunked_reference_shapes() {
-        // lb = 100 words at b = 45. The fixed 2*lb chunking would run
-        // chunks of 200 words (285 + 143 - 1 = 427 significant
-        // coefficients at len 512) and three of them for la = 600. At the
-        // same length the full chunk capacity is (512 - 143 + 1) * 45 / 64
-        // = 260 words (m = 370, t = 512 = len), so the planner trades the
-        // third chunk transform for one extra 80-word tail dispatch.
+        // lb = 100 words at b = 45. The mixed-radix length 3*2^7 = 384
+        // covers a chunk of (384 - 143 + 1) * 45 / 64 = 170 words (m =
+        // 242, t = 384 = len) — the planner picks three 170-word chunks
+        // (510 words) plus a 90-word tail over the pure length 512 with
+        // its 260-word chunks, scoring fewer butterflies per chunk.
         let p = plan_chunked(600, 100).unwrap();
-        assert_eq!((p.b, p.m, p.n, p.t, p.len, p.chunk_words), (45, 370, 143, 512, 512, 260));
+        assert_eq!((p.b, p.m, p.n, p.t, p.len, p.chunk_words), (45, 242, 143, 384, 384, 170));
         // la only bounds the chunk count; the plan is identical for any
         // heavily unbalanced total.
         let p2 = plan_chunked(10_000, 100).unwrap();
@@ -1183,21 +1242,25 @@ mod tests {
     #[test]
     fn test_plan_reference_shapes() {
         // The end-to-end vector shape from the backend spec: two 2-word
-        // operands plan to b=45, 3 digits each, 5 coefficients, len 8.
+        // operands plan to b=45, 3 digits each, 5 coefficients. The
+        // mixed-radix length 3*2 = 6 covers t = 5 (the pure length would
+        // be 8).
         let p = plan(2, 2, Op::Mul).unwrap();
-        assert_eq!((p.b, p.m, p.n, p.t, p.len), (45, 3, 3, 5, 8));
+        assert_eq!((p.b, p.m, p.n, p.t, p.len), (45, 3, 3, 5, 6));
 
-        // 65,536-bit operands: b=44, 1490 digits, 2979 coefficients, len 4096.
+        // 65,536-bit operands: b=44, 1490 digits, 2979 coefficients.
+        // Mixed length 3*2^10 = 3072 covers t = 2979 (pure: 4096).
         let p = plan(1024, 1024, Op::Mul).unwrap();
-        assert_eq!((p.b, p.m, p.n, p.t, p.len), (44, 1490, 1490, 2979, 4096));
+        assert_eq!((p.b, p.m, p.n, p.t, p.len), (44, 1490, 1490, 2979, 3072));
 
-        // 179,200-bit operands: b=44 (feasible with ~1% headroom), len 8192.
+        // 179,200-bit operands: b=44 (feasible with ~1% headroom). t =
+        // 8145 needs more than 3*2^11 = 6144, so the pure length 8192 wins.
         let p = plan(2800, 2800, Op::Mul).unwrap();
         assert_eq!((p.b, p.m, p.n, p.t, p.len), (44, 4073, 4073, 8145, 8192));
 
         // Squares share the shape.
         let ps = plan(1024, 1024, Op::Sqr).unwrap();
-        assert_eq!((ps.b, ps.m, ps.n, ps.t, ps.len), (44, 1490, 1490, 2979, 4096));
+        assert_eq!((ps.b, ps.m, ps.n, ps.t, ps.len), (44, 1490, 1490, 2979, 3072));
 
         // Unbalanced within the 1:3 band.
         let p = plan(300, 120, Op::Mul).unwrap();

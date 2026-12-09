@@ -29,6 +29,13 @@
   the pointwise product and the pipeline runs no explicit bit-reversal pass (another 28-30% off
   the transform-heavy shapes; it also exposed and fixed a latent twiddle-table state dependency
   where the first stage relied on a previous stage having written W[0] = 1).
+  Mixed-radix transform lengths `3 * 2^k` (both primes carry the factor 3 in `p - 1`) remove
+  most transform-length doublings: the planner enumerates `{2^j} ∪ {3·2^j}` and scores both
+  families, so shapes that previously straddled a length cliff (up to 87% wasted transform)
+  now pick a 1.5x-granular length. The radix-3 stage needs an order-3 root per prime (banked
+  alongside the order-2^32 roots); mixed lengths carry a higher utilization floor (13/16) in
+  the multiplication window, while the squaring window keeps 7/10 and measured the FMA engine
+  ahead of its ladder replacement on every admitted mixed shape.
   A chunked pipeline for heavily unbalanced products (the short operand's spectra transformed
   once per prime and reused across the long operand's chunks) is enabled from 1000 words of the
   smaller operand. Its planner chooses the transform length and the chunk size jointly (the

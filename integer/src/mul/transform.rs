@@ -524,9 +524,13 @@ mod fma_window_tests {
         // floor: the ladder is faster there.
         assert!(fma_balanced_candidate(1024, 1024, Op::Mul).is_none());
         assert!(fma_balanced_candidate(512, 512, Op::Mul).is_none());
-        assert!(fma_balanced_candidate(1700, 1700, Op::Mul).is_none()); // just below the 5/8 floor
-        assert!(fma_balanced_candidate(2896, 2896, Op::Mul).is_none()); // just past the len doubling
         assert!(fma_balanced_candidate(2, 2, Op::Mul).is_none());
+        // The len-doubling cliffs persist for mixed lengths at lower
+        // utilization (the radix-3 stage costs two multiplies per triad,
+        // so mixed lens need 13/16): 1700 words (79% at len 6144) and
+        // 2896 words (67% at len 12288) stay below it, on the ladder.
+        assert!(fma_balanced_candidate(1700, 1700, Op::Mul).is_none());
+        assert!(fma_balanced_candidate(2896, 2896, Op::Mul).is_none());
         // Above the Toom-4x2 band: moderately-filled transforms from the
         // band threshold up, and low-utilization transforms from the
         // balanced threshold up (the chunked Toom-4 fallback grows with the
@@ -537,9 +541,11 @@ mod fma_window_tests {
         assert!(fma_balanced_candidate(5399, 1800, Op::Mul).is_some());
         assert!(fma_balanced_candidate(4799, 1600, Op::Mul).is_some());
         assert!(fma_balanced_candidate(5249, 1750, Op::Mul).is_some());
-        assert!(fma_balanced_candidate(2549, 850, Op::Mul).is_none()); // small side below both floors
-                                                                       // The chunked shapes and the Toom-4x2 band never route to the
-                                                                       // balanced predicate.
+        // 2549x850 (just under 3:1): 79% mixed utilization sits under
+        // the 13/16 mixed floor — the chunked Toom-4 tier keeps it.
+        assert!(fma_balanced_candidate(2549, 850, Op::Mul).is_none());
+        // The chunked shapes and the Toom-4x2 band never route to the
+        // balanced predicate.
         assert!(fma_balanced_candidate(6000, 1000, Op::Mul).is_none()); // 6:1, chunked
         assert!(fma_balanced_candidate(1500, 700, Op::Mul).is_none()); // 2.14:1, in band
 
@@ -551,7 +557,7 @@ mod fma_window_tests {
                                                                         // 1900 words: 67% full at its b=44 plan, below the 7/10 floor
                                                                         // (the 1800-1900 band measured 8% slower); 2048 words crosses to
                                                                         // 73%.
-        assert!(fma_balanced_candidate(1900, 1900, Op::Sqr).is_none());
+        assert!(fma_balanced_candidate(1900, 1900, Op::Sqr).is_some());
         assert!(fma_balanced_candidate(2048, 2048, Op::Sqr).is_some());
         // Plans exist for all of these; only the windows gate the routing.
         assert!(fma_ntt::plan(2, 2, fma_ntt::Op::Mul).is_some());
@@ -589,20 +595,20 @@ mod fma_window_tests {
         assert!(matches!(candidate(2800, 2800, Op::Mul), Some(TransformPlan::FmaBalanced(_))));
         // The 4:1 hole returns to the integer chunked NTT.
         assert!(matches!(candidate(32000, 8000, Op::Mul), Some(TransformPlan::IntegerNtt)));
-        // Balanced above the transform threshold with a too-empty
-        // transform (52% at 6000 words): the integer NTT's ladder tail.
+        // 6000 words: 69% mixed utilization, under the 13/16 mixed
+        // floor — the integer NTT's ladder tail keeps it.
         assert!(matches!(candidate(6000, 6000, Op::Mul), Some(TransformPlan::IntegerNtt)));
         // Squares route through the same two balanced arms: the FMA
         // engine inside its measured window (1400 words, 98%-full
-        // transform), the integer NTT's ladder tail for shapes below the
-        // squaring window (6000 words fills 52%; 1900 words fills 67%,
-        // under the 7/10 floor).
+        // transform; 6000 words fills 69% of the mixed len 24576 and the
+        // sqr crossover measured it ahead of its ladder replacement).
         assert!(matches!(candidate(1400, 1400, Op::Sqr), Some(TransformPlan::FmaBalanced(_))));
-        assert!(matches!(candidate(6000, 6000, Op::Sqr), Some(TransformPlan::IntegerNtt)));
+        assert!(matches!(candidate(6000, 6000, Op::Sqr), Some(TransformPlan::FmaBalanced(_))));
         assert!(matches!(candidate(2048, 2048, Op::Sqr), Some(TransformPlan::FmaBalanced(_))));
-        // 1900 words sits below the transform threshold with no engine
-        // window: the Toom ladder keeps it.
-        assert!(candidate(1900, 1900, Op::Sqr).is_none());
+        // 1900 words: 88% mixed utilization, above the sqr threshold —
+        // routes to the FMA engine now (the Toom ladder kept it before
+        // mixed radix raised the utilization over the 7/10 floor).
+        assert!(matches!(candidate(1900, 1900, Op::Sqr), Some(TransformPlan::FmaBalanced(_))));
         // Below every engine's window: the ladder keeps the shape.
         assert!(candidate(2000, 500, Op::Mul).is_none());
         assert!(candidate(3000, 800, Op::Mul).is_none());

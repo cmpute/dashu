@@ -176,10 +176,23 @@ def print_fma_ntt_results():
 
     for i, (k, p, g, omega) in enumerate(primes_data):
         omega_inv = mod_inv(omega, p)
+        # Order-3 root of unity (mixed-radix 3*2^k transform lengths),
+        # searched independently of the banked witness: any g' with
+        # g'^((p-1)/3) != 1 yields the root g'^((p-1)/3) (the 3-part of
+        # the group lives outside <omega>).
+        omega3 = None
+        if (p - 1) % 3 == 0:
+            for gg in range(2, 100):
+                cand = mod_pow(gg, (p - 1) // 3, p)
+                if cand != 1:
+                    assert mod_pow(cand, 3, p) == 1
+                    omega3 = cand
+                    break
         print(f"  PI={i}: p = {p}  ({k} * 2^32 + 1)")
         print(f"        witness g = {g}")
         print(f"        omega     = {omega}")
         print(f"        omega_inv = {omega_inv}")
+        print(f"        omega3    = {omega3}   (order 3: omega3^3 == 1)")
         print(f"        pinv      = {1.0 / p!r}  (binary64, nearest-even)")
         print(f"        p as f64 is exact (< 2^53): {p < 2**53}")
 

@@ -103,6 +103,14 @@ const PINV2: f64 = 8.882495761679418e-16;
 #[allow(dead_code)]
 const PINV3: f64 = 8.883919233132865e-16;
 
+/// Order-3 roots of unity (`omega3^3 == 1`, `omega3 != 1`), enabling
+/// mixed-radix transform lengths `3 * 2^k` (both `p - 1` carry the factor
+/// 3; the 3-part of the field lives outside `<omega>`, so this is an
+/// independent constant, `g^((p-1)/3)` for a small generator `g`).
+/// `P2`/`P3` have no factor 3 and are reserved for the multi-prime mode.
+const OMEGA3_0: f64 = 704078952852554.0;
+const OMEGA3_1: f64 = 708130568342567.0;
+
 /// Fused `x * y + z` with a single rounding (scalar lane).
 ///
 /// std's `f64::mul_add` is unavailable in a `no_std` build; `libm::fma`
@@ -185,6 +193,29 @@ impl Field {
         } else {
             P3
         }
+    }
+
+    /// The order-3 root of unity (`omega3^3 == 1`), for mixed-radix
+    /// transform lengths `3 * 2^k`. `None` for `P2`/`P3`, whose `p - 1`
+    /// lacks the factor 3; the planner only produces such lengths for the
+    /// two-prime fields.
+    #[inline]
+    pub(crate) fn omega3(self) -> Option<f64> {
+        // `Field` cannot be matched by const patterns (float members).
+        if self.p == P0F {
+            Some(OMEGA3_0)
+        } else if self.p == P1F {
+            Some(OMEGA3_1)
+        } else {
+            None
+        }
+    }
+
+    /// The inverse of 3 modulo the field's prime: `(2p + 1) / 3`
+    /// (exact: `p ≡ 1 (mod 3)` makes the numerator divisible).
+    #[inline]
+    pub(crate) fn inverse_of_three(self) -> f64 {
+        ((2.0 * self.p) + 1.0) / 3.0
     }
 
     /// Convert a residue in `[0, p)` back to an integer.

@@ -12,6 +12,16 @@
 //! multiplication, never by floating-point trigonometry) and shared by all
 //! blocks of the stage.
 //!
+//! Mixed-radix lengths `3 * 2^k` are supported alongside pure powers of
+//! two: the forward runs one radix-3 stage first (three-point butterflies
+//! over the three `2^k`-strided blocks, then the fractional pre-twiddles
+//! `w^{n}` / `w^{2n}`), after which the three sub-transforms are pure
+//! `2^k` and reuse the radix-2 machinery unchanged; the inverse runs the
+//! sub-sweeps first and the radix-3 combine last, carrying the whole
+//! `1/len` normalization in the fractional table. The radix-3 stage needs
+//! an order-3 root, which lives outside the order-`2^32` root's coset, so
+//! it is a separate per-field constant.
+//!
 //! Butterfly inputs, outputs and roots all stay in the canonical range
 //! `[0, p)`; see the [`field`](super::field) module for the arithmetic
 //! contracts. Stages smaller than 16 points run a scalar kernel; from 16
@@ -23,16 +33,21 @@ use wide::f64x8;
 /// In-place forward transform of `a[..len]`: natural order in,
 /// **bit-reversed order out** (Gentleman-Sande decimation in frequency).
 ///
-/// `scratch` is twiddle workspace, `scratch.len() >= len / 2`.
+/// `scratch` is twiddle workspace, `scratch.len() >= table_scratch_len(len)`.
 pub(crate) fn forward(a: &mut [f64], len: usize, field: Field, omega: f64, scratch: &mut [f64]) {
+    if len % 3 == 0 {
+        build_stage_table(scratch, len, field, omega, false);
+        forward_with_table(a, len, field, scratch);
+        return;
+    }
     dif_sweep(a, len, field, omega, scratch);
 }
 
 /// In-place forward transform of two arrays sharing each stage's twiddle
 /// table (halves the root-table cost of a plain multiplication).
 ///
-/// Both arrays must have length `len`; `scratch.len() >= len / 2`. Outputs
-/// are in bit-reversed order.
+/// Both arrays must have length `len`; `scratch.len() >= table_scratch_len(len)`.
+/// Outputs are in bit-reversed order.
 pub(crate) fn forward_pair(
     a: &mut [f64],
     b: &mut [f64],
@@ -41,6 +56,15 @@ pub(crate) fn forward_pair(
     omega: f64,
     scratch: &mut [f64],
 ) {
+    if len % 3 == 0 {
+        build_stage_table(scratch, len, field, omega, false);
+        let (_, s) = mixed_parts(len);
+        let (frac, stage) = (&scratch[..2 * s], &scratch[2 * s..]);
+        let omega3 = frac[s + s / 2];
+        let omega3sq = field.mulmod(omega3, omega3);
+        mixed_dif_pair_impl(Some(b), a, field, omega3, omega3sq, frac, stage);
+        return;
+    }
     dif_sweep_pair(a, b, len, field, omega, scratch);
 }
 
@@ -57,6 +81,11 @@ pub(crate) fn inverse(
     omega_inv: f64,
     scratch: &mut [f64],
 ) {
+    if len % 3 == 0 {
+        build_stage_table(scratch, len, field, omega_inv, true);
+        inverse_with_table(a, len, field, scratch);
+        return;
+    }
     dit_sweep(a, len, field, omega_inv, scratch);
     // Scale by the inverse of len (len is a power of two below 2^32).
     let inv_len = inverse_power_of_two_mod_p(len.trailing_zeros(), field.modulus_u64()) as f64;
@@ -76,8 +105,73 @@ pub(crate) fn inverse(
 /// with half-size `h` starts at offset `h - 1`. Building once and reusing
 /// across transforms replaces the per-stage regeneration that otherwise
 /// runs a serial scalar chain per transform call.
-pub(crate) fn build_stage_table(table: &mut [f64], len: usize, field: Field, root: f64) {
-    debug_assert!(len.is_power_of_two() && len >= 2 && table.len() + 1 >= len);
+pub(crate) fn build_stage_table(
+    table: &mut [f64],
+    len: usize,
+    field: Field,
+    root: f64,
+    inverse: bool,
+) {
+    debug_assert!(table.len() + 1 >= len && len >= 2);
+    if len % 3 == 0 {
+        let (k, s) = mixed_parts(len);
+        let omega3 = field.omega3().expect("mixed lengths need a factor-3 field");
+        // The full-length root: lenroot carries the 2^k order, omega3 the
+        // 3 order; the inverse pairs lenroot^{-1} with omega3^{-1} =
+        // omega3^2. The sub-transform root is w^3 (= lenroot^3: the
+        // omega3 part cancels under the cube, leaving order 2^k).
+        let lenroot = pow_squarings(field, root, 32 - k);
+        let omega3x = if inverse {
+            field.mulmod(omega3, omega3)
+        } else {
+            omega3
+        };
+        let w = field.mulmod(lenroot, omega3x);
+        let w2 = field.mulmod(w, w);
+        let sub_lenroot = field.mulmod(w, w2);
+        // Fractional twiddles in two stride-1 regions (the radix-3
+        // stage's SIMD butterflies load eight consecutive entries): the
+        // r = 1 outputs need w^{n}, the r = 2 outputs w^{2n}. The inverse
+        // regions fold in scale = inv3 * inv_s = 1/(3 * s): the sub-sweeps
+        // run unscaled, so the combine carries the whole 1/len
+        // normalization.
+        let inv_s = inverse_power_of_two_mod_p(k, field.modulus_u64()) as f64;
+        let scale = field.mulmod(field.inverse_of_three(), inv_s);
+        gen_twiddles(&mut table[..s], s, w, field);
+        gen_twiddles(&mut table[s..2 * s], s, w2, field);
+        if inverse {
+            let (region1, region2) = table[..2 * s].split_at_mut(s);
+            for region in [region1, region2] {
+                let mut i = 0;
+                for chunk in region.chunks_exact_mut(8) {
+                    store8(chunk, 0, field.mulmod_lanes(load8(chunk, 0), f64x8::splat(scale)));
+                    i += 8;
+                }
+                for x in &mut region[i..] {
+                    *x = field.mulmod(*x, scale);
+                }
+            }
+        }
+        // Sub-stage table (stages of the s-point sub-transform), written
+        // in ascending-h order: the prebuilt sub-sweep walk reads stage
+        // m's twiddles at offset (m/2) - 1, matching the pure layout.
+        // Stage m = 2^j uses the root sub_lenroot^(s/m) — descending
+        // squarings from sub_lenroot.
+        let mut stage_roots_sub = [1.0f64; 32];
+        stage_roots_sub[k as usize] = sub_lenroot;
+        for j in (1..k as usize).rev() {
+            stage_roots_sub[j] = field.mulmod(stage_roots_sub[j + 1], stage_roots_sub[j + 1]);
+        }
+        let mut offset = 2 * s;
+        for (stage, &root) in stage_roots_sub.iter().enumerate().skip(1).take(k as usize) {
+            let h = (1usize << stage) / 2;
+            gen_twiddles(&mut table[offset..], h, root, field);
+            offset += h;
+        }
+        debug_assert_eq!(offset + 1, len);
+        return;
+    }
+    debug_assert!(len.is_power_of_two());
     let log_len = len.trailing_zeros();
     let roots = stage_roots(field, root, log_len);
     let mut offset = 0;
@@ -93,6 +187,17 @@ pub(crate) fn build_stage_table(table: &mut [f64], len: usize, field: Field, roo
 /// natural order in, **bit-reversed order out**.
 pub(crate) fn forward_with_table(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
     debug_assert!(a.len() >= len && table.len() + 1 >= len);
+    if len % 3 == 0 {
+        let (_, s) = mixed_parts(len);
+        // The radix-3 stage uses omega3 = w^s = frac[s + s/2] (the second
+        // fractional region holds w^{2i}, so its s/2 entry is exactly the
+        // order-3 root of this transform).
+        let (frac, stage) = (&table[..2 * s], &table[2 * s..]);
+        let omega3 = frac[s + s / 2];
+        let omega3sq = field.mulmod(omega3, omega3);
+        mixed_dif_pair_impl(None, a, field, omega3, omega3sq, frac, stage);
+        return;
+    }
     for stage in (1..=len.trailing_zeros()).rev() {
         let m = 1usize << stage;
         let h = m / 2;
@@ -110,6 +215,59 @@ pub(crate) fn forward_with_table(a: &mut [f64], len: usize, field: Field, table:
 /// normalized by `1/len`.
 pub(crate) fn inverse_with_table(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
     debug_assert!(a.len() >= len && table.len() + 1 >= len);
+    if len % 3 == 0 {
+        let (k, s) = mixed_parts(len);
+        // The three s-point sub-sweeps first (unscaled — the fractional
+        // table carries the whole 1/len normalization), then the radix-3
+        // combine. The combine's omega3^{-1}/omega3^{-2} are of the same
+        // root family the forward's radix-3 stage used (omega3^(s mod 3),
+        // w^s with s = 2^k), so they alternate with k's parity.
+        let omega3 = field.omega3().expect("mixed lengths need a factor-3 field");
+        let omega3sq = field.mulmod(omega3, omega3);
+        let (omega3inv, omega3inv2) = if k % 2 == 0 {
+            (omega3sq, omega3)
+        } else {
+            (omega3, omega3sq)
+        };
+        let frac = &table[..2 * s];
+        let stage = &table[2 * s..];
+        for r in 0..3 {
+            dit_prebuilt(&mut a[r * s..(r + 1) * s], s, field, stage);
+        }
+        r3_dit_combine(&mut a[..len], s, field, omega3inv, omega3inv2, frac);
+        return;
+    }
+    dit_prebuilt(a, len, field, table);
+    // Scale by the inverse of len (len is a power of two below 2^32).
+    let inv_len = inverse_power_of_two_mod_p(len.trailing_zeros(), field.modulus_u64()) as f64;
+    debug_assert!(inv_len < field.modulus());
+    for chunk in a[..len].chunks_exact_mut(8) {
+        let v = load8(chunk, 0);
+        store8(chunk, 0, field.mulmod_lanes(v, f64x8::splat(inv_len)));
+    }
+    for x in &mut a[len - len % 8..] {
+        *x = field.mulmod(*x, inv_len);
+    }
+}
+
+/// Prebuilt-table GS-DIF walk for a pure power-of-two length: natural
+/// order in, bit-reversed order out.
+fn dif_prebuilt(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
+    for stage in (1..=len.trailing_zeros()).rev() {
+        let m = 1usize << stage;
+        let h = m / 2;
+        let w = &table[h - 1..2 * h - 1];
+        if m < 16 {
+            scalar_stage_dif(a, None, len, m, h, field, w);
+        } else {
+            simd_stage_dif(a, None, len, m, h, field, w);
+        }
+    }
+}
+
+/// Prebuilt-table CT-DIT walk for a pure power-of-two length: bit-reversed
+/// order in, natural order out, **unscaled**.
+fn dit_prebuilt(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
     for stage in 1..=len.trailing_zeros() {
         let m = 1usize << stage;
         let h = m / 2;
@@ -120,15 +278,154 @@ pub(crate) fn inverse_with_table(a: &mut [f64], len: usize, field: Field, table:
             simd_stage_dit(a, len, m, h, field, w);
         }
     }
-    // Scale by the inverse of len (len is a power of two below 2^32).
-    let inv_len = inverse_power_of_two_mod_p(len.trailing_zeros(), field.modulus_u64()) as f64;
-    debug_assert!(inv_len < field.modulus());
-    for chunk in a[..len].chunks_exact_mut(8) {
-        let v = load8(chunk, 0);
-        store8(chunk, 0, field.mulmod_lanes(v, f64x8::splat(inv_len)));
+}
+
+// --- Mixed-radix lengths 3 * 2^k -----------------------------------------
+
+/// Mixed-radix transform lengths: `len == 3 * 2^k` with `k >= 1` (the
+/// sub-transform kernels need at least two points). Returns `(k, len/3)`.
+fn mixed_parts(len: usize) -> (u32, usize) {
+    debug_assert!(len % 3 == 0 && len >= 6);
+    let s = len / 3;
+    debug_assert!(s.is_power_of_two());
+    (s.trailing_zeros(), s)
+}
+
+/// Twiddle-table entries one transform of `len` points needs: `len / 2`
+/// for pure power-of-two lengths (per-stage tables regenerate into the
+/// scratch), `len - 1` for mixed-radix lengths (fractional and sub-stage
+/// tables coexist).
+pub(crate) fn table_scratch_len(len: usize) -> usize {
+    if len % 3 == 0 {
+        len - 1
+    } else {
+        len / 2
     }
-    for x in &mut a[len - len % 8..] {
-        *x = field.mulmod(*x, inv_len);
+}
+
+/// Radix-3 decimation-in-frequency stage for a `3 * 2^k`-point transform:
+/// three-point butterflies over the three `s`-strided blocks (two omega3
+/// multiplies per triad), then the fractional pre-twiddles `w^{n}` /
+/// `w^{2n}` that make each third a plain `s`-point transform of root
+/// `w^3`. Natural order in, three `s`-point sub-spectra out: `X(3*j + r)`
+/// lives in slice `r`.
+fn r3_dif_stage(a: &mut [f64], s: usize, field: Field, omega3: f64, omega3sq: f64, frac: &[f64]) {
+    if s < 8 {
+        for n1 in 0..s {
+            let x0 = a[n1];
+            let x1 = a[n1 + s];
+            let x2 = a[n1 + 2 * s];
+            let v0 = field.addmod(field.addmod(x0, x1), x2);
+            let v1 = field
+                .addmod(field.addmod(x0, field.mulmod(omega3, x1)), field.mulmod(omega3sq, x2));
+            let v2 = field
+                .addmod(field.addmod(x0, field.mulmod(omega3sq, x1)), field.mulmod(omega3, x2));
+            a[n1] = v0;
+            a[n1 + s] = field.mulmod(v1, frac[n1]);
+            a[n1 + 2 * s] = field.mulmod(v2, frac[s + n1]);
+        }
+    } else {
+        let w3 = f64x8::splat(omega3);
+        let w3sq = f64x8::splat(omega3sq);
+        for n1 in (0..s).step_by(8) {
+            let x0 = load8(a, n1);
+            let x1 = load8(a, n1 + s);
+            let x2 = load8(a, n1 + 2 * s);
+            let v0 = field.addmod_lanes(field.addmod_lanes(x0, x1), x2);
+            let v1 = field.addmod_lanes(
+                field.addmod_lanes(x0, field.mulmod_lanes(w3, x1)),
+                field.mulmod_lanes(w3sq, x2),
+            );
+            let v2 = field.addmod_lanes(
+                field.addmod_lanes(x0, field.mulmod_lanes(w3sq, x1)),
+                field.mulmod_lanes(w3, x2),
+            );
+            let o1 = field.mulmod_lanes(v1, load8(frac, n1));
+            let o2 = field.mulmod_lanes(v2, load8(frac, s + n1));
+            store8(a, n1, v0);
+            store8(a, n1 + s, o1);
+            store8(a, n1 + 2 * s, o2);
+        }
+    }
+}
+
+/// Radix-3 decimation-in-time combine for a `3 * 2^k`-point transform
+/// (inverse): the three unscaled `s`-point sub-spectra are un-twiddled by
+/// the fractional table (`frac[0]` carries the whole `1/(3 * 2^k)`
+/// normalization) and summed with the omega3^{-r} weights.
+fn r3_dit_combine(
+    a: &mut [f64],
+    s: usize,
+    field: Field,
+    omega3inv: f64,
+    omega3inv2: f64,
+    frac: &[f64],
+) {
+    if s < 8 {
+        for n1 in 0..s {
+            let u0 = field.mulmod(a[n1], frac[0]);
+            let u1 = field.mulmod(a[n1 + s], frac[n1]);
+            let u2 = field.mulmod(a[n1 + 2 * s], frac[s + n1]);
+            a[n1] = field.addmod(field.addmod(u0, u1), u2);
+            a[n1 + s] = field.addmod(
+                field.addmod(u0, field.mulmod(omega3inv, u1)),
+                field.mulmod(omega3inv2, u2),
+            );
+            a[n1 + 2 * s] = field.addmod(
+                field.addmod(u0, field.mulmod(omega3inv2, u1)),
+                field.mulmod(omega3inv, u2),
+            );
+        }
+    } else {
+        let w1 = f64x8::splat(omega3inv);
+        let w2 = f64x8::splat(omega3inv2);
+        let t0 = f64x8::splat(frac[0]);
+        for n1 in (0..s).step_by(8) {
+            let u0 = field.mulmod_lanes(load8(a, n1), t0);
+            let u1 = field.mulmod_lanes(load8(a, n1 + s), load8(frac, n1));
+            let u2 = field.mulmod_lanes(load8(a, n1 + 2 * s), load8(frac, s + n1));
+            let m11 = field.mulmod_lanes(w1, u1);
+            let m12 = field.mulmod_lanes(w2, u2);
+            let m21 = field.mulmod_lanes(w2, u1);
+            let m22 = field.mulmod_lanes(w1, u2);
+            store8(a, n1, field.addmod_lanes(field.addmod_lanes(u0, u1), u2));
+            store8(a, n1 + s, field.addmod_lanes(field.addmod_lanes(u0, m11), m12));
+            store8(a, n1 + 2 * s, field.addmod_lanes(field.addmod_lanes(u0, m21), m22));
+        }
+    }
+}
+
+/// Mixed-radix GS-DIF: the radix-3 stage first, then the three `s`-point
+/// radix-2 sub-sweeps over the contiguous slices. `b`, when present, is
+/// transformed alongside `a`.
+fn mixed_dif_pair_impl(
+    mut b: Option<&mut [f64]>,
+    a: &mut [f64],
+    field: Field,
+    omega3: f64,
+    omega3sq: f64,
+    frac: &[f64],
+    stage: &[f64],
+) {
+    let s = frac.len() / 2;
+    let len = 3 * s;
+    debug_assert!(a.len() >= len && stage.len() + 1 >= s);
+    if let Some(bb) = &b {
+        debug_assert!(bb.len() >= len);
+    }
+    match b.as_deref_mut() {
+        None => r3_dif_stage(a, s, field, omega3, omega3sq, frac),
+        Some(bb) => {
+            r3_dif_stage(a, s, field, omega3, omega3sq, frac);
+            r3_dif_stage(bb, s, field, omega3, omega3sq, frac);
+        }
+    }
+    for r in 0..3 {
+        let lo = r * s;
+        dif_prebuilt(&mut a[lo..lo + s], s, field, stage);
+        if let Some(bb) = b.as_deref_mut() {
+            dif_prebuilt(&mut bb[lo..lo + s], s, field, stage);
+        }
     }
 }
 
@@ -485,8 +782,17 @@ mod tests {
         let p = field.modulus_u64();
         let (omega, _) = omega_of(field);
         let l = input.len() as u64;
-        // The transform's root is omega^(2^32/l), of order l.
-        let lroot = pow_mod(omega as u64, (1u64 << 32) / l, p);
+        // The transform's root is omega^(2^32/l) for pure powers of two;
+        // for mixed 3*2^k lengths, omega^(2^(32-k)) * omega3 (the order-3
+        // part of the group lives outside <omega>).
+        let lroot = if l % 3 == 0 {
+            let k = (l / 3).trailing_zeros();
+            let lr2 = pow_mod(omega as u64, 1u64 << (32 - k), p) as u128;
+            let omega3 = field.omega3().expect("test field") as u128;
+            (lr2 * omega3 % p as u128) as u64
+        } else {
+            pow_mod(omega as u64, (1u64 << 32) / l, p)
+        };
         (0..l as usize)
             .map(|k| {
                 let mut acc: u128 = 0;
@@ -539,20 +845,35 @@ mod tests {
     fn test_forward_matches_naive_dft() {
         for field in [Field::P0, Field::P1] {
             let mut state = 0xdead_beef_cafe_0001u64;
-            for &len in &[2usize, 4, 8, 16, 32] {
+            for &len in &[2usize, 4, 6, 8, 12, 16, 24, 32, 48, 96] {
                 let input = random_input(field, len, &mut state);
                 let expected = naive_dft(&input, field);
 
                 let mut buf = as_f64(&input);
-                forward(&mut buf, len, field, omega_of(field).0, &mut vec![0.0; len / 2]);
-                // The GS-DIF output is bit-reversed: position i holds
-                // X[rev(i)] of the natural-order spectrum.
-                for (i, &e) in expected.iter().enumerate() {
+                forward(
+                    &mut buf,
+                    len,
+                    field,
+                    omega_of(field).0,
+                    &mut vec![0.0; table_scratch_len(len)],
+                );
+                // Pure lengths: position i holds X[rev(i)]. Mixed
+                // lengths: position s*S + j' holds X[3*rev_S(j') + s]
+                // (the radix-3 stage makes every third frequency a
+                // slice; the sub-sweep bit-reverses within it).
+                let freq_at = |i: usize| -> usize {
+                    if len % 3 == 0 {
+                        let s = len / 3;
+                        3 * rev_index(i % s, s) + i / s
+                    } else {
+                        rev_index(i, len)
+                    }
+                };
+                for i in 0..len {
                     assert_eq!(
-                        buf[rev_index(i, len)],
-                        e as f64,
-                        "field {field:?} len {len} k={k}",
-                        k = i
+                        buf[i],
+                        expected[freq_at(i)] as f64,
+                        "field {field:?} len {len} pos {i}"
                     );
                 }
             }
@@ -564,10 +885,10 @@ mod tests {
         for field in [Field::P0, Field::P1] {
             let (omega, omega_inv) = omega_of(field);
             let mut state = 0xdead_beef_cafe_0002u64;
-            for &len in &[2usize, 4, 8, 16, 32, 64] {
+            for &len in &[2usize, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96] {
                 let input = random_input(field, len, &mut state);
                 let mut buf = as_f64(&input);
-                let mut scratch = vec![0.0; len / 2];
+                let mut scratch = vec![0.0; table_scratch_len(len)];
                 forward(&mut buf, len, field, omega, &mut scratch);
                 inverse(&mut buf, len, field, omega_inv, &mut scratch);
                 for (i, &x) in input.iter().enumerate() {
@@ -586,7 +907,7 @@ mod tests {
             let mut state = 0xdead_beef_cafe_0005u64;
             for &len in &[2usize, 4, 8, 32, 64] {
                 let input = random_input(field, len, &mut state);
-                let mut scratch = vec![0.0; len / 2];
+                let mut scratch = vec![0.0; table_scratch_len(len)];
 
                 let mut buf1 = as_f64(&input);
                 forward(&mut buf1, len, field, omega, &mut scratch);
@@ -594,8 +915,8 @@ mod tests {
 
                 let mut fwd_table = vec![0.0; len - 1];
                 let mut inv_table = vec![0.0; len - 1];
-                build_stage_table(&mut fwd_table, len, field, omega);
-                build_stage_table(&mut inv_table, len, field, omega_inv);
+                build_stage_table(&mut fwd_table, len, field, omega, false);
+                build_stage_table(&mut inv_table, len, field, omega_inv, true);
                 let mut buf2 = as_f64(&input);
                 forward_with_table(&mut buf2, len, field, &fwd_table);
                 inverse_with_table(&mut buf2, len, field, &inv_table);
@@ -635,14 +956,14 @@ mod tests {
         for field in [Field::P0, Field::P1] {
             let (omega, omega_inv) = omega_of(field);
             let mut state = 0xdead_beef_cafe_0003u64;
-            for &len in &[4usize, 8, 16, 32] {
+            for &len in &[4usize, 6, 8, 12, 16, 24, 32, 48] {
                 let a = random_input(field, len, &mut state);
                 let b = random_input(field, len, &mut state);
                 let expected = naive_cyclic_conv(&a, &b, field);
 
                 let mut fa = as_f64(&a);
                 let mut fb = as_f64(&b);
-                let mut scratch = vec![0.0; len / 2];
+                let mut scratch = vec![0.0; table_scratch_len(len)];
                 forward_pair(&mut fa, &mut fb, len, field, omega, &mut scratch);
                 pointwise_mul(&mut fa, &fb, len, field);
                 inverse(&mut fa, len, field, omega_inv, &mut scratch);
@@ -675,7 +996,7 @@ mod tests {
                 let input = random_input(field, len, &mut state);
                 let expected = naive_dft(&input, field);
                 let mut buf = as_f64(&input);
-                let mut scratch = vec![0.0; len / 2];
+                let mut scratch = vec![0.0; table_scratch_len(len)];
                 forward(&mut buf, len, field, omega, &mut scratch);
                 for (i, &e) in expected.iter().enumerate() {
                     assert_eq!(
