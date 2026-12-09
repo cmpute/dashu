@@ -232,11 +232,21 @@ mod tests {
             pattern_words(n, 0x0123_4567_89ab_cdef),
             vec![Word::MAX; n],
             {
+                let mut one_below = vec![Word::MAX; n];
+                one_below[0] -= 1;
+                one_below
+            },
+            {
                 let mut half = vec![0 as Word; n];
                 half[n - 1] = 1 << (WORD_BITS - 1);
                 half
             },
             pattern_words(n, 0x8000_0000_0000_0001),
+            {
+                let mut top_one = vec![0 as Word; n];
+                top_one[n - 1] = 1;
+                top_one
+            },
         ];
         // normalize everything the same way the divisor constructor does
         for case in &mut cases {
@@ -299,7 +309,7 @@ mod tests {
 
     #[test]
     fn test_preinverse_matches_definition() {
-        for n in [3usize, 4, 8, 16, 32] {
+        for n in [3usize, 4, 8, 9, 13, 16, 32, 64, 100] {
             for d in divisor_cases(n) {
                 let dinv = compute_preinverse(&d);
                 let d_ubig = UBig::from_words(&d);

@@ -1,5 +1,5 @@
 //! Property tests for divisions against a `ConstDivisor`, focused on the preinverse
-//! block kernel (`new_with_preinverse`): dividends at least twice as long as the divisor.
+//! block kernel (`new_with_full_preinv`): dividends at least twice as long as the divisor.
 //!
 //! Every case compares the preinverse divisor against both the plain `ConstDivisor::new`
 //! and the ordinary `/` / `%` operators, and checks the division identity `q·d + r == x`
@@ -71,7 +71,7 @@ fn adversarial_dividend(d: &UBig) -> impl Strategy<Value = UBig> {
 }
 
 fn assert_long_division(x: &UBig, d: &UBig) -> Result<(), TestCaseError> {
-    let ring = ConstDivisor::new_with_preinverse(d.clone());
+    let ring = ConstDivisor::new_with_full_preinv(d.clone());
     let plain = ConstDivisor::new(d.clone());
 
     let (q_ref, r_ref) = x.div_rem(d);

@@ -106,7 +106,7 @@ fn test_const_div() {
 }
 
 /// Multi-word divisors × much longer dividends: the domain of the preinverse block
-/// kernel. The plain `new` divisor and the `new_with_preinverse` divisor must both agree
+/// kernel. The plain `new` divisor and the `new_with_full_preinv` divisor must both agree
 /// with the plain division operators bit for bit.
 ///
 /// The divisors are chosen ≥3 words on every supported word width and exercise the
@@ -129,7 +129,7 @@ fn test_const_div_long_dividend() {
         assert!(d.as_words().len() >= 3, "divisor must reach ConstLargeDivisor");
         let d_len = d.as_words().len();
         let plain = &(ConstDivisor::new(d.clone()));
-        let preinv = &(ConstDivisor::new_with_preinverse(d.clone()));
+        let preinv = &(ConstDivisor::new_with_full_preinv(d.clone()));
         assert_eq!(plain, preinv, "value equality must ignore the cached preinverse");
         assert_eq!(preinv.value(), *d);
 

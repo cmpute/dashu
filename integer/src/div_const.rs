@@ -176,7 +176,7 @@ impl ConstLargeDivisor {
 
     /// Create a const divisor with multiple words, precomputing a divisor-sized
     /// reciprocal for faster divisions of much longer dividends.
-    pub fn new_with_preinverse(mut n: Buffer) -> Self {
+    pub fn new_with_full_preinv(mut n: Buffer) -> Self {
         let (shift, fast_div_top) = crate::div::normalize(&mut n);
         let normalized_divisor = n.into_boxed_slice();
         let preinverse = Some(div::preinv::compute_preinverse(&normalized_divisor));
@@ -335,7 +335,7 @@ fn repr_from(n: UBig, with_preinverse: bool) -> ConstDivisorRepr {
             }
         }
         TypedRepr::Large(words) => ConstDivisorRepr::Large(if with_preinverse {
-            ConstLargeDivisor::new_with_preinverse(words)
+            ConstLargeDivisor::new_with_full_preinv(words)
         } else {
             ConstLargeDivisor::new(words)
         }),
@@ -373,12 +373,12 @@ impl ConstDivisor {
     /// ```
     /// use dashu_int::{fast_div::ConstDivisor, UBig};
     ///
-    /// let m = ConstDivisor::new_with_preinverse(UBig::from(3u8).pow(200));
+    /// let m = ConstDivisor::new_with_full_preinv(UBig::from(3u8).pow(200));
     /// let x = UBig::from(2u8).pow(2000);
     /// // the dividend is ~4x the divisor: the reduction takes the preinverse fast path
     /// assert_eq!(&x % &m, &x % UBig::from(3u8).pow(200));
     /// ```
-    pub fn new_with_preinverse(n: UBig) -> ConstDivisor {
+    pub fn new_with_full_preinv(n: UBig) -> ConstDivisor {
         Self(repr_from(n, true))
     }
 

@@ -315,7 +315,7 @@ add_ibig_binop_benchmark!(ibig_mul, mul, 7);
 add_ibig_binop_benchmark!(ibig_div, div, 6);
 
 /// Reducing a dividend much longer than the divisor through a `ConstDivisor`:
-/// the plain constructor versus the divisor-sized reciprocal (`new_with_preinverse`),
+/// the plain constructor versus the divisor-sized reciprocal (`new_with_full_preinv`),
 /// which the preinverse block kernel engages for dividends ≥ 2× the divisor.
 fn ubig_long_mod(criterion: &mut Criterion) {
     let mut rng = StdRng::seed_from_u64(SEED);
@@ -330,7 +330,7 @@ fn ubig_long_mod(criterion: &mut Criterion) {
         let x = random_ubig(dividend_bits, &mut rng);
         let m = random_ubig(divisor_bits, &mut rng);
         let plain = ConstDivisor::new(m.clone());
-        let preinv = ConstDivisor::new_with_preinverse(m);
+        let preinv = ConstDivisor::new_with_full_preinv(m);
 
         let label = format!("{}/{}", dividend_bits / 1000, divisor_bits / 1000);
         group.bench_function(BenchmarkId::new("new", &label), |bencher| {

@@ -61,13 +61,13 @@ let y = ring.reduce(55443);
 assert_eq!(format!("{}", x - y), "6902 (mod 10000)");
 ```
 
-When the dividends are much longer than the modulus — batch trial division, product and remainder trees — construct the divisor with `new_with_preinverse`: it precomputes a divisor-sized reciprocal, and `%`, `div_rem` and `reduce` then process a long dividend one modulus-length block at a time instead of running the generic division. Once the dividend is a few times the modulus this roughly halves the reduction time; construction pays one extra division at twice the modulus length.
+When the dividends are much longer than the modulus — batch trial division, product and remainder trees — construct the divisor with `new_with_full_preinv`: it precomputes a divisor-sized reciprocal, and `%`, `div_rem` and `reduce` then process a long dividend one modulus-length block at a time instead of running the generic division. Once the dividend is a few times the modulus this roughly halves the reduction time; construction pays one extra division at twice the modulus length.
 
 ```rust
 use dashu::integer::{UBig, fast_div::ConstDivisor};
 
 let m = UBig::from(2u8).pow(4096) - UBig::from(1u8);
-let ring = ConstDivisor::new_with_preinverse(m.clone());
+let ring = ConstDivisor::new_with_full_preinv(m.clone());
 let x = UBig::from(2u8).pow(65536);
 assert_eq!(&x % &ring, ring.reduce(x).residue());
 ```

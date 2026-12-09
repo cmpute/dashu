@@ -15,7 +15,7 @@
   fixed four allocations regardless of the index. On a Selfridge strong-Lucas corpus it is 2.7×
   faster than the value-API ladder at 128 bits, 3.0× at 256, 2.3× at 512, 2.5× at 1024, 1.9× at
   2048 and 2.0× at 4096.
-- `ConstDivisor::new_with_preinverse`: a divisor that additionally stores a divisor-sized
+- `ConstDivisor::new_with_full_preinv`: a divisor that additionally stores a divisor-sized
   reciprocal, making `%`, `div_rem` and `reduce` substantially faster when the dividend is
   at least twice as long as the divisor (batch trial division, remainder trees, ECPP-style
   primality proving). A long dividend is reduced one divisor-length block at a time with two
