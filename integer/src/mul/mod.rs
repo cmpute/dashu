@@ -801,6 +801,31 @@ fn band_budget_envelope(total: usize) -> Layout {
 /// * shapes beyond the largest transform are split into pieces multiplied one after the
 ///   other ([`pieces_budget`]), each of which is again a shape within the caps.
 pub(crate) fn memory_chain_budget_envelope(total_cap: usize, smaller_cap: usize) -> Layout {
+    memory_chain_budget_envelope_inner(total_cap, smaller_cap, true)
+}
+
+/// [`memory_chain_budget_envelope`] with the chunked FMA arm suppressed.
+///
+/// Bounds shapes whose dispatch provably cannot re-enter the chunked FMA
+/// backend: the chunked backend's own envelope needs this to bound its
+/// nested tail re-dispatch without circular recursion (a nested chunked
+/// tail is followed by another tail below the chunking ratio, so one
+/// chunk-free level is exact — see
+/// [`fma_ntt::memory_requirement_chunked_envelope`]). The other arms are
+/// closed-form bounds without recursion, so the full ladder/band/transform
+/// coverage stays in place.
+pub(crate) fn memory_chain_budget_envelope_without_chunked(
+    total_cap: usize,
+    smaller_cap: usize,
+) -> Layout {
+    memory_chain_budget_envelope_inner(total_cap, smaller_cap, false)
+}
+
+fn memory_chain_budget_envelope_inner(
+    total_cap: usize,
+    smaller_cap: usize,
+    include_chunked_fma: bool,
+) -> Layout {
     let cap = smaller_cap.min(total_cap / 2);
     if cap == 0 {
         return memory::zero_layout();
@@ -859,7 +884,7 @@ pub(crate) fn memory_chain_budget_envelope(total_cap: usize, smaller_cap: usize)
             target_pointer_width = "32"
         ))
     ))]
-    if cap >= threshold::fma_ntt_chunked() {
+    if include_chunked_fma && cap >= threshold::fma_ntt_chunked() {
         best =
             memory::max_layout(best, fma_ntt::memory_requirement_chunked_envelope(total_cap, cap));
     }

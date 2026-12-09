@@ -258,7 +258,7 @@ pub(crate) fn memory_requirement_envelope(total_cap: usize) -> Layout {
 /// The short operand is packed and transformed once per prime; the long
 /// operand is processed in chunks of `chunk_words` words, each chunk
 /// convolved against the cached spectra at the same transform length.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ChunkedPlan {
     /// Digit width in bits.
     pub(crate) b: u32,
@@ -270,53 +270,167 @@ pub(crate) struct ChunkedPlan {
     pub(crate) t: usize,
     /// Transform length (power of two, `>= max(t, 2)`).
     pub(crate) len: usize,
-    /// Long-operand chunk size in words (twice the short operand).
+    /// Long-operand chunk size in words (`>= lb`, chosen jointly with
+    /// `len` by the planner).
     pub(crate) chunk_words: usize,
 }
 
 /// Select the transform parameters for a chunked multiplication with
 /// operands of `la >= 2 * lb >= lb` words, or `None` when no digit width
-/// fits the two-prime capacity.
+/// fits the two-prime capacity (shapes below `2 * lb` may have no valid
+/// chunk split and also return `None`).
 ///
-/// Chunks of `2 * lb` words mirror the integer NTT's chunking. Feasibility
-/// per chunk convolution: `n * (2^b - 1)^2 < P` (`min(m, n) = n`, since
-/// `m` counts twice the short operand's bits at the same width).
+/// The digit width is the widest feasible one: it minimizes the digit count
+/// (hence the pack/pointwise/CRT work) and maximizes the words any
+/// transform length can hold. The chunk length and transform length are
+/// then chosen jointly — inheriting the integer NTT's fixed `2 * lb`
+/// chunking can push the chunk convolution just past a length doubling
+/// (e.g. 48_000 x 8_000 words lands on len 65_536 with 54% utilization,
+/// measured 1.38x slower than the adaptive choice). A chunk of `w` words
+/// at digit width `b` needs `ceil(64w/b) + n - 1` convolution points, so a
+/// length `len` holds at most `(len - n + 1) * b / 64` words per chunk;
+/// candidates are scored by [`chunk_transform_butterflies`] plus the
+/// calibrated [`tail_dispatch_cost`].
 pub(crate) fn plan_chunked(la: usize, lb: usize) -> Option<ChunkedPlan> {
     if la == 0 || lb == 0 {
         return None;
     }
-    let chunk_words = lb.checked_mul(2)?;
-    let chunk_bits = chunk_words as u64 * u64::from(Word::BITS);
     let lb_bits = lb as u64 * u64::from(Word::BITS);
     let capacity: u128 = (P0 as u128) * (P1 as u128);
 
     for b in (MIN_DIGIT_BITS..=MAX_DIGIT_BITS_TWO_PRIME).rev() {
-        let m = (chunk_bits + u64::from(b) - 1) / u64::from(b);
         let n = (lb_bits + u64::from(b) - 1) / u64::from(b);
-        let t = m.checked_add(n)?.checked_sub(1)?;
-        if t > MAX_LEN_POINTS {
-            continue;
-        }
-        let len = t.checked_next_power_of_two()?.max(2);
-        if len as u128 > MAX_LEN_POINTS as u128 {
-            continue;
-        }
         let digit_max = (1u128 << b) - 1;
         let coeff_bound = (capacity - 1) / (digit_max * digit_max);
         if n as u128 > coeff_bound {
             continue;
         }
-        let (m, n, t, len) = (m as usize, n as usize, t as usize, len as usize);
-        return Some(ChunkedPlan {
-            b,
-            m,
-            n,
-            t,
-            len,
-            chunk_words,
-        });
+        if let Some(plan) = best_chunked_shape(la, lb, b, n as usize) {
+            return Some(plan);
+        }
+        // No shape at this width fits under MAX_LEN_POINTS; a narrower
+        // width only produces more digits and a longer convolution, so
+        // there is nothing to try below.
+        return None;
     }
     None
+}
+
+/// Butterfly count of one plan's chunk transforms: per prime, the short
+/// operand's forward transform once plus a forward/inverse pair per full
+/// chunk, two primes in total; a transform of `len` points costs
+/// `(len / 2) * log2(len)` radix-2 butterflies.
+fn chunk_transform_butterflies(la: usize, chunk_words: usize, len: usize) -> u64 {
+    let fulls = (la / chunk_words) as u64;
+    2u64.saturating_mul(1 + 2 * fulls)
+        .saturating_mul(len as u64 / 2)
+        .saturating_mul(u64::from(len.trailing_zeros()))
+}
+
+/// Relative cost of a plan's tail re-dispatch, on the butterfly scale of
+/// [`chunk_transform_butterflies`]. The tail `(ta, tb)` re-enters the
+/// dispatcher as a fresh multiply; the estimate prices it as a
+/// transform-based multiply at the integer NTT's 48-bit packing over two
+/// primes, weighted by 5/2 for the per-butterfly work a one-shot multiply
+/// pays and the chunk loop amortizes (pack, pointwise, CRT, write-back).
+/// The 48-bit width and the 5/2 weight are calibrated against the measured
+/// plans of `crossover_fma_ntt_chunked_plans`, which they rank correctly.
+fn tail_dispatch_cost(ta: usize, tb: usize) -> u64 {
+    let (ta, tb) = if ta >= tb { (ta, tb) } else { (tb, ta) };
+    if ta == 0 {
+        return 0;
+    }
+    let word_bits = u64::from(Word::BITS);
+    let digits_a = (ta as u64 * word_bits + 47) / 48;
+    let digits_b = (tb as u64 * word_bits + 47) / 48;
+    let t = digits_a + digits_b - 1;
+    let len = t.max(2).next_power_of_two();
+    5u64.saturating_mul(len / 2)
+        .saturating_mul(u64::from(len.trailing_zeros()))
+}
+
+/// Best `(len, chunk_words)` pair at the given digit width, or `None` when
+/// no candidate fits under [`MAX_LEN_POINTS`].
+///
+/// For each candidate length, three chunkings are considered: the integer
+/// scheme's `2 * lb`, the length's full chunk capacity `(len - n + 1) * b /
+/// 64` words, and an aligned equal-chunk split of `la` (no tail). Scoring
+/// is by [`chunk_transform_butterflies`]; exact ties prefer the larger
+/// chunk (fewer fixed per-chunk costs).
+fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedPlan> {
+    let word_bits = u64::from(Word::BITS);
+    let bits = u64::from(b);
+    let (la64, lb64) = (la as u64, lb as u64);
+    // Longest useful transform: the next power of two past the convolution
+    // of one 2*lb chunk (smaller chunks never need more points).
+    let m_base = (2 * lb64 * word_bits + bits - 1) / bits;
+    let t_base = m_base.checked_add(n as u64)?.checked_sub(1)?;
+    if t_base > MAX_LEN_POINTS {
+        return None;
+    }
+    let len_max = t_base.max(2).next_power_of_two();
+
+    let mut best: Option<(u64, ChunkedPlan)> = None;
+    let mut consider = |len: u64, chunk: u64| {
+        if chunk < lb64 || chunk > la64 {
+            return; // chunk-callback contract, and at least one full chunk
+        }
+        let m = (chunk * word_bits + bits - 1) / bits;
+        let t = m + n as u64 - 1;
+        if t > len {
+            return;
+        }
+        let mut score = chunk_transform_butterflies(la, chunk as usize, len as usize);
+        let tail = la64 % chunk;
+        if tail > 0 {
+            let (ta, tb) = if tail >= lb64 {
+                (tail, lb64)
+            } else {
+                (lb64, tail)
+            };
+            score = score.saturating_add(tail_dispatch_cost(ta as usize, tb as usize));
+        }
+        let plan = ChunkedPlan {
+            b,
+            m: m as usize,
+            n,
+            t: t as usize,
+            len: len as usize,
+            chunk_words: chunk as usize,
+        };
+        let better = match &best {
+            None => true,
+            Some((bs, bp)) => score < *bs || (score == *bs && plan.chunk_words > bp.chunk_words),
+        };
+        if better {
+            best = Some((score, plan));
+        }
+    };
+
+    let mut len: u64 = 2;
+    while len <= len_max {
+        if len + 1 >= n as u64 {
+            // Maximum words one chunk may hold at this length.
+            let cap = (len + 1 - n as u64) * bits / word_bits;
+            consider(len, 2 * lb64); // the integer scheme's chunking
+            consider(len, cap); // full capacity chunk
+                                // Aligned chunking: equal chunks that divide `la` (no tail).
+                                // cap == 0 means the length cannot hold a single word per
+                                // chunk; checked arithmetic simply skips it.
+            let fulls = cap
+                .checked_sub(1)
+                .and_then(|c| la64.checked_add(c))
+                .and_then(|v| v.checked_div(cap));
+            if let Some(fulls) = fulls {
+                let chunk = la64 / fulls;
+                if chunk * fulls == la64 {
+                    consider(len, chunk);
+                }
+            }
+        }
+        len *= 2;
+    }
+    best.map(|(_, plan)| plan)
 }
 
 /// Exact scratch budget of one [`add_signed_product_chunked`] call with
@@ -350,22 +464,50 @@ pub(crate) fn memory_requirement_chunked_plan(plan: &ChunkedPlan, la: usize, lb:
 /// chunked shape with total operand length `<= total_cap` words and
 /// smaller operand `<= smaller_cap` words.
 ///
-/// A chunk convolution has `t <= ceil(64 * (3 * smaller_cap) / 40)` at the
-/// narrowest digit width (chunk + short operand carry at most three times
-/// the smaller operand's bits), the same length cap as any plan, and the
-/// chunk plus product regions are bounded by three times the smaller cap.
-pub(crate) fn memory_requirement_chunked_envelope(total_cap: usize, smaller_cap: usize) -> Layout {
-    let bits = smaller_cap as u128 * 3 * u128::from(Word::BITS);
-    let t_cap = u64::try_from((bits + 39) / 40)
+/// Every plan at this smaller side has `len <= len_cap` (the largest
+/// candidate length is the `2 * smaller` chunk's convolution at the
+/// narrowest digit width — the candidate lengths never exceed it) and
+/// `chunk_words <= cc`: a chunk of `w` words needs
+/// `ceil(64 w / b) + n - 1 <= len` points at digit width `b <= 45`, so
+/// `w <= (len_cap + 1) * 45 / 64`. Both bounds depend only on the smaller
+/// side, so the envelope is independent of (and monotone in) the total.
+///
+/// The tail `(ta, tb)` re-dispatches through the ladder with
+/// `ta < cc, tb <= smaller_cap`. When `ta < 3 * smaller_cap` the
+/// dispatcher cannot re-enter the chunked backend (`is_chunked` is false),
+/// so a chunk-free chain envelope bounds it. When
+/// `ta >= 3 * smaller_cap`, the nested chunked plan obeys the same
+/// `len_cap`/`cc` bounds and its own tail is again below
+/// `3 * smaller_cap`: a nested tail that large would need
+/// `ta >= chunk + 3 * smaller_cap > cc + 3 * smaller_cap`, past the chunk
+/// bound (the planner only picks `chunk < la`, so `ta mod chunk` subtracts
+/// at least one full chunk). One nested plan's own budget plus the
+/// chunk-free envelope therefore dominates either case, and level 0's own
+/// budget is alive through both, giving `own + (own + plain)`.
+pub(crate) fn memory_requirement_chunked_envelope(_total_cap: usize, smaller_cap: usize) -> Layout {
+    let bits_cap = smaller_cap as u128 * 3 * u128::from(Word::BITS);
+    let t_cap = u64::try_from((bits_cap + 39) / 40)
         .unwrap_or(u64::MAX)
         .min(MAX_LEN_POINTS);
     let len_cap = t_cap.max(2).next_power_of_two().min(MAX_LEN_POINTS);
+    let cc = u64::try_from(
+        u128::from(len_cap.saturating_add(1)) * u128::from(MAX_DIGIT_BITS_TWO_PRIME)
+            / u128::from(Word::BITS),
+    )
+    .unwrap_or(u64::MAX);
     let lane_words = mem::size_of::<f64>() / mem::size_of::<Word>();
-    let total_words = (3 * len_cap + len_cap / 2) as usize * lane_words
-        + 2 * t_cap as usize
-        + 3 * total_cap.min(smaller_cap.saturating_mul(3))
+    // f64: b-hat (2*len) + twiddle workspace (len/2) + work array (len);
+    // u64: residues (2*t), the chunk product (chunk + smaller), slack.
+    let own_words = (2 * len_cap + len_cap / 2 + len_cap) as usize * lane_words
+        + t_cap as usize * 2
+        + (cc.saturating_add(smaller_cap as u64)) as usize
         + 64;
-    memory::array_layout::<Word>(total_words)
+    let own = memory::array_layout::<Word>(own_words);
+    let plain = super::memory_chain_budget_envelope_without_chunked(
+        usize::try_from(cc.saturating_add(smaller_cap as u64)).unwrap_or(usize::MAX),
+        smaller_cap,
+    );
+    memory::add_layout(own, memory::add_layout(own, plain))
 }
 
 /// `c += sign * a * b` under the given chunked plan (`a >= 2 * b` words as
@@ -915,10 +1057,14 @@ mod tests {
 
     #[test]
     fn test_plan_chunked_reference_shapes() {
-        // lb = 100 words: chunk = 200 words; at b=45 the chunk convolution
-        // has 285 + 143 - 1 = 427 significant coefficients, len 512.
+        // lb = 100 words at b = 45. The fixed 2*lb chunking would run
+        // chunks of 200 words (285 + 143 - 1 = 427 significant
+        // coefficients at len 512) and three of them for la = 600. At the
+        // same length the full chunk capacity is (512 - 143 + 1) * 45 / 64
+        // = 260 words (m = 370, t = 512 = len), so the planner trades the
+        // third chunk transform for one extra 80-word tail dispatch.
         let p = plan_chunked(600, 100).unwrap();
-        assert_eq!((p.b, p.m, p.n, p.t, p.len, p.chunk_words), (45, 285, 143, 427, 512, 200));
+        assert_eq!((p.b, p.m, p.n, p.t, p.len, p.chunk_words), (45, 370, 143, 512, 512, 260));
         // la only bounds the chunk count; the plan is identical for any
         // heavily unbalanced total.
         let p2 = plan_chunked(10_000, 100).unwrap();
@@ -1238,6 +1384,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_chunked_envelope_covers_exact_budget() {
+        // The chunked envelope must dominate the exact budget of every
+        // shape within its caps — division and GCD recursions route through
+        // envelopes without knowing the operand lengths. The sweep covers
+        // every candidate class the planner can pick (capacity chunks with
+        // large tails, aligned no-tail chunkings, near-boundary shapes).
+        for &(lb, la) in &[
+            (100usize, 300),
+            (100, 600),
+            (100, 1_001),
+            (100, 5_000),
+            (200, 2_000),
+            (333, 3_999),
+            (1_000, 3_000),
+            (1_000, 4_000),
+            (8_000, 48_000),
+            (8_000, 80_000),
+        ] {
+            let plan = plan_chunked(la, lb).expect("chunked plan feasible");
+            let exact = memory_requirement_chunked_plan(&plan, la, lb);
+            let env = memory_requirement_chunked_envelope(la + lb, lb);
+            assert!(
+                exact.size() <= env.size(),
+                "exact {exact:?} > chunked envelope {env:?} at {la}x{lb} (chunk {})",
+                plan.chunk_words
+            );
+        }
+    }
+
     /// Benchmark the forced FMA-NTT backend against the kernels it would
     /// replace (Toom-4, the integer NTT) and against the default dispatch
     /// (which has the backend disabled by default), for balanced shapes and
@@ -1544,8 +1720,8 @@ mod tests {
             let word_bits = u64::from(Word::BITS);
             let mut out: Vec<(u64, ChunkedPlan)> = Vec::new();
             let mut push = |len: u64, chunk: u64| {
-                if chunk < lb as u64 || chunk >= la as u64 {
-                    return; // helper contract, and at least one full chunk
+                if chunk < lb as u64 || chunk > la as u64 {
+                    return; // chunk-callback contract, and at least one full chunk
                 }
                 let m = (chunk * word_bits + b - 1) / b;
                 let t = m + n - 1;
@@ -1580,11 +1756,17 @@ mod tests {
                     push(len, 2 * lb as u64); // capped at the integer scheme's shape
                     push(len, cap); // uncapped capacity
                                     // Aligned chunking: `ceil(la / cap)` equal chunks that
-                                    // divide `la` exactly (no tail).
-                    let fulls = (la as u64).div_ceil(cap);
-                    let chunk = la as u64 / fulls;
-                    if chunk * fulls == la as u64 {
-                        push(len, chunk);
+                                    // divide `la` exactly (no tail); cap == 0 simply skips.
+                    let la64 = la as u64;
+                    let fulls = cap
+                        .checked_sub(1)
+                        .and_then(|c| la64.checked_add(c))
+                        .and_then(|v| v.checked_div(cap));
+                    if let Some(fulls) = fulls {
+                        let chunk = la64 / fulls;
+                        if chunk * fulls == la64 {
+                            push(len, chunk);
+                        }
                     }
                 }
                 len *= 2;
@@ -1691,7 +1873,7 @@ mod tests {
                     format!("{s}x{tail_words}")
                 };
                 println!(
-                    "fma: b={} len={} util={:>2}% chunk={} fulls={} tail={} score={} : \
+                    "fma: b={} len={} util={:>2}% chunk={} fulls={} tail={} score={}{} : \
                      {:.3} ms ({:.3}x intntt)",
                     plan.b,
                     plan.len,
@@ -1700,6 +1882,7 @@ mod tests {
                     l / plan.chunk_words,
                     tail_str,
                     score,
+                    if plan == base { " <- planner" } else { "" },
                     t,
                     t / t_int
                 );
