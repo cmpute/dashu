@@ -13,6 +13,34 @@ let b = UBig::from(8u8);
 assert_eq!((&a).gcd(&b), UBig::from(4u8));
 ```
 
+## 部分欧几里得算法
+
+`PartialEuclid` trait（来自 `dashu-base`，已为 `UBig` 实现）在 `(a, b)` 上运行带提前中止的欧
+几里得算法：返回标准欧几里得序列中首个满足 `curr <= bound` 的相邻余数对 `(prev, curr)`，即
+`prev > bound >= curr`。若 `b` 本身已不超过界，则直接返回 `(a, b)`；若序列先终止，则返回
+`(gcd, 0)`。当 `a <= b` 或 `a <= bound` 时 panic。
+
+这是 [Cornacchia 方法]求解 $x^2 + d\,y^2 = m$ 所需的余数预言机：对 `(m, r)`——其中
+$r^2 \equiv -d \pmod m$——以 `bound = √m` 运行部分欧几里得算法，然后检查 `m - curr²` 是否为
+`d` 的完全平方倍数。
+
+```rust
+use dashu::base::PartialEuclid;
+use dashu::integer::UBig;
+
+// (34889, 12125) 的欧几里得序列为 34889, 12125, 10639, 1486, 237, 64, ...
+let (prev, curr) = UBig::from(34889u32)
+    .partial_euclid(UBig::from(12125u32), &UBig::from(186u32)); // bound = ⌊√34889⌋
+assert_eq!(prev, UBig::from(237u32));
+assert_eq!(curr, UBig::from(64u32));
+```
+
+多字核心与 `gcd` 共享 Lehmer 机制。由于单个 Lehmer 步会复合多个欧几里得子步，复合 guess 会
+在真实余数可能触及界之前以认证余量中止，因此即使单步会跳过穿越点，返回的仍是精确的首个穿
+越对。
+
+[Cornacchia 方法]: https://en.wikipedia.org/wiki/Cornacchia%27s_algorithm
+
 ## 精确除法
 
 `DivExact` / `DivExactAssign` trait（经由 `dashu-base` 从 `num-modular` 重新导出，预计算类型为空 `()`）计算精确商：`div_exact` 消费被除数，在 `rhs` 整除时返回 `Some(self / rhs)`，否则返回 `None`；`div_exact_assign` 原位替换被除数，成功时返回 `true`（否则保持原值不变）。两者都需要额外传入 `&()` 作为预计算参数。在 `UBig` 上，除以单字因子使用 Hensel（2-adic）除法，原位运行、无需临时分配。

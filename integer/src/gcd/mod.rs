@@ -34,6 +34,32 @@ pub fn memory_requirement_exact(lhs_len: usize, rhs_len: usize) -> Layout {
     lehmer::memory_requirement_up_to(lhs_len, rhs_len)
 }
 
+/// Partial Euclidean algorithm (with an early stop on a bound) for two
+/// multi-digit integers
+///
+/// This function assumes `lhs > rhs > 0` and `bound < lhs`, with all slices
+/// trimmed. It walks the standard Euclidean sequence starting from
+/// `(lhs, rhs)` and stops at the first adjacent pair `(prev, curr)` with
+/// `curr <= bound`. `prev` is stored in the input where the larger element
+/// lives (`lhs` if the third returned value is true, `rhs` otherwise), and
+/// `curr` is stored in the other input. The first two returned values are
+/// the word lengths of `prev` and `curr`.
+///
+/// It reuses the same memory requirement as [memory_requirement_exact].
+pub fn partial_gcd_in_place(
+    lhs: &mut [Word],
+    rhs: &mut [Word],
+    bound: &[Word],
+    memory: &mut Memory,
+) -> (usize, usize, bool) {
+    debug_assert!(
+        lhs.last().unwrap() != &0 && rhs.last().unwrap() != &0,
+        "leading zeros are not allowed!"
+    );
+
+    lehmer::partial_gcd_in_place(lhs, rhs, bound, memory)
+}
+
 /// Extended greatest common divisor for two multi-digit integers
 ///
 /// The GCD result is stored in one of the input, while the Bézout coefficient for

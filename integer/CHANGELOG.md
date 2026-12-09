@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Add
+- Implement `PartialEuclid::partial_euclid` for `UBig`: the Euclidean algorithm with an early
+  stop, returning the adjacent remainder pair `(prev, curr)` at the first position of the
+  standard sequence where `curr <= bound`. The multi-word kernel reuses the Lehmer machinery of
+  the gcd kernels, with a certified margin on the composed guesses so that the returned pair is
+  the exact first crossing pair (required by Cornacchia's method).
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas
