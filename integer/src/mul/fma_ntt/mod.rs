@@ -25,6 +25,7 @@ use alloc::alloc::Layout;
 use core::mem;
 
 use field::{Field, INV_P0_MOD_P1, OMEGA0, OMEGA1, OMEGA_INV0, OMEGA_INV1, P0, P1};
+use wide::f64x8;
 
 /// Digit width bounds of the planner, in bits. The widest width that keeps
 /// every coefficient below the two-prime capacity for a given size wins;
@@ -67,24 +68,26 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    /// Near-full transform (at least 3/4 of the coefficients significant).
-    /// Balanced shapes only measure faster than the ladder they replace
-    /// inside these windows (Apple M1, NEON, native codegen: 17-23% at
-    /// 2660-2810 words); below it the fixed O(len log len) transform cost
-    /// dominates and the size-proportional kernels win.
+    /// Moderately-filled transform (at least 5/8 of the coefficients
+    /// significant). Both dispatch windows only measure faster than the
+    /// kernels they replace inside these windows (Apple M1, NEON, native
+    /// codegen); below it the fixed O(len log len) transform cost dominates
+    /// and the size-proportional kernels win — up to 2.5x right after a
+    /// transform-length doubling.
     #[inline]
     pub(crate) fn utilized(&self) -> bool {
-        self.t * 4 >= 3 * self.len
+        self.t * 8 >= 5 * self.len
     }
 
-    /// Moderately-filled transform (at least 5/8 significant). Products
-    /// above the Toom-4x2 band (2.5:1 to 3:1) face a chunked Toom-4
-    /// fallback there and already win at this utilization (18-37% on
-    /// Apple M1, NEON); right after a transform-length cliff they still
-    /// lose, hence the lower floor than [`Plan::utilized`].
+    /// Heavily-filled transform (at least 7/10 significant). The FMA edge
+    /// of squaring is smaller than multiplication's (one transform fewer
+    /// against the dedicated Toom-4 squaring), so squaring needs a higher
+    /// utilization floor: at 5/8 it still loses the 1800-1900-word stretch
+    /// of the 8192-point window by up to 8%, at 7/10 every admitted shape
+    /// measured faster.
     #[inline]
-    pub(crate) fn moderately_utilized(&self) -> bool {
-        self.t * 8 >= 5 * self.len
+    pub(crate) fn heavily_utilized(&self) -> bool {
+        self.t * 10 >= 7 * self.len
     }
 }
 
@@ -275,11 +278,7 @@ pub(crate) fn add_signed_product(
     }
 
     // Two-prime Garner reconstruction, written back at digit bit offsets.
-    for k in 0..plan.t {
-        let ck = garner_two(residues[k], residues[plan.t + k]);
-        let limbs = [ck as u64, (ck >> 64) as u64];
-        crate::mul::ntt::add_shifted_to_prod(prod, &limbs, k, plan.b);
-    }
+    garner_write_back(residues, plan.t, plan.b, prod);
 
     add::add_signed_in_place(c, sign, prod)
 }
@@ -327,13 +326,66 @@ pub(crate) fn square_into_zeroed(
         }
     }
 
-    for k in 0..plan.t {
-        let ck = garner_two(residues[k], residues[plan.t + k]);
-        let limbs = [ck as u64, (ck >> 64) as u64];
-        crate::mul::ntt::add_shifted_to_prod(prod, &limbs, k, plan.b);
-    }
+    garner_write_back(residues, plan.t, plan.b, prod);
 
     add::add_signed_in_place(out, Sign::Positive, prod)
+}
+
+/// Two-prime Garner reconstruction of the `t` coefficient pairs in
+/// `residues` (r0 at `[0..t]`, r1 at `[t..2t]`), written into `prod` at
+/// the digit bit offsets of width `b`.
+///
+/// The modulo-`p1` arithmetic (s, d and the `d * inv01` product) runs eight
+/// coefficients at a time through [`Field::P1`]'s lane operations, which
+/// removes the per-coefficient u128 division of [`garner_two`]; the final
+/// `r0 + p0 * u` stays scalar (one 50x50-bit product, no division). The
+/// scalar tail keeps [`garner_two`].
+fn garner_write_back(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
+    debug_assert!(residues.len() >= 2 * t);
+    let field1 = Field::P1;
+    let inv01 = f64x8::splat(INV_P0_MOD_P1 as f64);
+
+    // Append one reconstructed coefficient (little-endian limbs) at its
+    // digit offset with carry ripple into `prod`.
+    fn write_digit(prod: &mut [Word], k: usize, r0: u64, u: f64, b: u32) {
+        let ck = u128::from(r0) + u128::from(P0) * u128::from(u as u64);
+        let limbs = [ck as u64, (ck >> 64) as u64];
+        crate::mul::ntt::add_shifted_to_prod(prod, &limbs, k, b);
+    }
+
+    let mut k = 0;
+    while k + 8 <= t {
+        // s = r0 mod p1 (one conditional subtraction suffices: p0 < 2 * p1),
+        // d = r1 - s mod p1, u = d * inv01 mod p1; all inputs are canonical
+        // [0, p1) values, so the lane path is exact.
+        let r0v = load_residues(&residues[k..k + 8]);
+        let r1v = load_residues(&residues[t + k..t + k + 8]);
+        let s = field1.addmod_lanes(r0v, f64x8::ZERO);
+        let d = field1.submod_lanes(r1v, s);
+        let u = field1.mulmod_lanes(d, inv01);
+        let u_arr: [f64; 8] = u.into();
+        for (j, &u_lane) in u_arr.iter().enumerate() {
+            write_digit(prod, k + j, residues[k + j], u_lane, b);
+        }
+        k += 8;
+    }
+    for k in k..t {
+        let ck = garner_two(residues[k], residues[t + k]);
+        let limbs = [ck as u64, (ck >> 64) as u64];
+        crate::mul::ntt::add_shifted_to_prod(prod, &limbs, k, b);
+    }
+}
+
+/// Load eight little-endian u64 residues (all below 2^50, exact in f64)
+/// into a lane vector.
+#[inline]
+fn load_residues(residues: &[u64]) -> f64x8 {
+    debug_assert!(residues.len() == 8);
+    let mut arr = [0.0f64; 8];
+    for (dst, &src) in arr.iter_mut().zip(residues) {
+        *dst = src as f64;
+    }
+    f64x8::from(arr)
 }
 
 #[cfg(test)]
@@ -414,6 +466,48 @@ mod tests {
         let carry = square_into_zeroed(&mut out, a, &plan, &mut memory);
         assert_eq!(carry, 0);
         out
+    }
+
+    #[test]
+    fn test_garner_write_back_matches_scalar() {
+        // The lane path of garner_write_back must agree with the scalar
+        // garner_two on every residue, including values that exercise the
+        // conditional subtract/borrow (r0 >= p1) and lane boundaries.
+        let t = 24usize; // three full batches of eight
+        let b = 45u32;
+        let mut state = 0x600d_600d_600d_600du64;
+        let mut residues = vec![0u64; 2 * t];
+        let hard_r0 = [0u64, 1, P0 - 1, P1 - 1, P1, P1 + 1, P0 >> 1, 12_345];
+        let hard_r1 = [0u64, 1, P1 - 1, P1 >> 1, 65_535, 2_000_000, 99, 7];
+        for i in 0..t {
+            residues[i] = hard_r0[i % hard_r0.len()];
+            residues[t + i] = hard_r1[i % hard_r1.len()];
+        }
+        for r0 in residues[..t].iter_mut() {
+            *r0 = lcg(&mut state) % P0;
+        }
+        for r1 in residues[t..].iter_mut() {
+            *r1 = lcg(&mut state) % P1;
+        }
+        // sprinkle the hard values back in so both paths see them
+        residues[0] = P0 - 1;
+        residues[1] = P1; // >= p1: exercises the conditional subtraction
+        residues[2] = 0;
+        residues[t] = P1 - 1;
+        residues[t + 1] = 0;
+        residues[t + 2] = P1 - 1;
+
+        // prod buffer large enough for t digits of b bits (t * b < 8 * 64)
+        let words = t * b as usize / 64 + 2;
+        let mut via_simd = vec![0 as Word; words];
+        let mut via_scalar = vec![0 as Word; words];
+        garner_write_back(&residues, t, b, &mut via_simd);
+        for k in 0..t {
+            let ck = garner_two(residues[k], residues[t + k]);
+            let limbs = [ck as u64, (ck >> 64) as u64];
+            crate::mul::ntt::add_shifted_to_prod(&mut via_scalar, &limbs, k, b);
+        }
+        assert_eq!(via_simd, via_scalar);
     }
 
     #[test]
@@ -666,14 +760,19 @@ mod tests {
         // utilization windows the dispatch enables (near-full transforms
         // around every power-of-two coefficient boundary).
         let balanced: &[usize] = &[
-            512, 724, 1024, 1340, 1370, 1400, 1448, 2048, 2660, 2700, 2740, 2780, 2800, 2810, 2896,
-            4000, 5310, 5450, 5590, 5657, 8000, 10700, 11000, 11250, 11314, 16000, 22627, 32000,
+            512, 724, 1024, 1340, 1370, 1400, 1448, 1500, 1700, 1800, 1900, 2000, 2048, 2500, 2600,
+            2660, 2700, 2740, 2780, 2800, 2810, 2896, 4000, 5310, 5450, 5590, 5657, 8000, 10700,
+            11000, 11250, 11314, 16000, 22627, 32000,
         ];
         // Across the 2.5:1 band edge and the 3:1 chunking boundary.
         let near_ratio: &[(usize, usize)] = &[
+            (700, 2099),
+            (850, 2549),
             (1000, 2999),
+            (1200, 3599),
             (1400, 4197),
             (1600, 4799),
+            (1750, 5249),
             (1800, 5399),
             (2000, 5997),
             (2200, 6599),

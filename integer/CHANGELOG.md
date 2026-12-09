@@ -9,12 +9,16 @@
   Digit packing, bit reversal and the coefficient write-back are shared with the existing integer
   NTT; the two-prime Garner reconstruction, the shape planner and the scratch budget are new. The
   backend requires Rust ≥ 1.89 (the `wide` dependency) and a target with fused f64 multiply-add.
-  The dispatch enables it inside two shape windows measured end-to-end on Apple M1 (NEON, native
-  codegen): products above the Toom-4x2 band (2.5:1 to just under 3:1) with a moderately-filled
-  transform from 1400 words of the smaller operand (18-37% faster than the chunked Toom-4 tier
-  they replace), and balanced near-full-transform products/squares from 2600 words (15-23%
-  faster than the Toom-4/NTT tiers). Everything outside the windows measured slower and stays on
-  the existing dispatch; thresholds can be re-tuned per machine via
+  The dispatch enables it inside shape windows measured end-to-end on Apple M1 (NEON, native
+  codegen, including a vectorized twiddle generator, interleaved dual-operand butterfly sweeps
+  and a lane-arithmetic Garner reconstruction): products above the Toom-4x2 band (2.5:1 to just
+  under 3:1) with a moderately-filled transform from 700 words of the smaller operand (24-40%
+  faster than the chunked Toom-4 tier they replace), band products from 1300 words even with a
+  low-utilization transform (11-37%), and balanced near-full-transform products from 1300 words
+  and squares from 1340 words (17-34% faster than the Toom-4/NTT tiers; above 4000 words the
+  backend also beats the integer NTT by 16-17%). Everything outside the windows measured slower
+  and stays on the existing dispatch; the balanced/squaring thresholds are clamped below the
+  Toom recursion children, and all three can be re-tuned per machine via
   `DASHU_THRESHOLD_FMA_NTT_MUL` / `DASHU_THRESHOLD_FMA_NTT_BALANCED` / `DASHU_THRESHOLD_FMA_NTT_SQR`.
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.

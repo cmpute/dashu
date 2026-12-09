@@ -57,10 +57,10 @@ const_assert!(THRESHOLD_NTT_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
 /// Smaller operand length at or above which products above the Toom-4x2
 /// band (2.5:1 to just under 3:1) go to the FMA-NTT backend instead of the
 /// chunked Toom-4 tier (within the utilization window of
-/// [`fma_ntt::Plan::moderately_utilized`]). Compiled only with the
-/// `fma-ntt` feature on 64-bit words. The value is the smallest confirmed
-/// winning shape on Apple M1 (NEON, native codegen): these shapes measured
-/// 26-37% faster end to end than the chunked Toom-4 tier they replace.
+/// [`fma_ntt::Plan::utilized`]). Compiled only with the `fma-ntt` feature
+/// on 64-bit words. The value is the smallest confirmed winning shape on
+/// Apple M1 (NEON, native codegen, 700x2099 words: 37% faster end to end
+/// than the chunked Toom-4 tier it replaces).
 #[cfg(all(
     feature = "fma-ntt",
     not(any(
@@ -70,14 +70,15 @@ const_assert!(THRESHOLD_NTT_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
         target_pointer_width = "32"
     ))
 ))]
-const THRESHOLD_FMA_NTT_MUL_DEFAULT: usize = 1_400;
+const THRESHOLD_FMA_NTT_MUL_DEFAULT: usize = 700;
 
 /// Smaller operand length at or above which balanced products (ratio at or
-/// below 1.5:1) go to the FMA-NTT backend instead of the Toom-4/NTT tiers
-/// (within the utilization window of [`fma_ntt::Plan::utilized`]). Below
-/// this size the ladder measured faster even inside the near-full
-/// transform windows (1400 words: 5-7% slower); from 2660 words up the
-/// backend wins 15-23% inside the windows.
+/// below 1.5:1) go to the FMA-NTT backend instead of the Toom-4/NTT tiers,
+/// and above which band products route even with a low-utilization
+/// transform (see [`fma_ntt_candidate`]). Below this size the ladder
+/// measured faster even inside the near-full transform windows (1024 words
+/// at 5/8 utilization: 11% slower); the smallest admitted balanced shape
+/// (1340 words) measured 34% faster.
 #[cfg(all(
     feature = "fma-ntt",
     not(any(
@@ -87,7 +88,7 @@ const THRESHOLD_FMA_NTT_MUL_DEFAULT: usize = 1_400;
         target_pointer_width = "32"
     ))
 ))]
-const THRESHOLD_FMA_NTT_BALANCED_DEFAULT: usize = 2_600;
+const THRESHOLD_FMA_NTT_BALANCED_DEFAULT: usize = 1_300;
 
 /// Environment-variable overrides for multiplication thresholds.
 ///
@@ -199,6 +200,8 @@ pub(crate) mod threshold {
     }
     /// FMA-NTT backend dispatch threshold for products above the Toom-4x2
     /// band, only compiled with the `fma-ntt` feature on 64-bit words.
+    /// Unlike the other thresholds this carries no clamp: a plan rejection
+    /// falls through to the ladder, so any value only skews the dispatch.
     #[cfg(all(
         feature = "fma-ntt",
         not(any(
@@ -214,15 +217,24 @@ pub(crate) mod threshold {
         {
             if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_MUL") {
                 if let Ok(v) = s.parse::<usize>() {
-                    return v.max(toom4());
+                    return v;
                 }
             }
         }
         super::THRESHOLD_FMA_NTT_MUL_DEFAULT
     }
-    /// FMA-NTT backend dispatch threshold for balanced products (the
-    /// utilization windows repeat around every transform-length doubling,
-    /// so this bounds the smaller side, not a single range).
+    /// FMA-NTT backend dispatch threshold for balanced products and for
+    /// band products with a low-utilization transform (the utilization
+    /// windows repeat around every transform-length doubling, so this
+    /// bounds the smaller side, not a single range). Any value only skews
+    /// the dispatch, see [`fma_ntt_mul`].
+    ///
+    /// Clamped to at least a third of the integer-NTT threshold plus two:
+    /// the Toom-3/Toom-4 recursions evaluate balanced children of up to
+    /// `ntt()/3 + 1` words with closed-form scratch budgets that do not
+    /// model an FMA child, so the backend must never run there (the
+    /// above-band window only ever applies to top-level products, whose
+    /// budgets the chain models exactly).
     #[cfg(all(
         feature = "fma-ntt",
         not(any(
@@ -234,15 +246,16 @@ pub(crate) mod threshold {
     ))]
     #[inline]
     pub fn fma_ntt_balanced() -> usize {
+        let floor = ntt() / 3 + 2;
         #[cfg(feature = "tuning")]
         {
             if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_BALANCED") {
                 if let Ok(v) = s.parse::<usize>() {
-                    return v.max(fma_ntt_mul());
+                    return v.max(floor);
                 }
             }
         }
-        super::THRESHOLD_FMA_NTT_BALANCED_DEFAULT
+        super::THRESHOLD_FMA_NTT_BALANCED_DEFAULT.max(floor)
     }
 }
 
@@ -251,14 +264,17 @@ pub(crate) mod threshold {
 /// `None` when it falls through to the ladder below.
 ///
 /// The dispatcher and the budget chain ([`memory_chain_budget`]) must agree
-/// on this, so both call this one function. Two shape windows, measured on
+/// on this, so both call this one function. The shape windows, measured on
 /// Apple M1 (NEON, native codegen), decide the routing:
-/// * above the Toom-4x2 band (2.5:1 to just under 3:1, where the fallback
-///   is the slow chunked Toom-4): from [`THRESHOLD_FMA_NTT_MUL_DEFAULT`]
-///   with a moderately-filled transform (18-37% wins);
-/// * balanced or slightly unbalanced (at or below 1.5:1, facing the full
-///   ladder): from [`THRESHOLD_FMA_NTT_BALANCED_DEFAULT`] with a near-full
-///   transform (15-23% wins).
+/// * a moderately-filled transform (at least 5/8 significant coefficients)
+///   wins from [`THRESHOLD_FMA_NTT_MUL_DEFAULT`] above the Toom-4x2 band
+///   (2.5:1 to just under 3:1, facing the slow chunked Toom-4) and from
+///   [`THRESHOLD_FMA_NTT_BALANCED_DEFAULT`] for balanced and slightly
+///   unbalanced shapes facing the full ladder (15-40% wins);
+/// * above the band even a low-utilization transform wins once the smaller
+///   operand reaches [`THRESHOLD_FMA_NTT_BALANCED_DEFAULT`]: the chunked
+///   Toom-4 fallback grows with the long operand while the FMA cost stays
+///   flat between length cliffs (11-37% wins).
 ///
 /// Shapes inside the Toom-4x2 band stay on that kernel, and everything the
 /// windows reject measured slower than the default dispatch (down to 2.5x
@@ -273,12 +289,17 @@ pub(crate) mod threshold {
     ))
 ))]
 fn fma_ntt_candidate(a: usize, b: usize) -> Option<fma_ntt::Plan> {
-    if b >= threshold::fma_ntt_mul() && !ntt::is_chunked(a, b) && !toom_4_2::in_band(a, b) {
+    if !ntt::is_chunked(a, b) && !toom_4_2::in_band(a, b) {
         let plan = fma_ntt::plan(a, b, fma_ntt::Op::Mul)?;
-        let fits = if a * 2 > b * 5 {
-            plan.moderately_utilized()
+        let above_band = a * 2 > b * 5;
+        let fits = if plan.utilized() {
+            b >= if above_band {
+                threshold::fma_ntt_mul()
+            } else {
+                threshold::fma_ntt_balanced()
+            }
         } else {
-            b >= threshold::fma_ntt_balanced() && plan.utilized()
+            above_band && b >= threshold::fma_ntt_balanced()
         };
         if fits {
             return Some(plan);
@@ -298,22 +319,30 @@ mod fma_ntt_dispatch_tests {
     /// exercised in `tests/tuning.rs` (env vars are process-global).
     #[test]
     fn test_fma_ntt_candidate_windows() {
-        // Balanced: inside the utilization window from 2600 words up.
+        // Balanced shapes with a moderately-filled transform, from the
+        // balanced threshold up.
         assert!(fma_ntt_candidate(2800, 2800).is_some());
-        assert!(fma_ntt_candidate(2660, 2660).is_some());
+        assert!(fma_ntt_candidate(2048, 2048).is_some());
+        assert!(fma_ntt_candidate(1400, 1400).is_some());
         // Balanced below the balanced threshold or below the utilization
         // floor: the ladder is faster there.
-        assert!(fma_ntt_candidate(1400, 1400).is_none());
-        assert!(fma_ntt_candidate(2048, 2048).is_none());
+        assert!(fma_ntt_candidate(1024, 1024).is_none());
+        assert!(fma_ntt_candidate(512, 512).is_none());
+        assert!(fma_ntt_candidate(1700, 1700).is_none()); // just below the 5/8 floor
         assert!(fma_ntt_candidate(2896, 2896).is_none()); // just past the len doubling
         assert!(fma_ntt_candidate(2, 2).is_none());
         // Above the Toom-4x2 band: moderately-filled transforms from the
-        // band threshold up.
+        // band threshold up, and low-utilization transforms from the
+        // balanced threshold up (the chunked Toom-4 fallback grows with the
+        // long operand while the FMA cost stays flat between cliffs).
+        assert!(fma_ntt_candidate(2099, 700).is_some());
+        assert!(fma_ntt_candidate(2999, 1000).is_some());
         assert!(fma_ntt_candidate(4197, 1400).is_some());
         assert!(fma_ntt_candidate(5399, 1800).is_some());
-        assert!(fma_ntt_candidate(4799, 1600).is_none()); // right past the len doubling
-        assert!(fma_ntt_candidate(2999, 1000).is_none()); // below the band threshold
-                                                          // The chunked shapes and the Toom-4x2 band never route here.
+        assert!(fma_ntt_candidate(4799, 1600).is_some());
+        assert!(fma_ntt_candidate(5249, 1750).is_some());
+        assert!(fma_ntt_candidate(2549, 850).is_none()); // small side below both floors
+                                                         // The chunked shapes and the Toom-4x2 band never route here.
         assert!(fma_ntt_candidate(6000, 1000).is_none()); // 6:1, chunked
         assert!(fma_ntt_candidate(1500, 700).is_none()); // 2.14:1, in band
                                                          // Plans exist for all of these; only the windows gate the routing.

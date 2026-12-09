@@ -47,12 +47,13 @@ const_assert!(THRESHOLD_NTT_SQR_DEFAULT > THRESHOLD_TOOM4_SQR_DEFAULT);
 
 /// Operand length at or above which squaring goes to the FMA-NTT backend
 /// instead of the Toom-4/NTT tiers (within the utilization window of
-/// [`crate::mul::fma_ntt::Plan::utilized`]). Compiled only with the
+/// [`crate::mul::fma_ntt::Plan::heavily_utilized`]). Compiled only with the
 /// `fma-ntt` feature on 64-bit words. The value is the smallest confirmed
-/// winning shape on Apple M1 (NEON, native codegen): inside the windows
-/// (2660-2810 words and around each transform-length doubling) squaring
-/// measured 17-23% faster end to end than the Toom-4 tier it replaces,
-/// while at 1400 words it measured 5% slower.
+/// winning shape on Apple M1 (NEON, native codegen, 1340 words: 25% faster
+/// than the Toom-4 tier it replaces); below it the FMA edge of squaring is
+/// too small and the ladder wins stretches of every window (1340 words was
+/// the smallest admitted shape, the 1800-1900-word stretch measured up to
+/// 8% slower at the lower utilization floor the multiplication window uses).
 #[cfg(all(
     feature = "fma-ntt",
     not(any(
@@ -62,7 +63,7 @@ const_assert!(THRESHOLD_NTT_SQR_DEFAULT > THRESHOLD_TOOM4_SQR_DEFAULT);
         target_pointer_width = "32"
     ))
 ))]
-const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 2_600;
+const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 1_340;
 
 /// Environment-variable overrides for squaring thresholds.
 ///
@@ -127,7 +128,9 @@ mod threshold {
         super::THRESHOLD_NTT_SQR_DEFAULT
     }
     /// FMA-NTT backend dispatch threshold, only compiled with the `fma-ntt`
-    /// feature on 64-bit words.
+    /// feature on 64-bit words. Clamped like [`super::super::mul::threshold::fma_ntt_balanced`]
+    /// (never below the Toom-3/Toom-4 recursion children, whose closed-form
+    /// budgets do not model an FMA child).
     #[cfg(all(
         feature = "fma-ntt",
         not(any(
@@ -139,15 +142,16 @@ mod threshold {
     ))]
     #[inline]
     pub fn fma_ntt_sqr() -> usize {
+        let floor = ntt() / 3 + 2;
         #[cfg(feature = "tuning")]
         {
             if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_SQR") {
                 if let Ok(v) = s.parse::<usize>() {
-                    return v.max(toom4());
+                    return v.max(floor);
                 }
             }
         }
-        super::THRESHOLD_FMA_NTT_SQR_DEFAULT
+        super::THRESHOLD_FMA_NTT_SQR_DEFAULT.max(floor)
     }
 }
 
@@ -170,7 +174,7 @@ pub fn memory_requirement_exact(len: usize) -> Layout {
         ))]
         if len >= threshold::fma_ntt_sqr() {
             if let Some(plan) = crate::mul::fma_ntt::plan(len, len, crate::mul::fma_ntt::Op::Sqr)
-                .filter(crate::mul::fma_ntt::Plan::utilized)
+                .filter(crate::mul::fma_ntt::Plan::heavily_utilized)
             {
                 return crate::mul::fma_ntt::memory_requirement_plan(&plan, 2 * len);
             }
@@ -241,7 +245,7 @@ pub fn sqr(b: &mut [Word], a: &[Word], memory: &mut Memory) {
         if a.len() >= threshold::fma_ntt_sqr() {
             if let Some(plan) =
                 crate::mul::fma_ntt::plan(a.len(), a.len(), crate::mul::fma_ntt::Op::Sqr)
-                    .filter(crate::mul::fma_ntt::Plan::utilized)
+                    .filter(crate::mul::fma_ntt::Plan::heavily_utilized)
             {
                 debug_assert_zero!(crate::mul::fma_ntt::square_into_zeroed(b, a, &plan, memory));
                 return;
@@ -371,8 +375,9 @@ mod threshold_tests {
         use std::time::Instant;
 
         let sizes: &[usize] = &[
-            512, 724, 1024, 1340, 1370, 1400, 1448, 2048, 2660, 2700, 2740, 2780, 2800, 2810, 2896,
-            4000, 5657, 8000, 11314, 16000, 22627, 32000,
+            512, 724, 1024, 1340, 1370, 1400, 1448, 1500, 1700, 1800, 1900, 2000, 2048, 2500, 2600,
+            2660, 2700, 2740, 2780, 2800, 2810, 2896, 4000, 5310, 5450, 5590, 5657, 8000, 10700,
+            11000, 11250, 11314, 16000, 22627, 32000,
         ];
 
         fn best_time_ms(mut f: impl FnMut()) -> f64 {

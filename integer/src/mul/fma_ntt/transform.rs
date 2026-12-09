@@ -141,10 +141,31 @@ fn transform_pair_impl(
     for (stage, &root) in roots[..=log_len as usize].iter().enumerate().skip(1) {
         let m = 1 << stage;
         let h = m / 2;
-        // W[j] = w_m^j for j in 0..h.
-        scratch[0] = 1.0;
-        for j in 1..h {
-            scratch[j] = field.mulmod(scratch[j - 1], root);
+        // W[j] = w_m^j for j in 0..h, assembled from the base powers
+        // w^0..w^7 and the stride chain (w^8)^q: only h/8 + 7 of the
+        // entries are computed on the sequential scalar chain, the rest
+        // come from one vectorized modular multiply per group of eight.
+        if h <= 8 {
+            scratch[0] = 1.0;
+            for j in 1..h {
+                scratch[j] = field.mulmod(scratch[j - 1], root);
+            }
+        } else {
+            debug_assert!(h % 8 == 0);
+            for j in 1..8 {
+                scratch[j] = field.mulmod(scratch[j - 1], root);
+            }
+            let base = load8(scratch, 0);
+            let w8 = {
+                let w2 = field.mulmod(root, root);
+                let w4 = field.mulmod(w2, w2);
+                field.mulmod(w4, w4)
+            };
+            let mut stride = w8;
+            for chunk in (8..h).step_by(8) {
+                store8(scratch, chunk, field.mulmod_lanes(f64x8::splat(stride), base));
+                stride = field.mulmod(stride, w8);
+            }
         }
 
         if m < 16 {
@@ -155,7 +176,8 @@ fn transform_pair_impl(
     }
 }
 
-/// Butterflies for one stage, one lane at a time.
+/// Butterflies for one stage, one lane at a time. The two operands'
+/// blocks are processed interleaved so each twiddle load serves both.
 fn scalar_stage(
     a: &mut [f64],
     b: Option<&mut [f64]>,
@@ -165,17 +187,25 @@ fn scalar_stage(
     field: Field,
     scratch: &[f64],
 ) {
-    for block in a[..len].chunks_exact_mut(m) {
-        let (lo, hi) = block.split_at_mut(h);
-        for j in 0..h {
-            butterfly1(&mut lo[j], &mut hi[j], scratch[j], field);
+    match b {
+        Some(b) => {
+            let mut b_blocks = b[..len].chunks_exact_mut(m);
+            for a_block in a[..len].chunks_exact_mut(m) {
+                let b_block = b_blocks.next().unwrap();
+                let (lo, hi) = a_block.split_at_mut(h);
+                let (blo, bhi) = b_block.split_at_mut(h);
+                for j in 0..h {
+                    butterfly1(&mut lo[j], &mut hi[j], scratch[j], field);
+                    butterfly1(&mut blo[j], &mut bhi[j], scratch[j], field);
+                }
+            }
         }
-    }
-    if let Some(b) = b {
-        for block in b[..len].chunks_exact_mut(m) {
-            let (lo, hi) = block.split_at_mut(h);
-            for j in 0..h {
-                butterfly1(&mut lo[j], &mut hi[j], scratch[j], field);
+        None => {
+            for block in a[..len].chunks_exact_mut(m) {
+                let (lo, hi) = block.split_at_mut(h);
+                for j in 0..h {
+                    butterfly1(&mut lo[j], &mut hi[j], scratch[j], field);
+                }
             }
         }
     }
@@ -190,8 +220,21 @@ fn butterfly1(lo: &mut f64, hi: &mut f64, w: f64, field: Field) {
     *hi = field.submod(u, v);
 }
 
-/// Butterflies for one stage, eight lanes at a time. Requires `h % 8 == 0`,
-/// which holds for every stage of at least 16 points.
+/// Butterflies for one 2h-point block, eight lanes at a time. Requires
+/// `h % 8 == 0`, which holds for every stage of at least 16 points.
+#[inline]
+fn simd_block(lo: &mut [f64], hi: &mut [f64], scratch: &[f64], h: usize, field: Field) {
+    for j in (0..h).step_by(8) {
+        let w = load8(scratch, j);
+        let u = load8(lo, j);
+        let v = field.mulmod_lanes(load8(hi, j), w);
+        store8(lo, j, field.addmod_lanes(u, v));
+        store8(hi, j, field.submod_lanes(u, v));
+    }
+}
+
+/// Butterflies for one stage, eight lanes at a time. The two operands'
+/// blocks are processed interleaved so each twiddle load serves both.
 fn simd_stage(
     a: &mut [f64],
     b: Option<&mut [f64]>,
@@ -202,25 +245,21 @@ fn simd_stage(
     scratch: &[f64],
 ) {
     debug_assert!(h >= 8 && h % 8 == 0);
-    for block in a[..len].chunks_exact_mut(m) {
-        let (lo, hi) = block.split_at_mut(h);
-        for j in (0..h).step_by(8) {
-            let w = load8(scratch, j);
-            let u = load8(lo, j);
-            let v = field.mulmod_lanes(load8(hi, j), w);
-            store8(lo, j, field.addmod_lanes(u, v));
-            store8(hi, j, field.submod_lanes(u, v));
+    match b {
+        Some(b) => {
+            let mut b_blocks = b[..len].chunks_exact_mut(m);
+            for a_block in a[..len].chunks_exact_mut(m) {
+                let b_block = b_blocks.next().unwrap();
+                let (lo, hi) = a_block.split_at_mut(h);
+                let (blo, bhi) = b_block.split_at_mut(h);
+                simd_block(lo, hi, scratch, h, field);
+                simd_block(blo, bhi, scratch, h, field);
+            }
         }
-    }
-    if let Some(b) = b {
-        for block in b[..len].chunks_exact_mut(m) {
-            let (lo, hi) = block.split_at_mut(h);
-            for j in (0..h).step_by(8) {
-                let w = load8(scratch, j);
-                let u = load8(lo, j);
-                let v = field.mulmod_lanes(load8(hi, j), w);
-                store8(lo, j, field.addmod_lanes(u, v));
-                store8(hi, j, field.submod_lanes(u, v));
+        None => {
+            for block in a[..len].chunks_exact_mut(m) {
+                let (lo, hi) = block.split_at_mut(h);
+                simd_block(lo, hi, scratch, h, field);
             }
         }
     }
