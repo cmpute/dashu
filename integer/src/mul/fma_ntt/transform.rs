@@ -70,6 +70,68 @@ pub(crate) fn inverse(
     }
 }
 
+/// Stage-major twiddle table for transforms of `len` points in one
+/// direction: the per-stage tables (half sizes 1, 2, 4, .., len/2)
+/// concatenated in increasing order, `table.len() >= len - 1`; the stage
+/// with half-size `h` starts at offset `h - 1`. Building once and reusing
+/// across transforms replaces the per-stage regeneration that otherwise
+/// runs a serial scalar chain per transform call.
+pub(crate) fn build_stage_table(table: &mut [f64], len: usize, field: Field, root: f64) {
+    debug_assert!(len.is_power_of_two() && len >= 2 && table.len() + 1 >= len);
+    let log_len = len.trailing_zeros();
+    let roots = stage_roots(field, root, log_len);
+    let mut offset = 0;
+    for (stage, &r) in roots[..=log_len as usize].iter().enumerate().skip(1) {
+        let h = (1usize << stage) / 2;
+        gen_twiddles(&mut table[offset..], h, r, field);
+        offset += h;
+    }
+    debug_assert_eq!(offset + 1, len);
+}
+
+/// In-place forward transform over a [`build_stage_table`] layout:
+/// natural order in, **bit-reversed order out**.
+pub(crate) fn forward_with_table(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
+    debug_assert!(a.len() >= len && table.len() + 1 >= len);
+    for stage in (1..=len.trailing_zeros()).rev() {
+        let m = 1usize << stage;
+        let h = m / 2;
+        let w = &table[h - 1..2 * h - 1];
+        if m < 16 {
+            scalar_stage_dif(a, None, len, m, h, field, w);
+        } else {
+            simd_stage_dif(a, None, len, m, h, field, w);
+        }
+    }
+}
+
+/// In-place inverse transform over a [`build_stage_table`] layout built
+/// from `omega_inv`: **bit-reversed order in**, natural order out,
+/// normalized by `1/len`.
+pub(crate) fn inverse_with_table(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
+    debug_assert!(a.len() >= len && table.len() + 1 >= len);
+    for stage in 1..=len.trailing_zeros() {
+        let m = 1usize << stage;
+        let h = m / 2;
+        let w = &table[h - 1..2 * h - 1];
+        if m < 16 {
+            scalar_stage_dit(a, len, m, h, field, w);
+        } else {
+            simd_stage_dit(a, len, m, h, field, w);
+        }
+    }
+    // Scale by the inverse of len (len is a power of two below 2^32).
+    let inv_len = inverse_power_of_two_mod_p(len.trailing_zeros(), field.modulus_u64()) as f64;
+    debug_assert!(inv_len < field.modulus());
+    for chunk in a[..len].chunks_exact_mut(8) {
+        let v = load8(chunk, 0);
+        store8(chunk, 0, field.mulmod_lanes(v, f64x8::splat(inv_len)));
+    }
+    for x in &mut a[len - len % 8..] {
+        *x = field.mulmod(*x, inv_len);
+    }
+}
+
 pub(crate) fn pointwise_mul(a: &mut [f64], b: &[f64], len: usize, field: Field) {
     debug_assert!(a.len() >= len && b.len() >= len);
     let mut i = 0;
@@ -511,6 +573,34 @@ mod tests {
                 for (i, &x) in input.iter().enumerate() {
                     assert_eq!(buf[i], x as f64, "roundtrip len {len} i={i}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn test_table_transforms_match_oneshot() {
+        // The prebuilt-table variants must produce bit-identical results to
+        // the generate-per-call ones (same tables, same sweep order).
+        for field in [Field::P0, Field::P1] {
+            let (omega, omega_inv) = omega_of(field);
+            let mut state = 0xdead_beef_cafe_0005u64;
+            for &len in &[2usize, 4, 8, 32, 64] {
+                let input = random_input(field, len, &mut state);
+                let mut scratch = vec![0.0; len / 2];
+
+                let mut buf1 = as_f64(&input);
+                forward(&mut buf1, len, field, omega, &mut scratch);
+                inverse(&mut buf1, len, field, omega_inv, &mut scratch);
+
+                let mut fwd_table = vec![0.0; len - 1];
+                let mut inv_table = vec![0.0; len - 1];
+                build_stage_table(&mut fwd_table, len, field, omega);
+                build_stage_table(&mut inv_table, len, field, omega_inv);
+                let mut buf2 = as_f64(&input);
+                forward_with_table(&mut buf2, len, field, &fwd_table);
+                inverse_with_table(&mut buf2, len, field, &inv_table);
+
+                assert_eq!(buf1, buf2, "table roundtrip len {len}");
             }
         }
     }

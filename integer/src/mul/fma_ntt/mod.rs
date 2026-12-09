@@ -434,16 +434,18 @@ fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedP
 }
 
 /// Exact scratch budget of one [`add_signed_product_chunked`] call with
-/// this shape: the long-lived spectra and twiddle workspace (both primes'
-/// b-hat plus the per-stage table), the per-chunk residues, product and
-/// work array, plus the tail re-dispatch budget (the chunk loop's tail
-/// re-enters the ladder while the spectra stay alive, so it adds up).
+/// this shape: the long-lived spectra and the persistent stage twiddle
+/// tables (both primes' b-hat plus a forward/inverse table pair), the
+/// per-chunk residues, product and work array, plus the tail re-dispatch
+/// budget (the chunk loop's tail re-enters the ladder while the spectra
+/// stay alive, so it adds up).
 pub(crate) fn memory_requirement_chunked_plan(plan: &ChunkedPlan, la: usize, lb: usize) -> Layout {
     // f64 and u64 slices both occupy one Word per element at 64-bit words.
     let lane_words = mem::size_of::<f64>() / mem::size_of::<Word>();
-    // b-hat (2 * len) + twiddles (len / 2) + work array (len), all f64;
-    // residues (2 * t) and the per-chunk product (chunk_words + lb), in Words.
-    let own_words = (2 * plan.len + plan.len / 2 + plan.len) * lane_words
+    // b-hat (2 * len) + stage tables (4 * (len - 1)) + work array (len),
+    // all f64; residues (2 * t) and the per-chunk product (chunk_words +
+    // lb), in Words.
+    let own_words = (2 * plan.len + 4 * (plan.len - 1) + plan.len) * lane_words
         + 2 * plan.t
         + plan.chunk_words
         + lb
@@ -496,9 +498,9 @@ pub(crate) fn memory_requirement_chunked_envelope(_total_cap: usize, smaller_cap
     )
     .unwrap_or(u64::MAX);
     let lane_words = mem::size_of::<f64>() / mem::size_of::<Word>();
-    // f64: b-hat (2*len) + twiddle workspace (len/2) + work array (len);
+    // f64: b-hat (2*len) + stage tables (4*len) + work array (len);
     // u64: residues (2*t), the chunk product (chunk + smaller), slack.
-    let own_words = (2 * len_cap + len_cap / 2 + len_cap) as usize * lane_words
+    let own_words = (2 * len_cap + 4 * len_cap + len_cap) as usize * lane_words
         + t_cap as usize * 2
         + (cc.saturating_add(smaller_cap as u64)) as usize
         + 64;
@@ -544,14 +546,25 @@ pub(crate) fn add_signed_product_chunked(
 
     let prod_words = plan.chunk_words + b.len();
     let (b_hat, mut mem) = memory.allocate_slice_fill::<f64>(2 * plan.len, 0.0);
-    let (twiddles, mut mem) = mem.allocate_slice_fill::<f64>(plan.len / 2, 0.0);
+    // Persistent stage-major twiddle tables, one forward/inverse pair per
+    // prime: built once and reused by every chunk (and the b-hat
+    // transforms). Regenerating them per transform call costs a serial
+    // scalar chain each time — the integer NTT caches its tables for the
+    // same reason.
+    let (fwd_tables, mut mem) = mem.allocate_slice_fill::<f64>(4 * (plan.len - 1), 0.0);
     let (residues, mut mem) = mem.allocate_slice_fill::<u64>(2 * plan.t, 0);
     let (prod, mut mem) = mem.allocate_slice_fill::<Word>(prod_words, 0);
     let (work_a, mut mem) = mem.allocate_slice_fill::<f64>(plan.len, 0.0);
     let (b_hat0, b_hat1) = b_hat.split_at_mut(plan.len);
+    let (fwd0, rest) = fwd_tables.split_at_mut(plan.len - 1);
+    let (inv0, rest) = rest.split_at_mut(plan.len - 1);
+    let (fwd1, inv1) = rest.split_at_mut(plan.len - 1);
+    debug_assert_eq!(inv1.len(), plan.len - 1);
+    transform::build_stage_table(fwd0, plan.len, Field::P0, OMEGA0 as f64);
+    transform::build_stage_table(inv0, plan.len, Field::P0, OMEGA_INV0 as f64);
+    transform::build_stage_table(fwd1, plan.len, Field::P1, OMEGA1 as f64);
+    transform::build_stage_table(inv1, plan.len, Field::P1, OMEGA_INV1 as f64);
 
-    let omegas = [OMEGA0 as f64, OMEGA1 as f64];
-    let omega_invs = [OMEGA_INV0 as f64, OMEGA_INV1 as f64];
     let fields = [Field::P0, Field::P1];
 
     // Transform the short operand once per prime; the spectra stay alive
@@ -563,7 +576,8 @@ pub(crate) fn add_signed_product_chunked(
             &mut b_hat1[..]
         };
         crate::mul::ntt::pack::pack(b_hat_pi, b, plan.b, plan.len);
-        transform::forward(b_hat_pi, plan.len, field, omegas[pi], twiddles);
+        let table = if pi == 0 { &fwd0[..] } else { &fwd1[..] };
+        transform::forward_with_table(b_hat_pi, plan.len, field, table);
     }
 
     // Each chunk's product is reconstructed into the fresh per-chunk `prod`
@@ -581,10 +595,12 @@ pub(crate) fn add_signed_product_chunked(
 
         for (pi, &field) in fields.iter().enumerate() {
             crate::mul::ntt::pack::pack(work_a, a_chunk, plan.b, plan.len);
-            transform::forward(work_a, plan.len, field, omegas[pi], twiddles);
+            let fwd = if pi == 0 { &fwd0[..] } else { &fwd1[..] };
+            transform::forward_with_table(work_a, plan.len, field, fwd);
             let b_hat_pi = if pi == 0 { &b_hat0[..] } else { &b_hat1[..] };
             transform::pointwise_mul(work_a, b_hat_pi, plan.len, field);
-            transform::inverse(work_a, plan.len, field, omega_invs[pi], twiddles);
+            let inv = if pi == 0 { &inv0[..] } else { &inv1[..] };
+            transform::inverse_with_table(work_a, plan.len, field, inv);
             // Cyclic convolution of zero-padded digits: coefficients at or
             // past `t` are exactly zero.
             debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
