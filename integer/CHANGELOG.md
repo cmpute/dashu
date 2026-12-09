@@ -20,6 +20,11 @@
   and stays on the existing dispatch; the balanced/squaring thresholds are clamped below the
   Toom recursion children, and all three can be re-tuned per machine via
   `DASHU_THRESHOLD_FMA_NTT_MUL` / `DASHU_THRESHOLD_FMA_NTT_BALANCED` / `DASHU_THRESHOLD_FMA_NTT_SQR`.
+  The forward transform now runs as a Gentleman-Sande decimation-in-frequency sweep and the
+  inverse as a Cooley-Tukey decimation-in-time sweep, so their bit-reversed orders cancel around
+  the pointwise product and the pipeline runs no explicit bit-reversal pass (another 28-30% off
+  the transform-heavy shapes; it also exposed and fixed a latent twiddle-table state dependency
+  where the first stage relied on a previous stage having written W[0] = 1).
   A chunked pipeline for heavily unbalanced products (the short operand's spectra transformed
   once per prime and reused across the long operand's chunks) is also provided behind
   `DASHU_THRESHOLD_FMA_NTT_CHUNKED`; on NEON it measured 25-52% slower than the chunked integer

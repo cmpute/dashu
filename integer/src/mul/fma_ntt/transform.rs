@@ -1,10 +1,16 @@
-//! Radix-2 DIT NTT on `f64` lanes over a [`Field`](super::field::Field).
+//! Radix-2 DIF/DIT NTT on `f64` lanes over a [`Field`](super::field::Field).
 //!
-//! Both directions take natural-order input and produce natural-order output:
-//! the array is bit-reversed first, then the transform length grows from 2 by
-//! successive doubling. Stage twiddle tables are generated once per stage
-//! (by exact modular multiplication, never by floating-point trigonometry)
-//! and shared by all blocks of the stage.
+//! The forward transform is a Gentleman-Sande decimation-in-frequency sweep:
+//! natural-order input, **bit-reversed output** (blocks halve each stage, the
+//! twiddle multiply rides on the difference). The inverse transform is a
+//! Cooley-Tukey decimation-in-time sweep: **bit-reversed input**, natural-
+//! order output (blocks double each stage, the twiddle multiply rides on the
+//! upper half). Composed around the pointwise product the bit-reversals
+//! cancel, so the multiplication pipeline runs no explicit permutation.
+//!
+//! Stage twiddle tables are generated once per stage (by exact modular
+//! multiplication, never by floating-point trigonometry) and shared by all
+//! blocks of the stage.
 //!
 //! Butterfly inputs, outputs and roots all stay in the canonical range
 //! `[0, p)`; see the [`field`](super::field) module for the arithmetic
@@ -13,20 +19,20 @@
 //! process eight lanes at a time.
 
 use super::field::Field;
-use crate::mul::ntt::transform::bit_reverse;
 use wide::f64x8;
-
-/// In-place forward transform of `a[..len]` (natural order in and out).
+/// In-place forward transform of `a[..len]`: natural order in,
+/// **bit-reversed order out** (Gentleman-Sande decimation in frequency).
 ///
 /// `scratch` is twiddle workspace, `scratch.len() >= len / 2`.
 pub(crate) fn forward(a: &mut [f64], len: usize, field: Field, omega: f64, scratch: &mut [f64]) {
-    transform(a, len, field, omega, scratch);
+    dif_sweep(a, len, field, omega, scratch);
 }
 
 /// In-place forward transform of two arrays sharing each stage's twiddle
 /// table (halves the root-table cost of a plain multiplication).
 ///
-/// Both arrays must have length `len`; `scratch.len() >= len / 2`.
+/// Both arrays must have length `len`; `scratch.len() >= len / 2`. Outputs
+/// are in bit-reversed order.
 pub(crate) fn forward_pair(
     a: &mut [f64],
     b: &mut [f64],
@@ -35,11 +41,12 @@ pub(crate) fn forward_pair(
     omega: f64,
     scratch: &mut [f64],
 ) {
-    transform_pair(a, b, len, field, omega, scratch);
+    dif_sweep_pair(a, b, len, field, omega, scratch);
 }
 
-/// In-place inverse transform of `a[..len]` (natural order in and out),
-/// normalized by the factor `1/len`.
+/// In-place inverse transform of `a[..len]`: **bit-reversed order in**,
+/// natural order out (Cooley-Tukey decimation in time), normalized by the
+/// factor `1/len`.
 ///
 /// `omega_inv` is the inverse of the order-`2^32` root of unity modulo the
 /// field's prime; `scratch.len() >= len / 2`.
@@ -50,7 +57,7 @@ pub(crate) fn inverse(
     omega_inv: f64,
     scratch: &mut [f64],
 ) {
-    transform(a, len, field, omega_inv, scratch);
+    dit_sweep(a, len, field, omega_inv, scratch);
     // Scale by the inverse of len (len is a power of two below 2^32).
     let inv_len = inverse_power_of_two_mod_p(len.trailing_zeros(), field.modulus_u64()) as f64;
     debug_assert!(inv_len < field.modulus());
@@ -63,7 +70,6 @@ pub(crate) fn inverse(
     }
 }
 
-/// Pointwise modular product of two transformed spectra, in place on `a`.
 pub(crate) fn pointwise_mul(a: &mut [f64], b: &[f64], len: usize, field: Field) {
     debug_assert!(a.len() >= len && b.len() >= len);
     let mut i = 0;
@@ -91,24 +97,56 @@ pub(crate) fn pointwise_sqr(a: &mut [f64], len: usize, field: Field) {
     }
 }
 
-/// Shared butterfly sweep: bit-reverse, then grow the block size `m` from 2
-/// to `len`, generating each stage's twiddle table once.
-fn transform(a: &mut [f64], len: usize, field: Field, omega: f64, scratch: &mut [f64]) {
-    transform_pair_impl(None, a, len, field, omega, scratch);
+/// Stage twiddle table W[j] = w^j for j in 0..h, assembled from the base
+/// powers w^0..w^7 and the stride chain (w^8)^q: only h/8 + 7 of the
+/// entries run on the sequential scalar chain, the rest come from one
+/// vectorized modular multiply per group of eight.
+fn gen_twiddles(scratch: &mut [f64], h: usize, root: f64, field: Field) {
+    // W[0] = root^0 = 1 must be set explicitly: this function may run
+    // before any other stage (the DIF sweep starts at the full length),
+    // and a freshly allocated scratch is zero-filled.
+    scratch[0] = 1.0;
+    if h <= 8 {
+        for j in 1..h {
+            scratch[j] = field.mulmod(scratch[j - 1], root);
+        }
+    } else {
+        debug_assert!(h % 8 == 0);
+        for j in 1..8 {
+            scratch[j] = field.mulmod(scratch[j - 1], root);
+        }
+        let base = load8(scratch, 0);
+        let w8 = {
+            let w2 = field.mulmod(root, root);
+            let w4 = field.mulmod(w2, w2);
+            field.mulmod(w4, w4)
+        };
+        let mut stride = w8;
+        for chunk in (8..h).step_by(8) {
+            store8(scratch, chunk, field.mulmod_lanes(f64x8::splat(stride), base));
+            stride = field.mulmod(stride, w8);
+        }
+    }
 }
 
-fn transform_pair(
-    a: &mut [f64],
-    b: &mut [f64],
-    len: usize,
-    field: Field,
-    omega: f64,
-    scratch: &mut [f64],
-) {
-    transform_pair_impl(Some(b), a, len, field, omega, scratch);
+/// Per-stage root table for block sizes 2^1..2^log_len: roots[i] is
+/// omega^(2^32 / 2^i), an order-2^i root of unity. The largest root needs
+/// `32 - log_len` squarings of omega; each smaller root is the square of
+/// the next-larger one.
+fn stage_roots(field: Field, omega: f64, log_len: u32) -> [f64; 33] {
+    let mut roots = [1.0f64; 33];
+    roots[log_len as usize] = pow_squarings(field, omega, 32 - log_len);
+    for i in (1..log_len as usize).rev() {
+        roots[i] = field.mulmod(roots[i + 1], roots[i + 1]);
+    }
+    roots
 }
 
-fn transform_pair_impl(
+/// Gentleman-Sande decimation-in-frequency sweep: blocks halve from `len`
+/// down to 2, each butterfly folds the pair's sum into the lower half and
+/// the twiddle-multiplied difference into the upper half. Natural order in,
+/// bit-reversed order out. Two operands may share the sweep.
+fn dif_sweep_pair_impl(
     mut b: Option<&mut [f64]>,
     a: &mut [f64],
     len: usize,
@@ -122,63 +160,62 @@ fn transform_pair_impl(
         debug_assert!(b.len() >= len);
     }
 
-    bit_reverse(&mut a[..len]);
-    if let Some(b) = b.as_deref_mut() {
-        bit_reverse(&mut b[..len]);
-    }
-
-    // Stage root for size m is omega^(2^32/m): order-m root of unity. The
-    // root for the full length needs `32 - log2(len)` squarings of omega;
-    // each smaller stage's root is the square of the next-larger stage's
-    // root. roots[i] holds the root for block size 2^i.
     let log_len = len.trailing_zeros();
-    let mut roots = [1.0f64; 33];
-    roots[log_len as usize] = pow_squarings(field, omega, 32 - log_len);
-    for i in (1..log_len as usize).rev() {
-        roots[i] = field.mulmod(roots[i + 1], roots[i + 1]);
-    }
+    let roots = stage_roots(field, omega, log_len);
 
-    for (stage, &root) in roots[..=log_len as usize].iter().enumerate().skip(1) {
+    for (stage, &root) in roots[..=log_len as usize].iter().enumerate().skip(1).rev() {
         let m = 1 << stage;
         let h = m / 2;
-        // W[j] = w_m^j for j in 0..h, assembled from the base powers
-        // w^0..w^7 and the stride chain (w^8)^q: only h/8 + 7 of the
-        // entries are computed on the sequential scalar chain, the rest
-        // come from one vectorized modular multiply per group of eight.
-        if h <= 8 {
-            scratch[0] = 1.0;
-            for j in 1..h {
-                scratch[j] = field.mulmod(scratch[j - 1], root);
-            }
-        } else {
-            debug_assert!(h % 8 == 0);
-            for j in 1..8 {
-                scratch[j] = field.mulmod(scratch[j - 1], root);
-            }
-            let base = load8(scratch, 0);
-            let w8 = {
-                let w2 = field.mulmod(root, root);
-                let w4 = field.mulmod(w2, w2);
-                field.mulmod(w4, w4)
-            };
-            let mut stride = w8;
-            for chunk in (8..h).step_by(8) {
-                store8(scratch, chunk, field.mulmod_lanes(f64x8::splat(stride), base));
-                stride = field.mulmod(stride, w8);
-            }
-        }
+        gen_twiddles(scratch, h, root, field);
 
         if m < 16 {
-            scalar_stage(a, b.as_deref_mut(), len, m, h, field, scratch);
+            scalar_stage_dif(a, b.as_deref_mut(), len, m, h, field, scratch);
         } else {
-            simd_stage(a, b.as_deref_mut(), len, m, h, field, scratch);
+            simd_stage_dif(a, b.as_deref_mut(), len, m, h, field, scratch);
         }
     }
 }
 
-/// Butterflies for one stage, one lane at a time. The two operands'
-/// blocks are processed interleaved so each twiddle load serves both.
-fn scalar_stage(
+fn dif_sweep(a: &mut [f64], len: usize, field: Field, omega: f64, scratch: &mut [f64]) {
+    dif_sweep_pair_impl(None, a, len, field, omega, scratch);
+}
+
+fn dif_sweep_pair(
+    a: &mut [f64],
+    b: &mut [f64],
+    len: usize,
+    field: Field,
+    omega: f64,
+    scratch: &mut [f64],
+) {
+    dif_sweep_pair_impl(Some(b), a, len, field, omega, scratch);
+}
+
+/// Cooley-Tukey decimation-in-time sweep: blocks grow from 2 to `len`, each
+/// butterfly multiplies the upper half by the stage twiddle and folds it
+/// into both halves. Bit-reversed order in, natural order out. `b`, when
+/// present, is transformed alongside `a`.
+fn dit_sweep(a: &mut [f64], len: usize, field: Field, omega_inv: f64, scratch: &mut [f64]) {
+    let log_len = len.trailing_zeros();
+    let roots = stage_roots(field, omega_inv, log_len);
+
+    for (stage, &root) in roots[..=log_len as usize].iter().enumerate().skip(1) {
+        let m = 1 << stage;
+        let h = m / 2;
+        gen_twiddles(scratch, h, root, field);
+        if m < 16 {
+            scalar_stage_dit(a, len, m, h, field, scratch);
+        } else {
+            simd_stage_dit(a, len, m, h, field, scratch);
+        }
+    }
+}
+
+/// DIF butterflies for one stage, one lane at a time: the pair's sum stays
+/// in the lower half, the twiddle-multiplied difference moves to the upper
+/// half. The two operands' blocks are interleaved so each twiddle load
+/// serves both.
+fn scalar_stage_dif(
     a: &mut [f64],
     b: Option<&mut [f64]>,
     len: usize,
@@ -195,8 +232,8 @@ fn scalar_stage(
                 let (lo, hi) = a_block.split_at_mut(h);
                 let (blo, bhi) = b_block.split_at_mut(h);
                 for j in 0..h {
-                    butterfly1(&mut lo[j], &mut hi[j], scratch[j], field);
-                    butterfly1(&mut blo[j], &mut bhi[j], scratch[j], field);
+                    butterfly_dif(&mut lo[j], &mut hi[j], scratch[j], field);
+                    butterfly_dif(&mut blo[j], &mut bhi[j], scratch[j], field);
                 }
             }
         }
@@ -204,38 +241,41 @@ fn scalar_stage(
             for block in a[..len].chunks_exact_mut(m) {
                 let (lo, hi) = block.split_at_mut(h);
                 for j in 0..h {
-                    butterfly1(&mut lo[j], &mut hi[j], scratch[j], field);
+                    butterfly_dif(&mut lo[j], &mut hi[j], scratch[j], field);
                 }
             }
         }
     }
 }
 
-/// One butterfly on a single pair: `(lo, hi) <- (lo + w·hi, lo - w·hi)`.
+/// One DIF butterfly: `(lo, hi) <- (u + v, (u - v) * w)`.
 #[inline]
-fn butterfly1(lo: &mut f64, hi: &mut f64, w: f64, field: Field) {
+fn butterfly_dif(lo: &mut f64, hi: &mut f64, w: f64, field: Field) {
     let u = *lo;
-    let v = if w == 1.0 { *hi } else { field.mulmod(*hi, w) };
+    let v = *hi;
     *lo = field.addmod(u, v);
-    *hi = field.submod(u, v);
+    let d = field.submod(u, v);
+    *hi = if w == 1.0 { d } else { field.mulmod(d, w) };
 }
 
-/// Butterflies for one 2h-point block, eight lanes at a time. Requires
+/// DIF butterflies for one 2h-point block, eight lanes at a time. Requires
 /// `h % 8 == 0`, which holds for every stage of at least 16 points.
 #[inline]
-fn simd_block(lo: &mut [f64], hi: &mut [f64], scratch: &[f64], h: usize, field: Field) {
+fn simd_block_dif(lo: &mut [f64], hi: &mut [f64], scratch: &[f64], h: usize, field: Field) {
     for j in (0..h).step_by(8) {
         let w = load8(scratch, j);
         let u = load8(lo, j);
-        let v = field.mulmod_lanes(load8(hi, j), w);
-        store8(lo, j, field.addmod_lanes(u, v));
-        store8(hi, j, field.submod_lanes(u, v));
+        let v = load8(hi, j);
+        let s = field.addmod_lanes(u, v);
+        let d = field.mulmod_lanes(field.submod_lanes(u, v), w);
+        store8(lo, j, s);
+        store8(hi, j, d);
     }
 }
 
-/// Butterflies for one stage, eight lanes at a time. The two operands'
-/// blocks are processed interleaved so each twiddle load serves both.
-fn simd_stage(
+/// DIF butterflies for one stage, eight lanes at a time, interleaving the
+/// two operands' blocks.
+fn simd_stage_dif(
     a: &mut [f64],
     b: Option<&mut [f64]>,
     len: usize,
@@ -252,20 +292,74 @@ fn simd_stage(
                 let b_block = b_blocks.next().unwrap();
                 let (lo, hi) = a_block.split_at_mut(h);
                 let (blo, bhi) = b_block.split_at_mut(h);
-                simd_block(lo, hi, scratch, h, field);
-                simd_block(blo, bhi, scratch, h, field);
+                simd_block_dif(lo, hi, scratch, h, field);
+                simd_block_dif(blo, bhi, scratch, h, field);
             }
         }
         None => {
             for block in a[..len].chunks_exact_mut(m) {
                 let (lo, hi) = block.split_at_mut(h);
-                simd_block(lo, hi, scratch, h, field);
+                simd_block_dif(lo, hi, scratch, h, field);
             }
         }
     }
 }
 
+/// DIT butterflies for one stage, one lane at a time: the twiddle-multiplied
+/// upper half folds into both output halves.
+fn scalar_stage_dit(
+    operand: &mut [f64],
+    len: usize,
+    m: usize,
+    h: usize,
+    field: Field,
+    scratch: &[f64],
+) {
+    for block in operand[..len].chunks_exact_mut(m) {
+        let (lo, hi) = block.split_at_mut(h);
+        for j in 0..h {
+            butterfly_dit(&mut lo[j], &mut hi[j], scratch[j], field);
+        }
+    }
+}
+
+/// One DIT butterfly: `(lo, hi) <- (u + w*v, u - w*v)`.
 #[inline]
+fn butterfly_dit(lo: &mut f64, hi: &mut f64, w: f64, field: Field) {
+    let v = if w == 1.0 { *hi } else { field.mulmod(*hi, w) };
+    let u = *lo;
+    *lo = field.addmod(u, v);
+    *hi = field.submod(u, v);
+}
+
+/// DIT butterflies for one 2h-point block, eight lanes at a time. Requires
+/// `h % 8 == 0`.
+#[inline]
+fn simd_block_dit(lo: &mut [f64], hi: &mut [f64], scratch: &[f64], h: usize, field: Field) {
+    for j in (0..h).step_by(8) {
+        let w = load8(scratch, j);
+        let u = load8(lo, j);
+        let v = field.mulmod_lanes(load8(hi, j), w);
+        store8(lo, j, field.addmod_lanes(u, v));
+        store8(hi, j, field.submod_lanes(u, v));
+    }
+}
+
+/// DIT butterflies for one stage, eight lanes at a time.
+fn simd_stage_dit(
+    operand: &mut [f64],
+    len: usize,
+    m: usize,
+    h: usize,
+    field: Field,
+    scratch: &[f64],
+) {
+    debug_assert!(h >= 8 && h % 8 == 0);
+    for block in operand[..len].chunks_exact_mut(m) {
+        let (lo, hi) = block.split_at_mut(h);
+        simd_block_dit(lo, hi, scratch, h, field);
+    }
+}
 fn load8(buf: &[f64], i: usize) -> f64x8 {
     let mut arr = [0.0f64; 8];
     arr.copy_from_slice(&buf[i..i + 8]);
@@ -373,6 +467,12 @@ mod tests {
         input.iter().map(|&x| x as f64).collect()
     }
 
+    /// Index bit-reversed within `len` bits: position i of the
+    /// Gentleman-Sande output holds X[rev(i)].
+    fn rev_index(i: usize, len: usize) -> usize {
+        (i.reverse_bits()) >> (usize::BITS - len.trailing_zeros())
+    }
+
     #[test]
     fn test_forward_matches_naive_dft() {
         for field in [Field::P0, Field::P1] {
@@ -383,8 +483,15 @@ mod tests {
 
                 let mut buf = as_f64(&input);
                 forward(&mut buf, len, field, omega_of(field).0, &mut vec![0.0; len / 2]);
+                // The GS-DIF output is bit-reversed: position i holds
+                // X[rev(i)] of the natural-order spectrum.
                 for (i, &e) in expected.iter().enumerate() {
-                    assert_eq!(buf[i], e as f64, "field {field:?} len {len} k={k}", k = i);
+                    assert_eq!(
+                        buf[rev_index(i, len)],
+                        e as f64,
+                        "field {field:?} len {len} k={k}",
+                        k = i
+                    );
                 }
             }
         }
@@ -481,7 +588,12 @@ mod tests {
                 let mut scratch = vec![0.0; len / 2];
                 forward(&mut buf, len, field, omega, &mut scratch);
                 for (i, &e) in expected.iter().enumerate() {
-                    assert_eq!(buf[i], e as f64, "short-stage len {len} k={k}", k = i);
+                    assert_eq!(
+                        buf[rev_index(i, len)],
+                        e as f64,
+                        "short-stage len {len} k={k}",
+                        k = i
+                    );
                 }
                 inverse(&mut buf, len, field, omega_inv, &mut scratch);
                 assert_eq!(&buf[..len], &as_f64(&input)[..]);
