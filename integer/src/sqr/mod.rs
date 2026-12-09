@@ -128,7 +128,7 @@ pub(crate) mod threshold {
         super::THRESHOLD_NTT_SQR_DEFAULT
     }
     /// FMA-NTT backend dispatch threshold, only compiled with the `fma-ntt`
-    /// feature on 64-bit words. Clamped like [`super::super::mul::threshold::fma_ntt_balanced`]
+    /// feature on 64-bit words. Clamped like the multiplication thresholds
     /// (never below the Toom-3/Toom-4 recursion children, whose closed-form
     /// budgets do not model an FMA child).
     #[cfg(all(

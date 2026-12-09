@@ -75,7 +75,7 @@ const THRESHOLD_FMA_NTT_MUL_DEFAULT: usize = 700;
 /// Smaller operand length at or above which balanced products (ratio at or
 /// below 1.5:1) go to the FMA-NTT backend instead of the Toom-4/NTT tiers,
 /// and above which band products route even with a low-utilization
-/// transform (see [`fma_ntt_candidate`]). Below this size the ladder
+/// transform (see the FMA windows in `transform`). Below this size the ladder
 /// measured faster even inside the near-full transform windows (1024 words
 /// at 5/8 utilization: 11% slower); the smallest admitted balanced shape
 /// (1340 words) measured 34% faster.

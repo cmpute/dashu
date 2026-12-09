@@ -1,4 +1,4 @@
-//! Radix-2 DIF/DIT NTT on `f64` lanes over a [`Field`](super::field::Field).
+//! Radix-2 DIF/DIT NTT on `f64` lanes over a `Field`.
 //!
 //! The forward transform is a Gentleman-Sande decimation-in-frequency sweep:
 //! natural-order input, **bit-reversed output** (blocks halve each stage, the
@@ -159,7 +159,7 @@ pub(crate) fn pointwise_sqr(a: &mut [f64], len: usize, field: Field) {
     }
 }
 
-/// Stage twiddle table W[j] = w^j for j in 0..h, assembled from the base
+/// Stage twiddle table `W[j] = w^j` for `j in 0..h`, assembled from the base
 /// powers w^0..w^7 and the stride chain (w^8)^q: only h/8 + 7 of the
 /// entries run on the sequential scalar chain, the rest come from one
 /// vectorized modular multiply per group of eight.
@@ -191,7 +191,7 @@ fn gen_twiddles(scratch: &mut [f64], h: usize, root: f64, field: Field) {
     }
 }
 
-/// Per-stage root table for block sizes 2^1..2^log_len: roots[i] is
+/// Per-stage root table for block sizes `2^1..2^log_len`: `roots[i]` is
 /// omega^(2^32 / 2^i), an order-2^i root of unity. The largest root needs
 /// `32 - log_len` squarings of omega; each smaller root is the square of
 /// the next-larger one.

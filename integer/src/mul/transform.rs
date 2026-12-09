@@ -13,7 +13,7 @@
 //! budget / envelope arms in this one module. Nothing outside changes.
 //!
 //! The dispatcher, the budget chain and the scratch envelope all route
-//! through [`candidate`], so the three can never disagree about which
+//! through `candidate`, so the three can never disagree about which
 //! engine owns a shape.
 
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
@@ -109,6 +109,9 @@ pub(crate) enum TransformPlan {
 /// Squares are always balanced (ratio 1), so the two chunked arms
 /// structurally reject them and only the two balanced arms decide.
 pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
+    // The operation only selects among the FMA windows; without the
+    // engine both operations route through the same integer arms.
+    let _ = op;
     #[cfg(all(
         feature = "fma-ntt",
         not(any(
@@ -282,6 +285,9 @@ pub(crate) fn memory_requirement(plan: &TransformPlan, a: usize, b: usize) -> La
 /// the 2:1 ratio where no chunked backend is reachable, so suppressing
 /// there is exact rather than approximate.
 pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma: bool) -> Layout {
+    // The flag only gates the FMA chunked arm; without the engine there
+    // is nothing to gate.
+    let _ = include_chunked_fma;
     let cap = smaller_cap.min(total_cap / 2);
     let mut best = memory::zero_layout();
     // The integer NTT: shapes above the transform threshold, plus chunked

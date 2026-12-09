@@ -42,6 +42,9 @@ jobs:
       - name: Drop postgres/diesel/dev-deps for Rust 1.68
         if: matrix.rust == '1.68'
         run: python3 .github/workflows/drop_incompatible_deps_for_msrv.py
+      - name: Drop the fma-ntt feature for Rust 1.85 (wide requires 1.89)
+        if: matrix.rust == '1.85'
+        run: python3 .github/workflows/drop_incompatible_deps_for_msrv.py --fma-only
       - name: Pin transitive deps for MSRV
         if: matrix.rust != 'stable'
         run: |

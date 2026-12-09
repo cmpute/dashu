@@ -12,7 +12,7 @@
 //! [`crate::mul::ntt::add_shifted_to_prod`]), then accumulated into the
 //! caller's buffer. Squaring packs and transforms one operand only.
 //!
-//! See the module docs of [`field`] and [`transform`] for the numerical
+//! See the module docs of `field` and `transform` for the numerical
 //! contracts.
 
 pub(crate) mod field;
@@ -224,7 +224,7 @@ pub(crate) fn memory_requirement_plan(plan: &Plan, total_words: usize) -> Layout
     memory::array_layout::<Word>(total)
 }
 
-/// Monotone upper bound of [`memory_requirement`] over every shape with
+/// Monotone upper bound of `memory_requirement` over every shape with
 /// total operand length `<= total_cap` words (the product region included).
 ///
 /// At the narrowest digit width, `t <= ceil(64 * total_cap / 40)` because
