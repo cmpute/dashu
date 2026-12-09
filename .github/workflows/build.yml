@@ -45,25 +45,13 @@ jobs:
       - name: Pin transitive deps for MSRV
         if: matrix.rust != 'stable'
         run: |
-          if [ "${{ matrix.rust }}" = "1.68" ]; then
-            # resolve with an MSRV-aware cargo instead of pinning by hand:
-            # every workspace crate declares rust-version = "1.68", so
-            # incompatible releases are excluded and the check below consumes
-            # a strictly 1.68-compatible lockfile
-            rustup toolchain install stable --profile minimal
-            CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +stable update
-          elif [ "${{ matrix.rust }}" = "1.85" ]; then
-            echo "Pinning packages for Rust 1.85:"
-            echo "  diesel        -> 2.2.12"
-            echo "  ctutils       -> 0.4.2"
-            echo "  sha2          -> 0.11.0"
-            echo "  postcard      -> 1.1.3"
-            cargo update -p diesel@2 --precise 2.2.12
-            cargo update -p ctutils --precise 0.4.2
-            cargo update -p sha2 --precise 0.11.0
-            # postcard 1.2.0 requires Rust 1.88
-            cargo update -p postcard --precise 1.1.3
-          fi
+          # resolve with an MSRV-aware cargo instead of pinning by hand:
+          # every workspace crate declares rust-version = "1.68", so
+          # incompatible releases are excluded and the checks below consume a
+          # strictly 1.68-compatible lockfile (conservative for 1.85 too,
+          # which never selects a release requiring Rust > 1.85)
+          rustup toolchain install stable --profile minimal
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +stable update
       - run: cargo check --all-features --tests
         if: matrix.rust != '1.68'
       - run: cargo check --workspace --features "std,num-order,serde,zeroize,rand,num-traits_v02"
