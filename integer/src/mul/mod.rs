@@ -320,7 +320,7 @@ mod fma_ntt_dispatch_tests {
     #[test]
     fn test_budget_chain_matches_dispatch() {
         // routed: the chain must cover the engine's budget
-        let plan = transform::candidate(2800, 2800).expect("measured window");
+        let plan = transform::candidate(2800, 2800, transform::Op::Mul).expect("measured window");
         let layout = memory_chain_budget(2800, 2800);
         assert!(layout.size() >= transform::memory_requirement(&plan, 2800, 2800).size());
         // rejected: the chain is whatever the ladder needs (no engine arm)
@@ -433,7 +433,7 @@ pub(crate) mod fma_ntt;
 /// occupied per shape window by competing engines (the integer NTT and the
 /// FMA-NTT). Gated with the NTT module: both engines are transform-based.
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-mod transform;
+pub(crate) mod transform;
 
 pub use simple::{
     add_mul_dword_same_len_in_place, add_mul_word_in_place, add_mul_word_same_len_in_place,
@@ -527,7 +527,7 @@ fn memory_chain_budget(a: usize, b: usize) -> Layout {
     // its window claims the shape (the chunked pipelines' budgets include
     // their tails — the spectra stay alive while a tail re-dispatches).
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    if let Some(plan) = transform::candidate(a, b) {
+    if let Some(plan) = transform::candidate(a, b, transform::Op::Mul) {
         return transform::memory_requirement(&plan, a, b);
     }
     #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
@@ -785,7 +785,7 @@ pub fn add_signed_mul<'a>(
     // ladder, and shapes beyond the largest transform fall through to the
     // piecewise path at the ladder's tail.
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    if let Some(plan) = transform::candidate(a.len(), b.len()) {
+    if let Some(plan) = transform::candidate(a.len(), b.len(), transform::Op::Mul) {
         return transform::execute(c, sign, a, b, &plan, memory);
     }
     #[cfg(any(force_bits = "16", target_pointer_width = "16"))]

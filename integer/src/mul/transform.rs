@@ -37,6 +37,17 @@ use alloc::alloc::Layout;
 ))]
 use super::fma_ntt;
 
+/// What the caller wants computed at the transform tier. Free of the FMA
+/// engine's feature gates so both operations route through the tier with
+/// or without the backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Op {
+    /// `c += sign * a * b`
+    Mul,
+    /// `out = a * a`, `out` pre-zeroed
+    Sqr,
+}
+
 /// Which engine takes a shape, and the parameters it will run with.
 ///
 /// The integer NTT selects its packing and prime count at execution time
@@ -86,14 +97,18 @@ pub(crate) enum TransformPlan {
 ///
 /// 1. the chunked FMA-NTT for ratio >= 3 shapes from the short-side
 ///    threshold up, except the measured 4:1-5:1 hole above the Toom-4x2
-///    band (see [`fma_chunked_candidate`]);
+///    band (see [`fma_chunked_candidate`]) — multiplication only;
 /// 2. the chunked integer NTT for ratio >= 3 shapes from the asymmetry
-///    floor (`THRESHOLD_NTT_ASYM_MIN_DEFAULT`) up;
-/// 3. the balanced FMA-NTT (see [`fma_balanced_candidate`]);
+///    floor (`THRESHOLD_NTT_ASYM_MIN_DEFAULT`) up — multiplication only;
+/// 3. the balanced FMA-NTT (see [`fma_balanced_candidate`]; squares take
+///    a dedicated utilization window measured in `sqr`'s tests);
 /// 4. the balanced integer NTT for everything above the transform
 ///    threshold that fits one transform — the ladder's historical tail
 ///    arm, hoisted into the tier so both engines live at the position.
-pub(crate) fn candidate(a: usize, b: usize) -> Option<TransformPlan> {
+///
+/// Squares are always balanced (ratio 1), so the two chunked arms
+/// structurally reject them and only the two balanced arms decide.
+pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
     #[cfg(all(
         feature = "fma-ntt",
         not(any(
@@ -121,7 +136,7 @@ pub(crate) fn candidate(a: usize, b: usize) -> Option<TransformPlan> {
             target_pointer_width = "32"
         ))
     ))]
-    if let Some(plan) = fma_balanced_candidate(a, b) {
+    if let Some(plan) = fma_balanced_candidate(a, b, op) {
         return Some(TransformPlan::FmaBalanced(plan));
     }
     if b > threshold::ntt() && ntt::fits(a, b) {
@@ -165,6 +180,49 @@ pub(crate) fn execute(
         ))]
         TransformPlan::FmaChunked(plan) => {
             fma_ntt::add_signed_product_chunked(c, sign, a, b, plan, memory)
+        }
+    }
+}
+
+/// Execute a planned square: `out = a * a` with `out` filled with zeros.
+///
+/// [`execute`]'s twin for the squaring operation; the plan comes from
+/// [`candidate`] with [`Op::Sqr`], which only the balanced arms can claim
+/// (a square's ratio is 1).
+#[must_use]
+pub(crate) fn execute_sqr(
+    out: &mut [Word],
+    a: &[Word],
+    plan: &TransformPlan,
+    memory: &mut Memory,
+) -> SignedWord {
+    match plan {
+        TransformPlan::IntegerNtt => {
+            crate::sqr::ntt::add_signed_sqr_same_len(out, Sign::Positive, a, memory)
+        }
+        #[cfg(all(
+            feature = "fma-ntt",
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))]
+        TransformPlan::FmaBalanced(plan) => fma_ntt::square_into_zeroed(out, a, plan, memory),
+        // A square's ratio is 1: the chunked engine's window (ratio >= 3)
+        // never claims one.
+        #[cfg(all(
+            feature = "fma-ntt",
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))]
+        TransformPlan::FmaChunked(_) => {
+            unreachable!("squares are never routed to the chunked engine")
         }
     }
 }
@@ -303,18 +361,36 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma
         target_pointer_width = "32"
     ))
 ))]
-fn fma_balanced_candidate(a: usize, b: usize) -> Option<fma_ntt::Plan> {
+fn fma_balanced_candidate(a: usize, b: usize, op: Op) -> Option<fma_ntt::Plan> {
     if !ntt::is_chunked(a, b) && !super::toom_4_2::in_band(a, b) {
-        let plan = fma_ntt::plan(a, b, fma_ntt::Op::Mul)?;
-        let above_band = a * 2 > b * 5;
-        let fits = if plan.utilized() {
-            b >= if above_band {
-                threshold::fma_ntt_mul()
-            } else {
-                threshold::fma_ntt_balanced()
+        let plan = fma_ntt::plan(
+            a,
+            b,
+            match op {
+                Op::Mul => fma_ntt::Op::Mul,
+                Op::Sqr => fma_ntt::Op::Sqr,
+            },
+        )?;
+        let fits = match op {
+            // Squares (ratio 1, never in the Toom-4x2 band): only the
+            // utilization window decides, measured in `sqr`'s crossover
+            // against the Toom-4/NTT tiers. The window is tighter than
+            // multiplication's (5/8): 1800-1900-word squares with a
+            // moderately-filled transform measured 8% slower, hence the
+            // 7/10 floor and the dedicated threshold.
+            Op::Sqr => b >= crate::sqr::threshold::fma_ntt_sqr() && plan.heavily_utilized(),
+            Op::Mul => {
+                let above_band = a * 2 > b * 5;
+                if plan.utilized() {
+                    b >= if above_band {
+                        threshold::fma_ntt_mul()
+                    } else {
+                        threshold::fma_ntt_balanced()
+                    }
+                } else {
+                    above_band && b >= threshold::fma_ntt_balanced()
+                }
             }
-        } else {
-            above_band && b >= threshold::fma_ntt_balanced()
         };
         if fits {
             return Some(plan);
@@ -375,32 +451,43 @@ mod fma_window_tests {
     fn test_fma_ntt_candidate_windows() {
         // Balanced shapes with a moderately-filled transform, from the
         // balanced threshold up.
-        assert!(fma_balanced_candidate(2800, 2800).is_some());
-        assert!(fma_balanced_candidate(2048, 2048).is_some());
-        assert!(fma_balanced_candidate(1400, 1400).is_some());
+        assert!(fma_balanced_candidate(2800, 2800, Op::Mul).is_some());
+        assert!(fma_balanced_candidate(2048, 2048, Op::Mul).is_some());
+        assert!(fma_balanced_candidate(1400, 1400, Op::Mul).is_some());
         // Balanced below the balanced threshold or below the utilization
         // floor: the ladder is faster there.
-        assert!(fma_balanced_candidate(1024, 1024).is_none());
-        assert!(fma_balanced_candidate(512, 512).is_none());
-        assert!(fma_balanced_candidate(1700, 1700).is_none()); // just below the 5/8 floor
-        assert!(fma_balanced_candidate(2896, 2896).is_none()); // just past the len doubling
-        assert!(fma_balanced_candidate(2, 2).is_none());
+        assert!(fma_balanced_candidate(1024, 1024, Op::Mul).is_none());
+        assert!(fma_balanced_candidate(512, 512, Op::Mul).is_none());
+        assert!(fma_balanced_candidate(1700, 1700, Op::Mul).is_none()); // just below the 5/8 floor
+        assert!(fma_balanced_candidate(2896, 2896, Op::Mul).is_none()); // just past the len doubling
+        assert!(fma_balanced_candidate(2, 2, Op::Mul).is_none());
         // Above the Toom-4x2 band: moderately-filled transforms from the
         // band threshold up, and low-utilization transforms from the
         // balanced threshold up (the chunked Toom-4 fallback grows with the
         // long operand while the FMA cost stays flat between cliffs).
-        assert!(fma_balanced_candidate(2099, 700).is_some());
-        assert!(fma_balanced_candidate(2999, 1000).is_some());
-        assert!(fma_balanced_candidate(4197, 1400).is_some());
-        assert!(fma_balanced_candidate(5399, 1800).is_some());
-        assert!(fma_balanced_candidate(4799, 1600).is_some());
-        assert!(fma_balanced_candidate(5249, 1750).is_some());
-        assert!(fma_balanced_candidate(2549, 850).is_none()); // small side below both floors
-                                                              // The chunked shapes and the Toom-4x2 band never route to the
-                                                              // balanced predicate.
-        assert!(fma_balanced_candidate(6000, 1000).is_none()); // 6:1, chunked
-        assert!(fma_balanced_candidate(1500, 700).is_none()); // 2.14:1, in band
-                                                              // Plans exist for all of these; only the windows gate the routing.
+        assert!(fma_balanced_candidate(2099, 700, Op::Mul).is_some());
+        assert!(fma_balanced_candidate(2999, 1000, Op::Mul).is_some());
+        assert!(fma_balanced_candidate(4197, 1400, Op::Mul).is_some());
+        assert!(fma_balanced_candidate(5399, 1800, Op::Mul).is_some());
+        assert!(fma_balanced_candidate(4799, 1600, Op::Mul).is_some());
+        assert!(fma_balanced_candidate(5249, 1750, Op::Mul).is_some());
+        assert!(fma_balanced_candidate(2549, 850, Op::Mul).is_none()); // small side below both floors
+                                                                       // The chunked shapes and the Toom-4x2 band never route to the
+                                                                       // balanced predicate.
+        assert!(fma_balanced_candidate(6000, 1000, Op::Mul).is_none()); // 6:1, chunked
+        assert!(fma_balanced_candidate(1500, 700, Op::Mul).is_none()); // 2.14:1, in band
+
+        // The squaring window: from its dedicated threshold up, with the
+        // tighter 7/10 utilization floor (see the Op::Sqr arm above).
+        // 1400 words: 98%-full transform.
+        assert!(fma_balanced_candidate(1400, 1400, Op::Sqr).is_some());
+        assert!(fma_balanced_candidate(1300, 1300, Op::Sqr).is_none()); // below the threshold
+                                                                        // 1900 words: 67% full at its b=44 plan, below the 7/10 floor
+                                                                        // (the 1800-1900 band measured 8% slower); 2048 words crosses to
+                                                                        // 73%.
+        assert!(fma_balanced_candidate(1900, 1900, Op::Sqr).is_none());
+        assert!(fma_balanced_candidate(2048, 2048, Op::Sqr).is_some());
+        // Plans exist for all of these; only the windows gate the routing.
         assert!(fma_ntt::plan(2, 2, fma_ntt::Op::Mul).is_some());
         assert!(fma_ntt::plan(2896, 2896, fma_ntt::Op::Mul).is_some());
 
@@ -431,17 +518,29 @@ mod fma_window_tests {
     #[test]
     fn test_tier_routing() {
         // Measured FMA chunked win.
-        assert!(matches!(candidate(48000, 8000), Some(TransformPlan::FmaChunked(_))));
+        assert!(matches!(candidate(48000, 8000, Op::Mul), Some(TransformPlan::FmaChunked(_))));
         // Measured FMA balanced win.
-        assert!(matches!(candidate(2800, 2800), Some(TransformPlan::FmaBalanced(_))));
+        assert!(matches!(candidate(2800, 2800, Op::Mul), Some(TransformPlan::FmaBalanced(_))));
         // The 4:1 hole returns to the integer chunked NTT.
-        assert!(matches!(candidate(32000, 8000), Some(TransformPlan::IntegerNtt)));
+        assert!(matches!(candidate(32000, 8000, Op::Mul), Some(TransformPlan::IntegerNtt)));
         // Balanced above the transform threshold with a too-empty
         // transform (52% at 6000 words): the integer NTT's ladder tail.
-        assert!(matches!(candidate(6000, 6000), Some(TransformPlan::IntegerNtt)));
+        assert!(matches!(candidate(6000, 6000, Op::Mul), Some(TransformPlan::IntegerNtt)));
+        // Squares route through the same two balanced arms: the FMA
+        // engine inside its measured window (1400 words, 98%-full
+        // transform), the integer NTT's ladder tail for shapes below the
+        // squaring window (6000 words fills 52%; 1900 words fills 67%,
+        // under the 7/10 floor).
+        assert!(matches!(candidate(1400, 1400, Op::Sqr), Some(TransformPlan::FmaBalanced(_))));
+        assert!(matches!(candidate(6000, 6000, Op::Sqr), Some(TransformPlan::IntegerNtt)));
+        assert!(matches!(candidate(2048, 2048, Op::Sqr), Some(TransformPlan::FmaBalanced(_))));
+        // 1900 words sits below the transform threshold with no engine
+        // window: the Toom ladder keeps it.
+        assert!(candidate(1900, 1900, Op::Sqr).is_none());
         // Below every engine's window: the ladder keeps the shape.
-        assert!(candidate(2000, 500).is_none());
-        assert!(candidate(3000, 800).is_none());
-        assert!(candidate(2, 2).is_none());
+        assert!(candidate(2000, 500, Op::Mul).is_none());
+        assert!(candidate(3000, 800, Op::Mul).is_none());
+        assert!(candidate(2, 2, Op::Mul).is_none());
+        assert!(candidate(2000, 500, Op::Sqr).is_none());
     }
 }

@@ -13,7 +13,7 @@ use crate::{helper_macros::debug_assert_zero, Sign};
 
 mod karatsuba;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-mod ntt;
+pub(crate) mod ntt;
 mod simple;
 pub(crate) mod toom_3;
 mod toom_4;
@@ -74,7 +74,7 @@ const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 1_340;
 /// below its minimum length, and the transform threshold is not below the Toom-4 one.
 /// Unlike the multiplication's schoolbook kernel, the squaring one has no length
 /// limit, so the base-case threshold carries no upper bound.
-mod threshold {
+pub(crate) mod threshold {
     #[inline]
     pub fn simple() -> usize {
         #[cfg(feature = "tuning")]
@@ -161,37 +161,26 @@ pub fn memory_requirement_exact(len: usize) -> Layout {
     } else if len <= threshold::karatsuba() {
         karatsuba::memory_requirement_up_to(len)
     } else {
-        // FMA-NTT candidate before the Toom-4/NTT tiers, mirroring the
-        // dispatch in [`sqr`] (threshold + utilization window).
-        #[cfg(all(
-            feature = "fma-ntt",
-            not(any(
-                force_bits = "16",
-                force_bits = "32",
-                target_pointer_width = "16",
-                target_pointer_width = "32"
-            ))
-        ))]
-        if len >= threshold::fma_ntt_sqr() {
-            if let Some(plan) = crate::mul::fma_ntt::plan(len, len, crate::mul::fma_ntt::Op::Sqr)
-                .filter(crate::mul::fma_ntt::Plan::heavily_utilized)
-            {
-                return crate::mul::fma_ntt::memory_requirement_plan(&plan, 2 * len);
-            }
+        // The transform tier mirrors the dispatch in [`sqr`]: each
+        // engine's budget exists exactly when its window claims the shape.
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        if let Some(plan) =
+            crate::mul::transform::candidate(len, len, crate::mul::transform::Op::Sqr)
+        {
+            return crate::mul::transform::memory_requirement(&plan, len, len);
         }
         if len <= threshold::toom4() {
             toom_3::memory_requirement_up_to(len)
         } else if len <= threshold::ntt() {
             toom_4::memory_requirement_up_to(len)
         } else {
+            // Above the transform threshold the tier owns every shape that
+            // fits one transform, so what remains is beyond the largest
+            // transform: multiplied piecewise.
             #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
             {
-                if crate::mul::ntt::fits(len, len) {
-                    crate::mul::ntt::memory_requirement_up_to(2 * len, len)
-                } else {
-                    // beyond the largest transform: multiplied piecewise
-                    crate::mul::memory_requirement_exact(2 * len, len)
-                }
+                debug_assert!(!crate::mul::ntt::fits(len, len));
+                crate::mul::memory_requirement_exact(2 * len, len)
             }
             #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
             {
@@ -228,48 +217,37 @@ pub fn sqr(b: &mut [Word], a: &[Word], memory: &mut Memory) {
     } else if a.len() <= threshold::karatsuba() {
         karatsuba::square(b, a, memory);
     } else {
-        // FMA-NTT candidate before the Toom-4/NTT tiers (squaring shapes are
-        // ratio 1, so only the utilization window applies; see the
-        // multiplication dispatch for the measurement notes). Only compiled
-        // with the `fma-ntt` feature on 64-bit words; a rejected plan falls
-        // through to the ladder below.
-        #[cfg(all(
-            feature = "fma-ntt",
-            not(any(
-                force_bits = "16",
-                force_bits = "32",
-                target_pointer_width = "16",
-                target_pointer_width = "32"
-            ))
-        ))]
-        if a.len() >= threshold::fma_ntt_sqr() {
-            if let Some(plan) =
-                crate::mul::fma_ntt::plan(a.len(), a.len(), crate::mul::fma_ntt::Op::Sqr)
-                    .filter(crate::mul::fma_ntt::Plan::heavily_utilized)
-            {
-                debug_assert_zero!(crate::mul::fma_ntt::square_into_zeroed(b, a, &plan, memory));
-                return;
-            }
+        // The transform tier: the integer NTT and the FMA-NTT compete for
+        // the position (see `mul::transform`). Squares are always
+        // balanced, so only the FMA utilization window and the transform
+        // threshold decide; shapes below every window fall through to the
+        // Toom ladder, shapes beyond the largest transform to the
+        // piecewise path.
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        if let Some(plan) =
+            crate::mul::transform::candidate(a.len(), a.len(), crate::mul::transform::Op::Sqr)
+        {
+            debug_assert_zero!(crate::mul::transform::execute_sqr(b, a, &plan, memory));
+            return;
         }
         if a.len() <= threshold::toom4() {
             toom_3::square(b, a, memory);
         } else if a.len() <= threshold::ntt() {
             toom_4::square(b, a, memory);
         } else {
+            // Above the transform threshold the tier owns every shape that
+            // fits one transform, so what remains is beyond the largest
+            // transform: multiplied piecewise.
             #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
             {
-                if crate::mul::ntt::fits(a.len(), a.len()) {
-                    debug_assert_zero!(ntt::add_signed_sqr_same_len(b, Sign::Positive, a, memory));
-                } else {
-                    // beyond the largest transform: multiplied piecewise
-                    debug_assert_zero!(crate::mul::add_signed_mul_same_len(
-                        b,
-                        Sign::Positive,
-                        a,
-                        a,
-                        memory
-                    ));
-                }
+                debug_assert!(!crate::mul::ntt::fits(a.len(), a.len()));
+                debug_assert_zero!(crate::mul::add_signed_mul_same_len(
+                    b,
+                    Sign::Positive,
+                    a,
+                    a,
+                    memory
+                ));
             }
             #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
             {
