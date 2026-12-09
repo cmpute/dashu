@@ -24,7 +24,11 @@
   once per prime and reused across the long operand's chunks) is also provided behind
   `DASHU_THRESHOLD_FMA_NTT_CHUNKED`; on NEON it measured 25-52% slower than the chunked integer
   NTT across 3:1-20:1 ratios (the integer NTT's 64-bit digits make shorter transforms), so its
-  dispatch window stays closed by default.
+  dispatch window stays closed by default. A three-prime variant (third and fourth Proth primes
+  banked with full root/CRT constants, 150/200-bit capacity) was implemented and benchmarked the
+  same way: at the length-cliff shapes where its half-length transform applies, the integer NTT
+  running the same three primes measured 7-8% faster, so it is not selected; the k-parameterized
+  pipeline and three-prime Garner remain in place under test.
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas
