@@ -324,7 +324,7 @@ pub struct ConstDivisor(pub(crate) ConstDivisorRepr);
 
 /// Build the divisor representation from `n`; the preinverse is only computed for
 /// multi-word divisors, the smaller ones are already driven by per-word reciprocals.
-fn repr_from(n: UBig, with_preinverse: bool) -> ConstDivisorRepr {
+fn new_repr_from_ubig(n: UBig, with_preinverse: bool) -> ConstDivisorRepr {
     match n.into_repr() {
         TypedRepr::Small(0) => panic_divide_by_0(),
         TypedRepr::Small(dword) => {
@@ -349,7 +349,7 @@ impl ConstDivisor {
     ///
     /// Panics if `n` is zero.
     pub fn new(n: UBig) -> ConstDivisor {
-        Self(repr_from(n, false))
+        Self(new_repr_from_ubig(n, false))
     }
 
     /// Create a [`ConstDivisor`] that additionally precomputes a divisor-sized reciprocal,
@@ -379,7 +379,7 @@ impl ConstDivisor {
     /// assert_eq!(&x % &m, &x % UBig::from(3u8).pow(200));
     /// ```
     pub fn new_with_full_preinv(n: UBig) -> ConstDivisor {
-        Self(repr_from(n, true))
+        Self(new_repr_from_ubig(n, true))
     }
 
     /// Create a [`ConstDivisor`] from a single word.
