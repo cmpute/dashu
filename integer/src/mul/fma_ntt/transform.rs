@@ -78,6 +78,19 @@ pub(crate) fn pointwise_mul(a: &mut [f64], b: &[f64], len: usize, field: Field) 
     }
 }
 
+/// Pointwise modular square of a transformed spectrum, in place.
+pub(crate) fn pointwise_sqr(a: &mut [f64], len: usize, field: Field) {
+    let mut i = 0;
+    while i + 8 <= len {
+        let v = load8(a, i);
+        store8(a, i, field.mulmod_lanes(v, v));
+        i += 8;
+    }
+    for x in &mut a[i..len] {
+        *x = field.mulmod(*x, *x);
+    }
+}
+
 /// Shared butterfly sweep: bit-reverse, then grow the block size `m` from 2
 /// to `len`, generating each stage's twiddle table once.
 fn transform(a: &mut [f64], len: usize, field: Field, omega: f64, scratch: &mut [f64]) {
@@ -134,8 +147,6 @@ fn transform_pair_impl(
             scratch[j] = field.mulmod(scratch[j - 1], roots[stage]);
         }
 
-        #[cfg(test)]
-        eprintln!("dbg: stage={stage} m={m} h={h} root={:?}", roots[stage]);
         if m < 16 {
             scalar_stage(a, b.as_deref_mut(), len, m, h, field, scratch);
         } else {
