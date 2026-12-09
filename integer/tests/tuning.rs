@@ -18,7 +18,7 @@ const WORD_BITS: usize = Word::BITS as usize;
 /// Montgomery reduction kernels.
 /// The FMA-NTT variables are only read with the `fma-ntt` feature; setting them
 /// is harmless (they go unread) when it is off.
-const VARS: [&str; 16] = [
+const VARS: [&str; 17] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
@@ -27,6 +27,7 @@ const VARS: [&str; 16] = [
     "DASHU_THRESHOLD_NTT_ASYM_MIN",
     "DASHU_THRESHOLD_NTT_ASYM_RATIO",
     "DASHU_THRESHOLD_FMA_NTT_MUL",
+    "DASHU_THRESHOLD_FMA_NTT_CHUNKED",
     "DASHU_THRESHOLD_FMA_NTT_BALANCED",
     "DASHU_THRESHOLD_SIMPLE_SQR",
     "DASHU_THRESHOLD_KARATSUBA_SQR",

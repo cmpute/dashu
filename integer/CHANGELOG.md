@@ -20,6 +20,11 @@
   and stays on the existing dispatch; the balanced/squaring thresholds are clamped below the
   Toom recursion children, and all three can be re-tuned per machine via
   `DASHU_THRESHOLD_FMA_NTT_MUL` / `DASHU_THRESHOLD_FMA_NTT_BALANCED` / `DASHU_THRESHOLD_FMA_NTT_SQR`.
+  A chunked pipeline for heavily unbalanced products (the short operand's spectra transformed
+  once per prime and reused across the long operand's chunks) is also provided behind
+  `DASHU_THRESHOLD_FMA_NTT_CHUNKED`; on NEON it measured 25-52% slower than the chunked integer
+  NTT across 3:1-20:1 ratios (the integer NTT's 64-bit digits make shorter transforms), so its
+  dispatch window stays closed by default.
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas

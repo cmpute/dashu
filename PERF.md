@@ -67,9 +67,15 @@ MUL=1400/BAL=2600/SQR=2600 重标定为 **MUL=700 / BAL=1300 / SQR=1340**。
   0.8125）。可证方案是 mulmod 末尾双校正（|q−真值|<2，r∈(−2p,2p)），代价是每 mulmod
   多一个 select，换来加减层免条件约减。**点乘绝不能吃 ≥2p 输入**：16p² ≈ 2¹⁰⁴ 破坏
   e 的可表示性，q 界直接崩。任何值域改动必须整层重写误差表（规格 §4 的要求）。
-- [ ] **chunked FMA-NTT**：比率 ≥3 的不平衡乘法目前整体让给整数 NTT 的 b̂ 预变换机制。
-  把"小操作数打包+正变换一次、长操作数分块复用频谱"搬到 f64 域，获胜区间延展到全部
-  不平衡形状——除法/GCD 内部乘法大量是这类形状，收益会外溢到库的其他路径。
+- [x] **chunked FMA-NTT**：基础设施已实现（plan_chunked/add_signed_product_chunked/
+  预算含 tail 加性/分派与链/包络接入，默认阈值 usize::MAX 关闭，可经
+  `DASHU_THRESHOLD_FMA_NTT_CHUNKED` 强制；复用 helpers::add_signed_mul_split_into_chunks
+  的 carry 与尾块逻辑，bound 从 Fn 放宽为 FnMut）。**基准结论（M1 NEON）：3:1~20:1 ×
+  1000-8000 词全面落败 25-52%，窗口保持关闭**——根因是结构性的：整数 NTT 的 chunked
+  模式用 b_pack=64（每 word 一个系数、len 更短、Proth 归约廉价）且 twiddle 每素数只算
+  一次，而 f64 域数字宽度 ≤45 使系数多 42%、len 常翻倍，且每分块重新生成 twiddle。
+  重开此窗口的先决条件：(a) 3/4 素数模式把数字宽度提到 48-64；(b) stage-major twiddle
+  缓存消除每分块重生成。在此之前不平衡领地属于整数 NTT——这正是替换边界的正确含义。
 
 ## 第四批（外围）
 

@@ -808,7 +808,15 @@ fn process_prime<R: Reducer<crate::arch::ntt::Lane>>(
 /// Words of the shifted value that lie beyond the end of `prod` are dropped (they are zero
 /// whenever the full product fits in `prod`).
 pub fn add_shifted_to_prod(prod: &mut [Word], words: &[Word], k: usize, b_pack: u32) {
-    let shift_bits = k as u64 * b_pack as u64;
+    add_shifted_bits(prod, words, k as u64 * b_pack as u64);
+}
+
+/// Add a `Word`-sized limb value to `prod`, shifted left by `shift_bits`.
+///
+/// Words of the shifted value that lie beyond the end of `prod` are dropped (they are zero
+/// whenever the full product fits in `prod`). The bit-offset form serves the chunked
+/// FMA-NTT pipeline, whose chunk base offsets are not multiples of the digit width.
+pub fn add_shifted_bits(prod: &mut [Word], words: &[Word], shift_bits: u64) {
     let start_idx = (shift_bits / Word::BITS as u64) as usize;
     let bit_shift = (shift_bits % Word::BITS as u64) as u32;
     if start_idx >= prod.len() {
