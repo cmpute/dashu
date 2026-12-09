@@ -8,7 +8,12 @@
   performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time via `wide::f64x8`).
   Digit packing, bit reversal and the coefficient write-back are shared with the existing integer
   NTT; the two-prime Garner reconstruction, the shape planner and the scratch budget are new. The
-  backend requires Rust ≥ 1.89 (the `wide` dependency) and a target with fused f64 multiply-add.
+  backend requires Rust ≥ 1.89 (the `wide` dependency). The lane arithmetic is exact on
+  every target: where the target has a fused-f64-fma instruction (x86 `fma` feature, aarch64
+  NEON) the lanes use it directly, and elsewhere they fall back to the correctly-rounded
+  scalar path (slower), with the dispatch windows closed by default on those targets so
+  baseline builds keep the existing ladder (reopened by compiling with `-C target-cpu=native`
+  / `+fma`, or by tuning the `DASHU_THRESHOLD_FMA_NTT_*` variables).
   The dispatch enables it inside shape windows measured end-to-end on Apple M1 (NEON, native
   codegen, including a vectorized twiddle generator, interleaved dual-operand butterfly sweeps
   and a lane-arithmetic Garner reconstruction): products above the Toom-4x2 band (2.5:1 to just

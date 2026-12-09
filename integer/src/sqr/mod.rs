@@ -56,6 +56,10 @@ const_assert!(THRESHOLD_NTT_SQR_DEFAULT > THRESHOLD_TOOM4_SQR_DEFAULT);
 /// 8% slower at the lower utilization floor the multiplication window uses).
 #[cfg(all(
     feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
     not(any(
         force_bits = "16",
         force_bits = "32",
@@ -64,6 +68,25 @@ const_assert!(THRESHOLD_NTT_SQR_DEFAULT > THRESHOLD_TOOM4_SQR_DEFAULT);
     ))
 ))]
 const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 1_340;
+
+/// On targets without a fused-f64-fma instruction the lanes fall back to
+/// the exact but slower per-lane path, and the dispatch stays closed: x86
+/// baseline builds keep the pure integer ladder, and the windows reopen
+/// under `-C target-cpu=native` (or `+fma`), where the engine is fused.
+#[cfg(all(
+    feature = "fma-ntt",
+    not(any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )),
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = usize::MAX;
 
 /// Environment-variable overrides for squaring thresholds.
 ///

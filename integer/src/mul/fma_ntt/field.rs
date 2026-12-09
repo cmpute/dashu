@@ -7,7 +7,12 @@
 //!
 //! The fused multiply-add contract matters: `mul_add(x, y, z)` rounds the
 //! value `x * y + z` once, which is what makes [`Field::mulmod`] exact.
-//! No fast-math-style reassociation of these expressions is allowed.
+//! No fast-math-style reassociation of these expressions is allowed. The
+//! lane ops call `wide`'s `mul_add`, which is fused only where the target
+//! has a fused-fma instruction (x86 `fma`, aarch64 NEON); elsewhere the
+//! lanes fall back to the correctly-rounded scalar [`fused_mul_add`] one
+//! lane at a time (exact, slower), so the arithmetic is exact on every
+//! target and only the speed differs.
 //!
 //! The proof sketch of [`Field::mulmod`] for canonical inputs `0 ≤ a, b < p`:
 //! the plain product `h = fl(a·b)` has rounding error `e = a·b − h ≤ 2^46`
@@ -112,6 +117,38 @@ fn fused_mul_add(x: f64, y: f64, z: f64) -> f64 {
     #[cfg(not(feature = "std"))]
     {
         libm::fma(x, y, z)
+    }
+}
+
+/// Fused lane multiply-add: `a * b + c` with a single rounding.
+///
+/// `wide`'s `f64x8::mul_add` is fused only when the target has a
+/// fused-fma instruction (x86 `fma` feature, aarch64 NEON); its generic
+/// fallback computes an unfused `(a * b) + c`, whose double rounding
+/// breaks the mulmod error budget. Scalar `f64::mul_add` is correctly
+/// rounded on every target (a libm call where no fused instruction
+/// exists), so such targets walk the lanes one at a time; the mulmod
+/// error budget holds for both paths.
+#[inline]
+fn fused_mul_add_lanes(a: f64x8, b: f64x8, c: f64x8) -> f64x8 {
+    #[cfg(any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))]
+    {
+        a.mul_add(b, c)
+    }
+    #[cfg(not(any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
+    {
+        let (a, b, c) = (<[f64; 8]>::from(a), <[f64; 8]>::from(b), <[f64; 8]>::from(c));
+        let mut out = [0.0f64; 8];
+        for i in 0..8 {
+            out[i] = fused_mul_add(a[i], b[i], c[i]);
+        }
+        f64x8::from(out)
     }
 }
 
@@ -240,9 +277,9 @@ impl Field {
         let p = f64x8::splat(self.p);
         let pinv = f64x8::splat(self.pinv);
         let h = a * b;
-        let e = a.mul_add(b, -h);
+        let e = fused_mul_add_lanes(a, b, -h);
         let q = (h * pinv).round_ties_even();
-        let d = (-q).mul_add(p, h);
+        let d = fused_mul_add_lanes(-q, p, h);
         let r = d + e;
         r.simd_lt(f64x8::ZERO).select(r + p, r)
     }

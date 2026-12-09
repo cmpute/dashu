@@ -438,6 +438,10 @@ fn fma_chunked_candidate(a: usize, b: usize) -> Option<fma_ntt::ChunkedPlan> {
 #[cfg(all(
     test,
     feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
     not(any(
         force_bits = "16",
         force_bits = "32",
