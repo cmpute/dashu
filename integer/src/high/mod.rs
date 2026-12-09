@@ -50,3 +50,6 @@ mod sqr;
 pub use div::div_high;
 pub use mul::mul_high;
 pub use sqr::sqr_high;
+
+// Slice-level kernels, shared with the constant-divisor block division (div::preinv).
+pub(crate) use mul::{memory_requirement_up_to, mul_high_into};

@@ -15,6 +15,16 @@
   fixed four allocations regardless of the index. On a Selfridge strong-Lucas corpus it is 2.7×
   faster than the value-API ladder at 128 bits, 3.0× at 256, 2.3× at 512, 2.5× at 1024, 1.9× at
   2048 and 2.0× at 4096.
+- `ConstDivisor::new_with_full_preinv`: a divisor that additionally stores a divisor-sized
+  reciprocal, making `%`, `div_rem` and `reduce` substantially faster when the dividend is
+  at least twice as long as the divisor (batch trial division, remainder trees, ECPP-style
+  primality proving). A long dividend is reduced one divisor-length block at a time with two
+  multiplications per block instead of a divide-and-conquer recursion of twice the cost: on
+  a 64-bit x86 machine, reducing 48 Mbit by a 4 Mbit modulus drops from 1.79 s to 0.94 s,
+  16 Mbit by 4 Mbit from 0.49 s to 0.26 s, and 48 Mbit by 1.2 Mbit from 1.36 s to 0.91 s.
+  Construction costs one extra division at twice the divisor's length (~168 ms at 4 Mbit)
+  and the reciprocal adds one word per divisor word; divisors made with plain
+  `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
 - Mark `Repr::drop` as `#[inline]` so inline-sized `UBig`/`IBig` temporaries eliminate cross-crate
@@ -26,6 +36,8 @@
 ### Fix
 - `UBig::checked_legendre` now returns `None` for `n <= 1` and even composites `n >= 4` (avoiding
   an underflow panic on `n = 0`) and returns `Some(0)` / `Some(1)` by parity for `n = 2`.
+
+[#147]: https://github.com/cmpute/dashu/issues/147
 
 ## 0.6.3
 

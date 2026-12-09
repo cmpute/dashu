@@ -15,6 +15,7 @@ use alloc::alloc::Layout;
 use static_assertions::const_assert;
 
 mod divide_conquer;
+pub(crate) mod preinv;
 mod simple;
 pub(crate) use simple::div_rem_highest_word;
 

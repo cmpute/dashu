@@ -104,3 +104,65 @@ fn test_const_div() {
         }
     }
 }
+
+/// Multi-word divisors × much longer dividends: the domain of the preinverse block
+/// kernel. The plain `new` divisor and the `new_with_full_preinv` divisor must both agree
+/// with the plain division operators bit for bit.
+///
+/// The divisors are chosen ≥3 words on every supported word width and exercise the
+/// boundary shapes: all-ones (preinverse = 0), a power of two (remainder shifts), a top
+/// word of 1 (large normalization shift) and carry-rich patterns.
+#[test]
+fn test_const_div_long_dividend() {
+    let divisors = [
+        ubig!(3).pow(120),
+        ubig!(10).pow(50),
+        (ubig!(1) << 192) - ubig!(1),
+        (ubig!(1) << 192) + ubig!(1),
+        ubig!(1) << 255,
+        (ubig!(1) << 256) - ubig!(12345),
+        ubig!(1) << 320,
+        ubig!(3).pow(333),
+    ];
+
+    for d in &divisors {
+        assert!(d.as_words().len() >= 3, "divisor must reach ConstLargeDivisor");
+        let d_len = d.as_words().len();
+        let plain = &(ConstDivisor::new(d.clone()));
+        let preinv = &(ConstDivisor::new_with_full_preinv(d.clone()));
+        assert_eq!(plain, preinv, "value equality must ignore the cached preinverse");
+        assert_eq!(preinv.value(), *d);
+
+        // dividend shapes: shorter than 2*d_len (fallback path), twice the divisor length
+        // up, all-ones (maximal carries), quotients of all ones with remainders d−1 and 0,
+        // and a large non-multiple tail
+        let mut numbers = vec![
+            ubig!(0),
+            d - ubig!(1),
+            d.clone(),
+            (d << 1) + ubig!(1),
+            (ubig!(1) << (2 * d_len * 64)) - ubig!(1),
+            (ubig!(1) << (2 * d_len * 64 + 1)) - ubig!(1),
+            (ubig!(1) << (4 * d_len * 64)) - ubig!(1),
+            (ubig!(1) << (8 * d_len * 64)) - ubig!(1),
+            ubig!(3).pow(2 * d_len * 10),
+        ];
+        for rem in [1u32, 0u32] {
+            let quotient = (ubig!(1) << (3 * d_len * 64)) - ubig!(1);
+            numbers.push(&quotient * d + (d - rem));
+        }
+
+        for n in &numbers {
+            assert_eq!(n / d, n / plain, "plain div, d={d:?} n={n:?}");
+            assert_eq!(n / d, n / preinv, "preinv div, d={d:?} n={n:?}");
+            assert_eq!(n % d, n % plain, "plain rem, d={d:?} n={n:?}");
+            assert_eq!(n % d, n % preinv, "preinv rem, d={d:?} n={n:?}");
+            assert_eq!(n.div_rem(d), n.div_rem(preinv));
+            assert_eq!(n % d, preinv.reduce(n.clone()).residue());
+
+            let mut x = n.clone();
+            assert_eq!(x.div_rem_assign(preinv), n % d);
+            assert_eq!(x, n / d);
+        }
+    }
+}

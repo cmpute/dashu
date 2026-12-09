@@ -59,7 +59,7 @@ mod threshold {
 }
 
 /// Temporary memory required by [`mul_high`] for a window of `n` words.
-pub(super) fn memory_requirement_up_to(n: usize) -> Layout {
+pub(crate) fn memory_requirement_up_to(n: usize) -> Layout {
     // Recursion layout (l = n/4, k = n - l); the bump allocator reuses the same
     // region across the sequential scopes, so only the larger scope matters:
     //   exact high block:  2k words + mul::memory_requirement_up_to(2k, k)
@@ -159,7 +159,7 @@ pub(super) fn mul_high_basecase(t: &mut [Word], ap: &[Word], bp: &[Word], window
 /// the window of the product with the error bound stated on [`mul_high`]; the
 /// additions are all into `t`, so `t` need not start zeroed for the value to
 /// be correct — callers use that to skip zeroing on reuse.
-pub(super) fn mul_high_into(t: &mut [Word], ap: &[Word], bp: &[Word], memory: &mut Memory) -> bool {
+pub(crate) fn mul_high_into(t: &mut [Word], ap: &[Word], bp: &[Word], memory: &mut Memory) -> bool {
     let n = ap.len();
     debug_assert!(bp.len() == n && t.len() == n + 3);
 

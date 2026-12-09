@@ -31,12 +31,26 @@ pub(crate) struct ConstSingleDivisor(pub(crate) PreMulInv2by1<Word>);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ConstDoubleDivisor(pub(crate) PreMulInv3by2<Word, DoubleWord>);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct ConstLargeDivisor {
     pub(crate) normalized_divisor: Box<[Word]>,
     pub(crate) shift: u32,
     pub(crate) fast_div_top: FastDivideNormalized2,
+    /// The low words of `floor(B² / (divisor + 1))` for the normalized divisor (see
+    /// `div::preinv`), precomputed to reduce dividends much longer than the divisor.
+    /// `None` unless explicitly requested at construction.
+    pub(crate) preinverse: Option<Box<[Word]>>,
 }
+
+impl PartialEq for ConstLargeDivisor {
+    /// Value equality: the cached preinverse is derived from the normalized divisor and
+    /// does not take part.
+    fn eq(&self, other: &Self) -> bool {
+        self.normalized_divisor == other.normalized_divisor && self.shift == other.shift
+    }
+}
+
+impl Eq for ConstLargeDivisor {}
 
 impl ConstSingleDivisor {
     /// Create a single word const divisor
@@ -156,6 +170,21 @@ impl ConstLargeDivisor {
             normalized_divisor: n.into_boxed_slice(),
             shift,
             fast_div_top,
+            preinverse: None,
+        }
+    }
+
+    /// Create a const divisor with multiple words, precomputing a divisor-sized
+    /// reciprocal for faster divisions of much longer dividends.
+    pub fn new_with_full_preinv(mut n: Buffer) -> Self {
+        let (shift, fast_div_top) = crate::div::normalize(&mut n);
+        let normalized_divisor = n.into_boxed_slice();
+        let preinverse = Some(div::preinv::compute_preinverse(&normalized_divisor));
+        Self {
+            normalized_divisor,
+            shift,
+            fast_div_top,
+            preinverse,
         }
     }
 
@@ -166,6 +195,86 @@ impl ConstLargeDivisor {
         buffer
     }
 
+    /// Divide the shifted `words` in place by the normalized divisor, dispatching to the
+    /// preinverse block kernel when the reciprocal is available and the dividend spans at
+    /// least two blocks.
+    ///
+    /// Afterwards `words = [words % d, words / d]` for the normalized divisor. Returns
+    /// carry in the quotient.
+    fn div_rem_shifted_in_place(&self, words: &mut [Word]) -> bool {
+        let modulus = &self.normalized_divisor;
+        let preinverse = self
+            .preinverse
+            .as_deref()
+            .filter(|_| div::preinv::is_applicable(words.len(), modulus.len()));
+        match preinverse {
+            Some(preinv) => {
+                let mut allocation = MemoryAllocation::new(div::preinv::memory_requirement_exact(
+                    words.len(),
+                    modulus.len(),
+                ));
+                div::preinv::div_rem_in_place(
+                    words,
+                    modulus,
+                    preinv,
+                    self.fast_div_top,
+                    &mut allocation.memory(),
+                )
+            }
+            None => {
+                let mut allocation = MemoryAllocation::new(div::memory_requirement_exact(
+                    words.len(),
+                    modulus.len(),
+                ));
+                div::div_rem_in_place(words, modulus, self.fast_div_top, &mut allocation.memory())
+            }
+        }
+    }
+
+    /// Divide the unshifted `words` in place by the normalized divisor, dispatching to the
+    /// preinverse block kernel when the reciprocal is available and the dividend spans at
+    /// least two blocks.
+    ///
+    /// Afterwards `words = [words % d, words / d]` for the normalized divisor; shift the
+    /// bottom words back down by `self.shift` to recover the true remainder. Returns the
+    /// carry in the quotient (to be pushed as an extra quotient word).
+    fn div_rem_unshifted_in_place(&self, words: &mut [Word]) -> Word {
+        let modulus = &self.normalized_divisor;
+        let preinverse = self
+            .preinverse
+            .as_deref()
+            .filter(|_| div::preinv::is_applicable(words.len(), modulus.len()));
+        match preinverse {
+            Some(preinv) => {
+                let mut allocation = MemoryAllocation::new(div::preinv::memory_requirement_exact(
+                    words.len(),
+                    modulus.len(),
+                ));
+                div::preinv::div_rem_unshifted_in_place(
+                    words,
+                    modulus,
+                    self.shift,
+                    preinv,
+                    self.fast_div_top,
+                    &mut allocation.memory(),
+                )
+            }
+            None => {
+                let mut allocation = MemoryAllocation::new(div::memory_requirement_exact(
+                    words.len(),
+                    modulus.len(),
+                ));
+                div::div_rem_unshifted_in_place(
+                    words,
+                    modulus,
+                    self.shift,
+                    self.fast_div_top,
+                    &mut allocation.memory(),
+                )
+            }
+        }
+    }
+
     /// Calculate (words << self.shift) % self
     #[inline]
     pub fn rem_large(&self, mut words: Buffer) -> Buffer {
@@ -174,17 +283,10 @@ impl ConstLargeDivisor {
         words.push_resizing(carry);
 
         // reduce
-        let modulus = &self.normalized_divisor;
-        if words.len() >= modulus.len() {
-            let mut allocation =
-                MemoryAllocation::new(div::memory_requirement_exact(words.len(), modulus.len()));
-            let _overflow = div::div_rem_in_place(
-                &mut words,
-                modulus,
-                self.fast_div_top,
-                &mut allocation.memory(),
-            );
-            words.truncate(modulus.len());
+        let modulus_len = self.normalized_divisor.len();
+        if words.len() >= modulus_len {
+            let _overflow = self.div_rem_shifted_in_place(&mut words);
+            words.truncate(modulus_len);
         }
         words
     }
@@ -220,6 +322,26 @@ pub(crate) enum ConstDivisorRepr {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConstDivisor(pub(crate) ConstDivisorRepr);
 
+/// Build the divisor representation from `n`; the preinverse is only computed for
+/// multi-word divisors, the smaller ones are already driven by per-word reciprocals.
+fn new_repr_from_ubig(n: UBig, with_preinverse: bool) -> ConstDivisorRepr {
+    match n.into_repr() {
+        TypedRepr::Small(0) => panic_divide_by_0(),
+        TypedRepr::Small(dword) => {
+            if let Some(word) = shrink_dword(dword) {
+                ConstDivisorRepr::Single(ConstSingleDivisor::new(word))
+            } else {
+                ConstDivisorRepr::Double(ConstDoubleDivisor::new(dword))
+            }
+        }
+        TypedRepr::Large(words) => ConstDivisorRepr::Large(if with_preinverse {
+            ConstLargeDivisor::new_with_full_preinv(words)
+        } else {
+            ConstLargeDivisor::new(words)
+        }),
+    }
+}
+
 impl ConstDivisor {
     /// Create a [`ConstDivisor`] precomputing the division helper fields for `n`.
     ///
@@ -227,17 +349,37 @@ impl ConstDivisor {
     ///
     /// Panics if `n` is zero.
     pub fn new(n: UBig) -> ConstDivisor {
-        Self(match n.into_repr() {
-            TypedRepr::Small(0) => panic_divide_by_0(),
-            TypedRepr::Small(dword) => {
-                if let Some(word) = shrink_dword(dword) {
-                    ConstDivisorRepr::Single(ConstSingleDivisor::new(word))
-                } else {
-                    ConstDivisorRepr::Double(ConstDoubleDivisor::new(dword))
-                }
-            }
-            TypedRepr::Large(words) => ConstDivisorRepr::Large(ConstLargeDivisor::new(words)),
-        })
+        Self(new_repr_from_ubig(n, false))
+    }
+
+    /// Create a [`ConstDivisor`] that additionally precomputes a divisor-sized reciprocal,
+    /// making divisions and reductions of dividends much larger than `n` (at least twice
+    /// its length) substantially faster.
+    ///
+    /// Construction costs one extra `(2m+1)`-word by `(m+1)`-word division where `m` is
+    /// the length of `n` in words, and the reciprocal takes `m` more words of memory.
+    /// Dividends shorter than twice `n` (and all operations between residues) are
+    /// unaffected and keep using the regular division kernels.
+    ///
+    /// Prefer plain [`ConstDivisor::new`] unless you reduce long dividends against this
+    /// divisor repeatedly (batch trial division, remainder trees, etc.).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n` is zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dashu_int::{fast_div::ConstDivisor, UBig};
+    ///
+    /// let m = ConstDivisor::new_with_full_preinv(UBig::from(3u8).pow(200));
+    /// let x = UBig::from(2u8).pow(2000);
+    /// // the dividend is ~4x the divisor: the reduction takes the preinverse fast path
+    /// assert_eq!(&x % &m, &x % UBig::from(3u8).pow(200));
+    /// ```
+    pub fn new_with_full_preinv(n: UBig) -> ConstDivisor {
+        Self(new_repr_from_ubig(n, true))
     }
 
     /// Create a [`ConstDivisor`] from a single word.
@@ -540,17 +682,7 @@ mod repr {
                     if buffer.len() < div_len {
                         Repr::zero()
                     } else {
-                        let mut allocation = MemoryAllocation::new(div::memory_requirement_exact(
-                            buffer.len(),
-                            div_len,
-                        ));
-                        let q_top = div::div_rem_unshifted_in_place(
-                            &mut buffer,
-                            &div.normalized_divisor,
-                            div.shift,
-                            div.fast_div_top,
-                            &mut allocation.memory(),
-                        );
+                        let q_top = div.div_rem_unshifted_in_place(&mut buffer);
                         buffer.erase_front(div_len);
                         buffer.push_resizing(q_top);
                         Repr::from_buffer(buffer)
@@ -653,17 +785,7 @@ mod repr {
                     if buffer.len() < div_len {
                         (Repr::zero(), Repr::from_buffer(buffer))
                     } else {
-                        let mut allocation = MemoryAllocation::new(div::memory_requirement_exact(
-                            buffer.len(),
-                            div_len,
-                        ));
-                        let q_top = div::div_rem_unshifted_in_place(
-                            &mut buffer,
-                            &div.normalized_divisor,
-                            div.shift,
-                            div.fast_div_top,
-                            &mut allocation.memory(),
-                        );
+                        let q_top = div.div_rem_unshifted_in_place(&mut buffer);
 
                         let mut q = Buffer::from(&buffer[div_len..]);
                         q.push_resizing(q_top);
@@ -690,21 +812,13 @@ mod repr {
     }
 
     fn rem_large_large(mut lhs: Buffer, rhs: &ConstLargeDivisor) -> Repr {
-        let modulus = &rhs.normalized_divisor;
+        let modulus_len = rhs.normalized_divisor.len();
 
         // only reduce if lhs can be larger than rhs
-        if lhs.len() >= modulus.len() {
-            let mut allocation =
-                MemoryAllocation::new(div::memory_requirement_exact(lhs.len(), modulus.len()));
-            let _qtop = div::div_rem_unshifted_in_place(
-                &mut lhs,
-                modulus,
-                rhs.shift,
-                rhs.fast_div_top,
-                &mut allocation.memory(),
-            );
+        if lhs.len() >= modulus_len {
+            let _qtop = rhs.div_rem_unshifted_in_place(&mut lhs);
 
-            lhs.truncate(modulus.len());
+            lhs.truncate(modulus_len);
             debug_assert_zero!(shift::shr_in_place(&mut lhs, rhs.shift));
         }
         Repr::from_buffer(lhs)
