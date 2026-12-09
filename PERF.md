@@ -78,9 +78,9 @@ MUL=1400/BAL=2600/SQR=2600 重标定为 **MUL=700 / BAL=1300 / SQR=1340**。
   0.8125）。可证方案是 mulmod 末尾双校正（|q−真值|<2，r∈(−2p,2p)），代价是每 mulmod
   多一个 select，换来加减层免条件约减。**点乘绝不能吃 ≥2p 输入**：16p² ≈ 2¹⁰⁴ 破坏
   e 的可表示性，q 界直接崩。任何值域改动必须整层重写误差表（规格 §4 的要求）。
-- [x] **chunked FMA-NTT**：基础设施已实现（plan_chunked/add_signed_product_chunked/
-  预算含 tail 加性/分派与链/包络接入，默认阈值 usize::MAX 关闭，可经
-  `DASHU_THRESHOLD_FMA_NTT_CHUNKED` 强制；复用 helpers::add_signed_mul_split_into_chunks
+- [x] **chunked FMA-NTT**：基础设施已实现并**默认开窗**（自适应 plan_chunked +
+  add_signed_product_chunked + 预算含 tail 加性/分派与链/包络接入，默认阈值 1000，
+  可经 `DASHU_THRESHOLD_FMA_NTT_CHUNKED` 调整；复用 helpers::add_signed_mul_split_into_chunks
   的 carry 与尾块逻辑，bound 从 Fn 放宽为 FnMut）。
   **结论修正（2026-12-09 第二轮，外援反馈触发实测）**：此前"结构性必输 25-52%"的判断
   是**块长规划缺陷，不是后端缺陷**——plan_chunked 继承 chunk_words = 2·lb，会把卷积
@@ -100,11 +100,24 @@ MUL=1400/BAL=2600/SQR=2600 重标定为 **MUL=700 / BAL=1300 / SQR=1340**。
   len 32768、k=2，fma 4.42M 蝶形 9.08 ms vs 整数 3.44M 蝶形 10.2 ms），此前记录的
   "~8% 单点劣势"未在 chunked 形状复现，待重新归因。注意整数侧 select_params 实际按
   形状选 (b_pack, k)：小块形 (56, 2)、大块形 (48, 2)——旧根因描述"intntt 用
-  b_pack=64、每 word 一系数"不实。重开窗口的待办（按序）：(a) plan_chunked 枚举 len
-  （含 2·lb 封顶、不封顶容量、整除无尾块三类），**评分必须含尾块成本**（本次基准的
-  纯蝶形 score 把带 5952 词尾块的 14016-块方案误排在无尾块 12000-块之前）；(b)
-  twiddle 表提升出分块循环（现每分块每方向重生成，估 5-15%，用开关 A/B 定量）；
-  (c) 全矩阵重标定并开 `DASHU_THRESHOLD_FMA_NTT_CHUNKED` 窗口。
+  b_pack=64、每 word 一系数"不实。
+  **窗口已开（2026-12-09 第三轮）**：三项待办全部落地——(a) plan_chunked 自适应枚举
+  （2·lb 封顶 / 容量 / 整除无尾块三类 × 全部候选 len，评分 = 蝶形数 + 2.5× 尾块估计
+  【尾块按 48-bit 打包双管线变换计价】，权重标定后正确排序全部实测候选，planner 选择
+  与实测最优在全部 4 形状一致）；(b) twiddle 表提升出分块循环（build_stage_table +
+  forward/inverse_with_table，每调用建 4 张 stage-major 表；A/B 实测每方案 0-4%——
+  步长向量化后重生成本已便宜，仅 ~1/8 表项在标量链上）；(c) 全矩阵重标定 + 开窗。
+  分派与预算链同步重排：**fma chunked 臂现居整数不对称 NTT 之前**（阈值 usize::MAX
+  时行为不变）。默认阈值 **THRESHOLD_FMA_NTT_CHUNKED = 1000**，全矩阵 20 行中 19 行
+  端到端胜过原默认分派（-3% ~ -68%），唯一例外按实测窗口排除：**4:1-5:1 且短边
+  > ntt() 阈值**（32 000×8 000：最优 fma 方案 8.48 ms vs 整数 7.33 ms = +16%，b=43
+  为容量强制、无更优方案；该形状整数侧 b_pack=48 同 len 系数更少是输因）。预算侧
+  两个配套修正：(1) chunked 包络按自适应块长重推导（chunk ≤ (len_cap+1)·45/64；
+  嵌套层数 ≤ 2 的证明：嵌套尾 ≥ 3·短边需 la ≥ chunk + 3·短边，超出块上界），
+  界 = own + (own + plain)；(2) **包络递归环修复**——plain 包络里整数 NTT 臂的
+  嵌套调用改用 without_chunked 变体（该调用只含总长 < 2×短边的形状，ratio < 3，
+  fma chunked 本就不可达，精确非近似）；另修复既存问题：fma_ntt_dispatch_tests
+  未按 force_bits/指针宽度门控（force_bits=16/32 的 --tests 检查首次转绿）。
 
 ## 第四批（外围）
 

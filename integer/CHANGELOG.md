@@ -26,14 +26,21 @@
   the transform-heavy shapes; it also exposed and fixed a latent twiddle-table state dependency
   where the first stage relied on a previous stage having written W[0] = 1).
   A chunked pipeline for heavily unbalanced products (the short operand's spectra transformed
-  once per prime and reused across the long operand's chunks) is also provided behind
-  `DASHU_THRESHOLD_FMA_NTT_CHUNKED`; on NEON it measured 25-52% slower than the chunked integer
-  NTT across 3:1-20:1 ratios (the integer NTT's 64-bit digits make shorter transforms), so its
-  dispatch window stays closed by default. A three-prime variant (third and fourth Proth primes
-  banked with full root/CRT constants, 150/200-bit capacity) was implemented and benchmarked the
-  same way: at the length-cliff shapes where its half-length transform applies, the integer NTT
-  running the same three primes measured 7-8% faster, so it is not selected; the k-parameterized
-  pipeline and three-prime Garner remain in place under test.
+  once per prime and reused across the long operand's chunks) is enabled from 1000 words of the
+  smaller operand. Its planner chooses the transform length and the chunk size jointly (the
+  widest feasible digit width, then the best of the fixed, full-capacity and aligned no-tail
+  chunkings per candidate length, scored by chunk-transform butterflies plus a calibrated tail
+  estimate) instead of inheriting the integer NTT's fixed chunking, and its per-stage twiddle
+  tables are built once per call instead of per transform. With that, the chunked backend beats
+  the previous dispatch end to end on 19 of 20 measured shapes (short side 1000-8000 words,
+  ratios 3:1 to 20:1, by 3-68%); the one measured loss (4:1 with a short side above the
+  Toom-4x2 band, where the integer NTT's per-shape 48-bit packing fits the same transform
+  length in fewer coefficients) is excluded from the window. The threshold is tunable via
+  `DASHU_THRESHOLD_FMA_NTT_CHUNKED`. A three-prime variant (third and fourth Proth primes
+  banked with full root/CRT constants, 150/200-bit capacity) was implemented and benchmarked
+  for the balanced regime: at the length-cliff shapes where its half-length transform applies,
+  the integer NTT running the same three primes measured 7-8% faster, so it is not selected;
+  the k-parameterized pipeline and three-prime Garner remain in place under test.
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas
