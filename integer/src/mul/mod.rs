@@ -301,87 +301,6 @@ pub(crate) mod threshold {
     }
 }
 
-/// Dispatch condition of the FMA-NTT backend for `a >= b` words under the
-/// current thresholds: `Some(plan)` when the backend takes the product,
-/// `None` when it falls through to the ladder below.
-///
-/// The dispatcher and the budget chain ([`memory_chain_budget`]) must agree
-/// on this, so both call this one function. The shape windows, measured on
-/// Apple M1 (NEON, native codegen), decide the routing:
-/// * a moderately-filled transform (at least 5/8 significant coefficients)
-///   wins from [`THRESHOLD_FMA_NTT_MUL_DEFAULT`] above the Toom-4x2 band
-///   (2.5:1 to just under 3:1, facing the slow chunked Toom-4) and from
-///   [`THRESHOLD_FMA_NTT_BALANCED_DEFAULT`] for balanced and slightly
-///   unbalanced shapes facing the full ladder (15-40% wins);
-/// * above the band even a low-utilization transform wins once the smaller
-///   operand reaches [`THRESHOLD_FMA_NTT_BALANCED_DEFAULT`]: the chunked
-///   Toom-4 fallback grows with the long operand while the FMA cost stays
-///   flat between length cliffs (11-37% wins).
-///
-/// Shapes inside the Toom-4x2 band stay on that kernel, and everything the
-/// windows reject measured slower than the default dispatch (down to 2.5x
-/// right after a transform-length doubling).
-#[cfg(all(
-    feature = "fma-ntt",
-    not(any(
-        force_bits = "16",
-        force_bits = "32",
-        target_pointer_width = "16",
-        target_pointer_width = "32"
-    ))
-))]
-fn fma_ntt_candidate(a: usize, b: usize) -> Option<fma_ntt::Plan> {
-    if !ntt::is_chunked(a, b) && !toom_4_2::in_band(a, b) {
-        let plan = fma_ntt::plan(a, b, fma_ntt::Op::Mul)?;
-        let above_band = a * 2 > b * 5;
-        let fits = if plan.utilized() {
-            b >= if above_band {
-                threshold::fma_ntt_mul()
-            } else {
-                threshold::fma_ntt_balanced()
-            }
-        } else {
-            above_band && b >= threshold::fma_ntt_balanced()
-        };
-        if fits {
-            return Some(plan);
-        }
-    }
-    None
-}
-
-/// Dispatch condition of the chunked FMA-NTT pipeline for `a >= b` words
-/// under the current thresholds, mirroring [`fma_ntt_candidate`] for the
-/// heavily unbalanced shapes (ratio >= 3). The dispatcher and the budget
-/// chain ([`memory_chain_budget`]) must agree on this, so both call this
-/// one function.
-#[cfg(all(
-    feature = "fma-ntt",
-    not(any(
-        force_bits = "16",
-        force_bits = "32",
-        target_pointer_width = "16",
-        target_pointer_width = "32"
-    ))
-))]
-fn fma_ntt_candidate_chunked(a: usize, b: usize) -> Option<fma_ntt::ChunkedPlan> {
-    if ntt::is_chunked(a, b)
-        && b >= threshold::fma_ntt_chunked()
-        // Measured hole (Apple M1, NEON): 4:1-to-5:1 shapes with the short
-        // side above the Toom-4x2 band lose ~16% to the integer NTT — its
-        // per-shape 48-bit packing fits the same length in fewer
-        // coefficients than the two-prime 43-bit digits, and the aligned
-        // chunk split there leaves a tail large enough to pay the
-        // Toom-4x2 band again. Every other measured combination (short
-        // side 1000-8000 words, ratios 3, 4, 6, 10, 20) wins end to end.
-        && !(b > threshold::ntt() && a >= 4 * b && a < 6 * b)
-    {
-        fma_ntt::plan_chunked(a, b)
-    } else {
-        None
-    }
-}
-
 #[cfg(all(
     test,
     feature = "fma-ntt",
@@ -395,74 +314,16 @@ fn fma_ntt_candidate_chunked(a: usize, b: usize) -> Option<fma_ntt::ChunkedPlan>
 mod fma_ntt_dispatch_tests {
     use super::*;
 
-    /// The shape windows of [`fma_ntt_candidate`], at the default
-    /// thresholds. Each case mirrors a row of the M1 benchmark tables
-    /// (see `crossover_fma_ntt`): routed shapes measured faster than the
-    /// default dispatch, rejected shapes slower. Env-var forcing is
-    /// exercised in `tests/tuning.rs` (env vars are process-global).
-    #[test]
-    fn test_fma_ntt_candidate_windows() {
-        // Balanced shapes with a moderately-filled transform, from the
-        // balanced threshold up.
-        assert!(fma_ntt_candidate(2800, 2800).is_some());
-        assert!(fma_ntt_candidate(2048, 2048).is_some());
-        assert!(fma_ntt_candidate(1400, 1400).is_some());
-        // Balanced below the balanced threshold or below the utilization
-        // floor: the ladder is faster there.
-        assert!(fma_ntt_candidate(1024, 1024).is_none());
-        assert!(fma_ntt_candidate(512, 512).is_none());
-        assert!(fma_ntt_candidate(1700, 1700).is_none()); // just below the 5/8 floor
-        assert!(fma_ntt_candidate(2896, 2896).is_none()); // just past the len doubling
-        assert!(fma_ntt_candidate(2, 2).is_none());
-        // Above the Toom-4x2 band: moderately-filled transforms from the
-        // band threshold up, and low-utilization transforms from the
-        // balanced threshold up (the chunked Toom-4 fallback grows with the
-        // long operand while the FMA cost stays flat between cliffs).
-        assert!(fma_ntt_candidate(2099, 700).is_some());
-        assert!(fma_ntt_candidate(2999, 1000).is_some());
-        assert!(fma_ntt_candidate(4197, 1400).is_some());
-        assert!(fma_ntt_candidate(5399, 1800).is_some());
-        assert!(fma_ntt_candidate(4799, 1600).is_some());
-        assert!(fma_ntt_candidate(5249, 1750).is_some());
-        assert!(fma_ntt_candidate(2549, 850).is_none()); // small side below both floors
-                                                         // The chunked shapes and the Toom-4x2 band never route here.
-        assert!(fma_ntt_candidate(6000, 1000).is_none()); // 6:1, chunked
-        assert!(fma_ntt_candidate(1500, 700).is_none()); // 2.14:1, in band
-                                                         // Plans exist for all of these; only the windows gate the routing.
-        assert!(fma_ntt::plan(2, 2, fma_ntt::Op::Mul).is_some());
-        assert!(fma_ntt::plan(2896, 2896, fma_ntt::Op::Mul).is_some());
-        // The chunked window: measured rows of the chunked benchmark
-        // (adaptive plans, best of 5 vs the default dispatch) from the
-        // short-side threshold up, except the measured 4:1-5:1 hole above
-        // the Toom-4x2 band (the integer NTT's 48-bit packing wins there).
-        assert!(fma_ntt_candidate_chunked(3000, 1000).is_some()); // -29%
-        assert!(fma_ntt_candidate_chunked(6000, 2000).is_some()); // -51%
-        assert!(fma_ntt_candidate_chunked(12000, 4000).is_some()); // -57%
-        assert!(fma_ntt_candidate_chunked(24000, 8000).is_some()); // -31% (3:1 kept)
-        assert!(fma_ntt_candidate_chunked(4000, 1000).is_some()); // 4:1, -30%
-        assert!(fma_ntt_candidate_chunked(16000, 4000).is_some()); // 4:1, -50%
-        assert!(fma_ntt_candidate_chunked(48000, 8000).is_some()); // 6:1, -9%
-        assert!(fma_ntt_candidate_chunked(160000, 8000).is_some()); // 20:1, -25%
-        assert!(fma_ntt_candidate_chunked(32000, 8000).is_none()); // 4:1 hole, +16%
-        assert!(fma_ntt_candidate_chunked(44000, 8000).is_none()); // 5.5:1 hole
-        assert!(fma_ntt_candidate_chunked(999, 300).is_none()); // below the threshold
-        assert!(fma_ntt::plan_chunked(1000, 300).is_some());
-        assert!(fma_ntt::plan_chunked(20_000, 2000).is_some());
-    }
-
     /// The exact budget chain must route exactly like the dispatcher:
-    /// routed shapes get the backend's budget, rejected shapes keep the
+    /// routed shapes get the engine's budget, rejected shapes keep the
     /// plain chain.
     #[test]
     fn test_budget_chain_matches_dispatch() {
-        // routed: the chain must cover the backend's budget
+        // routed: the chain must cover the engine's budget
+        let plan = transform::candidate(2800, 2800).expect("measured window");
         let layout = memory_chain_budget(2800, 2800);
-        let fma = fma_ntt::memory_requirement_plan(
-            &fma_ntt::plan(2800, 2800, fma_ntt::Op::Mul).unwrap(),
-            5600,
-        );
-        assert!(layout.size() >= fma.size());
-        // rejected: the chain is whatever the ladder needs (no backend arm)
+        assert!(layout.size() >= transform::memory_requirement(&plan, 2800, 2800).size());
+        // rejected: the chain is whatever the ladder needs (no engine arm)
         let layout = memory_chain_budget(1400, 1400);
         assert!(layout.size() > 0);
     }
@@ -568,6 +429,12 @@ mod toom_4_2;
 ))]
 pub(crate) mod fma_ntt;
 
+/// The transform tier: one dispatch position of the multiplication ladder,
+/// occupied per shape window by competing engines (the integer NTT and the
+/// FMA-NTT). Gated with the NTT module: both engines are transform-based.
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+mod transform;
+
 pub use simple::{
     add_mul_dword_same_len_in_place, add_mul_word_in_place, add_mul_word_same_len_in_place,
     sub_mul_dword_same_len_in_place, sub_mul_word_same_len_in_place,
@@ -655,46 +522,16 @@ pub fn memory_requirement_up_to(total_len: usize, smaller_len: usize) -> Layout 
 /// the recursion terminates.
 fn memory_chain_budget(a: usize, b: usize) -> Layout {
     debug_assert!(a >= b);
-    // The chunked FMA arm mirrors the dispatch, which claims ratio >= 3
-    // shapes before the integer chunked NTT; its budget includes the tail
-    // re-dispatch (the spectra stay alive while the tail runs).
-    #[cfg(all(
-        feature = "fma-ntt",
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    ))]
-    if let Some(plan) = fma_ntt_candidate_chunked(a, b) {
-        return fma_ntt::memory_requirement_chunked_plan(&plan, a, b);
-    }
+    // The transform tier mirrors the dispatcher: both call
+    // `transform::candidate`, and each engine's budget exists exactly when
+    // its window claims the shape (the chunked pipelines' budgets include
+    // their tails — the spectra stay alive while a tail re-dispatches).
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    if b >= threshold::ntt_asym_min()
-        && a >= threshold::ntt_asym_ratio().saturating_mul(b)
-        && ntt::fits(a, b)
-    {
-        // The chunked NTT budget is expressed over the full product and
-        // covers its internal chunk pipelines and their tails.
-        return ntt::memory_requirement_up_to(a + b, b);
+    if let Some(plan) = transform::candidate(a, b) {
+        return transform::memory_requirement(&plan, a, b);
     }
     #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
     let _ = (a, b);
-    // The FMA-NTT arm mirrors the dispatch: when a plan exists the backend
-    // takes the shape, and its budget exists exactly then.
-    #[cfg(all(
-        feature = "fma-ntt",
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    ))]
-    if let Some(plan) = fma_ntt_candidate(a, b) {
-        return fma_ntt::memory_requirement_plan(&plan, a + b);
-    }
     if b >= threshold::toom42_min() && b <= threshold::ntt() && toom_4_2::in_band(a, b) {
         return toom_4_2::memory_chain_budget(a, b);
     }
@@ -715,29 +552,24 @@ fn memory_chain_budget(a: usize, b: usize) -> Layout {
     } else if b <= threshold::ntt() {
         toom_4::memory_requirement_up_to(b)
     } else {
-        // NTT path — only available on 64-bit word targets; its budget
-        // covers the chunk pipelines and their tails.
+        // Above the transform threshold the tier owns every shape that
+        // fits one transform (its budget already covers the integer NTT's
+        // chunk-loop tails), so what reaches here is beyond the largest
+        // transform. The piece products run sequentially over the same
+        // scratch.
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
         {
-            if !ntt::fits(a, b) {
-                return pieces_budget(a, b, ntt::MAX_OPERAND_LEN);
-            }
-            ntt::memory_requirement_up_to(a + b, b)
+            debug_assert!(!ntt::fits(a, b));
+            return pieces_budget(a, b, ntt::MAX_OPERAND_LEN);
         }
         #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
         {
             unreachable!("NTT unavailable on 16-bit targets");
         }
     };
-    // The chunked NTT keeps its pipeline (transformed b-hat, twiddles)
-    // alive while the tail re-dispatch runs, so the tail budget adds up.
-    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    if b > threshold::ntt() {
-        return chunk_tail_budget(a, b, ladder);
-    }
-    // The other chunked wrappers (karatsuba, toom-3, toom-4) run every
-    // chunk and the tail re-dispatch sequentially over the same scratch,
-    // so the tail needs max(own, tail), not the sum.
+    // The chunked wrappers below the transform tier (karatsuba, toom-3,
+    // toom-4) run every chunk and the tail re-dispatch sequentially over
+    // the same scratch, so the tail needs max(own, tail), not the sum.
     chunk_tail_budget_max(a, b, ladder)
 }
 
@@ -869,60 +701,12 @@ fn memory_chain_budget_envelope_inner(
         best = memory::max_layout(best, band_budget_envelope(band_total));
     }
 
+    // The transform tier: the integer NTT arm (with its nested chunk-tail
+    // bound), the balanced FMA arm and the chunked FMA arm (flag-gated) —
+    // see `transform::envelope`.
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
     {
-        let asym_reachable = cap >= threshold::ntt_asym_min()
-            && total_cap / (threshold::ntt_asym_ratio().saturating_add(1))
-                >= threshold::ntt_asym_min();
-        if cap > threshold::ntt() || asym_reachable {
-            let mut transform = ntt::memory_requirement_up_to(total_cap, cap);
-            let chunked_cap = cap.min(total_cap / (ntt::CHUNKING_RATIO + 1));
-            if chunked_cap > threshold::ntt() {
-                // Every shape in the nested call has a total below twice
-                // its smaller side, so the chunked backends (which need a
-                // 3:1 ratio) are unreachable there and the chunk-free
-                // variant is exact — and it keeps the chunked FMA
-                // envelope's own tail bound from recursing back into this
-                // arm with an unshrunk cap.
-                transform = memory::add_layout(
-                    transform,
-                    memory_chain_budget_envelope_without_chunked(2 * chunked_cap, chunked_cap),
-                );
-            }
-            best = memory::max_layout(best, transform);
-        }
-    }
-    // Any balanced shape within the caps whose smaller side reaches the
-    // (runtime-tunable) FMA-NTT threshold can be routed to the backend,
-    // including the chunk-loop tails re-dispatched by the other wrappers.
-    // Its budget bound is monotone in the total cap, so it dominates every
-    // such outcome; below the threshold the backend is unreachable.
-    #[cfg(all(
-        feature = "fma-ntt",
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    ))]
-    if cap >= threshold::fma_ntt_mul() {
-        best = memory::max_layout(best, fma_ntt::memory_requirement_envelope(total_cap));
-    }
-    // Chunked shapes are top-level-only and chain-budgeted, but division
-    // and GCD recursions can reach them through envelopes too.
-    #[cfg(all(
-        feature = "fma-ntt",
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    ))]
-    if include_chunked_fma && cap >= threshold::fma_ntt_chunked() {
-        best =
-            memory::max_layout(best, fma_ntt::memory_requirement_chunked_envelope(total_cap, cap));
+        best = memory::max_layout(best, transform::envelope(total_cap, cap, include_chunked_fma));
     }
     best
 }
@@ -994,54 +778,18 @@ pub fn add_signed_mul<'a>(
         mem::swap(&mut a, &mut b);
     }
 
-    // Heavily unbalanced products (ratio >= 3): the chunked FMA pipeline
-    // reuses the short operand's spectra across the long operand's chunks,
-    // with the transform length and chunk size chosen jointly. It claims
-    // the shape before the integer chunked NTT (its adaptive plan measured
-    // faster end to end inside the enabled window); with the backend
-    // disabled (default threshold) or no feasible plan, the integer NTT
-    // takes the shape below.
-    #[cfg(all(
-        feature = "fma-ntt",
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    ))]
-    if let Some(plan) = fma_ntt_candidate_chunked(a.len(), b.len()) {
-        return fma_ntt::add_signed_product_chunked(c, sign, a, b, &plan, memory);
-    }
-
-    // Heavily unbalanced: transform the smaller operand once and reuse its
-    // spectrum across chunks of the larger one.
+    // The transform tier: the integer NTT and the FMA-NTT compete for this
+    // single ladder position (see `transform`); whichever engine measures
+    // faster on the current machine for the shape takes it. Shapes below
+    // every engine's window fall through to the Toom-4x2 band and the
+    // ladder, and shapes beyond the largest transform fall through to the
+    // piecewise path at the ladder's tail.
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    if b.len() >= threshold::ntt_asym_min()
-        && a.len() >= threshold::ntt_asym_ratio().saturating_mul(b.len())
-        && ntt::fits(a.len(), b.len())
-    {
-        return ntt::add_signed_mul(c, sign, a, b, memory);
+    if let Some(plan) = transform::candidate(a.len(), b.len()) {
+        return transform::execute(c, sign, a, b, &plan, memory);
     }
     #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
     let _ = (&a, &b);
-
-    // Balanced products above the FMA-NTT threshold: the dual-prime f64
-    // backend (feature `fma-ntt`, 64-bit words) replaces the Toom-4x2 band
-    // and the Toom-4/NTT tiers in its measured range. An infeasible plan
-    // falls through to the ladder below.
-    #[cfg(all(
-        feature = "fma-ntt",
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    ))]
-    if let Some(plan) = fma_ntt_candidate(a.len(), b.len()) {
-        return fma_ntt::add_signed_product(c, sign, a, b, &plan, memory);
-    }
 
     if b.len() >= threshold::toom42_min()
         && b.len() <= threshold::ntt()
@@ -1057,13 +805,13 @@ pub fn add_signed_mul<'a>(
     } else if b.len() <= threshold::ntt() {
         toom_4::add_signed_mul(c, sign, a, b, memory)
     } else {
+        // Above the transform threshold the tier owns every shape that
+        // fits one transform, so what remains is beyond the largest
+        // transform: multiplied piecewise.
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
         {
-            if ntt::fits(a.len(), b.len()) {
-                ntt::add_signed_mul(c, sign, a, b, memory)
-            } else {
-                add_signed_mul_in_pieces(c, sign, a, b, ntt::MAX_OPERAND_LEN, memory)
-            }
+            debug_assert!(!ntt::fits(a.len(), b.len()));
+            add_signed_mul_in_pieces(c, sign, a, b, ntt::MAX_OPERAND_LEN, memory)
         }
         #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
         {
