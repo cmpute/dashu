@@ -57,6 +57,17 @@ let y = ring.reduce(55443);
 assert_eq!(format!("{}", x - y), "6902 (mod 10000)");
 ```
 
+当被除数远长于模数时（批量试除、乘积树与余数树），请用 `new_with_preinverse` 构造除数：它预先计算一个除数长度的预逆元，使 `%`、`div_rem` 和 `reduce` 按模数长度的块逐块处理长被除数，而不是运行通用除法。一旦被除数达到模数的数倍长度，约化时间大约减半；代价是构造时多做一次两倍模数长度的除法。
+
+```rust
+use dashu::integer::{UBig, fast_div::ConstDivisor};
+
+let m = UBig::from(2u8).pow(4096) - UBig::from(1u8);
+let ring = ConstDivisor::new_with_preinverse(m.clone());
+let x = UBig::from(2u8).pow(65536);
+assert_eq!(&x % &ring, ring.reduce(x).residue());
+```
+
 对于素数模数，`.sqrt()` 返回二次剩余的两个平方根中较小的那个，非剩余则返回 `None`：
 
 ```rust
