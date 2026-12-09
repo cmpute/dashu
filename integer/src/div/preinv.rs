@@ -27,6 +27,7 @@ use crate::{
     },
     math::FastDivideNormalized2,
     memory::{self, Memory, MemoryAllocation},
+    mul::ntt,
     shift,
 };
 use alloc::{alloc::Layout, boxed::Box};
@@ -37,6 +38,14 @@ use alloc::{alloc::Layout, boxed::Box};
 #[inline]
 pub(crate) fn is_applicable(lhs_len: usize, rhs_len: usize) -> bool {
     lhs_len >= 2 * rhs_len
+}
+
+/// Scratch layout of a prepared NTT operand for a varying side of `a_len` words
+/// and a prepared side of `b_len` words (see `ntt::prepare_operand`).
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+fn prepared_operand_layout(a_len: usize, b_len: usize) -> Layout {
+    let (_, nn, k_eff) = ntt::select_params(a_len, b_len);
+    memory::array_layout::<crate::arch::ntt::Lane>(2 * k_eff * nn)
 }
 
 /// Compute the low `n` words of `floor(B² / (divisor + 1))`, where `B = 2^(WORD_BITS·n)`
@@ -123,6 +132,40 @@ pub(crate) fn div_rem_in_place(
     let lhs_len = lhs.len();
     let mut m = lhs_len;
     {
+        // In the transform range the fixed multipliers of the two per-block
+        // products — the divisor (step 2) and the reciprocal's high words
+        // (step 1's exact block) — are pre-transformed once for the whole
+        // reduction instead of once per block. Each spectrum lives in its own
+        // allocation (hoisted to this scope so the prepared operands can
+        // borrow it for the whole reduction) so that the per-block scratch
+        // (the passed-in memory) remains independently borrowable.
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        let l = n / 4;
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        let k = n - l;
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        let ntt_engages_d = rhs.len() >= crate::mul::threshold::ntt();
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        let ntt_engages_dinv = k >= crate::mul::threshold::ntt();
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        let mut spectra_d = MemoryAllocation::new(prepared_operand_layout(n + 1, n));
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        let mut spectra_dinv = MemoryAllocation::new(prepared_operand_layout(k, k));
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        let spectra_d_memory = &mut spectra_d.memory();
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        let spectra_dinv_memory = &mut spectra_dinv.memory();
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        let prepared_d = ntt_engages_d.then(|| ntt::prepare_operand(n + 1, rhs, spectra_d_memory));
+        // The exact block multiplies the reciprocal's TOP k words (ap[l..]).
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        let prepared_dinv =
+            ntt_engages_dinv.then(|| ntt::prepare_operand(k, &preinv[l..], spectra_dinv_memory));
+        #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+        let prepared_d: Option<ntt::PreparedOperand> = None;
+        #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+        let prepared_dinv: Option<ntt::PreparedOperand> = None;
+
         // Scratch: `[0..n+3]` is the high-half product frame of the estimate step, whose
         // window `[2..n+2]` then holds the block quotient estimate (`[n+2]` its carry
         // word, making the estimate an `(n+1)`-word number); `[n+3..2n+4]` holds the
@@ -139,7 +182,8 @@ pub(crate) fn div_rem_in_place(
             // exceed one block there; on the first window an overflow becomes the top
             // quotient word.
             frame.fill(0);
-            let _sticky = mul_high_into(frame, preinv, &window[n..], &mut memory);
+            let _sticky =
+                mul_high_into(frame, preinv, &window[n..], prepared_dinv.as_ref(), &mut memory);
             let mut carry = add::add_same_len_in_place(&mut frame[2..n + 2], &window[n..]);
             debug_assert!(!carry || m == lhs_len);
 
@@ -150,7 +194,8 @@ pub(crate) fn div_rem_in_place(
             // subtraction pins `e` exactly.
             frame[n + 2] = carry as Word;
             e.fill(0);
-            let _sticky_low = mul_low_into(e, &frame[2..n + 3], rhs, &mut memory);
+            let _sticky_low =
+                mul_low_into(e, &frame[2..n + 3], rhs, prepared_d.as_ref(), &mut memory);
             for word in e.iter_mut() {
                 *word = !*word;
             }

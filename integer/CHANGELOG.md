@@ -15,6 +15,12 @@
   words (block reductions with e.g. 200-word divisors measure ~3% faster end to end;
   larger divisors are unchanged — they were already bound by the high-half product and
   the transform-range multiplication).
+- In the transform range (divisors ≥ 4 000 words) the block kernel pre-transforms its
+  two fixed multipliers — the divisor and the reciprocal's high words — once per
+  reduction and reuses the spectra across all blocks (a prepared-operand entry point in
+  the NTT module). This drops one of the three transforms of every per-block NTT
+  multiplication: the 48M/4M-bit reduction measures 0.87s → 0.77s (~12% faster end to
+  end), exactness unchanged.
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas

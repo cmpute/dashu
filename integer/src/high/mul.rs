@@ -10,6 +10,7 @@ use crate::{
     math,
     memory::{self, Memory, MemoryAllocation},
     mul,
+    mul::ntt::PreparedOperand,
     primitive::{double_word, locate_top_word_plus_one, split_dword},
     repr::{
         Repr,
@@ -166,7 +167,13 @@ pub(super) fn mul_high_basecase(t: &mut [Word], ap: &[Word], bp: &[Word], window
 /// additions are all into `t`, so `t` need not start zeroed for the value to
 /// be correct — callers use that to skip zeroing on reuse.
 ///
-pub(crate) fn mul_high_into(t: &mut [Word], ap: &[Word], bp: &[Word], memory: &mut Memory) -> bool {
+pub(crate) fn mul_high_into(
+    t: &mut [Word],
+    ap: &[Word],
+    bp: &[Word],
+    prepared: Option<&PreparedOperand<'_>>,
+    memory: &mut Memory,
+) -> bool {
     let n = ap.len();
     debug_assert!(bp.len() == n && t.len() == n + 3, "into: n={n} bp={} t={}", bp.len(), t.len());
 
@@ -192,13 +199,28 @@ pub(crate) fn mul_high_into(t: &mut [Word], ap: &[Word], bp: &[Word], memory: &m
         // up are added into t; the words below only matter through their
         // bounded carry, so they are dropped and flagged.
         let (block, mut block_memory) = memory.allocate_slice_fill::<Word>(2 * k, 0);
-        debug_assert_zero!(mul::add_signed_mul_same_len(
-            block,
-            Positive,
-            &ap[l..],
-            &bp[l..],
-            &mut block_memory
-        ));
+        match prepared {
+            // The prepared operand is the fixed side of exactly this shape
+            // (the top level of a block reduction): its transform replaces
+            // the per-call transform of `ap[l..]`.
+            Some(p) if p.b_len() == k && p.a_len() == k => {
+                let carry = mul::ntt::add_signed_mul_same_len_with_prepared(
+                    block,
+                    Positive,
+                    &bp[l..],
+                    p,
+                    &mut block_memory,
+                );
+                debug_assert!(carry == 0);
+            }
+            _ => debug_assert_zero!(mul::add_signed_mul_same_len(
+                block,
+                Positive,
+                &ap[l..],
+                &bp[l..],
+                &mut block_memory
+            )),
+        }
         let off = n - 2 - 2 * l;
         let overflow = add::add_in_place(&mut t[..n + 2], &block[off..]);
         debug_assert_zero!(overflow);
@@ -211,7 +233,7 @@ pub(crate) fn mul_high_into(t: &mut [Word], ap: &[Word], bp: &[Word], memory: &m
         let (x, mut cross_memory) = memory.allocate_slice_fill::<Word>(l + 3, 0);
         let crosses: [(&[Word], &[Word]); 2] = [(&ap[k..], &bp[..l]), (&ap[..l], &bp[k..])];
         for (u, v) in crosses {
-            sticky |= mul_high_into(x, u, v, &mut cross_memory);
+            sticky |= mul_high_into(x, u, v, None, &mut cross_memory);
             if add::add_same_len_in_place(&mut t[..l + 3], x) {
                 debug_assert_zero!(add::add_word_in_place(&mut t[l + 3..], 1));
             }
@@ -309,7 +331,7 @@ fn mul_high_words(aw: &[Word], bw: &[Word], out_words: usize) -> (UBig, bool) {
     // The recursive path needs scratch memory; the windowed base case needs none.
     let sticky_core = if square_frame {
         let mut allocation = MemoryAllocation::new(memory_requirement_up_to(n));
-        mul_high_into(&mut buffer, ap, bp, &mut allocation.memory())
+        mul_high_into(&mut buffer, ap, bp, None, &mut allocation.memory())
     } else {
         // Extended window: run the base case directly (correct at any size; the
         // cost is the caller's choice).
@@ -502,7 +524,7 @@ mod tests {
             let mut buffer = Buffer::allocate(n + 3);
             buffer.push_zeros(n + 3);
             let mut allocation = MemoryAllocation::new(memory_requirement_up_to(n));
-            let _ = mul_high_into(&mut buffer, &a, &b, &mut allocation.memory());
+            let _ = mul_high_into(&mut buffer, &a, &b, None, &mut allocation.memory());
         }
     }
 
@@ -533,7 +555,7 @@ mod tests {
                     let mut t = Buffer::allocate(n + 3);
                     t.push_zeros(n + 3);
                     if recursive {
-                        let _ = mul_high_into(&mut t, &a, &b, &mut allocation.memory());
+                        let _ = mul_high_into(&mut t, &a, &b, None, &mut allocation.memory());
                     } else {
                         let _ = mul_high_basecase(&mut t, &a, &b, n);
                     }
@@ -544,7 +566,7 @@ mod tests {
                     t.push_zeros(n + 3);
                     let start = Instant::now();
                     if recursive {
-                        let _ = mul_high_into(&mut t, &a, &b, &mut allocation.memory());
+                        let _ = mul_high_into(&mut t, &a, &b, None, &mut allocation.memory());
                     } else {
                         let _ = mul_high_basecase(&mut t, &a, &b, n);
                     }

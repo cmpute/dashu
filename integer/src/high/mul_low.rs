@@ -8,6 +8,7 @@
 //! instead. (The transform band could reach half price through truncated
 //! transforms; that remains future work — see issue #157.)
 
+use crate::Sign::Positive;
 use crate::{
     add,
     arch::word::{DoubleWord, Word},
@@ -15,6 +16,7 @@ use crate::{
     math,
     memory::{self, Memory, MemoryAllocation},
     mul,
+    mul::ntt::PreparedOperand,
     primitive::{locate_top_word_plus_one, split_dword},
     repr::{
         Repr,
@@ -136,7 +138,13 @@ fn mul_low_basecase(t: &mut [Word], ap: &[Word], bp: &[Word]) -> bool {
 /// Unlike the high-part kernel, the value is exact: every dropped term lies
 /// strictly above the window and can only be reported through the returned
 /// flag.
-pub(crate) fn mul_low_into(t: &mut [Word], ap: &[Word], bp: &[Word], memory: &mut Memory) -> bool {
+pub(crate) fn mul_low_into(
+    t: &mut [Word],
+    ap: &[Word],
+    bp: &[Word],
+    prepared: Option<&PreparedOperand<'_>>,
+    memory: &mut Memory,
+) -> bool {
     let window = t.len();
     let (na, nb) = (ap.len(), bp.len());
     debug_assert!(window >= 1 && na >= 1 && nb >= 1 && window <= na + nb);
@@ -170,9 +178,18 @@ pub(crate) fn mul_low_into(t: &mut [Word], ap: &[Word], bp: &[Word], memory: &mu
 
     // Above the sweep's band the subquadratic full multiplication of the
     // trimmed operands beats both the quadratic sweep and any recursion over
-    // it; compute it and keep the low words.
+    // it; compute it and keep the low words. A pre-transformed operand (a
+    // fixed multiplier of a block reduction) replaces the per-call transform
+    // of its side.
     let (c, mut sub) = memory.allocate_slice_fill::<Word>(na + nb, 0);
-    mul::multiply(c, ap, bp, &mut sub);
+    match prepared {
+        Some(p) if p.b_len() == nb && p.a_len() == na => {
+            debug_assert!(t.iter().all(|&w| w == 0));
+            let carry = mul::ntt::add_signed_mul_with_prepared(c, Positive, ap, p, &mut sub);
+            debug_assert!(carry == 0);
+        }
+        _ => mul::multiply(c, ap, bp, &mut sub),
+    }
     t.copy_from_slice(&c[..window]);
     sticky | c[window..].iter().any(|&w| w != 0)
 }
@@ -215,7 +232,7 @@ fn mul_low_words(aw: &[Word], bw: &[Word], out_words: usize) -> (UBig, bool) {
     let mut buffer = Buffer::allocate(out_words);
     buffer.push_zeros(out_words);
     let mut allocation = MemoryAllocation::new(memory_requirement_exact(wa, wb, out_words));
-    let sticky = mul_low_into(&mut buffer, aw, bw, &mut allocation.memory());
+    let sticky = mul_low_into(&mut buffer, aw, bw, None, &mut allocation.memory());
 
     (UBig(Repr::from_buffer(buffer)), sticky)
 }
@@ -441,7 +458,7 @@ mod tests {
                 buffer.push_zeros(window);
                 let mut allocation =
                     MemoryAllocation::new(memory_requirement_exact(na, nb, window));
-                let _ = mul_low_into(&mut buffer, &a, &b, &mut allocation.memory());
+                let _ = mul_low_into(&mut buffer, &a, &b, None, &mut allocation.memory());
             }
         }
     }
@@ -473,7 +490,7 @@ mod tests {
                     if sweep {
                         let _ = mul_low_basecase(&mut t, &a, &b);
                     } else {
-                        let _ = mul_low_into(&mut t, &a, &b, &mut allocation.memory());
+                        let _ = mul_low_into(&mut t, &a, &b, None, &mut allocation.memory());
                     }
                 }
                 for _ in 0..iters {
@@ -482,7 +499,7 @@ mod tests {
                     if sweep {
                         let _ = mul_low_basecase(&mut t, &a, &b);
                     } else {
-                        let _ = mul_low_into(&mut t, &a, &b, &mut allocation.memory());
+                        let _ = mul_low_into(&mut t, &a, &b, None, &mut allocation.memory());
                     }
                     best = best.min(start.elapsed().as_secs_f64() * 1e6);
                 }
