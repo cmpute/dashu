@@ -3,6 +3,18 @@
 ## Unreleased
 
 ### Add
+- `high::mul_low(a, b, out_words)` computes the low `out_words` words of a product
+  **exactly** (dropped terms never influence the kept columns, unlike `high::mul_high`),
+  with a flag reporting whether any product content lies above the window. Below ~256
+  words of window it sweeps the product triangle at about half the cost of a full
+  schoolbook multiplication (2.4× at 40 words); above that it falls back to the
+  subquadratic full multiplication of the window-trimmed operands.
+- The constant-divisor block kernel (`ConstDivisor::new_with_full_preinv`) recovers the
+  exact residual of each block from the low `n + 1` words of `q̂·d` through `mul_low`
+  instead of multiplying the full product, halving that step for divisors up to ~256
+  words (block reductions with e.g. 200-word divisors measure ~3% faster end to end;
+  larger divisors are unchanged — they were already bound by the high-half product and
+  the transform-range multiplication).
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas

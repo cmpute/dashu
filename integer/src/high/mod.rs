@@ -18,10 +18,15 @@
 //! ```
 //!
 //! i.e. `v` never over-estimates the truncated product and under-estimates it
-//! by less than `n + 2` units in the last place of `v` (one ulp per multiplier
-//! sweep, plus slack for the operand truncation). The returned flag is `true`
-//! exactly when some dropped contribution is nonzero, so a `false` flag
-//! guarantees `v == (a * b) >> s` exactly.
+//! by less than `n + 2` units in the last place of `v` (one ulp per
+//! multiplier sweep, plus slack for the operand truncation). The returned
+//! flag is `true` exactly when some dropped contribution is nonzero, so a
+//! `false` flag guarantees `v == (a * b) >> s` exactly.
+//!
+//! The low-part counterpart [`mul_low`](crate::high::mul_low) is **exact**:
+//! dropped product terms never influence the kept columns, so it returns
+//! `(a * b) mod 2^(WORD_BITS * n)` precisely, with the flag reporting whether
+//! anything lies above the window.
 //!
 //! # Quotient error contract
 //!
@@ -42,14 +47,22 @@
 //! blocks, high-part cross terms between the halves, and a dropped low-low
 //! block that lies entirely below the window. The error analyses follow
 //! Harvey & Zimmermann, "Short Division of Long Integers", ARITH-20 (2011).
+//!
+//! The low part is exact by construction (its dropped terms lie strictly
+//! above every kept column); that is the property the constant-divisor block
+//! kernel uses to recover each block's exact residual from the low words of
+//! its quotient-estimate product alone.
 
 mod div;
 mod mul;
+mod mul_low;
 mod sqr;
 
 pub use div::div_high;
 pub use mul::mul_high;
+pub use mul_low::mul_low;
 pub use sqr::sqr_high;
 
 // Slice-level kernels, shared with the constant-divisor block division (div::preinv).
 pub(crate) use mul::{memory_requirement_up_to, mul_high_into};
+pub(crate) use mul_low::{memory_requirement_exact as mul_low_memory_exact, mul_low_into};

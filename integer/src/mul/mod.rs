@@ -70,7 +70,7 @@ const_assert!(THRESHOLD_NTT_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
 /// `ntt_asym_min` and `ntt_asym_ratio`, which are taken unclamped: their uses
 /// combine them with saturating arithmetic, so an out-of-range value only skews
 /// the dispatch, it cannot overflow.
-mod threshold {
+pub(crate) mod threshold {
     #[inline]
     pub fn simple() -> usize {
         #[cfg(feature = "tuning")]
