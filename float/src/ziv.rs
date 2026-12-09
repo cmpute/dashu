@@ -278,9 +278,8 @@ impl<R: ErrorBounds> Context<R> {
     /// `a` and `e` are the working-precision approximation and its provable error radius; `y` is
     /// the candidate rounded to the target precision (kept as an [`FBig`] only because
     /// [`ErrorBounds::error_bounds`] is defined on [`FBig`]). The interval arithmetic runs on the
-    /// raw [`Repr`]s, which carry no precision limit, so the additions are lossless — there is no
-    /// rounding that could drop a guard digit and mis-decide (a wrong call here yields a wrong
-    /// ULP). The old path promoted every value to unlimited precision via `with_precision(0)`;
+    /// raw [`Repr`]s, which carry no precision limit, so the additions are lossless and no
+    /// rounding intervenes in the comparison (a wrong call here yields a wrong ULP). The old path promoted every value to unlimited precision via `with_precision(0)`;
     /// the [`Repr`]s are already exact, so that was a chain of no-op clones, now removed.
     ///
     /// The test compares sums rather than differences — algebraically identical for exact

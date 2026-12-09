@@ -50,8 +50,7 @@ pub fn quotient_oracle<R: Round, const B: Word>(
     Inexact(Repr::new(q + adjust, exp), adjust)
 }
 
-/// Words a p-digit significand occupies in base B (one spare word for the
-/// guard digit a previous rounding may have left).
+/// Words a p-digit significand occupies in base B (one spare word of headroom).
 pub fn words_for_precision(p: usize, base: Word) -> usize {
     let (_, lb) = base.log2_bounds();
     let bits = p as f32 * lb + Word::BITS as f32;

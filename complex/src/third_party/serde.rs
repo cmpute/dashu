@@ -66,8 +66,9 @@ impl<R: Round, const B: Word> Display for CBigHuman<'_, R, B> {
 }
 
 /// Write a float's algebraic rendering, padding the digit count up to `precision` (never
-/// truncating — a part carrying a guard digit keeps it, and deserialization then reports the
-/// actual digit count, mirroring `FBig`'s serde).
+/// truncating — a part holding more digits than the context precision keeps them, possible only
+/// for values written by older versions, and deserialization then reports the actual digit
+/// count, mirroring `FBig`'s serde).
 fn write_fbig_padded<R: Round, const B: Word>(
     f: &mut Formatter<'_>,
     value: &FBig<R, B>,

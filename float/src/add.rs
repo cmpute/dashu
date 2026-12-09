@@ -390,8 +390,8 @@ impl<R: Round> Context<R> {
                 // 0.99999999` at precision 3 to `0` instead of `1e-8`, or `0.5 - 0.4375`
                 // at precision 1 to `0` instead of `0.0625`). So form the exact difference
                 // at full operand width and let the shared `repr_round_sum` round it once
-                // (with the same guard digit as the trimmed path, so no low tail is
-                // needed). The complement (`<`) is the trimmed/negligible region where
+                // (no low tail is needed). The complement (`<`) is the trimmed/negligible
+                // region where
                 // `rhs` stays strictly below the window and no cancellation is possible.
                 shl_digits_in_place::<B>(&mut lhs.significand, ediff);
                 low = (IBig::ZERO, 0);

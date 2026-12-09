@@ -436,7 +436,7 @@ fn test_sub_zero_operand_directed_rounding() {
 /// Whatever the gap, the small operand lies entirely below the rounding window, so the exact sum
 /// sits strictly between two values that differ from the large operand by one unit in its last
 /// working digit, and the rounding mode picks one of them. For `a·B^e1` with `d` digits, the unit
-/// is `B^(e1−256+d)` for a sum and, one guard digit wider, `B^(e1−257+d)` for a difference.
+/// is `B^(e1−256+d)` for the sum and for both differences alike.
 ///
 /// The large operand has one or two digits: the position `ediff + ldigits` overflows `usize`
 /// only from two digits on, at the widest gaps.
