@@ -62,14 +62,15 @@ pub(crate) struct MontgomeryLargeRepr {
     /// clears two words per iteration via the fused multiply-subtract kernel.
     pub(crate) n0_dword: DoubleWord,
     /// `-m^{-1} mod 2^(WORD_BITS * s)` as `s` words, the full-width Montgomery constant. The
-    /// mullo-based REDC path (`monty::mul::redc_mullo_in_place`) uses it to cancel the low
+    /// mul_low-based REDC path (`monty::mul::redc_mul_low_in_place`) uses it to cancel the low
     /// half of the product with one low-window multiplication instead of the per-limb loop.
     pub(crate) neg_mod_inv: Box<[Word]>,
-    /// Cached forward spectra of the mullo-based REDC's two fixed multipliers — the
-    /// full-width constant and the modulus itself. `Some` only once the products dispatch
-    /// to the transform kernels (the modulus is at or above `mul::threshold::ntt`): each
-    /// reduction then transforms only the varying sides. Below that band both are `None`
-    /// and the packed data would never be read.
+    /// Cached forward spectra of the mul_low-based REDC's two fixed multipliers — the
+    /// full-width constant and the modulus itself — packed by
+    /// [`MontgomeryRepr::new_with_spectra`] (and only when the products dispatch to the
+    /// transform kernels, i.e. the modulus is at or above `mul::threshold::ntt`; otherwise,
+    /// and for rings built with [`MontgomeryRepr::new`], both are `None`). Each reduction
+    /// of a ring that carries them transforms only the varying sides.
     pub(crate) prepared_neg_mod_inv: Option<ntt::PackedOperand>,
     pub(crate) prepared_modulus: Option<ntt::PackedOperand>,
     /// `R^2 mod m` (where `R = 2^(WORD_BITS * s)`) — used to convert plain values into
@@ -99,33 +100,34 @@ pub(crate) struct MontgomeryLargeVal(pub(crate) Box<[Word]>);
 impl MontgomeryRepr {
     /// Create a [`MontgomeryRepr`] for the given odd modulus `m`.
     ///
+    /// The multi-word ring does **not** carry the packed spectra of the mul_low REDC's
+    /// fixed multipliers; every reduction then transforms them per call. Use
+    /// [`MontgomeryRepr::new_with_spectra`] to trade construction-time work and memory
+    /// for cheaper reductions.
+    ///
     /// # Panics
     ///
     /// Panics if `m` is not odd or `m <= 1` (Montgomery reduction requires an odd modulus).
     pub fn new(m: UBig) -> Self {
-        match m.repr() {
-            TypedReprRef::RefSmall(dword) => {
-                assert!(
-                    dword & 1 == 1 && dword > 1,
-                    "Montgomery modulus must be odd and greater than 1"
-                );
-                if let Some(word) = shrink_dword(dword) {
-                    Self(MontgomeryReprData::Single(MontgomerySingleRepr(
-                        <NumMontgomery<Word> as Reducer<Word>>::new(&word),
-                    )))
-                } else {
-                    Self(MontgomeryReprData::Double(MontgomeryDoubleRepr(<NumMontgomery<
-                        DoubleWord,
-                    > as Reducer<DoubleWord>>::new(
-                        &dword
-                    ))))
-                }
-            }
-            TypedReprRef::RefLarge(words) => {
-                assert!(words[0] & 1 == 1, "Montgomery modulus must be odd and greater than 1");
-                Self(MontgomeryReprData::Large(MontgomeryLargeRepr::new(m)))
-            }
-        }
+        Self(montgomery_repr_data(m, false))
+    }
+
+    /// Like [`MontgomeryRepr::new`], but a multi-word ring additionally packs the forward
+    /// spectra of the mul_low REDC's two fixed multipliers (the full-width Montgomery
+    /// constant and the modulus) at construction — about `O(m)` words of extra memory
+    /// (single- and double-word rings have no spectra and behave exactly like `new`).
+    ///
+    /// The spectra are prepared only when the products of the mul_low REDC dispatch to
+    /// the transform kernels, i.e. the modulus is at or above the transform threshold
+    /// (`mul::threshold::ntt`); below that band the request is a no-op, since the packed
+    /// data would never be read. On a ring that carries them, each reduction transforms
+    /// only the varying sides.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `m` is not odd or `m <= 1` (Montgomery reduction requires an odd modulus).
+    pub fn new_with_spectra(m: UBig) -> Self {
+        Self(montgomery_repr_data(m, true))
     }
 
     /// Get the inner data reference (for matching on the size class).
@@ -135,8 +137,34 @@ impl MontgomeryRepr {
     }
 }
 
+/// Build the Montgomery context of `m`, optionally preparing the multi-word ring's
+/// packed spectra (see [`MontgomeryRepr::new_with_spectra`]).
+fn montgomery_repr_data(m: UBig, with_spectra: bool) -> MontgomeryReprData {
+    match m.repr() {
+        TypedReprRef::RefSmall(dword) => {
+            assert!(
+                dword & 1 == 1 && dword > 1,
+                "Montgomery modulus must be odd and greater than 1"
+            );
+            if let Some(word) = shrink_dword(dword) {
+                MontgomeryReprData::Single(MontgomerySingleRepr(<NumMontgomery<Word> as Reducer<
+                    Word,
+                >>::new(&word)))
+            } else {
+                MontgomeryReprData::Double(MontgomeryDoubleRepr(
+                    <NumMontgomery<DoubleWord> as Reducer<DoubleWord>>::new(&dword),
+                ))
+            }
+        }
+        TypedReprRef::RefLarge(words) => {
+            assert!(words[0] & 1 == 1, "Montgomery modulus must be odd and greater than 1");
+            MontgomeryReprData::Large(MontgomeryLargeRepr::new(m, with_spectra))
+        }
+    }
+}
+
 impl MontgomeryLargeRepr {
-    fn new(m: UBig) -> Self {
+    fn new(m: UBig, with_spectra: bool) -> Self {
         let words = m.as_words();
         let s = words.len();
         debug_assert!(s >= 3 && words[0] & 1 == 1);
@@ -156,10 +184,11 @@ impl MontgomeryLargeRepr {
         let r2_mod_m = r.sqr() % &m;
 
         let neg_mod_inv = neg_inv_mod_pow2(&m);
-        // Cache the spectra of the mullo REDC's two fixed multipliers once its
-        // products dispatch to the transform kernels; each reduction then
-        // transforms only the varying sides.
-        let (prepared_neg_mod_inv, prepared_modulus) = if s >= mul::threshold::ntt() {
+        // On request, pack the spectra of the mul_low REDC's two fixed multipliers —
+        // only once its products dispatch to the transform kernels, below which the
+        // packed data would never be read.
+        let (prepared_neg_mod_inv, prepared_modulus) = if with_spectra && s >= mul::threshold::ntt()
+        {
             (
                 Some(ntt::PackedOperand::pack(s, &neg_mod_inv)),
                 Some(ntt::PackedOperand::pack(s, &modulus)),

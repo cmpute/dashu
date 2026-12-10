@@ -23,34 +23,34 @@ use super::repr::{Montgomery, MontgomeryInner, MontgomeryLargeRepr, MontgomeryLa
 
 /// Below this modulus size (in words) the fused per-limb REDC loop wins: it is a
 /// tight in-cache sweep whose quadratic work is still cheaper than the two
-/// full-size products the mullo-based reduction pays for. At and above it, the
+/// full-size products the mul_low-based reduction pays for. At and above it, the
 /// products dispatch to Karatsuba/Toom (and eventually the transform kernels)
 /// and the quadratic loop loses: the reduction-only measurements put the
 /// break-even at ~576 words and a 1.08× win at 640, growing to ~12× at 16 384
-/// words (see `threshold_tests::crossover_redc_mullo`).
-const THRESHOLD_REDC_MULLO_DEFAULT: usize = 640;
+/// words (see `threshold_tests::crossover_redc_mul_low`).
+const THRESHOLD_REDC_MUL_LOW_DEFAULT: usize = 640;
 
-/// Smallest usable value of the mullo-REDC threshold (used to clamp tuning).
-const MIN_THRESHOLD_REDC_MULLO: usize = 3;
-const_assert!(THRESHOLD_REDC_MULLO_DEFAULT >= MIN_THRESHOLD_REDC_MULLO);
+/// Smallest usable value of the mul_low-REDC threshold (used to clamp tuning).
+const MIN_THRESHOLD_REDC_MUL_LOW: usize = 3;
+const_assert!(THRESHOLD_REDC_MUL_LOW_DEFAULT >= MIN_THRESHOLD_REDC_MUL_LOW);
 
-/// Environment-variable override for the mullo-REDC threshold.
+/// Environment-variable override for the mul_low-REDC threshold.
 ///
 /// When the `tuning` feature is active the user may set
-/// `DASHU_THRESHOLD_REDC_MULLO` to override the compile-time default.
-/// Values below [`MIN_THRESHOLD_REDC_MULLO`] are clamped to that constant.
+/// `DASHU_THRESHOLD_REDC_MUL_LOW` to override the compile-time default.
+/// Values below [`MIN_THRESHOLD_REDC_MUL_LOW`] are clamped to that constant.
 mod threshold {
     #[inline]
-    pub fn redc_mullo() -> usize {
+    pub fn redc_mul_low() -> usize {
         #[cfg(feature = "tuning")]
         {
-            if let Ok(s) = std::env::var("DASHU_THRESHOLD_REDC_MULLO") {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_REDC_MUL_LOW") {
                 if let Ok(v) = s.parse::<usize>() {
-                    return v.max(super::MIN_THRESHOLD_REDC_MULLO);
+                    return v.max(super::MIN_THRESHOLD_REDC_MUL_LOW);
                 }
             }
         }
-        super::THRESHOLD_REDC_MULLO_DEFAULT
+        super::THRESHOLD_REDC_MUL_LOW_DEFAULT
     }
 }
 
@@ -155,7 +155,7 @@ pub(crate) fn mul_memory_requirement(ring: &MontgomeryLargeRepr) -> Layout {
                 mul::memory_requirement_up_to_operand_len(s),
                 sqr::memory_requirement_exact(s),
             ),
-            // The mullo-based REDC: the low-window multiplier `q` (s words) plus the full
+            // The mul_low-based REDC: the low-window multiplier `q` (s words) plus the full
             // `q·m` product (2s words), the low window's own budget, and the scratch of
             // the full product's multiplication — none of it is reclaimed while the
             // later steps run (the allocations chain on one region).
@@ -171,11 +171,11 @@ pub(crate) fn mul_memory_requirement(ring: &MontgomeryLargeRepr) -> Layout {
 }
 
 /// Montgomery reduction (REDC) of a `(2s+1)`-word buffer `t` in place, choosing
-/// the variant by the modulus size: below [`threshold::redc_mullo`] the fused
-/// per-limb loop, at and above it the mullo-based reduction.
+/// the variant by the modulus size: below [`threshold::redc_mul_low`] the fused
+/// per-limb loop, at and above it the mul_low-based reduction.
 pub(crate) fn redc_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr, memory: &mut Memory) {
-    if ring.modulus.len() >= threshold::redc_mullo() {
-        redc_mullo_in_place(t, ring, memory);
+    if ring.modulus.len() >= threshold::redc_mul_low() {
+        redc_mul_low_in_place(t, ring, memory);
     } else {
         redc_fused_in_place(t, ring);
     }
@@ -189,8 +189,8 @@ pub(crate) fn redc_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr, memory: 
 /// `s` words are cleared, `t[0..s]` is zero and the result — lying in `[0, 2m)` — occupies
 /// `t[s..2s+1]`. (When `s` is odd the final lone word is handled with the single-word path.)
 ///
-/// This variant is fastest on dense inputs below the mullo-REDC threshold (see
-/// [`threshold::redc_mullo`]); its word work is quadratic in the modulus size.
+/// This variant is fastest on dense inputs below the mul_low-REDC threshold (see
+/// [`threshold::redc_mul_low`]); its word work is quadratic in the modulus size.
 pub(crate) fn redc_fused_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr) {
     let s = ring.modulus.len();
     let n0_dword = ring.n0_dword;
@@ -237,9 +237,14 @@ pub(crate) fn redc_fused_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr) {
 /// columns) and the second product is a plain full multiplication, so both ride
 /// the subquadratic multiplication dispatches — this variant wins where the
 /// fused loop's quadratic word work dominates, i.e. for large moduli (see
-/// [`threshold::redc_mullo`]). In the transform band the ring's cached spectra
-/// (the `prepared_*` fields) replace the fixed sides' per-call transforms.
-pub(crate) fn redc_mullo_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr, memory: &mut Memory) {
+/// [`threshold::redc_mul_low`]). In the transform band a ring built with
+/// [`MontgomeryRepr::new_with_spectra`] carries its fixed multipliers' spectra (the
+/// `prepared_*` fields), which replace their per-call transforms.
+pub(crate) fn redc_mul_low_in_place(
+    t: &mut [Word],
+    ring: &MontgomeryLargeRepr,
+    memory: &mut Memory,
+) {
     let s = ring.modulus.len();
     let modulus = &ring.modulus;
     debug_assert_eq!(t.len(), 2 * s + 1);
@@ -514,11 +519,11 @@ pub(crate) fn residue_normalized_large<'a>(
     let (product, mut memory) = memory.allocate_slice_fill::<Word>(2 * s + 1, 0);
     product[..s].copy_from_slice(a);
 
-    // The input is sparse (`[a, 0, …, 0]`): below the mullo threshold the
+    // The input is sparse (`[a, 0, …, 0]`): below the mul_low threshold the
     // single-word fused REDC measures faster than the double-word one, above it
     // the two-product variant wins as everywhere else.
-    if s >= threshold::redc_mullo() {
-        redc_mullo_in_place(product, ring, &mut memory);
+    if s >= threshold::redc_mul_low() {
+        redc_mul_low_in_place(product, ring, &mut memory);
     } else {
         redc_single_in_place(product, ring);
     }
@@ -630,20 +635,20 @@ mod tests {
         (UBig::ONE << (words * WORD_BITS_USIZE)) - UBig::from(9u8)
     }
 
-    /// Build the ring and return its large representation.
+    /// Build the ring with packed spectra and return its large representation.
     fn large_ring(m: &UBig) -> MontgomeryLargeRepr {
-        let ring = MontgomeryRepr::new(m.clone());
+        let ring = MontgomeryRepr::new_with_spectra(m.clone());
         match ring.data() {
             MontgomeryReprData::Large(r) => r.clone(),
             _ => unreachable!("a multi-word modulus must select the large representation"),
         }
     }
 
-    /// Differential: the mullo-based REDC against the trusted fused loop on the same
+    /// Differential: the mul_low-based REDC against the trusted fused loop on the same
     /// product buffer, across sizes around the dispatch boundaries of the two products
     /// it makes (the low-window sweep, Karatsuba/Toom and the transform kernels).
     #[test]
-    fn test_redc_mullo_matches_fused() {
+    fn test_redc_mul_low_matches_fused() {
         // `[a, b]` operand pairs: dense, unbalanced-shape and sparse-valued cases.
         let pairs_of = |m: &UBig, words: usize| {
             let pattern = to_exact_words(
@@ -672,21 +677,21 @@ mod tests {
             for (a, b) in pairs_of(&m, words) {
                 let mut fused = alloc::vec![0 as Word; 2 * words + 1];
                 assert!(fill_mul_product(&mut fused, &a, &b, &mut memory));
-                let mut mullo = fused.clone();
+                let mut mul_low = fused.clone();
                 redc_fused_in_place(&mut fused, &r);
-                redc_mullo_in_place(&mut mullo, &r, &mut memory);
-                assert_eq!(&fused[words..], &mullo[words..], "{words}-word ring");
+                redc_mul_low_in_place(&mut mul_low, &r, &mut memory);
+                assert_eq!(&fused[words..], &mul_low[words..], "{words}-word ring");
 
                 // Both halves must land in `[0, 2m)`; canonicalize agrees.
                 let fused_res = canonicalize(&mut fused, &r);
-                let mullo_res = canonicalize(&mut mullo, &r);
-                assert_eq!(fused_res, mullo_res, "{words}-word ring canonicalized");
+                let mul_low_res = canonicalize(&mut mul_low, &r);
+                assert_eq!(fused_res, mul_low_res, "{words}-word ring canonicalized");
             }
         }
 
         // One shape in the transform band (the products dispatch to the NTT and
-        // the ring carries cached spectra): mullo against fused, and mullo with
-        // the ring's cached spectra against mullo without them (per-call
+        // the ring carries cached spectra): mul_low against fused, and mul_low with
+        // the ring's cached spectra against mul_low without them (per-call
         // transforms) — both fixed sides take both routes.
         let words = 4200;
         let m = odd_modulus(words);
@@ -700,40 +705,47 @@ mod tests {
         for (a, b) in [&pairs[0], &pairs[1]] {
             let mut fused = alloc::vec![0 as Word; 2 * words + 1];
             assert!(fill_mul_product(&mut fused, a, b, &mut memory));
-            let mut mullo = fused.clone();
-            let mut mullo_plain = fused.clone();
+            let mut mul_low = fused.clone();
+            let mut mul_low_plain = fused.clone();
             redc_fused_in_place(&mut fused, &r);
-            redc_mullo_in_place(&mut mullo, &r, &mut memory);
-            redc_mullo_in_place(&mut mullo_plain, &r_plain, &mut memory);
-            assert_eq!(&fused[words..], &mullo[words..], "{words}-word ring");
+            redc_mul_low_in_place(&mut mul_low, &r, &mut memory);
+            redc_mul_low_in_place(&mut mul_low_plain, &r_plain, &mut memory);
+            assert_eq!(&fused[words..], &mul_low[words..], "{words}-word ring");
             assert_eq!(
-                &mullo[words..],
-                &mullo_plain[words..],
+                &mul_low[words..],
+                &mul_low_plain[words..],
                 "{words}-word ring, spectra stripped"
             );
         }
     }
 
-    /// The ring caches its two fixed multipliers' spectra exactly when the mullo
-    /// REDC's products dispatch to the transform kernels.
+    /// The ring caches its two fixed multipliers' spectra exactly when it was
+    /// constructed with [`MontgomeryRepr::new_with_spectra`] **and** the mul_low REDC's
+    /// products dispatch to the transform kernels; plain rings never carry them.
     #[test]
     fn test_prepared_spectra_engagement() {
         let ntt_threshold = crate::mul::threshold::ntt();
         for words in [3usize, 40, 400, 4200] {
-            let r = large_ring(&odd_modulus(words));
-            let engaged = words >= ntt_threshold;
-            assert_eq!(
-                r.prepared_neg_mod_inv.is_some() && r.prepared_modulus.is_some(),
-                engaged,
-                "{words}-word ring"
-            );
+            let m = odd_modulus(words);
+            let plain = MontgomeryRepr::new(m.clone());
+            let requested = MontgomeryRepr::new_with_spectra(m.clone());
+            match (plain.data(), requested.data()) {
+                (MontgomeryReprData::Large(plain), MontgomeryReprData::Large(requested)) => {
+                    let packed = |r: &MontgomeryLargeRepr| {
+                        r.prepared_neg_mod_inv.is_some() && r.prepared_modulus.is_some()
+                    };
+                    assert!(!packed(plain), "{words}-word ring without the request");
+                    assert_eq!(packed(requested), words >= ntt_threshold, "{words}-word ring");
+                }
+                _ => unreachable!("a multi-word modulus must select the large representation"),
+            }
         }
     }
 
-    /// The mullo variant also serves the sparse exit path (`residue_normalized_large`):
+    /// The mul_low variant also serves the sparse exit path (`residue_normalized_large`):
     /// against the single-word fused REDC on `[a, 0, …, 0]` buffers.
     #[test]
-    fn test_redc_mullo_sparse_matches_single() {
+    fn test_redc_mul_low_sparse_matches_single() {
         for words in [3usize, 4, 12, 130] {
             let m = odd_modulus(words);
             let r = large_ring(&m);
@@ -750,15 +762,15 @@ mod tests {
             for value in values {
                 let mut single = alloc::vec![0 as Word; 2 * words + 1];
                 single[..words].copy_from_slice(&to_exact_words(&value, words));
-                let mut mullo = single.clone();
+                let mut mul_low = single.clone();
                 redc_single_in_place(&mut single, &r);
-                redc_mullo_in_place(&mut mullo, &r, &mut memory);
+                redc_mul_low_in_place(&mut mul_low, &r, &mut memory);
                 let single_res = canonicalize(&mut single, &r);
-                let mullo_res = canonicalize(&mut mullo, &r);
-                assert_eq!(single_res, mullo_res, "{words}-word ring, value {value:?}");
+                let mul_low_res = canonicalize(&mut mul_low, &r);
+                assert_eq!(single_res, mul_low_res, "{words}-word ring, value {value:?}");
                 // The reduced value is `value·B^{-s} mod m`: it must satisfy the
                 // defining congruence `result·B^s ≡ value (mod m)`.
-                let res = UBig::from_words(mullo_res);
+                let res = UBig::from_words(mul_low_res);
                 let b_s = UBig::ONE << (words * WORD_BITS_USIZE);
                 assert_eq!(&res * &b_s % &m, &value % &m, "{words}-word ring, value {value:?}");
             }
@@ -785,7 +797,7 @@ mod tests {
 #[cfg(all(test, feature = "std"))]
 mod threshold_tests {
     use super::{
-        fill_mul_product, mul_memory_requirement, redc_fused_in_place, redc_mullo_in_place,
+        fill_mul_product, mul_memory_requirement, redc_fused_in_place, redc_mul_low_in_place,
     };
     use crate::{
         arch::word::Word,
@@ -797,19 +809,19 @@ mod threshold_tests {
     use alloc::vec;
     use std::time::Instant;
 
-    /// Compare the fused per-limb REDC loop against the mullo-based reduction at various
-    /// modulus sizes to find [`super::THRESHOLD_REDC_MULLO_DEFAULT`]. Run with:
+    /// Compare the fused per-limb REDC loop against the mul_low-based reduction at various
+    /// modulus sizes to find [`super::THRESHOLD_REDC_MUL_LOW_DEFAULT`]. Run with:
     ///   cargo test -p dashu-int --release --features tuning \
-    ///     monty::mul::threshold_tests::crossover_redc_mullo -- --nocapture --ignored
+    ///     monty::mul::threshold_tests::crossover_redc_mul_low -- --nocapture --ignored
     #[test]
     #[ignore]
-    fn crossover_redc_mullo() {
+    fn crossover_redc_mul_low() {
         let sizes: &[usize] = &[
             96, 128, 192, 256, 384, 512, 576, 640, 704, 768, 1024, 1536, 2048, 3072, 4096, 6144,
             8192, 16384,
         ];
 
-        println!("{:>8} {:>14} {:>14} {:>10}", "words", "fused(µs)", "mullo(µs)", "ratio");
+        println!("{:>8} {:>14} {:>14} {:>10}", "words", "fused(µs)", "mul_low(µs)", "ratio");
         println!("{}", "-".repeat(50));
         for &words in sizes {
             let m = (UBig::ONE << (words * WORD_BITS_USIZE)) - UBig::from(9u8);
@@ -828,13 +840,13 @@ mod threshold_tests {
             assert!(fill_mul_product(&mut fused, &a, &b, &mut memory));
 
             const ITERS: usize = 5;
-            let mut mullo = fused.clone();
+            let mut mul_low = fused.clone();
             let start = Instant::now();
             for _ in 0..ITERS {
-                mullo.copy_from_slice(&fused);
-                redc_mullo_in_place(&mut mullo, &r, &mut memory);
+                mul_low.copy_from_slice(&fused);
+                redc_mul_low_in_place(&mut mul_low, &r, &mut memory);
             }
-            let t_mullo = start.elapsed().as_secs_f64() / ITERS as f64;
+            let t_mul_low = start.elapsed().as_secs_f64() / ITERS as f64;
 
             let mut work = fused.clone();
             let start = Instant::now();
@@ -844,12 +856,12 @@ mod threshold_tests {
             }
             let t_fused = start.elapsed().as_secs_f64() / ITERS as f64;
 
-            assert_eq!(&work[words..], &mullo[words..], "paths disagree at {words} words");
+            assert_eq!(&work[words..], &mul_low[words..], "paths disagree at {words} words");
             println!(
                 "{words:>8} {:>14.1} {:>14.1} {:>10.2}",
                 t_fused * 1e6,
-                t_mullo * 1e6,
-                t_fused / t_mullo,
+                t_mul_low * 1e6,
+                t_fused / t_mul_low,
             );
         }
     }

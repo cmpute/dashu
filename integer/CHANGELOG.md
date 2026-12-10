@@ -52,9 +52,9 @@
   `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
-- Large Montgomery rings (`MontgomeryRepr` with multi-word moduli) reduce with a mullo-based REDC
+- Large Montgomery rings (`MontgomeryRepr` with multi-word moduli) reduce with a mul_low-based REDC
   instead of the quadratic fused per-limb loop above a threshold of 640 words (tunable via
-  `DASHU_THRESHOLD_REDC_MULLO` under the `tuning` feature; below it the fused loop is unchanged).
+  `DASHU_THRESHOLD_REDC_MUL_LOW` under the `tuning` feature; below it the fused loop is unchanged).
   The ring precomputes the full-width constant `-m^{-1} mod 2^(WORD_BITS·s)` by Hensel doubling;
   each reduction then cancels the low half of the product with one exact low-window
   multiplication (`high::mul_low`), recovers the reduced value from one full product (the carry
@@ -63,9 +63,11 @@
   product. End-to-end ring multiplications measure 1.8× at 1k words (65k bits), 2.4× at 2k words,
   7.5× at 16k words and ~37× at 64k words (4M-bit moduli: 3.48s → 95ms); squarings are similar
   (2.8s → 81ms at 4M bits). Memory budgets grow accordingly (scratch for the two products). When
-  the products dispatch to the transform kernels the ring also caches the two fixed multipliers'
-  forward spectra (owned packed data, prepared once per ring), so each reduction transforms only
-  the varying sides (~1.3× further in the transform band, no change below it). The same packing
+  the products dispatch to the transform kernels, `MontgomeryRepr::new_with_spectra` additionally
+  caches the two fixed multipliers' forward spectra in the ring (owned packed data, prepared once
+  at construction; opt-in, about `O(m)` words of memory), so each reduction transforms only the
+  varying sides (~1.3× further in the transform band, no change below it; plain `new` rings keep
+  per-call transforms). The same packing
   serves the constant-divisor block kernel: `ConstDivisor::new_with_full_preinv` caches the
   divisor's and the reciprocal's spectra once per divisor instead of re-preparing them for every
   reduction, roughly halving the transform count of reductions whose dividend spans only a couple

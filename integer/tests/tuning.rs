@@ -30,8 +30,8 @@ const VARS: [&str; 15] = [
     "DASHU_THRESHOLD_NTT_SQR",
     "DASHU_THRESHOLD_MULHIGH_SIMPLE",
     "DASHU_THRESHOLD_SQRHIGH_SIMPLE",
-    "DASHU_THRESHOLD_MULLOW_SIMPLE",
-    "DASHU_THRESHOLD_REDC_MULLO",
+    "DASHU_THRESHOLD_MUL_LOW_SIMPLE",
+    "DASHU_THRESHOLD_REDC_MUL_LOW",
 ];
 
 fn with_env<T>(vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
@@ -122,13 +122,13 @@ fn check_high_products(lens: &[usize]) {
     }
 }
 
-/// Montgomery rings around the mullo-REDC threshold: with the override at `0` (clamped
+/// Montgomery rings around the mul_low-REDC threshold: with the override at `0` (clamped
 /// to the minimum) the two-product reduction runs everywhere, with the maximum the fused
 /// per-limb loop does; both must agree with plain arithmetic.
 fn check_monty_rings(words_list: &[usize]) {
     for &words in words_list {
         let m = (UBig::ONE << (WORD_BITS * words)) - UBig::from(9u8);
-        let ring = MontgomeryRepr::new(m.clone());
+        let ring = MontgomeryRepr::new_with_spectra(m.clone());
         let a = &m - UBig::from(7u8);
         let b = &m - UBig::from(3u8);
         let (ma, mb) = (ring.reduce(a.clone()), ring.reduce(b.clone()));
@@ -189,17 +189,17 @@ fn test_threshold_overrides_never_fail() {
         );
     }
 
-    // the mullo low windows switch between sweep and full product
+    // the mul_low low windows switch between sweep and full product
     for value in ["0", "4", "5", "10000000"] {
-        with_env(&[("DASHU_THRESHOLD_MULLOW_SIMPLE", value)], || {
+        with_env(&[("DASHU_THRESHOLD_MUL_LOW_SIMPLE", value)], || {
             check_high_products(&[3, 5, 9, 17, 40])
         });
     }
 
     // the Montgomery reduction switches between the fused per-limb loop and the
-    // mullo-based two-product reduction
+    // mul_low-based two-product reduction
     for value in ["0", "3", "4", "5", "41", "10000000"] {
-        with_env(&[("DASHU_THRESHOLD_REDC_MULLO", value)], || {
+        with_env(&[("DASHU_THRESHOLD_REDC_MUL_LOW", value)], || {
             check_monty_rings(&[3, 4, 5, 12, 40, 130])
         });
     }

@@ -265,16 +265,18 @@ fn large_ring_operands_shorter_than_modulus() {
     }
 }
 
-/// Rings straddling the mullo-REDC threshold (see the `monty::mul` module): below it
-/// the fused per-limb REDC runs, above it the two-product mullo reduction — and at the
+/// Rings straddling the mul_low-REDC threshold (see the `monty::mul` module): below it
+/// the fused per-limb REDC runs, above it the two-product mul_low reduction — and at the
 /// largest size the products themselves cross into the transform band on 64-bit words.
 /// Both reduction paths must agree with the Barrett backend.
 #[test]
-fn cross_check_mullo_threshold_rings() {
+fn cross_check_mul_low_threshold_rings() {
     for words in [40usize, 130, 300, 1100, 4200] {
         // An odd modulus with a nonzero top word at every word width.
         let m = (UBig::ONE << (Word::BITS as usize * words)) - UBig::from(9u8);
-        let monty = MontgomeryRepr::new(m.clone());
+        // The transform-band sizes ride the packed spectra (the realistic large-ring
+        // construction), the smaller ones carry none.
+        let monty = MontgomeryRepr::new_with_spectra(m.clone());
         let barrett = ConstDivisor::new(m.clone());
 
         let pairs = if words <= 300 {

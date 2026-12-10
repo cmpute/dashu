@@ -41,7 +41,7 @@ macro_rules! binop_bench {
             for &bits in BITS {
                 let m = random_odd_ubig(bits, &mut rng);
                 let barrett = ConstDivisor::new(m.clone());
-                let monty = MontgomeryRepr::new(m.clone());
+                let monty = MontgomeryRepr::new_with_spectra(m.clone());
                 let a = random_ubig(bits, &mut rng);
                 let b = random_ubig(bits, &mut rng);
                 let (ba, bb) = (barrett.reduce(a.clone()), barrett.reduce(b.clone()));
@@ -76,7 +76,7 @@ fn modular_sqr(c: &mut Criterion) {
     for &bits in BITS {
         let m = random_odd_ubig(bits, &mut rng);
         let barrett = ConstDivisor::new(m.clone());
-        let monty = MontgomeryRepr::new(m.clone());
+        let monty = MontgomeryRepr::new_with_spectra(m.clone());
         let a = random_ubig(bits, &mut rng);
         let ba = barrett.reduce(a.clone());
         let ma = monty.reduce(a.clone());
@@ -99,7 +99,7 @@ fn modular_pow(c: &mut Criterion) {
         }
         let m = random_odd_ubig(bits, &mut rng);
         let barrett = ConstDivisor::new(m.clone());
-        let monty = MontgomeryRepr::new(m.clone());
+        let monty = MontgomeryRepr::new_with_spectra(m.clone());
         let a = random_ubig(bits, &mut rng);
         let e = random_ubig(bits, &mut rng);
         let ba = barrett.reduce(a.clone());
@@ -124,7 +124,7 @@ fn modular_inv(c: &mut Criterion) {
     for &bits in BITS {
         let m = random_odd_ubig(bits, &mut rng);
         let barrett = ConstDivisor::new(m.clone());
-        let monty = MontgomeryRepr::new(m.clone());
+        let monty = MontgomeryRepr::new_with_spectra(m.clone());
         // 2 is always coprime to an odd modulus, so the inverse always exists.
         let ba = barrett.reduce(2u8);
         let ma = monty.reduce(2u8);
@@ -141,23 +141,23 @@ fn modular_inv(c: &mut Criterion) {
 }
 
 /// Larger moduli for the Montgomery reduction: on a 64-bit target these run the fused
-/// per-limb REDC loop (up to ~512 words), the mullo-based reduction above it, and the
+/// per-limb REDC loop (up to ~512 words), the mul_low-based reduction above it, and the
 /// transform band of the products from 4096 words. To compare the two reduction paths,
-/// run with `--features tuning` and set `DASHU_THRESHOLD_REDC_MULLO` to `0` (mullo
+/// run with `--features tuning` and set `DASHU_THRESHOLD_REDC_MUL_LOW` to `0` (mul_low
 /// everywhere) or `18446744073709551615` (fused everywhere).
-const MULLO_BITS: &[usize] = &[16384, 32768, 65536, 131072, 262144, 1048576, 4194304];
+const MUL_LOW_BITS: &[usize] = &[16384, 32768, 65536, 131072, 262144, 1048576, 4194304];
 
 fn monty_large_mul(c: &mut Criterion) {
     let mut rng = StdRng::seed_from_u64(SEED);
     let mut group = c.benchmark_group("monty_large_mul");
     group.plot_config(PlotConfiguration::default().summary_scale(AxisScale::Logarithmic));
 
-    for &bits in MULLO_BITS {
+    for &bits in MUL_LOW_BITS {
         if bits >= 1048576 {
             group.sample_size(10);
         }
         let m = random_odd_ubig(bits, &mut rng);
-        let monty = MontgomeryRepr::new(m.clone());
+        let monty = MontgomeryRepr::new_with_spectra(m.clone());
         let a = random_ubig(bits, &mut rng);
         let b = random_ubig(bits, &mut rng);
         let (ma, mb) = (monty.reduce(a.clone()), monty.reduce(b.clone()));
@@ -175,12 +175,12 @@ fn monty_large_sqr(c: &mut Criterion) {
     let mut group = c.benchmark_group("monty_large_sqr");
     group.plot_config(PlotConfiguration::default().summary_scale(AxisScale::Logarithmic));
 
-    for &bits in MULLO_BITS {
+    for &bits in MUL_LOW_BITS {
         if bits >= 1048576 {
             group.sample_size(10);
         }
         let m = random_odd_ubig(bits, &mut rng);
-        let monty = MontgomeryRepr::new(m.clone());
+        let monty = MontgomeryRepr::new_with_spectra(m.clone());
         let a = random_ubig(bits, &mut rng);
         let ma = monty.reduce(a.clone());
 
