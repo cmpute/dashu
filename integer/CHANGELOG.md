@@ -6,7 +6,7 @@
 - Experimental `fma-ntt` feature: a single-threaded multiplication/squaring backend for 64-bit
   words that runs two radix-2 NTTs over Proth primes near 2⁵⁰ with the modular arithmetic
   performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time via `wide::f64x8`).
-  Digit packing, bit reversal and the coefficient write-back are shared with the existing integer
+  Digit packing and the coefficient write-back are shared with the existing integer
   NTT; the two-prime Garner reconstruction, the shape planner and the scratch budget are new. The
   backend requires Rust ≥ 1.89 (the `wide` dependency) and compiles only for targets whose
   `f64::mul_add` is genuinely fused — x86 with the `fma` feature (e.g. `-C target-cpu=native`)
@@ -21,8 +21,9 @@
   low-utilization transform (11-37%), and balanced near-full-transform products from 1300 words
   and squares from 1340 words (17-34% faster than the Toom-4/NTT tiers; above 4000 words the
   backend also beats the integer NTT by 16-17%). Everything outside the windows measured slower
-  and stays on the existing dispatch; the balanced/squaring thresholds are clamped below the
-  Toom recursion children, and all three can be re-tuned per machine via
+  and stays on the existing dispatch; the balanced/squaring thresholds are floored above the
+  Toom recursion children (the 1300-word default lands at 1335 words after the clamp, the
+  squaring default at 1340), and all three can be re-tuned per machine via
   `DASHU_THRESHOLD_FMA_NTT_MUL` / `DASHU_THRESHOLD_FMA_NTT_BALANCED` / `DASHU_THRESHOLD_FMA_NTT_SQR`.
   The forward transform now runs as a Gentleman-Sande decimation-in-frequency sweep and the
   inverse as a Cooley-Tukey decimation-in-time sweep, so their bit-reversed orders cancel around
@@ -101,6 +102,11 @@
 - Specialize `Rem`, `DivRem`, and `DivRemAssign` with primitive divisors on `UBig` and `IBig` to
   dispatch directly to word/double-word kernels without constructing intermediate `UBig`/`IBig`
   values or `TryFrom` checks, and add a single-word fast path for inline dividends.
+- Behavior-preserving refactors of the multiplication internals ahead of the `fma-ntt` backend:
+  the NTT coefficient packing is generic over a `PackedCoeff` element trait (the integer lane
+  types are unchanged, `f64` is added), digit write-back goes through the shared
+  `add_shifted_bits` helper, the chunk-split helper takes `FnMut` closures, and squaring
+  dispatches through the same `mul::transform` engine tier as multiplication.
 
 ### Fix
 - `UBig::checked_legendre` now returns `None` for `n <= 1` and even composites `n >= 4` (avoiding

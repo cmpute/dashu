@@ -17,10 +17,13 @@
 //! the plain product `h = fl(a·b)` has rounding error `e = a·b − h ≤ 2^46`
 //! (recoverable exactly by the first `mul_add`, since `|e|` fits binary64).
 //! `q = round(h · fl(1/p))` differs from the true quotient `a·b/p` by less
-//! than `1/2 + 2^46/p + 1/8 + 1/16 < 1`, so `d + e = a·b − q·p` is an exact
-//! integer with `|d + e| < p`; a single conditional addition of `p` brings
-//! it back to the canonical range. The second `mul_add` and the final sum
-//! are exact because `|h − q·p| < p + 2^46 < 2^53`.
+//! than `1/2 + 2^46/p + 1/8 + 1/8 < 0.8125` — the ties-even rounding, the
+//! product error `e/p < 1/16`, the half-ulp of `h · fl(1/p)` (whose value
+//! can cross `2^50`, where a half-ulp is `1/8`) and the relative error of
+//! `fl(1/p)` — so `d + e = a·b − q·p` is an exact integer with
+//! `|d + e| < p`; a single conditional addition of `p` brings it back to
+//! the canonical range. The second `mul_add` and the final sum are exact
+//! because `|h − q·p| < p + 2^46 < 2^53`.
 
 // The fma-ntt feature (and thus this whole module) requires Rust 1.89
 // through its `wide` dependency, so `round_ties_even` (stable since 1.77)

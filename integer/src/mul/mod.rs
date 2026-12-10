@@ -124,7 +124,9 @@ const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_MUL`,
 /// `DASHU_THRESHOLD_KARATSUBA_MUL`, `DASHU_THRESHOLD_TOOM42_MIN`,
 /// `DASHU_THRESHOLD_TOOM4_MUL`, `DASHU_THRESHOLD_NTT_MUL` or, with the
-/// `fma-ntt` feature, `DASHU_THRESHOLD_FMA_NTT_MUL` to override the
+/// `fma-ntt` feature, `DASHU_THRESHOLD_FMA_NTT_MUL`,
+/// `DASHU_THRESHOLD_FMA_NTT_BALANCED` and `DASHU_THRESHOLD_FMA_NTT_CHUNKED`
+/// (the squaring thresholds live in `sqr::threshold`) to override the
 /// compile-time defaults.
 ///
 /// A tuning value only selects between algorithms, it must never make a product
@@ -132,10 +134,12 @@ const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
 /// gates accepts every operand it is handed: a kernel is never entered below its
 /// `MIN_LEN` (nor the schoolbook kernel above its `MAX_SMALLER_LEN`), and the
 /// transform threshold is not below the Toom-4 one, as the scratch budgets rely on
-/// the transform taking the longest operands only. The two exceptions are
-/// `ntt_asym_min` and `ntt_asym_ratio`, which are taken unclamped: their uses
-/// combine them with saturating arithmetic, so an out-of-range value only skews
-/// the dispatch, it cannot overflow.
+/// the transform taking the longest operands only. The exceptions taken unclamped
+/// are `ntt_asym_min`, `ntt_asym_ratio`, `fma_ntt_mul` and `fma_ntt_chunked`:
+/// their uses combine them with saturating arithmetic, or gate the same value on
+/// both sides of the dispatch/budget/envelope trio (the FMA envelope takes the
+/// minimum across its windows), so an out-of-range value only skews the
+/// dispatch, it cannot overflow or underflow a budget.
 pub(crate) mod threshold {
     #[inline]
     pub fn simple() -> usize {
@@ -701,11 +705,14 @@ pub(crate) fn memory_chain_budget_envelope(total_cap: usize, smaller_cap: usize)
 
 /// [`memory_chain_budget_envelope`] with the chunked FMA arm suppressed.
 ///
-/// Bounds shapes whose dispatch provably cannot re-enter the chunked FMA
-/// backend: the chunked backend's own envelope needs this to bound its
-/// nested tail re-dispatch without circular recursion (a nested chunked
-/// tail is followed by another tail below the chunking ratio, so one
-/// chunk-free level is exact — see
+/// Bounds shapes at a level whose dispatch either cannot re-enter the
+/// chunked FMA backend at all, or reaches it through a bound that already
+/// accounts for the re-entry. The integer NTT's nested chunk call is the
+/// first kind: every shape inside it sits below the 2:1 ratio, where no
+/// chunked backend is reachable. The chunked FMA envelope's own nested
+/// tail bound is the second kind: its tails can keep the chunking ratio,
+/// and there the envelope adds its own budget a second time to cover one
+/// nested level (`own + (own + plain)` — see
 /// `fma_ntt::memory_requirement_chunked_envelope`). The other arms are
 /// closed-form bounds without recursion, so the full ladder/band/transform
 /// coverage stays in place.
@@ -924,41 +931,25 @@ pub fn add_signed_mul_same_len(
     } else if n <= threshold::toom4() {
         toom_3::add_signed_mul_same_len(c, sign, a, b, memory)
     } else {
-        // FMA-NTT candidate before the Toom-4/NTT tiers (equal-length
-        // operands sit below the Toom-4x2 band, so only the balanced
-        // utilization window applies). Only compiled with the `fma-ntt`
-        // feature on 64-bit words; a rejected plan falls through to the
+        // The transform tier: one dispatch position, competing engines
+        // (see `mul::transform`). Equal-length shapes are never chunked
+        // and sit below the Toom-4x2 band, so the balanced FMA window and
+        // the integer NTT decide; a rejected plan falls through to the
         // ladder below.
-        #[cfg(all(
-            feature = "fma-ntt",
-            any(
-                target_feature = "fma",
-                all(target_arch = "aarch64", target_feature = "neon")
-            ),
-            not(any(
-                force_bits = "16",
-                force_bits = "32",
-                target_pointer_width = "16",
-                target_pointer_width = "32"
-            ))
-        ))]
-        if n >= threshold::fma_ntt_balanced() {
-            if let Some(plan) =
-                fma_ntt::plan(n, n, fma_ntt::Op::Mul).filter(fma_ntt::Plan::utilized)
-            {
-                return fma_ntt::add_signed_product(c, sign, a, b, &plan, memory);
-            }
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        if let Some(plan) = transform::candidate(n, n, transform::Op::Mul) {
+            return transform::execute(c, sign, a, b, &plan, memory);
         }
         if n <= threshold::ntt() {
             toom_4::add_signed_mul_same_len(c, sign, a, b, memory)
         } else {
             #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
             {
-                if ntt::fits(n, n) {
-                    ntt::add_signed_mul_same_len(c, sign, a, b, memory)
-                } else {
-                    add_signed_mul_in_pieces(c, sign, a, b, ntt::MAX_OPERAND_LEN, memory)
-                }
+                // The tier's integer arm owns every fitting shape above
+                // the transform threshold; what remains is beyond the
+                // largest transform: multiplied piecewise.
+                debug_assert!(!ntt::fits(n, n));
+                add_signed_mul_in_pieces(c, sign, a, b, ntt::MAX_OPERAND_LEN, memory)
             }
             #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
             {
@@ -1455,6 +1446,14 @@ mod threshold_tests {
             2100,
             3333,
             5000,
+            // The band where the balanced FMA window's low-utilization
+            // clause engages (transform utilization between 5/8 and the
+            // mixed floor): keep totals sampled through it, so a gate or
+            // arm regression in the envelope cannot hide between samples.
+            5500,
+            6000,
+            6500,
+            7000,
             7999,
             8001,
             8002,

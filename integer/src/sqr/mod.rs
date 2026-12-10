@@ -73,9 +73,13 @@ const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 1_340;
 ///
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_SQR`,
 /// `DASHU_THRESHOLD_KARATSUBA_SQR`, `DASHU_THRESHOLD_TOOM4_SQR` or
-/// `DASHU_THRESHOLD_NTT_SQR` to override the compile-time defaults. As for the
-/// multiplication thresholds, each value is clamped so that no kernel is entered
-/// below its minimum length, and the transform threshold is not below the Toom-4 one.
+/// `DASHU_THRESHOLD_NTT_SQR` (plus `DASHU_THRESHOLD_FMA_NTT_SQR` with the
+/// `fma-ntt` feature on a fused-`mul_add` target) to override the compile-time
+/// defaults. As for the multiplication thresholds, each value is clamped so that
+/// no kernel is entered below its minimum length, and the transform threshold is
+/// not below the Toom-4 one. `DASHU_THRESHOLD_NTT_SQR` also gates the transform
+/// tier's integer-NTT arm for squares (see `mul::transform::candidate`), so it
+/// disengages the NTT squaring engine exactly like it did before the tier.
 /// Unlike the multiplication's schoolbook kernel, the squaring one has no length
 /// limit, so the base-case threshold carries no upper bound.
 pub(crate) mod threshold {
