@@ -72,7 +72,7 @@ pub(crate) struct Plan {
     pub(crate) n: usize,
     /// Significant convolution coefficients: `m + n - 1`.
     pub(crate) t: usize,
-    /// Transform length (power of two, `>= max(t, 2)`).
+    /// Transform length from `{2^j} ∪ {3·2^j}`, `>= max(t, 2)`.
     pub(crate) len: usize,
     /// Number of primes the convolution runs over (2 or 3).
     pub(crate) k: usize,
@@ -103,15 +103,16 @@ impl Plan {
     /// Heavily-filled transform (at least 7/10 significant). The FMA edge
     /// of squaring is smaller than multiplication's (one transform fewer
     /// against the dedicated Toom-4 squaring), so squaring needs a higher
-    /// utilization floor: at 5/8 it still loses the 1800-1900-word stretch
-    /// of the 8192-point window by up to 8%, at 7/10 every admitted shape
-    /// measured faster.
+    /// utilization floor: below 7/10 the shapes landing just under a
+    /// length cliff measured up to 20% slower than their ladder
+    /// replacement, while at 7/10 every admitted shape — mixed lengths
+    /// included — measured faster.
+    #[inline]
     pub(crate) fn heavily_utilized(&self) -> bool {
-        // Squaring runs one transform fewer, so the FMA engine wins its
-        // window at a lower utilization than multiplication — including
-        // mixed-radix lengths (the sqr crossover measured every admitted
-        // mixed shape faster than its ladder replacement, even at 67%
-        // utilization against the cliffed Toom-4x2 tier).
+        // Mixed-radix lengths keep the same 7/10 floor: the sqr crossover
+        // measured every admitted mixed shape faster than its ladder
+        // replacement (the higher 13/16 mixed floor of `utilized` is
+        // specific to multiplication's two-transform cost).
         self.t * 10 >= 7 * self.len
     }
 }
@@ -145,8 +146,16 @@ fn plan_len(t: u64) -> Option<usize> {
 /// Modular-multiply count of one transform of `len` points — the cost
 /// unit the planner scores candidates with: `len/2 * log2(len)` for a
 /// pure power-of-two length; for a mixed `3 * 2^k` length the radix-3
-/// stage costs two multiplies per triad and only `k - 1` radix-2 stages
-/// follow: `2*len/3 + len*(k-1)/2`.
+/// stage is netted against one radix-2 sub-stage:
+/// `2*len/3 + len*(k-1)/2`.
+///
+/// This is a calibrated heuristic, not an executed-multiply count: the
+/// sweeps do run a multiply on every butterfly (including the all-ones
+/// innermost stage), and the radix-3 stage costs more than two multiplies
+/// per triad. The offset between the two length families is what the
+/// chunked planner's scoring was validated against (the measured shape
+/// matrix of the chunked benchmark ranks correctly under it), so changing
+/// the convention requires re-validating those plans.
 fn transform_mulmods(len: usize) -> u64 {
     if len % 3 == 0 {
         let k = (len / 3).trailing_zeros() as u64;
@@ -237,11 +246,14 @@ pub(crate) fn garner_two(r0: u64, r1: u64) -> u128 {
 ///
 /// In `Word` units (64-bit words): the product (`la + lb`), the two primes'
 /// residues (`2 * t`), the work arrays (`2 * len` for a multiplication, one
-/// `len` for a square) and the twiddle workspace (`len / 2`), plus the same
-/// 64-word safety margin the integer NTT budget carries.
+/// `len` for a square) and the twiddle workspace (`len / 2` for pure
+/// lengths, `len - 1` for mixed-radix ones, where the fractional and
+/// sub-stage tables coexist), plus the same 64-word safety margin the
+/// integer NTT budget carries.
 ///
-/// The dispatcher and the budget chain go through [`fma_ntt_candidate`]
-/// and [`memory_requirement_plan`] instead; this wrapper is for tests.
+/// The dispatcher and the budget chain go through
+/// [`crate::mul::transform::candidate`] and [`memory_requirement_plan`]
+/// instead; this wrapper is for tests.
 #[cfg(test)]
 pub(crate) fn memory_requirement(la_words: usize, lb_words: usize, op: Op) -> Option<Layout> {
     let plan = plan(la_words, lb_words, op)?;
@@ -272,8 +284,10 @@ pub(crate) fn memory_requirement_plan(plan: &Plan, total_words: usize) -> Layout
 /// total operand length `<= total_cap` words (the product region included).
 ///
 /// At the narrowest digit width, `t <= ceil(64 * total_cap / 40)` because
-/// `ceil(x) + ceil(y) - 1 <= ceil(x + y)`; the transform length is the next
-/// power of two above `t`, capped like any plan. The bound is sized for the
+/// `ceil(x) + ceil(y) - 1 <= ceil(x + y)`; the transform length is taken as
+/// the next power of two above `t` (an actual plan may pick the shorter
+/// mixed-radix length, which this bound safely overestimates), capped like
+/// any plan. The bound is sized for the
 /// three-prime layout (its spectra and residues carry one extra prime), so
 /// it also covers the two-prime plans. Monotone in `total_cap`, so it also
 /// bounds the tail shapes that recursive chunked callers may re-dispatch
@@ -312,7 +326,7 @@ pub(crate) struct ChunkedPlan {
     pub(crate) n: usize,
     /// Significant convolution coefficients per chunk: `m + n - 1`.
     pub(crate) t: usize,
-    /// Transform length (power of two, `>= max(t, 2)`).
+    /// Transform length from `{2^j} ∪ {3·2^j}`, `>= max(t, 2)`.
     pub(crate) len: usize,
     /// Long-operand chunk size in words (`>= lb`, chosen jointly with
     /// `len` by the planner).
@@ -408,8 +422,9 @@ fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedP
     let word_bits = u64::from(Word::BITS);
     let bits = u64::from(b);
     let (la64, lb64) = (la as u64, lb as u64);
-    // Longest useful transform: the next power of two past the convolution
-    // of one 2*lb chunk (smaller chunks never need more points).
+    // Longest useful transform: the shortest supported length (from
+    // `{2^j} ∪ {3·2^j}`) past the convolution of one 2*lb chunk (smaller
+    // chunks never need more points).
     let m_base = (2 * lb64 * word_bits + bits - 1) / bits;
     let t_base = m_base.checked_add(n as u64)?.checked_sub(1)?;
     if t_base > MAX_LEN_POINTS {
@@ -670,7 +685,7 @@ pub(crate) fn add_signed_product_chunked(
             }
         }
         prod.fill(0);
-        garner_write_back(residues, plan.t, 2, plan.b, 0, prod);
+        garner_write_back(residues, plan.t, 2, plan.b, prod);
         add::add_signed_in_place(c_slice, sign, prod)
     };
     helpers::add_signed_mul_split_into_chunks(
@@ -747,7 +762,7 @@ pub(crate) fn add_signed_product(
     }
 
     // Multi-prime Garner reconstruction, written back at digit bit offsets.
-    garner_write_back(residues, plan.t, k, plan.b, 0, prod);
+    garner_write_back(residues, plan.t, k, plan.b, prod);
 
     add::add_signed_in_place(c, sign, prod)
 }
@@ -798,47 +813,41 @@ pub(crate) fn square_into_zeroed(
         }
     }
 
-    garner_write_back(residues, plan.t, k, plan.b, 0, prod);
+    garner_write_back(residues, plan.t, k, plan.b, prod);
 
     add::add_signed_in_place(out, Sign::Positive, prod)
 }
 
 /// Two-prime Garner reconstruction of the `t` coefficient pairs in
 /// `residues` (r0 at `[0..t]`, r1 at `[t..2t]`), written into `prod` at
-/// the digit bit offsets of width `b`.
+/// the digit bit offsets of width `b`. (Chunked callers accumulate into
+/// their own product slice, so no chunk base offset is needed here.)
 ///
 /// The modulo-`p1` arithmetic (s, d and the `d * inv01` product) runs eight
 /// coefficients at a time through [`Field::P1`]'s lane operations, which
 /// removes the per-coefficient u128 division of [`garner_two`]; the final
 /// `r0 + p0 * u` stays scalar (one 50x50-bit product, no division). The
 /// scalar tail keeps [`garner_two`].
-fn garner_write_back(
-    residues: &[u64],
-    t: usize,
-    k_primes: usize,
-    b: u32,
-    bit_base: u64,
-    prod: &mut [Word],
-) {
+fn garner_write_back(residues: &[u64], t: usize, k_primes: usize, b: u32, prod: &mut [Word]) {
     debug_assert!(residues.len() >= k_primes * t);
     match k_primes {
-        2 => garner_write_back_2(residues, t, b, bit_base, prod),
-        3 => garner_write_back_3(residues, t, b, bit_base, prod),
+        2 => garner_write_back_2(residues, t, b, prod),
+        3 => garner_write_back_3(residues, t, b, prod),
         _ => unreachable!("unsupported prime count"),
     }
 }
 
 /// Two-prime Garner write-back (product below `P0 * P1 ~ 2^100`).
-fn garner_write_back_2(residues: &[u64], t: usize, b: u32, bit_base: u64, prod: &mut [Word]) {
+fn garner_write_back_2(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
     let field1 = Field::P1;
     let inv01 = f64x8::splat(INV_P0_MOD_P1 as f64);
 
     // Append one reconstructed coefficient (little-endian limbs) at its
-    // digit offset (plus the chunk base offset) with carry ripple into `prod`.
-    fn write_digit(prod: &mut [Word], k: usize, r0: u64, u: f64, b: u32, bit_base: u64) {
+    // digit offset with carry ripple into `prod`.
+    fn write_digit(prod: &mut [Word], k: usize, r0: u64, u: f64, b: u32) {
         let ck = u128::from(r0) + u128::from(P0) * u128::from(u as u64);
         let limbs = [ck as u64, (ck >> 64) as u64];
-        crate::mul::ntt::add_shifted_bits(prod, &limbs, bit_base + k as u64 * b as u64);
+        crate::mul::ntt::add_shifted_bits(prod, &limbs, k as u64 * b as u64);
     }
 
     let mut k = 0;
@@ -853,14 +862,14 @@ fn garner_write_back_2(residues: &[u64], t: usize, b: u32, bit_base: u64, prod: 
         let u = field1.mulmod_lanes(d, inv01);
         let u_arr: [f64; 8] = u.into();
         for (j, &u_lane) in u_arr.iter().enumerate() {
-            write_digit(prod, k + j, residues[k + j], u_lane, b, bit_base);
+            write_digit(prod, k + j, residues[k + j], u_lane, b);
         }
         k += 8;
     }
     for k in k..t {
         let ck = garner_two(residues[k], residues[t + k]);
         let limbs = [ck as u64, (ck >> 64) as u64];
-        crate::mul::ntt::add_shifted_bits(prod, &limbs, bit_base + k as u64 * b as u64);
+        crate::mul::ntt::add_shifted_bits(prod, &limbs, k as u64 * b as u64);
     }
 }
 
@@ -870,7 +879,7 @@ fn garner_write_back_2(residues: &[u64], t: usize, b: u32, bit_base: u64, prod: 
 /// `u2 = (r2 - x01 mod p2) * inv(p0 * p1) mod p2`, `ck = x01 + (p0 * p1) * u2`.
 /// The mod-`p2` steps run on lanes through [`Field::P2`]; the 150-bit
 /// reconstruction stays scalar in three limbs.
-fn garner_write_back_3(residues: &[u64], t: usize, b: u32, bit_base: u64, prod: &mut [Word]) {
+fn garner_write_back_3(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
     let field1 = Field::P1;
     let field2 = Field::P2;
     let inv01 = f64x8::splat(INV_P0_MOD_P1 as f64);
@@ -880,7 +889,7 @@ fn garner_write_back_3(residues: &[u64], t: usize, b: u32, bit_base: u64, prod: 
 
     /// Reconstruct one coefficient's 150-bit value into three little-endian
     /// limbs: `ck = r0 + p0 * u1 + (p0 * p1) * u2`.
-    fn write_digit3(prod: &mut [Word], k: usize, r0: u64, u1: f64, u2: f64, b: u32, bit_base: u64) {
+    fn write_digit3(prod: &mut [Word], k: usize, r0: u64, u1: f64, u2: f64, b: u32) {
         let u1 = u1 as u64;
         let u2 = u2 as u64;
         let x01 = u128::from(r0) + u128::from(P0) * u128::from(u1); // < 2^100
@@ -899,7 +908,7 @@ fn garner_write_back_3(residues: &[u64], t: usize, b: u32, bit_base: u64, prod: 
         };
         let w2 = ((t1 >> 64) as u64) + c1; // mid < 2^64: no carry into limb 2 beyond t1's
         let limbs = [w0, w1, w2];
-        crate::mul::ntt::add_shifted_bits(prod, &limbs, bit_base + k as u64 * b as u64);
+        crate::mul::ntt::add_shifted_bits(prod, &limbs, k as u64 * b as u64);
     }
 
     let mut k = 0;
@@ -922,13 +931,13 @@ fn garner_write_back_3(residues: &[u64], t: usize, b: u32, bit_base: u64, prod: 
         let u1_arr: [f64; 8] = u1.into();
         let u2_arr: [f64; 8] = u2.into();
         for j in 0..8 {
-            write_digit3(prod, k + j, residues[k + j], u1_arr[j], u2_arr[j], b, bit_base);
+            write_digit3(prod, k + j, residues[k + j], u1_arr[j], u2_arr[j], b);
         }
         k += 8;
     }
     for k in k..t {
         let ck = garner_three(residues[k], residues[t + k], residues[2 * t + k]);
-        crate::mul::ntt::add_shifted_bits(prod, &ck, bit_base + k as u64 * b as u64);
+        crate::mul::ntt::add_shifted_bits(prod, &ck, k as u64 * b as u64);
     }
 }
 
@@ -1085,7 +1094,7 @@ mod tests {
         let words = t * b as usize / 64 + 2;
         let mut via_simd = vec![0 as Word; words];
         let mut via_scalar = vec![0 as Word; words];
-        garner_write_back(&residues, t, 2, b, 0, &mut via_simd);
+        garner_write_back(&residues, t, 2, b, &mut via_simd);
         for k in 0..t {
             let ck = garner_two(residues[k], residues[t + k]);
             let limbs = [ck as u64, (ck >> 64) as u64];

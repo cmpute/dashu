@@ -202,12 +202,21 @@ fn test_threshold_overrides_never_fail() {
     with_env(&[("DASHU_THRESHOLD_NTT_ASYM_RATIO", "18446744073709551615")], || {
         check_products(&[(2600, 2600)])
     });
-    // the FMA-NTT backend entered at its clamp (the Toom-4 threshold), so
-    // both shape windows open at 1000 words: products above the Toom-4x2
+    // the FMA-NTT backend entered at its Toom-recursion clamps (the
+    // balanced and squaring values clamp to `ntt()/3 + 2`: 1335 and 1340
+    // words; the band value is taken verbatim): products above the Toom-4x2
     // band (2.5:1 to 3:1) with a moderately-filled transform, and balanced
     // near-full-transform products. The ladder below and the band stay
-    // untouched.
-    #[cfg(feature = "fma-ntt")]
+    // untouched. (Without a fused-`mul_add` target the backend compiles
+    // out and these overrides have no reader, so the gate mirrors the
+    // engine's.)
+    #[cfg(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )
+    ))]
     with_env(
         &[
             ("DASHU_THRESHOLD_FMA_NTT_MUL", "10"),

@@ -743,6 +743,7 @@ fn pow_squarings(field: Field, omega: f64, exp: u32) -> f64 {
 /// The inverse of `2^k` modulo `p`: successive "divide by two with
 /// conditional addition of the odd prime".
 fn inverse_power_of_two_mod_p(k: u32, p: u64) -> u64 {
+    debug_assert!(k >= 1, "transform lengths are at least two points");
     let mut r = (p + 1) / 2; // inverse of 2
     for _ in 1..k {
         r = if r & 1 == 0 { r / 2 } else { (r + p) / 2 };
