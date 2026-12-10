@@ -65,7 +65,13 @@
   (2.8s → 81ms at 4M bits). Memory budgets grow accordingly (scratch for the two products). When
   the products dispatch to the transform kernels the ring also caches the two fixed multipliers'
   forward spectra (owned packed data, prepared once per ring), so each reduction transforms only
-  the varying sides (~1.3× further in the transform band, no change below it).
+  the varying sides (~1.3× further in the transform band, no change below it). The same packing
+  serves the constant-divisor block kernel: `ConstDivisor::new_with_full_preinv` caches the
+  divisor's and the reciprocal's spectra once per divisor instead of re-preparing them for every
+  reduction, roughly halving the transform count of reductions whose dividend spans only a couple
+  of blocks — the shape every `a·b mod d` reduction takes (a 4M-bit divisor reducing its own
+  2-block dividend measures 1.4×; dividends spanning many blocks already amortized the per-call
+  preparation and stay unchanged).
 - Mark `Repr::drop` as `#[inline]` so inline-sized `UBig`/`IBig` temporaries eliminate cross-crate
   drop calls.
 - Specialize `Rem`, `DivRem`, and `DivRemAssign` with primitive divisors on `UBig` and `IBig` to

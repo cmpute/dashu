@@ -40,60 +40,15 @@ pub(crate) fn is_applicable(lhs_len: usize, rhs_len: usize) -> bool {
     lhs_len >= 2 * rhs_len
 }
 
-/// Scratch layout of a prepared NTT operand for a varying side of `a_len` words
-/// and a prepared side of `b_len` words (see `ntt::prepare_operand`).
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-fn prepared_operand_layout(a_len: usize, b_len: usize) -> Layout {
-    let (_, nn, k_eff) = ntt::select_params(a_len, b_len);
-    memory::array_layout::<crate::arch::ntt::Lane>(2 * k_eff * nn)
-}
-
-/// Scratch layouts for the block kernel's two prepared spectra — the divisor
-/// (against `n + 1`-word varying sides) and the reciprocal's top `k = n − n/4`
-/// words (against `k`-word sides). On word widths without transform kernels
-/// nothing is ever prepared and no scratch is needed.
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-fn spectra_layouts(n: usize) -> (Layout, Layout) {
-    let l = n / 4;
-    let k = n - l;
-    (prepared_operand_layout(n + 1, n), prepared_operand_layout(k, k))
-}
-
-#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-fn spectra_layouts(_n: usize) -> (Layout, Layout) {
-    (memory::zero_layout(), memory::zero_layout())
-}
-
-/// Pre-transform the block kernel's two fixed multipliers — the divisor (the
-/// residual step) and the reciprocal's top `k = n − n/4` words (the estimate
-/// step; the exact block multiplies the TOP `k` words, `preinv[l..]`) — once
-/// for the whole reduction instead of once per block. The spectra borrow the
-/// two scratch allocations, which must outlive the returned operands.
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-fn prepare_spectra<'a>(
-    rhs: &[Word],
-    preinv: &[Word],
-    spectra_d: &'a mut Memory<'a>,
-    spectra_dinv: &'a mut Memory<'a>,
-) -> (Option<ntt::PreparedOperand<'a>>, Option<ntt::PreparedOperand<'a>>) {
-    let n = rhs.len();
-    let l = n / 4;
-    let k = n - l;
-    let prepared_d =
-        (n >= crate::mul::threshold::ntt()).then(|| ntt::prepare_operand(n + 1, rhs, spectra_d));
-    let prepared_dinv = (k >= crate::mul::threshold::ntt())
-        .then(|| ntt::prepare_operand(k, &preinv[l..], spectra_dinv));
-    (prepared_d, prepared_dinv)
-}
-
-#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-fn prepare_spectra<'a>(
-    _rhs: &[Word],
-    _preinv: &[Word],
-    _spectra_d: &'a mut Memory<'a>,
-    _spectra_dinv: &'a mut Memory<'a>,
-) -> (Option<ntt::PreparedOperand<'a>>, Option<ntt::PreparedOperand<'a>>) {
-    (None, None)
+/// Per-call views over the packed spectra of the block kernel's two fixed
+/// multipliers — the divisor (`d`, the residual step) and the reciprocal's top
+/// words (`dinv`, the estimate step). Owned by the constants' keeper (the
+/// `ConstDivisor`) and lent here as views, so no reduction pays their
+/// transforms; both `None` runs the per-block products with their own
+/// transforms.
+pub(crate) struct PreparedSpectra<'a> {
+    pub(crate) d: Option<ntt::PreparedOperand<'a>>,
+    pub(crate) dinv: Option<ntt::PreparedOperand<'a>>,
 }
 
 /// Compute the low `n` words of `floor(B² / (divisor + 1))`, where `B = 2^(WORD_BITS·n)`
@@ -170,6 +125,7 @@ pub(crate) fn div_rem_in_place(
     rhs: &[Word],
     preinv: &[Word],
     fast_div_rhs_top: FastDivideNormalized2,
+    spectra: &PreparedSpectra<'_>,
     memory: &mut Memory,
 ) -> bool {
     let n = rhs.len();
@@ -180,22 +136,13 @@ pub(crate) fn div_rem_in_place(
     let lhs_len = lhs.len();
     let mut m = lhs_len;
     {
-        // In the transform range the fixed multipliers of the two per-block
-        // products — the divisor (step 2) and the reciprocal's high words
-        // (step 1's exact block) — are pre-transformed once for the whole
-        // reduction instead of once per block. Each spectrum lives in its own
-        // allocation (hoisted to this scope so the prepared operands can
-        // borrow it for the whole reduction) so that the per-block scratch
-        // (the passed-in memory) remains independently borrowable. On word
-        // widths without transform kernels nothing is prepared and the
-        // per-block products run their own transforms.
-        let (spectra_d_layout, spectra_dinv_layout) = spectra_layouts(n);
-        let mut spectra_d = MemoryAllocation::new(spectra_d_layout);
-        let mut spectra_dinv = MemoryAllocation::new(spectra_dinv_layout);
-        let mut spectra_d_memory = spectra_d.memory();
-        let mut spectra_dinv_memory = spectra_dinv.memory();
-        let (prepared_d, prepared_dinv) =
-            prepare_spectra(rhs, preinv, &mut spectra_d_memory, &mut spectra_dinv_memory);
+        // The fixed multipliers of the two per-block products — the divisor (step 2)
+        // and the reciprocal's high words (step 1's exact block) — arrive
+        // pre-transformed from the caller: the owner of the constants (the
+        // `ConstDivisor`) packs their spectra once and lends a per-call view here,
+        // so no reduction pays their transforms. Callers without packed spectra
+        // (`None`s, e.g. tests at word widths without transform kernels) run the
+        // per-block products with their own transforms.
 
         // Scratch: `[0..n+3]` is the high-half product frame of the estimate step, whose
         // window `[2..n+2]` then holds the block quotient estimate (`[n+2]` its carry
@@ -214,7 +161,7 @@ pub(crate) fn div_rem_in_place(
             // quotient word.
             frame.fill(0);
             let _sticky =
-                mul_high_into(frame, preinv, &window[n..], prepared_dinv.as_ref(), &mut memory);
+                mul_high_into(frame, preinv, &window[n..], spectra.dinv.as_ref(), &mut memory);
             let mut carry = add::add_same_len_in_place(&mut frame[2..n + 2], &window[n..]);
             debug_assert!(!carry || m == lhs_len);
 
@@ -226,7 +173,7 @@ pub(crate) fn div_rem_in_place(
             frame[n + 2] = carry as Word;
             e.fill(0);
             let _sticky_low =
-                mul_low_into(e, &frame[2..n + 3], rhs, prepared_d.as_ref(), &mut memory);
+                mul_low_into(e, &frame[2..n + 3], rhs, spectra.d.as_ref(), &mut memory);
             for word in e.iter_mut() {
                 *word = !*word;
             }
@@ -289,6 +236,7 @@ pub(crate) fn div_rem_unshifted_in_place(
     shift: u32,
     preinv: &[Word],
     fast_div_rhs_top: FastDivideNormalized2,
+    spectra: &PreparedSpectra<'_>,
     memory: &mut Memory,
 ) -> Word {
     // prerequisite: let (shift, fast_div_rhs_top) = normalize(rhs);
@@ -298,7 +246,7 @@ pub(crate) fn div_rem_unshifted_in_place(
     } else {
         0
     };
-    q_top += div_rem_in_place(lhs, rhs, preinv, fast_div_rhs_top, memory) as Word;
+    q_top += div_rem_in_place(lhs, rhs, preinv, fast_div_rhs_top, spectra, memory) as Word;
     q_top
 }
 
@@ -371,12 +319,17 @@ mod tests {
         let mut lhs = Buffer::from(x_words);
         let mut allocation =
             MemoryAllocation::new(memory_requirement_exact(lhs.len(), d_words.len()));
+        let spectra = PreparedSpectra {
+            d: None,
+            dinv: None,
+        };
         let q_top = div_rem_unshifted_in_place(
             &mut lhs,
             d_words,
             shift,
             &preinv,
             fast_div_top,
+            &spectra,
             &mut allocation.memory(),
         );
 
@@ -449,6 +402,57 @@ mod tests {
         for d in divisor_cases(n).into_iter().take(2) {
             for x in dividend_cases(2 * n, &d).into_iter().take(2) {
                 check_block_division(&d, &x);
+            }
+        }
+    }
+
+    /// A divisor in the transform band with both engagement gates open (`n` and the
+    /// reciprocal's top-`k` words reach the transform threshold): the kernel must
+    /// produce identical results whether the fixed multipliers' spectra arrive
+    /// packed (what the `ConstDivisor` does) or not.
+    #[test]
+    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    fn test_block_division_with_packed_spectra() {
+        let n = 5336usize; // k = n - n/4 = 4002 reaches the transform threshold
+        assert!(n >= crate::mul::threshold::ntt());
+        for d in divisor_cases(n).into_iter().take(2) {
+            let l = n / 4;
+            let k = n - l;
+            let preinv = compute_preinverse(&d);
+            let (shift, fast_div_top) = {
+                let mut d_buf = Buffer::from(&d[..]);
+                div::normalize(&mut d_buf)
+            };
+            let prepared_d = ntt::PackedOperand::pack(n + 1, &d);
+            let prepared_dinv = ntt::PackedOperand::pack(k, &preinv[l..]);
+
+            for x in dividend_cases(2 * n, &d).into_iter().take(2) {
+                // packed
+                let mut lhs = Buffer::from(&x[..]);
+                let mut allocation = MemoryAllocation::new(memory_requirement_exact(lhs.len(), n));
+                let spectra = PreparedSpectra {
+                    d: Some(prepared_d.prepared()),
+                    dinv: Some(prepared_dinv.prepared()),
+                };
+                let q_top = div_rem_unshifted_in_place(
+                    &mut lhs,
+                    &d,
+                    shift,
+                    &preinv,
+                    fast_div_top,
+                    &spectra,
+                    &mut allocation.memory(),
+                );
+                // unpacked, through the reference-checked helper
+                check_block_division(&d, &x);
+
+                // the packed route matches plain division (the helper asserted the
+                // unpacked route against the same oracle already)
+                let mut q = Buffer::from(&lhs[n..]);
+                q.push_resizing(q_top);
+                let x_ubig = UBig::from_words(&x);
+                let d_ubig = UBig::from_words(&d);
+                assert_eq!(UBig::from_words(&q), &x_ubig / &d_ubig, "packed route quotient");
             }
         }
     }

@@ -452,8 +452,8 @@ fn add_signed_mul_conv(
 /// example the fixed divisor of a block reduction — pay its transform once
 /// instead of once per multiplication.
 ///
-/// Created by [`prepare_operand`] (over per-call memory) or
-/// [`PackedOperand::prepared`] (over owned packed spectra); consumed by
+/// Created as a per-call view over owned packed spectra
+/// ([`PackedOperand::prepared`]); consumed by
 /// [`add_signed_mul_with_prepared`] and
 /// [`add_signed_mul_same_len_with_prepared`]. The spectra live in memory
 /// handed out by the caller's `Memory` allocation and
@@ -596,45 +596,6 @@ impl PackedOperand {
             b_len: self.b_len,
             a_len: self.a_len,
         }
-    }
-}
-
-/// Pre-transform an operand for repeated use with
-/// [`add_signed_mul_with_prepared`].
-///
-/// The convolution geometry is selected for the shape `(a_len, b.len())` where
-/// `a_len` is the length of the varying side the caller intends to pair with
-/// this operand; every later call must pass a varying side of exactly
-/// `a_len` words.
-pub fn prepare_operand<'a>(
-    a_len: usize,
-    b: &[Word],
-    memory: &'a mut Memory<'a>,
-) -> PreparedOperand<'a> {
-    use crate::arch::ntt::Lane;
-
-    let lb = b.len();
-    let lb_bits = bit_len(b);
-    let (b_pack, nn, k_eff) = select_params(a_len, lb);
-
-    // One contiguous region for the spectra and both twiddle caches, split into
-    // the three views (a single chained allocation could not lend the slices for
-    // 'a).
-    let (cache, _): (&'a mut [Lane], Memory<'a>) =
-        memory.allocate_slice_fill::<Lane>(2 * k_eff * nn, 0);
-    let (b_hat, fwd_tw_cache, inv_tw_cache) = split_spectra(cache, k_eff, nn);
-    prepare_spectra_into(b_hat, fwd_tw_cache, inv_tw_cache, b_pack, nn, k_eff, b);
-
-    PreparedOperand {
-        b_hat,
-        fwd_tw_cache,
-        inv_tw_cache,
-        b_pack,
-        nn,
-        k_eff,
-        b_bits: lb_bits,
-        b_len: lb,
-        a_len,
     }
 }
 
@@ -1206,12 +1167,8 @@ mod prepared_tests {
             let _carry = add_signed_mul(&mut c_plain, Positive, &a, &b, &mut allocation.memory());
 
             // prepared conv (prepared side = b, varying side = a)
-            let mut prepared_alloc =
-                MemoryAllocation::new(memory::array_layout::<crate::arch::ntt::Lane>(
-                    2 * select_params(a_len, b_len).2 * select_params(a_len, b_len).1,
-                ));
-            let mem = &mut prepared_alloc.memory();
-            let prepared = prepare_operand(a_len, &b, mem);
+            let packed = PackedOperand::pack(a_len, &b);
+            let prepared = packed.prepared();
             let mut c_prepared = vec![0 as Word; a_len + b_len];
             let mut allocation = MemoryAllocation::new(layout);
             let _carry = add_signed_mul_with_prepared(
