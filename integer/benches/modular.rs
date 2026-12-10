@@ -140,6 +140,58 @@ fn modular_inv(c: &mut Criterion) {
     group.finish();
 }
 
+/// Larger moduli for the Montgomery reduction: on a 64-bit target these run the fused
+/// per-limb REDC loop (up to ~512 words), the mullo-based reduction above it, and the
+/// transform band of the products from 4096 words. To compare the two reduction paths,
+/// run with `--features tuning` and set `DASHU_THRESHOLD_REDC_MULLO` to `0` (mullo
+/// everywhere) or `18446744073709551615` (fused everywhere).
+const MULLO_BITS: &[usize] = &[16384, 32768, 65536, 131072, 262144, 1048576, 4194304];
+
+fn monty_large_mul(c: &mut Criterion) {
+    let mut rng = StdRng::seed_from_u64(SEED);
+    let mut group = c.benchmark_group("monty_large_mul");
+    group.plot_config(PlotConfiguration::default().summary_scale(AxisScale::Logarithmic));
+
+    for &bits in MULLO_BITS {
+        if bits >= 1048576 {
+            group.sample_size(10);
+        }
+        let m = random_odd_ubig(bits, &mut rng);
+        let monty = MontgomeryRepr::new(m.clone());
+        let a = random_ubig(bits, &mut rng);
+        let b = random_ubig(bits, &mut rng);
+        let (ma, mb) = (monty.reduce(a.clone()), monty.reduce(b.clone()));
+
+        group.bench_with_input(BenchmarkId::new("monty", bits), &(ma, mb), |bencher, (a, b)| {
+            bencher.iter(|| a * b);
+        });
+    }
+
+    group.finish();
+}
+
+fn monty_large_sqr(c: &mut Criterion) {
+    let mut rng = StdRng::seed_from_u64(SEED);
+    let mut group = c.benchmark_group("monty_large_sqr");
+    group.plot_config(PlotConfiguration::default().summary_scale(AxisScale::Logarithmic));
+
+    for &bits in MULLO_BITS {
+        if bits >= 1048576 {
+            group.sample_size(10);
+        }
+        let m = random_odd_ubig(bits, &mut rng);
+        let monty = MontgomeryRepr::new(m.clone());
+        let a = random_ubig(bits, &mut rng);
+        let ma = monty.reduce(a.clone());
+
+        group.bench_with_input(BenchmarkId::new("monty", bits), &ma, |bencher, a| {
+            bencher.iter(|| a.sqr());
+        });
+    }
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     modular_mul,
@@ -148,5 +200,7 @@ criterion_group!(
     modular_sub,
     modular_pow,
     modular_inv,
+    monty_large_mul,
+    monty_large_sqr,
 );
 criterion_main!(benches);

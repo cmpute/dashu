@@ -57,9 +57,13 @@ pub(crate) struct MontgomeryLargeRepr {
     /// The odd modulus as little-endian words (no normalization shift).
     pub(crate) modulus: Box<[Word]>,
     /// `-m^{-1} mod 2^(2*WORD_BITS)`, the double-word Montgomery constant. The single-word
-    /// constant is just its low word (see [`MontgomeryLargeRepr::n0_word`]); REDC clears two
-    /// words per iteration via the fused multiply-subtract kernel.
+    /// constant is just its low word (see [`MontgomeryLargeRepr::n0_word`]); the fused REDC
+    /// clears two words per iteration via the fused multiply-subtract kernel.
     pub(crate) n0_dword: DoubleWord,
+    /// `-m^{-1} mod 2^(WORD_BITS * s)` as `s` words, the full-width Montgomery constant. The
+    /// mullo-based REDC path (`monty::mul::redc_mullo_in_place`) uses it to cancel the low
+    /// half of the product with one low-window multiplication instead of the per-limb loop.
+    pub(crate) neg_mod_inv: Box<[Word]>,
     /// `R^2 mod m` (where `R = 2^(WORD_BITS * s)`) — used to convert plain values into
     /// Montgomery form. The Montgomery form of 1 (`R mod m`) is derived from this on demand.
     pub(crate) r2_mod_m: Box<[Word]>,
@@ -146,6 +150,7 @@ impl MontgomeryLargeRepr {
         Self {
             modulus,
             n0_dword,
+            neg_mod_inv: neg_inv_mod_pow2(&m),
             r2_mod_m: to_exact_words(&r2_mod_m, s),
         }
     }
@@ -156,6 +161,47 @@ impl MontgomeryLargeRepr {
     pub(crate) fn n0_word(&self) -> Word {
         split_dword(self.n0_dword).0
     }
+}
+
+/// `-m^{-1} mod 2^(WORD_BITS * s)` for the `s`-word odd modulus `m`, the full-width
+/// counterpart of the double-word constant. Hensel doubling from the double-word
+/// inverse: each step lifts the inverse from `k` words to `min(2k, s)` words with
+/// two truncated products at the precision it is consumed at. One-time work per ring.
+fn neg_inv_mod_pow2(m: &UBig) -> Box<[Word]> {
+    let words = m.as_words();
+    let s = words.len();
+    debug_assert!(s >= 3 && words[0] & 1 == 1);
+
+    // x = m^{-1} mod B^2, the positive counterpart of the double-word constant.
+    let inv2 = inv_mod_pow2(double_word(words[0], words[1]), DWORD_BITS);
+    let (lo, hi) = split_dword(inv2);
+    let mut x = UBig::from_words(&[lo, hi]);
+    let mut k = 2usize;
+    while k < s {
+        let k2 = (2 * k).min(s);
+        let b_k2 = UBig::ONE << (k2 * WORD_BITS_USIZE);
+        let mask = &b_k2 - 1u8; // B^{k2} − 1
+                                // With m·x = 1 + h·B^k, the lifted inverse x·(2 − m·x) satisfies
+                                // m·x·(2 − m·x) = (1 + h·B^k)(1 − h·B^k) = 1 − h²·B^{2k}: correct modulo
+                                // B^{min(2k, k2)} = B^{k2}. The factor (2 − m·x) must therefore be taken
+                                // at the target precision — truncating it at the current precision keeps
+                                // only the old correctness and never lifts.
+        let t = (UBig::from_words(&words[..k2]) * &x) & &mask;
+        let f = (&b_k2 + 2u8 - &t) & &mask;
+        x = (&x * &f) & &mask;
+        k = k2;
+    }
+
+    // m·(B^s − x) ≡ −m·x ≡ −1 (mod B^s). An inverse of an odd modulus is odd,
+    // hence nonzero, so the subtraction is exact.
+    let b_s = UBig::ONE << (s * WORD_BITS_USIZE);
+    let neg_inv = &b_s - &x;
+    debug_assert_eq!(
+        (m * &neg_inv + UBig::ONE) % &b_s,
+        UBig::ZERO,
+        "the full-width Montgomery constant must satisfy m·c ≡ -1 (mod 2^(WORD_BITS * s))"
+    );
+    to_exact_words(&neg_inv, s)
 }
 
 /// Pack a `UBig` (which is `< m`, hence at most `s` words) into exactly `s` words.

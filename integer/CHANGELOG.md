@@ -52,6 +52,17 @@
   `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
+- Large Montgomery rings (`MontgomeryRepr` with multi-word moduli) reduce with a mullo-based REDC
+  instead of the quadratic fused per-limb loop above a threshold of 640 words (tunable via
+  `DASHU_THRESHOLD_REDC_MULLO` under the `tuning` feature; below it the fused loop is unchanged).
+  The ring precomputes the full-width constant `-m^{-1} mod 2^(WORD_BITS·s)` by Hensel doubling;
+  each reduction then cancels the low half of the product with one exact low-window
+  multiplication (`high::mul_low`), recovers the reduced value from one full product (the carry
+  of the cancellation is `[low half ≠ 0]`, known without reading it back), and canonicalizes as
+  before — so the reduction rides the same subquadratic multiplication dispatches as the operand
+  product. End-to-end ring multiplications measure 1.8× at 1k words (65k bits), 2.4× at 2k words,
+  7.5× at 16k words and ~29× at 64k words (4M-bit moduli: 3.48s → 121ms); squarings are similar
+  (2.8s → 110ms at 4M bits). Memory budgets grow accordingly (scratch for the two products).
 - Mark `Repr::drop` as `#[inline]` so inline-sized `UBig`/`IBig` temporaries eliminate cross-crate
   drop calls.
 - Specialize `Rem`, `DivRem`, and `DivRemAssign` with primitive divisors on `UBig` and `IBig` to
