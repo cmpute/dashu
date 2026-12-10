@@ -62,7 +62,8 @@
   before — so the reduction rides the same subquadratic multiplication dispatches as the operand
   product. End-to-end ring multiplications measure 1.8× at 1k words (65k bits), 2.4× at 2k words,
   7.5× at 16k words and ~37× at 64k words (4M-bit moduli: 3.48s → 95ms); squarings are similar
-  (2.8s → 81ms at 4M bits). Memory budgets grow accordingly (scratch for the two products). When
+  (2.8s → 81ms at 4M bits). Memory budgets grow accordingly, only on the rings whose size selects
+  the route (scratch for the two products); smaller rings are unchanged. When
   the products dispatch to the transform kernels, `MontgomeryRepr::new_with_spectra` additionally
   caches the two fixed multipliers' forward spectra in the ring (owned packed data, prepared once
   at construction; opt-in, about `O(m)` words of memory), so each reduction transforms only the

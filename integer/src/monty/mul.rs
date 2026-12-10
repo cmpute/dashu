@@ -139,34 +139,68 @@ impl<'a> Montgomery<'a> {
     }
 }
 
-/// Temporary scratch space required for Montgomery multiplication on a large ring.
+/// Whether the mul_low-based REDC runs for a ring (the fused per-limb loop
+/// otherwise). The reduction dispatch and the scratch budget branch on this
+/// together, so the budget always describes the route that will run.
+fn uses_mul_low(ring: &MontgomeryLargeRepr) -> bool {
+    ring.modulus.len() >= threshold::redc_mul_low()
+}
+
+/// Scratch budget of the operand-product fill (shared by both reduction
+/// variants). The leading zero words of the operands are trimmed before
+/// multiplying, so the product can have any shape with operands of at most `s`
+/// words — and the budget of a shorter, unbalanced product can exceed that of
+/// the full `s` by `s` one.
+fn product_fill_budget(s: usize) -> Layout {
+    memory::max_layout(
+        mul::memory_requirement_up_to_operand_len(s),
+        sqr::memory_requirement_exact(s),
+    )
+}
+
+/// Scratch budget of the mul_low-based REDC itself. The two products run in
+/// separate phases over one scratch region — a finished phase's allocations are
+/// reused by the next (bump allocations chain, none reclaimed) — so the phases
+/// take the max of their live sets, not the sum: first the low-window
+/// multiplier `q` (s words) alongside the low window's own budget, then the
+/// full `q·m` product `p` (2s words, overlapping the window's scratch) plus
+/// that product's multiplication scratch.
+fn redc_mul_low_budget(s: usize) -> Layout {
+    memory::max_layout(
+        memory::add_layout(memory::array_layout::<Word>(s), mul_low_memory_exact(s, s, s)),
+        memory::add_layout(
+            memory::array_layout::<Word>(3 * s),
+            mul::memory_requirement_exact(2 * s, s),
+        ),
+    )
+}
+
+/// Temporary scratch space required for Montgomery multiplication on a large
+/// ring: the product buffer plus the budget of the route the ring's size
+/// selects (see [`uses_mul_low`]).
 pub(crate) fn mul_memory_requirement(ring: &MontgomeryLargeRepr) -> Layout {
     let s = ring.modulus.len();
     memory::add_layout(
         // Product buffer: 2s words for a*b plus one word for the REDC carry.
         memory::array_layout::<Word>(2 * s + 1),
-        memory::max_layout(
-            // Scratch reused by the `a*b` multiply and the `a^2` squaring (the fused REDC is
-            // in place). The leading zero words of the operands are trimmed before
-            // multiplying, so the product can have any shape with operands of at most s
-            // words — and the budget of a shorter, unbalanced product can exceed that of
-            // the full s by s one.
-            memory::max_layout(
-                mul::memory_requirement_up_to_operand_len(s),
-                sqr::memory_requirement_exact(s),
-            ),
-            // The mul_low-based REDC: the low-window multiplier `q` (s words) plus the full
-            // `q·m` product (2s words), the low window's own budget, and the scratch of
-            // the full product's multiplication — none of it is reclaimed while the
-            // later steps run (the allocations chain on one region).
-            memory::add_layout(
-                memory::array_layout::<Word>(3 * s),
-                memory::add_layout(
-                    mul_low_memory_exact(s, s, s),
-                    mul::memory_requirement_exact(2 * s, s),
-                ),
-            ),
-        ),
+        if uses_mul_low(ring) {
+            redc_mul_low_budget(s)
+        } else {
+            // The fused per-limb REDC is in place; the scratch serves the operand
+            // product alone.
+            product_fill_budget(s)
+        },
+    )
+}
+
+/// The budget of both reduction routes (tests invoke the kernels directly,
+/// regardless of the route a ring's size would select).
+#[cfg(test)]
+pub(crate) fn mul_memory_requirement_any_route(ring: &MontgomeryLargeRepr) -> Layout {
+    let s = ring.modulus.len();
+    memory::add_layout(
+        memory::array_layout::<Word>(2 * s + 1),
+        memory::max_layout(product_fill_budget(s), redc_mul_low_budget(s)),
     )
 }
 
@@ -672,7 +706,7 @@ mod tests {
             let r = large_ring(&m);
             assert_eq!(r.modulus.len(), words);
 
-            let mut allocation = MemoryAllocation::new(mul_memory_requirement(&r));
+            let mut allocation = MemoryAllocation::new(mul_memory_requirement_any_route(&r));
             let mut memory = allocation.memory();
             for (a, b) in pairs_of(&m, words) {
                 let mut fused = alloc::vec![0 as Word; 2 * words + 1];
@@ -699,7 +733,7 @@ mod tests {
         let mut r_plain = r.clone();
         r_plain.prepared_neg_mod_inv = None;
         r_plain.prepared_modulus = None;
-        let mut allocation = MemoryAllocation::new(mul_memory_requirement(&r));
+        let mut allocation = MemoryAllocation::new(mul_memory_requirement_any_route(&r));
         let mut memory = allocation.memory();
         let pairs = pairs_of(&m, words);
         for (a, b) in [&pairs[0], &pairs[1]] {
@@ -749,7 +783,7 @@ mod tests {
         for words in [3usize, 4, 12, 130] {
             let m = odd_modulus(words);
             let r = large_ring(&m);
-            let mut allocation = MemoryAllocation::new(mul_memory_requirement(&r));
+            let mut allocation = MemoryAllocation::new(mul_memory_requirement_any_route(&r));
             let mut memory = allocation.memory();
 
             let values = [
@@ -797,7 +831,8 @@ mod tests {
 #[cfg(all(test, feature = "std"))]
 mod threshold_tests {
     use super::{
-        fill_mul_product, mul_memory_requirement, redc_fused_in_place, redc_mul_low_in_place,
+        fill_mul_product, mul_memory_requirement_any_route, redc_fused_in_place,
+        redc_mul_low_in_place,
     };
     use crate::{
         arch::word::Word,
@@ -834,7 +869,7 @@ mod threshold_tests {
             let a = to_exact_words(&(&m - UBig::ONE), words);
             let b = to_exact_words(&(&m - UBig::from(2u8)), words);
 
-            let mut allocation = MemoryAllocation::new(mul_memory_requirement(&r));
+            let mut allocation = MemoryAllocation::new(mul_memory_requirement_any_route(&r));
             let mut memory = allocation.memory();
             let mut fused = vec![0 as Word; 2 * words + 1];
             assert!(fill_mul_product(&mut fused, &a, &b, &mut memory));
