@@ -450,9 +450,12 @@ mod tests {
                 // unpacked route against the same oracle already)
                 let mut q = Buffer::from(&lhs[n..]);
                 q.push_resizing(q_top);
+                let mut r = Buffer::from(&lhs[..n]);
+                debug_assert_zero!(crate::shift::shr_in_place(&mut r, shift));
                 let x_ubig = UBig::from_words(&x);
                 let d_ubig = UBig::from_words(&d);
                 assert_eq!(UBig::from_words(&q), &x_ubig / &d_ubig, "packed route quotient");
+                assert_eq!(UBig::from_words(&r), &x_ubig % &d_ubig, "packed route remainder");
             }
         }
     }

@@ -7,7 +7,7 @@
 #![cfg(feature = "tuning")]
 
 use dashu_int::{
-    high::{mul_high, sqr_high},
+    high::{mul_high, mul_low, sqr_high},
     monty::MontgomeryRepr,
     UBig, Word,
 };
@@ -122,6 +122,25 @@ fn check_high_products(lens: &[usize]) {
     }
 }
 
+/// The documented contract of `mul_low`: the low window of the product, exactly,
+/// with the sticky flag reporting anything above it. Exercises both of its
+/// kernels (the windowed sweep and the full-product fallback).
+fn check_mul_low_products(lens: &[usize]) {
+    for &len in lens {
+        let a = (UBig::ONE << (WORD_BITS * len)) - UBig::ONE;
+        let b = (UBig::ONE << (WORD_BITS * len - 1)) + UBig::from(12345u32);
+        for n in (1..=len).filter(|&n| n <= 3 || n + 2 >= len || n == len / 2) {
+            let mask = (UBig::ONE << (WORD_BITS * n)) - UBig::ONE;
+            for (x, y) in [(&a, &b), (&a, &a), (&b, &b)] {
+                let full = x * y;
+                let (v, sticky) = mul_low(x, y, n);
+                assert_eq!(v, &full & &mask, "len = {}, n = {}", len, n);
+                assert_eq!(sticky, full > mask, "len = {}, n = {}", len, n);
+            }
+        }
+    }
+}
+
 /// Montgomery rings around the mul_low-REDC threshold: with the override at `0` (clamped
 /// to the minimum) the two-product reduction runs everywhere, with the maximum the fused
 /// per-limb loop does; both must agree with plain arithmetic.
@@ -192,7 +211,7 @@ fn test_threshold_overrides_never_fail() {
     // the mul_low low windows switch between sweep and full product
     for value in ["0", "4", "5", "10000000"] {
         with_env(&[("DASHU_THRESHOLD_MUL_LOW_SIMPLE", value)], || {
-            check_high_products(&[3, 5, 9, 17, 40])
+            check_mul_low_products(&[3, 5, 9, 17, 40])
         });
     }
 

@@ -455,9 +455,9 @@ fn add_signed_mul_conv(
 /// Created as a per-call view over owned packed spectra
 /// ([`PackedOperand::prepared`]); consumed by
 /// [`add_signed_mul_with_prepared`] and
-/// [`add_signed_mul_same_len_with_prepared`]. The spectra live in memory
-/// handed out by the caller's `Memory` allocation and
-/// borrow it.
+/// [`add_signed_mul_same_len_with_prepared`]. The spectra live in the owner's
+/// storage and are only read through the view — preparation is the sole
+/// writer.
 pub struct PreparedOperand<'a> {
     b_hat: &'a [crate::arch::ntt::Lane],
     fwd_tw_cache: &'a [crate::arch::ntt::Lane],
@@ -611,6 +611,7 @@ pub fn add_signed_mul_with_prepared(
     prepared: &PreparedOperand<'_>,
     memory: &mut Memory<'_>,
 ) -> SignedWord {
+    debug_assert_eq!(a.len(), prepared.a_len, "varying side must match the prepared geometry");
     let a_bits = bit_len(a);
     if a_bits == 0 || prepared.b_bits == 0 {
         return 0;

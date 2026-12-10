@@ -41,8 +41,8 @@ pub(crate) fn memory_requirement_exact(na: usize, window: usize) -> Layout {
 /// whether any square content lies at or above the window (i.e. whether
 /// `a * a >= 2^(WORD_BITS * t.len())`).
 ///
-/// `t` must be filled with zeros on entry unless the window covers the whole
-/// square (in which case the kernel writes it outright). The value is exact:
+/// `t` must be filled with zeros on entry (the full-coverage path accumulates
+/// through [`sqr::sqr`], exactly like the windowed one). The value is exact:
 /// every dropped term lies strictly above the window and can only be
 /// reported through the returned flag.
 pub(crate) fn sqr_low_into(t: &mut [Word], a: &[Word], memory: &mut Memory) -> bool {

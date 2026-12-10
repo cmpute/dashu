@@ -166,7 +166,6 @@ pub(crate) mod threshold {
 mod helpers;
 mod karatsuba;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) mod ntt;
 
 /// Stub for 16-bit-word targets, where the NTT is unavailable: the prepared
@@ -199,22 +198,6 @@ pub(crate) mod ntt {
         }
     }
 
-    /// Never called on 16-bit-word targets; kept so the plumbing through the
-    /// windowed kernels type-checks without per-callsite cfg attributes.
-    #[allow(dead_code)]
-    pub fn prepare_operand<'a>(
-        _a_len: usize,
-        _b: &[Word],
-        _memory: &'a mut Memory<'a>,
-    ) -> PreparedOperand<'a> {
-        unreachable!("NTT unavailable on 16-bit-word targets")
-    }
-
-    /// Never called on 16-bit-word targets.
-    pub fn select_params(_a: usize, _b: usize) -> (u32, usize, usize) {
-        unreachable!("NTT unavailable on 16-bit-word targets")
-    }
-
     /// Never called on 16-bit-word targets.
     pub fn add_signed_mul_with_prepared(
         _c: &mut [Word],
@@ -235,6 +218,12 @@ pub(crate) mod ntt {
         _memory: &mut Memory<'_>,
     ) -> SignedWord {
         unreachable!("NTT unavailable on 16-bit-word targets")
+    }
+
+    /// Whether the NTT can multiply operands of the given shape: always false on
+    /// 16-bit-word targets, so nothing is ever packed or dispatched here.
+    pub fn fits(_a_len: usize, _b_len: usize) -> bool {
+        false
     }
 
     /// Placeholder packed operand; never constructed.

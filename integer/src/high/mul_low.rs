@@ -204,8 +204,6 @@ fn mul_low_dword(da: DoubleWord, db: DoubleWord, out_words: usize) -> (UBig, boo
     let (wa, wb) = (1 + !fits_word(da) as usize, 1 + !fits_word(db) as usize);
     debug_assert!(out_words < wa + wb);
 
-    let _dropped = wa + wb - out_words;
-
     // Exact product as four little-endian words: the window is the LOW part,
     // everything above it is dropped content.
     let (lo, hi) = math::mul_add_carry_dword(da, db, 0);

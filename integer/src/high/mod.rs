@@ -52,8 +52,10 @@
 //! above every kept column); that is the property the constant-divisor block
 //! kernel uses to recover each block's exact residual from the low words of
 //! its quotient-estimate product alone. [`sqr_low`](crate::high::sqr_low()) is
-//! the squaring member of the low family: its symmetric triangle sweeps a
-//! quarter of the full product's terms, half of [`mul_low`](crate::high::mul_low()).
+//! the squaring member of the low family. Unlike [`mul_low`](crate::high::mul_low()) it
+//! sweeps no triangle — squaring already exploits its symmetry recursively at every
+//! level — so it computes the full square of the window-trimmed operand and keeps
+//! the low words: the exact-window API (and sticky flag) rather than a speedup.
 
 mod div;
 mod mul;

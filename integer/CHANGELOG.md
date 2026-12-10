@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Add
+- `MontgomeryRepr::new_with_spectra(m)`: like `new`, but a multi-word ring additionally
+  packs the forward spectra of the mul_low-based REDC's two fixed multipliers at
+  construction (about `O(m)` words of memory), so each reduction transforms only the
+  varying sides (~1.3× further in the transform band). Spectra are prepared only when
+  the products dispatch to the transform kernels; below that band the request is a no-op.
 - `high::mul_low(a, b, out_words)` computes the low `out_words` words of a product
   **exactly** (dropped terms never influence the kept columns, unlike `high::mul_high`),
   with a flag reporting whether any product content lies above the window. Below ~256
@@ -23,11 +28,12 @@
   larger divisors are unchanged — they were already bound by the high-half product and
   the transform-range multiplication).
 - In the transform range (divisors ≥ 4 000 words) the block kernel pre-transforms its
-  two fixed multipliers — the divisor and the reciprocal's high words — once per
-  reduction and reuses the spectra across all blocks (a prepared-operand entry point in
-  the NTT module). This drops one of the three transforms of every per-block NTT
-  multiplication: the 48M/4M-bit reduction measures 0.87s → 0.77s (~12% faster end to
-  end), exactness unchanged.
+  two fixed multipliers — the divisor and the reciprocal's high words — and reuses the
+  spectra across all blocks of a reduction. This drops one of the three transforms of
+  every per-block NTT multiplication: the 48M/4M-bit reduction measures 0.87s → 0.77s
+  (~12% faster end to end), exactness unchanged. (Within this same release the spectra
+  moved to the divisor itself — packed once per divisor at construction, see the
+  `new_with_full_preinv` change below — and the per-call entry point was removed.)
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas
@@ -65,10 +71,7 @@
   (2.8s → 81ms at 4M bits). Memory budgets grow accordingly, only on the rings whose size selects
   the route (scratch for the two products); smaller rings are unchanged. When
   the products dispatch to the transform kernels, `MontgomeryRepr::new_with_spectra` additionally
-  caches the two fixed multipliers' forward spectra in the ring (owned packed data, prepared once
-  at construction; opt-in, about `O(m)` words of memory), so each reduction transforms only the
-  varying sides (~1.3× further in the transform band, no change below it; plain `new` rings keep
-  per-call transforms). The same packing
+  caches the two fixed multipliers' forward spectra in the ring (see the `### Add` entry above). The same packing
   serves the constant-divisor block kernel: `ConstDivisor::new_with_full_preinv` caches the
   divisor's and the reciprocal's spectra once per divisor instead of re-preparing them for every
   reduction, roughly halving the transform count of reductions whose dividend spans only a couple

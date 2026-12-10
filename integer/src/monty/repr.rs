@@ -105,6 +105,15 @@ impl MontgomeryRepr {
     /// [`MontgomeryRepr::new_with_spectra`] to trade construction-time work and memory
     /// for cheaper reductions.
     ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_int::{monty::MontgomeryRepr, UBig};
+    /// let ring = MontgomeryRepr::new(UBig::from(10001u32));
+    /// let x = ring.reduce(4321);
+    /// assert_eq!(x.residue(), UBig::from(4321u32));
+    /// ```
+    ///
     /// # Panics
     ///
     /// Panics if `m` is not odd or `m <= 1` (Montgomery reduction requires an odd modulus).
@@ -122,6 +131,17 @@ impl MontgomeryRepr {
     /// (`mul::threshold::ntt`); below that band the request is a no-op, since the packed
     /// data would never be read. On a ring that carries them, each reduction transforms
     /// only the varying sides.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_int::{monty::MontgomeryRepr, UBig, Word};
+    /// // A 256k-bit modulus: the packed spectra pay for themselves quickly.
+    /// let m = (UBig::ONE << (4001 * Word::BITS as usize)) - UBig::from(9u32);
+    /// let ring = MontgomeryRepr::new_with_spectra(m.clone());
+    /// let x = ring.reduce(12345u32);
+    /// assert_eq!(x.residue(), UBig::from(12345u32));
+    /// ```
     ///
     /// # Panics
     ///
@@ -185,9 +205,14 @@ impl MontgomeryLargeRepr {
 
         let neg_mod_inv = neg_inv_mod_pow2(&m);
         // On request, pack the spectra of the mul_low REDC's two fixed multipliers —
-        // only once its products dispatch to the transform kernels, below which the
-        // packed data would never be read.
-        let (prepared_neg_mod_inv, prepared_modulus) = if with_spectra && s >= mul::threshold::ntt()
+        // only where that REDC runs at all (the same predicate the reduction budget
+        // and dispatch apply) and its products dispatch to the transform kernels; the
+        // dispatcher's cut is strict (`>`), and packing at the boundary would force
+        // transform scratch the dispatched budget does not reserve.
+        let (prepared_neg_mod_inv, prepared_modulus) = if with_spectra
+            && s > mul::threshold::ntt()
+            && s >= super::mul::threshold::redc_mul_low()
+            && ntt::fits(s, s)
         {
             (
                 Some(ntt::PackedOperand::pack(s, &neg_mod_inv)),

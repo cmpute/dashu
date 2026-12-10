@@ -51,8 +51,8 @@ pub(crate) struct ConstLargeDivisor {
 }
 
 impl PartialEq for ConstLargeDivisor {
-    /// Value equality: the cached preinverse is derived from the normalized divisor and
-    /// does not take part.
+    /// Value equality: the cached preinverse and the packed spectra are both derived
+    /// from the normalized divisor and do not take part.
     fn eq(&self, other: &Self) -> bool {
         self.normalized_divisor == other.normalized_divisor && self.shift == other.shift
     }
@@ -212,13 +212,18 @@ impl ConstLargeDivisor {
         preinverse: &[Word],
     ) -> (Option<ntt::PackedOperand>, Option<ntt::PackedOperand>) {
         let n = divisor.len();
-        if n < mul::threshold::ntt() {
+        // Pack only where the per-block products dispatch to the transform
+        // kernels themselves — the dispatcher's own cut is strict (`>`), and
+        // packing at the boundary would force transform scratch the dispatched
+        // budget does not reserve. The transform must also fit at all (huge
+        // divisors on narrow words take the chunked dispatcher instead).
+        if n <= mul::threshold::ntt() || !ntt::fits(n + 1, n) {
             return (None, None);
         }
         let l = n / 4;
         let k = n - l;
         let prepared_d = Some(ntt::PackedOperand::pack(n + 1, divisor));
-        let prepared_dinv = (k >= mul::threshold::ntt())
+        let prepared_dinv = (k > mul::threshold::ntt() && ntt::fits(k, k))
             // The exact block multiplies the reciprocal's TOP k words.
             .then(|| ntt::PackedOperand::pack(k, &preinverse[l..]));
         (prepared_d, prepared_dinv)
@@ -925,7 +930,9 @@ mod tests {
         use crate::primitive::WORD_BITS_USIZE;
 
         let ntt_threshold = mul::threshold::ntt();
-        for words in [3usize, 40, 400, 4200, 5332, 5333, 6000] {
+        // `5332`/`5333` straddle the reciprocal's own gate (`k = n - n/4` hits the
+        // threshold exactly at `n = 5333`, where the strict gate does not pack).
+        for words in [3usize, 40, 400, 4200, 5332, 5333, 5334, 6000] {
             let m = (UBig::ONE << (words * WORD_BITS_USIZE)) - UBig::from(9u8);
             let plain = ConstDivisor::new(m.clone());
             let full = ConstDivisor::new_with_full_preinv(m);
@@ -937,18 +944,37 @@ mod tests {
                     );
                     assert_eq!(
                         full.prepared_d.is_some(),
-                        words >= ntt_threshold,
+                        words > ntt_threshold,
                         "{words}-word divisor"
                     );
                     assert_eq!(
                         full.prepared_dinv.is_some(),
-                        words - words / 4 >= ntt_threshold,
+                        words - words / 4 > ntt_threshold,
                         "{words}-word divisor"
                     );
                 }
                 _ => unreachable!("a multi-word divisor selects the large representation"),
             }
         }
+    }
+
+    /// A divisor exactly at the transform threshold: the pack gate is strict, so the
+    /// per-block products run unprepared (dispatched to Toom) and the reduction must
+    /// agree with plain division — the boundary where the packed budget and the
+    /// dispatched budget would otherwise diverge.
+    #[test]
+    fn test_full_preinv_at_transform_threshold() {
+        use crate::primitive::WORD_BITS_USIZE;
+
+        let ntt = mul::threshold::ntt();
+        if ntt >= 100_000 {
+            // no transform kernels on this word width
+            return;
+        }
+        let m = (UBig::ONE << (ntt * WORD_BITS_USIZE)) - UBig::from(9u8);
+        let divisor = ConstDivisor::new_with_full_preinv(m.clone());
+        let x = (UBig::ONE << (2 * ntt * WORD_BITS_USIZE)) - UBig::from(12345u32);
+        assert_eq!(&x % &divisor, &x % &m);
     }
 
     /// Compare const-divisor reductions riding the divisor-owned packed spectra

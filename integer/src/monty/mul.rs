@@ -39,7 +39,7 @@ const_assert!(THRESHOLD_REDC_MUL_LOW_DEFAULT >= MIN_THRESHOLD_REDC_MUL_LOW);
 /// When the `tuning` feature is active the user may set
 /// `DASHU_THRESHOLD_REDC_MUL_LOW` to override the compile-time default.
 /// Values below [`MIN_THRESHOLD_REDC_MUL_LOW`] are clamped to that constant.
-mod threshold {
+pub(super) mod threshold {
     #[inline]
     pub fn redc_mul_low() -> usize {
         #[cfg(feature = "tuning")]
@@ -152,12 +152,13 @@ fn product_fill_budget(s: usize) -> Layout {
 }
 
 /// Scratch budget of the mul_low-based REDC itself. The two products run in
-/// separate phases over one scratch region — a finished phase's allocations are
-/// reused by the next (bump allocations chain, none reclaimed) — so the phases
-/// take the max of their live sets, not the sum: first the low-window
-/// multiplier `q` (s words) alongside the low window's own budget, then the
-/// full `q·m` product `p` (2s words, overlapping the window's scratch) plus
-/// that product's multiplication scratch.
+/// separate phases over one scratch region: `allocate_slice_fill` hands out a
+/// new handle without advancing the caller's, so phase 2's `p` lands right
+/// after `q`, overlapping phase 1's dead scratch — the phases take the max of
+/// their live sets, not the sum. Phase 1 holds the low-window multiplier `q`
+/// (s words) alongside the low window's own budget; phase 2 holds `q` plus the
+/// full `q·m` product `p` (2s words) plus that product's multiplication
+/// scratch.
 fn redc_mul_low_budget(s: usize) -> Layout {
     memory::max_layout(
         memory::add_layout(memory::array_layout::<Word>(s), mul_low_memory_exact(s, s, s)),
@@ -178,7 +179,11 @@ pub(crate) fn mul_memory_requirement(ring: &MontgomeryLargeRepr) -> Layout {
         // Product buffer: 2s words for a*b plus one word for the REDC carry.
         memory::array_layout::<Word>(2 * s + 1),
         if ring.modulus.len() >= threshold::redc_mul_low() {
-            redc_mul_low_budget(s)
+            // The operand product has run and its scratch is dead by the time the
+            // reduction starts, but the budget must still cover its peak — model
+            // envelopes overestimate, but they are the contract the kernels are
+            // held to everywhere else.
+            memory::max_layout(product_fill_budget(s), redc_mul_low_budget(s))
         } else {
             // The fused per-limb REDC is in place; the scratch serves the operand
             // product alone.
@@ -266,8 +271,9 @@ pub(crate) fn redc_fused_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr) {
 /// the subquadratic multiplication dispatches — this variant wins where the
 /// fused loop's quadratic word work dominates, i.e. for large moduli (see
 /// [`threshold::redc_mul_low`]). In the transform band a ring built with
-/// [`MontgomeryRepr::new_with_spectra`] carries its fixed multipliers' spectra (the
-/// `prepared_*` fields), which replace their per-call transforms.
+/// [`new_with_spectra`](crate::monty::MontgomeryRepr::new_with_spectra) carries its
+/// fixed multipliers' spectra (the `prepared_*` fields), which replace their
+/// per-call transforms.
 pub(crate) fn redc_mul_low_in_place(
     t: &mut [Word],
     ring: &MontgomeryLargeRepr,
@@ -288,7 +294,7 @@ pub(crate) fn redc_mul_low_in_place(
             .prepared_neg_mod_inv
             .as_ref()
             .map(|packed| packed.prepared());
-        let _dropped = mul_low_into(q, &t[..s], &ring.neg_mod_inv, prepared.as_ref(), &mut sub);
+        let _ = mul_low_into(q, &t[..s], &ring.neg_mod_inv, prepared.as_ref(), &mut sub);
     }
 
     let nq = locate_top_word_plus_one(q);
@@ -302,6 +308,7 @@ pub(crate) fn redc_mul_low_in_place(
             .map(|packed| packed.prepared())
         {
             Some(prepared) => {
+                debug_assert_eq!(q.len(), prepared.a_len());
                 let carry =
                     mul::ntt::add_signed_mul_with_prepared(p, Positive, q, &prepared, &mut sub);
                 debug_assert!(carry == 0);
@@ -753,7 +760,13 @@ mod tests {
     #[test]
     fn test_prepared_spectra_engagement() {
         let ntt_threshold = crate::mul::threshold::ntt();
-        for words in [3usize, 40, 400, 4200] {
+        let mut words_list = alloc::vec![3usize, 40, 400, 4200];
+        // The pack gate is strict (the dispatcher's cut): the boundary itself must
+        // not pack, one word above it must.
+        if ntt_threshold < 100_000 {
+            words_list.extend([ntt_threshold - 1, ntt_threshold, ntt_threshold + 1]);
+        }
+        for words in words_list {
             let m = odd_modulus(words);
             let plain = MontgomeryRepr::new(m.clone());
             let requested = MontgomeryRepr::new_with_spectra(m.clone());
@@ -763,9 +776,46 @@ mod tests {
                         r.prepared_neg_mod_inv.is_some() && r.prepared_modulus.is_some()
                     };
                     assert!(!packed(plain), "{words}-word ring without the request");
-                    assert_eq!(packed(requested), words >= ntt_threshold, "{words}-word ring");
+                    assert_eq!(packed(requested), words > ntt_threshold, "{words}-word ring");
                 }
                 _ => unreachable!("a multi-word modulus must select the large representation"),
+            }
+        }
+    }
+
+    /// Dense products whose low half is exactly zero (`T_lo == 0`, `T_hi != 0`): the
+    /// reduction must still take the `j = [T_lo != 0]` carry without reading the low
+    /// half back — with `a = b = B^(s/2)` the product is exactly `B^s` and the reduced
+    /// value is `B^(s/2)`.
+    #[test]
+    fn test_redc_mul_low_zero_low_half() {
+        for words in [4usize, 12, 40, 130] {
+            let m = odd_modulus(words);
+            let r = large_ring(&m);
+            let mut allocation = MemoryAllocation::new(mul_memory_requirement_any_route(&r));
+            let mut memory = allocation.memory();
+
+            let half = words / 2;
+            let a = to_exact_words(&(UBig::ONE << (half * WORD_BITS_USIZE)), words);
+            for b in [
+                a.clone(),
+                to_exact_words(&(UBig::ONE << (half * WORD_BITS_USIZE)), words),
+            ] {
+                let mut fused = alloc::vec![0 as Word; 2 * words + 1];
+                assert!(fill_mul_product(&mut fused, &a, &b, &mut memory));
+                assert!(fused[..words].iter().all(|&w| w == 0), "the low half must be zero");
+                assert!(fused[words] == 1, "the high half must be exactly B^(s/2)");
+                let mut mullo = fused.clone();
+                redc_fused_in_place(&mut fused, &r);
+                redc_mul_low_in_place(&mut mullo, &r, &mut memory);
+                assert_eq!(&fused[words..], &mullo[words..], "{words}-word ring");
+                // REDC(B^s) = B^(s/2) mod m, and B^(s/2) < m, so no correction applies.
+                // REDC(B^s) = B^s·B^{-s} = 1 (and 1 < m, so no correction applies).
+                assert_eq!(
+                    &mullo[words..2 * words],
+                    &to_exact_words(&UBig::ONE, words)[..],
+                    "{words}-word ring, reduced value"
+                );
             }
         }
     }

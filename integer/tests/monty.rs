@@ -271,7 +271,7 @@ fn large_ring_operands_shorter_than_modulus() {
 /// Both reduction paths must agree with the Barrett backend.
 #[test]
 fn cross_check_mul_low_threshold_rings() {
-    for words in [40usize, 130, 300, 1100, 4200] {
+    for words in [40usize, 130, 300, 1100, 4000, 4001, 4200] {
         // An odd modulus with a nonzero top word at every word width.
         let m = (UBig::ONE << (Word::BITS as usize * words)) - UBig::from(9u8);
         // The transform-band sizes ride the packed spectra (the realistic large-ring
