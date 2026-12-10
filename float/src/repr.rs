@@ -17,10 +17,7 @@ use dashu_int::{DoubleWord, IBig, UBig};
 /// with zero exponent).
 ///
 /// When it's used together with a [Context], its precision will be limited so that
-/// `|significand| < base^precision`. As an intentional exception, the result of an inexact
-/// addition or subtraction may carry one extra guard digit, so `|significand|` can be up to
-/// `base^(precision+1)`; the guard digit is what lets a much-smaller operand be reduced to a
-/// sign-only sticky bit during alignment without mis-rounding.
+/// `|significand| < base^precision`.
 ///
 /// # Infinity and signed zero
 ///

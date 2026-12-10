@@ -557,8 +557,7 @@ impl<R: Round> Context<R> {
     ///
     /// The product `a·b` is formed exactly, then added to `c` with a single
     /// rounding (reusing the aligned-then-round path of [`add`](Self::add), so the
-    /// severe-cancellation and sticky-tail handling is identical — including the
-    /// single guard digit an effective subtraction may leave in the result).
+    /// severe-cancellation and sticky-tail handling is identical).
     /// `sign` scales the product: [`Sign::Positive`] → `a·b + c`,
     /// [`Sign::Negative`] → `c − a·b`.
     ///
@@ -663,19 +662,8 @@ mod tests {
         Repr::new(IBig::from(sig), exp)
     }
 
-    /// Force-round `v`'s significand to exactly `p` digits. (`with_precision` is a
-    /// no-op when the context precision already equals `p`; the guard digit an
-    /// effective subtraction leaves lives in the significand, beyond the context
-    /// precision, so it must be rounded away explicitly.)
-    fn round_sig<R: Round, const B: Word>(v: &FBig<R, B>, p: usize) -> FBig<R, B> {
-        let ctx = Context::<R>::new(p);
-        FBig::new(ctx.repr_round_ref(v.repr()).value(), ctx)
-    }
-
     /// `fma` matches the high-precision oracle across fixed inputs, precisions,
-    /// both signs, base 10. (FMA reuses the add path, so on an effective
-    /// subtraction it may carry one guard digit — like `Context::sub` — so we
-    /// re-round to `p` before comparing to the exactly-`p` oracle.)
+    /// both signs, base 10.
     #[test]
     fn test_fma_matches_oracle_decimal() {
         // (a sig, a exp, b sig, b exp, c sig, c exp)
@@ -693,8 +681,7 @@ mod tests {
                     let got = ctx.fma(&a, &b, &c, sign).unwrap().value();
                     let want = oracle::<10, mode::HalfAway>(&a, &b, &c, sign, p);
                     assert_eq!(
-                        round_sig(&got, p),
-                        want,
+                        got, want,
                         "fma mismatch p={p} sign={sign:?} a={asg}e{ae} b={bsg}e{be} c={csg}e{ce}"
                     );
                 }
@@ -711,7 +698,7 @@ mod tests {
             for sign in [Positive, Negative] {
                 let got = ctx.fma(&a, &b, &c, sign).unwrap().value();
                 let want = oracle::<2, mode::HalfEven>(&a, &b, &c, sign, p);
-                assert_eq!(round_sig(&got, p), want, "base-2 fma mismatch p={p} sign={sign:?}");
+                assert_eq!(got, want, "base-2 fma mismatch p={p} sign={sign:?}");
             }
         }
     }

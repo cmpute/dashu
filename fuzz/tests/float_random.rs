@@ -22,28 +22,16 @@ use dashu::float::{Context, FBig, Repr, Word};
 use dashu::integer::{IBig, UBig};
 use proptest::prelude::*;
 
-/// Round the exact result to `precision` and `precision + 1` digits, returning both.
-///
-/// The library may carry one guard digit on an inexact effective subtraction (see AGENTS.md),
-/// so a correct limited-precision result matches *either* rounding — a plain addition, or an
-/// identity like `x + 0`, rounds to `precision`; a genuine inexact subtraction rounds to
-/// `precision + 1`. Comparing against both avoids relying on a fragile sign-based `is_sub`
-/// heuristic (which misfires, for example, when one operand is zero).
-fn rounded_oracle<R: Round, const B: Word>(exact: Repr<B>, precision: usize) -> (Repr<B>, Repr<B>) {
+/// Round the exact result to `precision` digits.
+fn rounded_oracle<R: Round, const B: Word>(exact: Repr<B>, precision: usize) -> Repr<B> {
     // Attach a precision larger than the value's digit count so `with_precision` actually
     // rounds (it only rounds when the source precision exceeds the target).
     let d = exact.digits().max(precision + 2).max(1);
-    let rp = FBig::<R, B>::from_repr(exact.clone(), Context::<R>::new(d))
+    FBig::<R, B>::from_repr(exact, Context::<R>::new(d))
         .with_precision(precision)
         .value()
         .repr()
-        .clone();
-    let rp1 = FBig::<R, B>::from_repr(exact, Context::<R>::new(d))
-        .with_precision(precision + 1)
-        .value()
-        .repr()
-        .clone();
-    (rp, rp1)
+        .clone()
 }
 
 /// Compare limited-precision add/sub/mul/div against their oracles for one operand pair + mode.
@@ -60,46 +48,46 @@ fn check_pair<R: Round, const B: Word>(
     let unlimited = Context::<R>::new(0);
 
     let actual_add = ctx.add(a, b).unwrap().value().repr().clone();
-    let (add_p, add_p1) =
+    let add_p =
         rounded_oracle::<R, B>(unlimited.add(a, b).unwrap().value().repr().clone(), precision);
     assert!(
-        actual_add == add_p || actual_add == add_p1,
-        "add mismatch (mode={mode_name}, p={precision})\n a={a:?}\n b={b:?}\n actual={actual_add:?}\n oracle(p)={add_p:?}\n oracle(p+1)={add_p1:?}",
+        actual_add.digits() <= precision && actual_add == add_p,
+        "add mismatch (mode={mode_name}, p={precision})\n a={a:?}\n b={b:?}\n actual={actual_add:?}\n oracle(p)={add_p:?}",
     );
 
     let actual_sub = ctx.sub(a, b).unwrap().value().repr().clone();
-    let (sub_p, sub_p1) =
+    let sub_p =
         rounded_oracle::<R, B>(unlimited.sub(a, b).unwrap().value().repr().clone(), precision);
     assert!(
-        actual_sub == sub_p || actual_sub == sub_p1,
-        "sub mismatch (mode={mode_name}, p={precision})\n a={a:?}\n b={b:?}\n actual={actual_sub:?}\n oracle(p)={sub_p:?}\n oracle(p+1)={sub_p1:?}",
+        actual_sub.digits() <= precision && actual_sub == sub_p,
+        "sub mismatch (mode={mode_name}, p={precision})\n a={a:?}\n b={b:?}\n actual={actual_sub:?}\n oracle(p)={sub_p:?}",
     );
 
     // mul: exact product, sharing the exact-then-round oracle with add/sub.
     let actual_mul = ctx.mul(a, b).unwrap().value().repr().clone();
-    let (mul_p, mul_p1) =
+    let mul_p =
         rounded_oracle::<R, B>(unlimited.mul(a, b).unwrap().value().repr().clone(), precision);
     assert!(
-        actual_mul == mul_p || actual_mul == mul_p1,
-        "mul mismatch (mode={mode_name}, p={precision})\n a={a:?}\n b={b:?}\n actual={actual_mul:?}\n oracle(p)={mul_p:?}\n oracle(p+1)={mul_p1:?}",
+        actual_mul.digits() <= precision && actual_mul == mul_p,
+        "mul mismatch (mode={mode_name}, p={precision})\n a={a:?}\n b={b:?}\n actual={actual_mul:?}\n oracle(p)={mul_p:?}",
     );
 
     // sqr / cubic: exact square / cube of `a` (single operand), sharing the exact-then-round
     // oracle with add/sub/mul.
     let actual_sqr = ctx.sqr(a).unwrap().value().repr().clone();
-    let (sqr_p, sqr_p1) =
+    let sqr_p =
         rounded_oracle::<R, B>(unlimited.sqr(a).unwrap().value().repr().clone(), precision);
     assert!(
-        actual_sqr == sqr_p || actual_sqr == sqr_p1,
-        "sqr mismatch (mode={mode_name}, p={precision})\n a={a:?}\n actual={actual_sqr:?}\n oracle(p)={sqr_p:?}\n oracle(p+1)={sqr_p1:?}",
+        actual_sqr.digits() <= precision && actual_sqr == sqr_p,
+        "sqr mismatch (mode={mode_name}, p={precision})\n a={a:?}\n actual={actual_sqr:?}\n oracle(p)={sqr_p:?}",
     );
 
     let actual_cub = ctx.cubic(a).unwrap().value().repr().clone();
-    let (cub_p, cub_p1) =
+    let cub_p =
         rounded_oracle::<R, B>(unlimited.cubic(a).unwrap().value().repr().clone(), precision);
     assert!(
-        actual_cub == cub_p || actual_cub == cub_p1,
-        "cubic mismatch (mode={mode_name}, p={precision})\n a={a:?}\n actual={actual_cub:?}\n oracle(p)={cub_p:?}\n oracle(p+1)={cub_p1:?}",
+        actual_cub.digits() <= precision && actual_cub == cub_p,
+        "cubic mismatch (mode={mode_name}, p={precision})\n a={a:?}\n actual={actual_cub:?}\n oracle(p)={cub_p:?}",
     );
 
     // div: no finite exact quotient — compare against a high-precision quotient re-rounded to
@@ -148,10 +136,10 @@ fn check_fma<R: Round, const B: Word>(
         Sign::Negative => unlimited.sub(c, &ab).unwrap().value().repr().clone(),
     };
     let actual = ctx.fma(a, b, c, sign).unwrap().value().repr().clone();
-    let (fma_p, fma_p1) = rounded_oracle::<R, B>(exact, precision);
+    let fma_p = rounded_oracle::<R, B>(exact, precision);
     assert!(
-        actual == fma_p || actual == fma_p1,
-        "fma mismatch (mode={mode_name}, p={precision})\n a={a:?}\n b={b:?}\n c={c:?}\n sign={sign:?}\n actual={actual:?}\n oracle(p)={fma_p:?}\n oracle(p+1)={fma_p1:?}",
+        actual.digits() <= precision && actual == fma_p,
+        "fma mismatch (mode={mode_name}, p={precision})\n a={a:?}\n b={b:?}\n c={c:?}\n sign={sign:?}\n actual={actual:?}\n oracle(p)={fma_p:?}",
     );
 }
 

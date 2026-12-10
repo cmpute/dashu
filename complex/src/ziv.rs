@@ -110,8 +110,8 @@ impl<R: ErrorBounds> Context<R> {
     /// rounds to `target` under `R`)?
     ///
     /// The interval arithmetic runs on [`FBig`]s at unlimited precision (`FloatCtxt::new(0)`),
-    /// where addition is lossless — no rounding can drop a guard digit and mis-decide the call (a
-    /// wrong call here yields a wrong ULP). The sums are compared rather than the differences
+    /// where addition is lossless — no rounding intervenes in the comparison (a wrong call here
+    /// yields a wrong ULP). The sums are compared rather than the differences
     /// (algebraically identical for exact arithmetic, reading as one shared inequality per endpoint):
     ///   `value − radius ≥ target − lb  ⟺  value + lb ≥ target + radius`
     ///   `value + radius ≤ target + rb  ⟺  target + rb ≥ value + radius`

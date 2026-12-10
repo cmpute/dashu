@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Change
+- **(breaking)** `Context::add`, `Context::sub`, `Context::fma`, and the `FBig` `+`/`-` operators
+  now round strictly to `precision` digits instead of retaining an extra guard digit
+  (`precision + 1` digits) on effective subtractions (#152). Results that previously came out with
+  `precision + 1` digits now come out rounded to `precision`; results are single-rounded to the
+  context precision without double-rounding errors, and the
+  `|significand| == B^(precision - 1)` binade-crossing boundary is handled directly without
+  dropping the negligible-operand shortcut.
+
 ## 0.6.3
 
 ### Add
