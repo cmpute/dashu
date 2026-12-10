@@ -191,7 +191,7 @@ impl ConstLargeDivisor {
         let normalized_divisor = n.into_boxed_slice();
         let preinverse = Some(div::preinv::compute_preinverse(&normalized_divisor));
         let (prepared_d, prepared_dinv) =
-            Self::pack_spectra(&normalized_divisor, preinverse.as_deref().unwrap_or(&[]));
+            Self::pack_multipliers(&normalized_divisor, preinverse.as_deref().unwrap_or(&[]));
         Self {
             normalized_divisor,
             shift,
@@ -207,7 +207,7 @@ impl ConstLargeDivisor {
     /// per-call preparation used to apply (the divisor against varying sides of
     /// `n + 1` words, the reciprocal's top `k = n − n/4` words against `k`-word
     /// sides).
-    fn pack_spectra(
+    fn pack_multipliers(
         divisor: &[Word],
         preinverse: &[Word],
     ) -> (Option<ntt::PackedOperand>, Option<ntt::PackedOperand>) {
