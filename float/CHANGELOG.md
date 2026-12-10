@@ -10,6 +10,12 @@
   context precision without double-rounding errors, and the
   `|significand| == B^(precision - 1)` binade-crossing boundary is handled directly without
   dropping the negligible-operand shortcut.
+- The internal `Ball` error accounting charges ½ work-ulp per kernel rounding instead of 1 ulp
+  (every midpoint is `HalfEven`-correctly rounded at the working precision), tightening the Ziv
+  certification intervals — `Ball::sqrt` keeps a full ulp for its denominator-gap term. The
+  hyperbolic compositions (`sinh`/`cosh`/`tanh` and the ×π family) drop their caller-side
+  magnitude guard: the alignment kernel's sticky collapse alone handles astronomically wide
+  exponent gaps. No result changes.
 
 ## 0.6.3
 

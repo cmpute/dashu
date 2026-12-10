@@ -5,10 +5,12 @@
 //! interval algebra in value space: no ulp-domain shift formulas, no per-ball precision
 //! state (an operation's `prec` argument is the only precision there is), no IBig error
 //! bookkeeping. Every midpoint op runs through the correctly-rounded [`Context`] kernels
-//! at `prec`; the kernel's `Exact`/`Inexact` flag decides whether a fresh `ε = 1 ulp`
-//! joins the radius — in particular an exact chain keeps `rad == 0`, which is how
-//! exactly-representable results are certified (the old `*_tracking` family folded into
-//! this one rule).
+//! at `prec`; the kernel's `Exact`/`Inexact` flag decides whether a fresh `ε = ½ ulp`
+//! joins the radius (the kernel results are `HalfEven`-correctly rounded at `prec`, so
+//! `½ ulp` bounds their rounding contribution; `Ball::sqrt` charges a full ulp for its
+//! extra denominator-gap term) — in particular an exact chain keeps `rad == 0`, which is
+//! how exactly-representable results are certified (the old `*_tracking` family folded
+//! into this one rule).
 
 use dashu_base::{Approximation, BitTest};
 use dashu_int::{IBig, UBig, Word};
@@ -42,7 +44,13 @@ impl<const B: Word> Ball<B> {
         }
     }
 
-    /// Wrap a correctly-rounded kernel result: exact → `rad = 0`, inexact → fold one work-ulp.
+    /// Wrap a kernel result: exact → `rad = 0`, inexact → fold one work-ulp.
+    ///
+    /// This is the mode-agnostic entry (bare [`Repr`]s, caller-chosen context): it charges
+    /// a **full** work-ulp, assuming only that the kernel is within one ulp of the true
+    /// value — the guarantee `Context::sqrt`'s inner primitive gives for non-power-of-two
+    /// bases. Kernel results known to be `HalfEven`-correctly rounded at `prec` go through
+    /// the crate-internal `finish_mid` (half ulp) instead.
     pub fn from_rounded(rounded: Rounded<Repr<B>>, prec: usize) -> Self {
         match rounded {
             Approximation::Exact(mid) => Self::exact(mid),
@@ -150,9 +158,12 @@ impl<const B: Word> Ball<B> {
         Ok(Self { mid, rad })
     }
 
-    /// `√self`: `rad_a/(2·LB(|mid_r|)) + ε` — the ε term covers the `fl(√a)` vs `√a`
-    /// denominator gap exactly as the old `+1` did (valid for `rad_a ≤ |mid_a|`, which
-    /// every caller guarantees and the assertion below enforces).
+    /// `√self`: `rad_a/(2·LB(|mid_r|)) + ε` — the ε term here is a **full** ulp
+    /// (the crate-internal `finish_mid_full`), because it pays two terms: the ½-ulp kernel rounding plus
+    /// the ≤ ¼-ulp slack of bounding the true decrement with the `LB(|mid|)` denominator
+    /// (valid for `rad_a ≤ |mid_a|`, which every caller guarantees and the assertion
+    /// below enforces) — `½ + ¼ ≤ 1`, where a half-ulp ε would leave the last quarter
+    /// uncovered.
     ///
     /// The zero-midpoint special case: an **exact** zero (`rad == 0`) stays exact, which is what
     /// lets `asin`'s `1−x²` at `|x| = 1` resolve to `±π/2` outside the Ziv loop. A ball whose mid
@@ -163,7 +174,7 @@ impl<const B: Word> Ball<B> {
     /// ordinary rule below applies.
     pub fn sqrt(&self, prec: usize) -> Result<Self, FpError> {
         let ctx = Context::<mode::HalfEven>::new(prec);
-        let (mid, eps) = finish_mid(ctx.sqrt(&self.mid)?, prec);
+        let (mid, eps) = finish_mid_full(ctx.sqrt(&self.mid)?, prec);
         if mid.significand().is_zero() {
             return Ok(if self.rad.is_zero() {
                 Self::exact(mid)
@@ -295,9 +306,37 @@ impl<const B: Word> core::ops::Neg for Ball<B> {
     }
 }
 
-/// Unpack a kernel result: the rounded midpoint and its fresh error contribution — `0` when
-/// the kernel reports `Exact`, one work-ulp otherwise.
+/// Unpack a kernel result certified **correctly rounded** at `prec` under
+/// [`mode::HalfEven`]: the midpoint and its fresh error contribution — `0` when the kernel
+/// reports `Exact`, **half a work-ulp** otherwise. Every op here runs its kernel under a
+/// `HalfEven` context, and the kernels routed through this unpacker are single-rounded
+/// (`add`/`sub`/`mul`/`sqr`/`div`/`div_int`/`scale_int`), so `|mid − true| ≤ ½ ulp` holds.
+///
+/// The one exception is [`Ball::sqrt`]'s radius rule, whose ε additionally pays the
+/// ≤ ¼-ulp slack of the `LB(|mid|)` denominator — it uses [`finish_mid_full`].
+#[inline]
 fn finish_mid<const B: Word>(
+    rounded: Rounded<FBig<mode::HalfEven, B>>,
+    prec: usize,
+) -> (Repr<B>, Mag) {
+    match rounded {
+        Approximation::Exact(f) => (f.into_repr(), Mag::ZERO),
+        Approximation::Inexact(f, _) => {
+            let mid = f.into_repr();
+            // Half a work-ulp bounds the rounding of a `HalfEven`-correctly-rounded mid.
+            // For non-power-of-two bases `ulp_mag` rounds `B^k` up, so half of it still
+            // bounds `½·B^k`.
+            let eps = ulp_mag(&mid, prec).half();
+            (mid, eps)
+        }
+    }
+}
+
+/// [`finish_mid`] variant charging a **full** work-ulp — for radius rules whose ε must
+/// cover more than the ½-ulp kernel rounding (currently only `Ball::sqrt`'s
+/// denominator-gap term).
+#[inline]
+fn finish_mid_full<const B: Word>(
     rounded: Rounded<FBig<mode::HalfEven, B>>,
     prec: usize,
 ) -> (Repr<B>, Mag) {
