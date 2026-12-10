@@ -23,7 +23,7 @@
 //! flag is `true` exactly when some dropped contribution is nonzero, so a
 //! `false` flag guarantees `v == (a * b) >> s` exactly.
 //!
-//! The low-part counterpart [`mul_low`](crate::high::mul_low) is **exact**:
+//! The low-part counterpart [`mul_low`](crate::high::mul_low()) is **exact**:
 //! dropped product terms never influence the kept columns, so it returns
 //! `(a * b) mod 2^(WORD_BITS * n)` precisely, with the flag reporting whether
 //! anything lies above the window.
@@ -51,9 +51,9 @@
 //! The low part is exact by construction (its dropped terms lie strictly
 //! above every kept column); that is the property the constant-divisor block
 //! kernel uses to recover each block's exact residual from the low words of
-//! its quotient-estimate product alone. [`sqr_low`](crate::high::sqr_low) is
+//! its quotient-estimate product alone. [`sqr_low`](crate::high::sqr_low()) is
 //! the squaring member of the low family: its symmetric triangle sweeps a
-//! quarter of the full product's terms, half of [`mul_low`](crate::high::mul_low).
+//! quarter of the full product's terms, half of [`mul_low`](crate::high::mul_low()).
 
 mod div;
 mod mul;

@@ -1,11 +1,11 @@
 //! Low-part squaring kernel — the exact low words of a square.
 //!
-//! Squaring mirror of [`mul_low`](crate::high::mul_low): the low window of a
+//! Squaring mirror of [`mul_low`](crate::high::mul_low()): the low window of a
 //! square depends only on the low window of the operand
 //! (`low_W(a²) = (a mod B^W)² mod B^W`), so the value is exact and the flag
 //! merely reports whether any content lies above the window.
 //!
-//! Unlike [`mul_low`](crate::high::mul_low) there is no windowed sweep band:
+//! Unlike [`mul_low`](crate::high::mul_low()) there is no windowed sweep band:
 //! squaring already exploits its symmetric triangle recursively at every
 //! level (Karatsuba/Toom/NTT square cheaper than the equivalent multiply),
 //! and a quarter-square windowed sweep measured break-even at best against
@@ -133,7 +133,7 @@ fn sqr_low_words(aw: &[Word], out_words: usize) -> (UBig, bool) {
 /// with a flag reporting whether any square content lies above the window
 /// (i.e. whether `a * a >= 2^(WORD_BITS * out_words)`).
 ///
-/// The squaring counterpart of [`mul_low`](crate::high::mul_low): dropped
+/// The squaring counterpart of [`mul_low`](crate::high::mul_low()): dropped
 /// terms never influence the kept columns, so the returned value is
 /// `(a * a) mod 2^(WORD_BITS * out_words)` precisely. Windows covering the
 /// entire square return it exactly with a `false` flag.
@@ -165,7 +165,7 @@ pub fn sqr_low(a: &UBig, out_words: usize) -> (UBig, bool) {
     }
     if out_words >= 2 * wa {
         // The window covers the entire square.
-        return (a * a, false);
+        return (a.sqr(), false);
     }
     if out_words == 0 {
         // An empty window: everything above it is dropped.
