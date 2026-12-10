@@ -241,10 +241,16 @@ mod tests {
         // The f64 destination (FMA-NTT backend) must produce exactly the same
         // coefficients as the integer Lane destination, for widths that cross
         // word boundaries and widths that do not. The 40-45 range is the one
-        // the FMA-NTT planner actually picks (two-prime capacity), where a
-        // digit straddles two words and the two-word extraction path runs.
+        // the FMA-NTT planner actually picks on 64-bit words, where a digit
+        // straddles two words and the two-word extraction path runs (an
+        // integer Lane cannot hold a wider-than-word digit, so the wide cases
+        // only exist when `Word::BITS` allows them).
         let test_words: Vec<Word> = vec![0xDEADBEEF, 0x12345678, 0x0F0F0F0F];
-        for &b in &[7u32, 13, 16, 24, 31, 40, 44, 45] {
+        let mut widths = vec![7u32, 13, 16, 24, 31];
+        if Word::BITS >= 45 {
+            widths.extend_from_slice(&[40, 44, 45]);
+        }
+        for &b in &widths {
             let n = ((test_words.len() as u64 * Word::BITS as u64) / b as u64) as usize;
             let mut packed_int: Vec<Lane> = vec![0; n + 4];
             let mut packed_f64: Vec<f64> = vec![0.0; n + 4];
