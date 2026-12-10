@@ -1,5 +1,76 @@
 # Changelog
 
+## Unreleased
+
+### Change
+- With the alternate flag, `in_expanded` prints a finite expansion in full, also when it is
+  longer than the precision (`{:#.2}` of 1/8 is `0.125`; it was rounded to `0.13`). In this mode
+  the precision only pads the output and sets the repetend-detection budget, so that the output
+  reads back through `from_str_expanded`, as documented.
+- The `+` flag, the width, the fill, the alignment and the `0` flag apply to the number as a
+  whole, as they do for the primitive numbers:
+  - for the fraction formats `Display`, `Binary`, `Octal`, `LowerHex`, `UpperHex` and `in_radix`
+    (`{:+}` of 1/2 is `+1/2`, it was `+1/+2`; `{:>6}` of 1/2 is `   1/2`, it was
+    `     1/     2`),
+  - for `in_expanded` in the fixed, the exact (`#`) and the scientific formats (`{:>10.2}` of
+    1/2 is `      0.50` and `{:010.2}` is `0000000.50`; the width and the `0` flag were ignored).
+- `RBig::simplest_from_float` locates the rounding interval by probing points with `to_float`
+  instead of taking it from `ErrorBounds::error_bounds`, and converts a value with unlimited
+  precision exactly.
+
+### Fix
+- `from_str`, `from_str_radix` and `from_str_with_radix_prefix` of `RBig`/`Relaxed` return
+  `ParseError::InvalidSyntax` for a zero denominator (`"1/0"` built an `RBig` whose value is
+  `1/0`, and made `Relaxed` panic).
+- `from_str_expanded` (and `from_str_decimal`) reject a sign after the radix point or inside the
+  repetend (`".+1"` was read as 1/100) and a repetend that holds only `_` separators (`"0.1(_)"`
+  was read as 0). A zero literal with any exponent is now read as zero without building the scale
+  factor (`"0e-41643224064"` ran out of memory).
+- `in_expanded` rounds correctly in odd radices, in the fixed and in the scientific format
+  (`{:.4}` of 1/7 in radix 3 is `0.0110`, it was `0.0102`).
+- `{:#}` of `in_expanded` detects a repetend whose non-repeating prefix and period fill the
+  detection budget exactly.
+- The scientific format of `in_expanded` uses the `@` exponent marker for zero in non-decimal
+  radices (`0@0` in radix 16, it was `0e0`, which reads back as the hexadecimal digits
+  `0xe0`).
+- With both `#` and `0`, `Binary`/`Octal`/`LowerHex`/`UpperHex` of a fraction put the padding
+  zeros after the radix prefix of the numerator (`{:#012x}` of 1/2 is `0x000001/0x2`, it was
+  `0x0000000001/0x0000000002`).
+- `f32::try_from`/`f64::try_from` of `RBig`/`Relaxed` no longer panic for integers from
+  2^31/2^63 on: the conversion is derived from the correctly rounded `to_f32`/`to_f64`.
+- `to_f32_fast`/`to_f64_fast` stay within one unit in the last place of the correctly rounded
+  result, as documented (they could be two units off).
+- The integer conversions of a `Relaxed` succeed when its value is an integer and its fraction is
+  not in the lowest terms (`IBig::try_from(Relaxed::from_parts(3, 3))` is `Ok(1)`, it was
+  `Err(LossOfPrecision)`).
+- `Inverse::inv` of a zero `RBig`/`Relaxed` panics like every other division by zero (it returned
+  a value with a zero denominator).
+- `Zeroize` leaves the valid zero `0/1` (it left `0/0`).
+- `RBig::is_simpler_than` applies its criteria (denominator, magnitude of the numerator, sign)
+  in order, instead of requiring all of them at once (`RBig::ONE` is simpler than `3/2`).
+- `RBig::simplest_in` no longer returns zero when zero is an endpoint of the open interval
+  (`simplest_in(-1, 0)` is `-1/2`, it was `0`).
+- `RBig::simplest_from_f32`/`simplest_from_f64` use the rounding interval of the float for
+  magnitudes whose unit in the last place is above 1 and next to powers of two, and return an
+  included endpoint when it is the simplest (`simplest_from_f64(2^54 + 8)` is `2^54 + 6`, it was
+  `2^54 + 8`).
+- `RBig::simplest_from_float` no longer panics at unlimited precision under `mode::Down`/
+  `mode::Up`, and returns a number that rounds back to the float when its magnitude is a power
+  of the base and in odd bases.
+- `RBig::nearest`, `next_up` and `next_down` take a time logarithmic in the limit (it grew with
+  the limit for values close to a simple fraction), and `next_up`/`next_down` no longer trip a
+  debug assertion for an integer with the limit 1.
+- Docs of `RBig::nearest`, `next_up` and `next_down`: the error bounds are inclusive, the
+  denominator of the result is at most the limit, and the sign returned by `nearest` is that of
+  `nearest - self`.
+- serde: the struct form of `RBig`/`Relaxed` can be deserialized from formats that hand over
+  owned or transient field names (such as CBOR), and rejects a zero denominator instead of
+  building an invalid value or panicking.
+- The constructors of `rand::Uniform01` panic for a denominator limit that leaves no rational to
+  choose from — below 1 for `new` and `new_open_closed`, below 2 for `new_closed` and
+  `new_open`. `new_open` with the limit 1 never returned, and `new_closed` with the limit 1
+  returned 0 on every draw. The rationals each interval generates are documented.
+
 ## 0.6.2
 
 ### Fix
