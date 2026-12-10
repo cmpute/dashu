@@ -5,8 +5,9 @@ decides what happens when a result does not fit. This chapter explains how
 those two knobs are defined and how they propagate through your computations:
 
 - [Precision](./precision.md) — where a float's precision comes from at
-  construction, how operators combine operand precisions, unlimited precision,
-  and the complex case.
+  construction, how operators combine operand precisions, where the precision
+  of a result comes from (an exact zero included), unlimited precision, and
+  the complex case.
 - [Rounding](./rounding.md) — the rounding-mode type parameter, the
   correctly-rounded guarantee, and the Ziv retry loop that certifies
   transcendentals.

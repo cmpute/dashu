@@ -118,12 +118,12 @@ fn test_trunc_fract() {
     assert_eq!(dbig!(-12e-2).split_at_point(), (dbig!(0), dbig!(-12e-2)));
     assert_eq!(dbig!(-12e-3).split_at_point(), (dbig!(0), dbig!(-12e-3)));
 
-    // precision test
+    // precision test: each part keeps the digits that were not split off, never less than one
     assert_eq!(dbig!(12).trunc().precision(), 2);
-    assert_eq!(dbig!(12).fract().precision(), 0);
+    assert_eq!(dbig!(12).fract().precision(), 1);
     assert_eq!(dbig!(12e-1).trunc().precision(), 1);
     assert_eq!(dbig!(12e-1).fract().precision(), 1);
-    assert_eq!(dbig!(12e-2).trunc().precision(), 0);
+    assert_eq!(dbig!(12e-2).trunc().precision(), 1);
     assert_eq!(dbig!(12e-2).fract().precision(), 2);
 }
 
@@ -283,8 +283,9 @@ fn test_quantize_ulp_invariant() -> Result<(), ParseError> {
         let x = DBig::from_str(s)?;
         for &exp in &[-10isize, -5, -2, -1, 0, 1, 2, 3, 5, 10] {
             let q = x.quantize(exp).value();
-            // skip results that rounded to zero (they have unlimited precision)
-            if q.precision() != 0 {
+            // skip results that rounded to zero: they have no meaningful ulp, they just
+            // keep a single digit instead of an unlimited precision
+            if !q.repr().significand().is_zero() {
                 let quantum = DBig::from_str(&format!("1e{exp}"))?;
                 assert_eq!(q.ulp(), quantum, "ulp mismatch for {s}.quantize({exp})");
             }

@@ -636,19 +636,21 @@ impl<R: ErrorBounds> Context<R> {
         assert_finite(x);
 
         // Exact special cases first: they need no rounding, so a precision-0 (unlimited)
-        // value such as `FBig::ONE` or the one from `try_from(0.0)` must still resolve
-        // ln/ln_1p exactly rather than tripping the limited-precision assertion below.
+        // value such as `FBig::ONE` must still resolve ln/ln_1p exactly rather than tripping
+        // the limited-precision assertion below. Like every result, the exact zero carries
+        // this context's precision, so that the next operation on it has a precision to
+        // round to.
         if !one_plus && x.is_one() {
-            return Ok(Exact(FBig::ZERO)); // ln(1) = +0
+            return Ok(Exact(FBig::new(Repr::zero(), *self))); // ln(1) = +0
         }
         if one_plus && x.significand.is_zero() {
             // ln_1p(±0) = ±0
-            let zero = if x.is_neg_zero() {
-                FBig::new(Repr::neg_zero(), *self)
+            let repr = if x.is_neg_zero() {
+                Repr::neg_zero()
             } else {
-                FBig::ZERO
+                Repr::zero()
             };
-            return Ok(Exact(zero));
+            return Ok(Exact(FBig::new(repr, *self)));
         }
 
         assert_limited_precision(self.precision);
@@ -720,7 +722,7 @@ impl<R: ErrorBounds> Context<R> {
         // Exact shortcuts first — they also cover unlimited precision, which the Ziv loop below
         // rejects via its limited-precision assertion.
         if x.is_one() {
-            return Ok(Exact(FBig::ZERO)); // log2(1) = +0
+            return Ok(Exact(FBig::new(Repr::zero(), *self))); // log2(1) = +0
         }
 
         // Exact power-of-two shortcut: if x = 2^k for an integer k, log2(x) = k. This is *required*
@@ -813,7 +815,7 @@ impl<R: ErrorBounds> Context<R> {
         // Exact shortcuts first — they also cover unlimited precision, which the Ziv loop below
         // rejects via its limited-precision assertion.
         if x.is_one() {
-            return Ok(Exact(FBig::ZERO)); // log10(1) = +0
+            return Ok(Exact(FBig::new(Repr::zero(), *self))); // log10(1) = +0
         }
 
         // Exact power-of-ten shortcut: if x = 10^m for an integer m, log10(x) = m. This is *required*
@@ -1542,5 +1544,38 @@ mod tests {
                 .value();
             assert!(at_pole.repr().is_infinite() && at_pole.repr().sign() == Sign::Negative);
         }
+    }
+
+    // ln(1), log2(1), log10(1) and ln_1p(±0) are exact; like every result they carry the
+    // context's precision (they used to be the precision-0 `FBig::ZERO`, so `ln(1).sin()`
+    // panicked for want of a precision).
+    #[test]
+    fn test_exact_zero_keeps_precision() {
+        let ctx = Context::<mode::HalfEven>::new(53);
+        let one = Repr::<2>::new(1.into(), 0);
+        let results = [
+            ctx.ln::<2>(&one, None).unwrap(),                      // ln(1) = +0
+            ctx.log2::<2>(&one, None).unwrap(),                    // log2(1) = +0
+            ctx.log10::<2>(&one, None).unwrap(),                   // log10(1) = +0
+            ctx.ln_1p::<2>(&Repr::<2>::zero(), None).unwrap(),     // ln_1p(+0) = +0
+            ctx.ln_1p::<2>(&Repr::<2>::neg_zero(), None).unwrap(), // ln_1p(-0) = -0
+        ];
+        let names = ["ln(1)", "log2(1)", "log10(1)", "ln_1p(+0)", "ln_1p(-0)"];
+        for (name, result) in names.iter().zip(results) {
+            assert!(matches!(result, Exact(_)), "{name} should be exact");
+            let result = result.value();
+            assert!(result.repr().significand().is_zero(), "{name}");
+            assert_eq!(result.precision(), 53, "{name} lost the context precision");
+        }
+        let pos = ctx.ln_1p::<2>(&Repr::<2>::zero(), None).unwrap().value();
+        let neg = ctx
+            .ln_1p::<2>(&Repr::<2>::neg_zero(), None)
+            .unwrap()
+            .value();
+        assert!(pos.repr().is_pos_zero() && neg.repr().is_neg_zero());
+
+        // an unlimited precision is kept
+        let unlimited = Context::<mode::HalfEven>::new(0);
+        assert_eq!(unlimited.ln::<2>(&one, None).unwrap().value().precision(), 0);
     }
 }

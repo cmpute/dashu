@@ -389,7 +389,8 @@ impl<R: ErrorBounds> Context<R> {
         }
 
         if n.is_zero() {
-            return Ok(Exact(FBig::ONE));
+            // the exact one carries this context's precision, like every other result
+            return Ok(Exact(FBig::new(Repr::one(), *self)));
         }
         if n.is_one() {
             if negative {
@@ -554,12 +555,12 @@ impl<R: ErrorBounds> Context<R> {
         }
         assert_limited_precision(self.precision);
 
-        // shortcuts
+        // shortcuts: the exact results carry this context's precision, like every other result
         if exp.is_pos_zero() || exp.is_neg_zero() {
             // pow(x, ±0) = 1 for any base (IEEE 754 §9.2.1); `-0` is numerically zero, so it
             // must take the same shortcut as `+0` (otherwise a negative base falls through to
             // the OutOfDomain path below).
-            return Ok(Exact(FBig::ONE));
+            return Ok(Exact(FBig::new(Repr::one(), *self)));
         } else if exp.is_one() {
             let repr = self.repr_round_ref(base);
             return self.finish_rounded(repr);
@@ -570,15 +571,16 @@ impl<R: ErrorBounds> Context<R> {
             //   pow(±0, y > 0) = +0,    pow(±0, y < 0) = +inf.
             // For the sign-correct result (e.g. `pow(-0, odd) = -0`), use the integer-exponent
             // [`powi`](Context::powi). Short-circuiting here also avoids the negative-base path.
-            return Ok(Exact(if exp.sign() == Sign::Negative {
-                FBig::new(Repr::infinity(), *self)
+            let repr = if exp.sign() == Sign::Negative {
+                Repr::infinity()
             } else {
-                FBig::ZERO
-            }));
+                Repr::zero()
+            };
+            return Ok(Exact(FBig::new(repr, *self)));
         }
         if base.is_one() {
             // pow(1, y) = 1 for any finite y (exp is finite here — infinities were rejected above).
-            return Ok(Exact(FBig::ONE));
+            return Ok(Exact(FBig::new(Repr::one(), *self)));
         }
 
         // Integer-valued exponent: delegate to the integer-power kernel (binary exponentiation),
@@ -736,7 +738,7 @@ impl<R: ErrorBounds> Context<R> {
         if x.is_infinite() {
             return match x.sign() {
                 Sign::Positive => Ok(Exact(FBig::new(Repr::infinity(), *self))),
-                Sign::Negative => Ok(Exact(-FBig::ONE)), // exp_m1(−∞) = −1
+                Sign::Negative => Ok(Exact(FBig::new(Repr::neg_one(), *self))), // exp_m1(−∞) = −1
             };
         }
         self.exp_internal(x, true, cache)
@@ -762,19 +764,15 @@ impl<R: ErrorBounds> Context<R> {
         if x.significand.is_zero() {
             // exp(±0) = 1; exp_m1(±0) = ±0 (IEEE 754 §9.2.1 preserves the sign of zero).
             // These exact results need no rounding, so handle them before the
-            // limited-precision assertion: a precision-0 (unlimited) FBig such as the
-            // one produced by `try_from(0.0)` must still compute exp/exp_m1 exactly.
-            return match minus_one {
-                false => Ok(Exact(FBig::ONE)),
-                true => {
-                    let zero = if input_sign == Sign::Negative {
-                        FBig::new(Repr::neg_zero(), Context::new(0))
-                    } else {
-                        FBig::ZERO
-                    };
-                    Ok(Exact(zero))
-                }
+            // limited-precision assertion: a precision-0 (unlimited) FBig such as `FBig::ZERO`
+            // must still compute exp/exp_m1 exactly. Like every result, they carry this
+            // context's precision, so the next operation on them has a precision to round to.
+            let repr = match minus_one {
+                false => Repr::one(),
+                true if input_sign == Sign::Negative => Repr::neg_zero(),
+                true => Repr::zero(),
             };
+            return Ok(Exact(FBig::new(repr, *self)));
         }
 
         assert_limited_precision(self.precision);
@@ -972,6 +970,63 @@ mod tests {
             let _ = down.sqrt();
             assert!(up > down, "Up > Down for exp(-2^{e}) p={p}");
         }
+    }
+
+    // The exact results of the special cases carry the context's precision like every other
+    // result. They used to be the precision-0 constants `FBig::ONE`/`FBig::ZERO`, so a
+    // transcendental function on them panicked for want of a precision.
+    #[test]
+    fn test_exact_shortcuts_keep_precision() {
+        let ctx = Context::<mode::HalfEven>::new(53);
+        let one = Repr::<2>::new(1.into(), 0);
+        let two = Repr::<2>::new(2.into(), 0);
+        let neg_one = Repr::<2>::new((-1).into(), 0);
+        let neg_zero = Repr::<2>::neg_zero();
+        let check =
+            |name: &str, result: FpResult<FBig<mode::HalfEven, 2>>, is: fn(&Repr<2>) -> bool| {
+                let result = result.unwrap();
+                assert!(matches!(result, Exact(_)), "{name} should be exact");
+                let result = result.value();
+                assert!(is(result.repr()), "{name}: got {:?}", result.repr());
+                assert_eq!(result.precision(), 53, "{name} lost the context precision");
+            };
+        check("(-1)^0", ctx.powi::<2>(&neg_one, 0.into()), |r| r.is_one());
+        check("(-1)^(-0)", ctx.powf::<2>(&neg_one, &neg_zero, None), |r| r.is_one());
+        check("1^(-1)", ctx.powf::<2>(&one, &neg_one, None), |r| r.is_one());
+        check("(-0)^2", ctx.powf::<2>(&neg_zero, &two, None), |r| r.is_pos_zero());
+        check("exp(-0)", ctx.exp::<2>(&neg_zero, None), |r| r.is_one());
+        check("exp_m1(+0)", ctx.exp_m1::<2>(&Repr::<2>::zero(), None), |r| r.is_pos_zero());
+        check("exp_m1(-0)", ctx.exp_m1::<2>(&neg_zero, None), |r| r.is_neg_zero());
+        check("exp_m1(-inf)", ctx.exp_m1::<2>(&Repr::<2>::neg_infinity(), None), |r| {
+            r == &Repr::<2>::neg_one()
+        });
+
+        // with an unlimited precision, the exact results keep it
+        let unlimited = Context::<mode::HalfEven>::new(0);
+        assert_eq!(
+            unlimited
+                .powi::<2>(&neg_one, 0.into())
+                .unwrap()
+                .value()
+                .precision(),
+            0
+        );
+        assert_eq!(
+            unlimited
+                .exp::<2>(&neg_zero, None)
+                .unwrap()
+                .value()
+                .precision(),
+            0
+        );
+        assert_eq!(
+            unlimited
+                .exp_m1::<2>(&Repr::<2>::neg_infinity(), None)
+                .unwrap()
+                .value()
+                .precision(),
+            0
+        );
     }
 
     // Directed underflow through `powi`/`powf` must match `exp` (pow(x,y) = exp(y·ln x)) so the
