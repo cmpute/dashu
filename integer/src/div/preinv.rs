@@ -48,6 +48,54 @@ fn prepared_operand_layout(a_len: usize, b_len: usize) -> Layout {
     memory::array_layout::<crate::arch::ntt::Lane>(2 * k_eff * nn)
 }
 
+/// Scratch layouts for the block kernel's two prepared spectra — the divisor
+/// (against `n + 1`-word varying sides) and the reciprocal's top `k = n − n/4`
+/// words (against `k`-word sides). On word widths without transform kernels
+/// nothing is ever prepared and no scratch is needed.
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+fn spectra_layouts(n: usize) -> (Layout, Layout) {
+    let l = n / 4;
+    let k = n - l;
+    (prepared_operand_layout(n + 1, n), prepared_operand_layout(k, k))
+}
+
+#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+fn spectra_layouts(_n: usize) -> (Layout, Layout) {
+    (memory::zero_layout(), memory::zero_layout())
+}
+
+/// Pre-transform the block kernel's two fixed multipliers — the divisor (the
+/// residual step) and the reciprocal's top `k = n − n/4` words (the estimate
+/// step; the exact block multiplies the TOP `k` words, `preinv[l..]`) — once
+/// for the whole reduction instead of once per block. The spectra borrow the
+/// two scratch allocations, which must outlive the returned operands.
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+fn prepare_spectra<'a>(
+    rhs: &[Word],
+    preinv: &[Word],
+    spectra_d: &'a mut Memory<'a>,
+    spectra_dinv: &'a mut Memory<'a>,
+) -> (Option<ntt::PreparedOperand<'a>>, Option<ntt::PreparedOperand<'a>>) {
+    let n = rhs.len();
+    let l = n / 4;
+    let k = n - l;
+    let prepared_d =
+        (n >= crate::mul::threshold::ntt()).then(|| ntt::prepare_operand(n + 1, rhs, spectra_d));
+    let prepared_dinv = (k >= crate::mul::threshold::ntt())
+        .then(|| ntt::prepare_operand(k, &preinv[l..], spectra_dinv));
+    (prepared_d, prepared_dinv)
+}
+
+#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+fn prepare_spectra<'a>(
+    _rhs: &[Word],
+    _preinv: &[Word],
+    _spectra_d: &'a mut Memory<'a>,
+    _spectra_dinv: &'a mut Memory<'a>,
+) -> (Option<ntt::PreparedOperand<'a>>, Option<ntt::PreparedOperand<'a>>) {
+    (None, None)
+}
+
 /// Compute the low `n` words of `floor(B² / (divisor + 1))`, where `B = 2^(WORD_BITS·n)`
 /// and `divisor` is normalized (`n` words, top bit set).
 ///
@@ -138,33 +186,16 @@ pub(crate) fn div_rem_in_place(
         // reduction instead of once per block. Each spectrum lives in its own
         // allocation (hoisted to this scope so the prepared operands can
         // borrow it for the whole reduction) so that the per-block scratch
-        // (the passed-in memory) remains independently borrowable.
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        let l = n / 4;
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        let k = n - l;
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        let ntt_engages_d = rhs.len() >= crate::mul::threshold::ntt();
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        let ntt_engages_dinv = k >= crate::mul::threshold::ntt();
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        let mut spectra_d = MemoryAllocation::new(prepared_operand_layout(n + 1, n));
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        let mut spectra_dinv = MemoryAllocation::new(prepared_operand_layout(k, k));
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        let spectra_d_memory = &mut spectra_d.memory();
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        let spectra_dinv_memory = &mut spectra_dinv.memory();
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        let prepared_d = ntt_engages_d.then(|| ntt::prepare_operand(n + 1, rhs, spectra_d_memory));
-        // The exact block multiplies the reciprocal's TOP k words (ap[l..]).
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        let prepared_dinv =
-            ntt_engages_dinv.then(|| ntt::prepare_operand(k, &preinv[l..], spectra_dinv_memory));
-        #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-        let prepared_d: Option<ntt::PreparedOperand> = None;
-        #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-        let prepared_dinv: Option<ntt::PreparedOperand> = None;
+        // (the passed-in memory) remains independently borrowable. On word
+        // widths without transform kernels nothing is prepared and the
+        // per-block products run their own transforms.
+        let (spectra_d_layout, spectra_dinv_layout) = spectra_layouts(n);
+        let mut spectra_d = MemoryAllocation::new(spectra_d_layout);
+        let mut spectra_dinv = MemoryAllocation::new(spectra_dinv_layout);
+        let mut spectra_d_memory = spectra_d.memory();
+        let mut spectra_dinv_memory = spectra_dinv.memory();
+        let (prepared_d, prepared_dinv) =
+            prepare_spectra(rhs, preinv, &mut spectra_d_memory, &mut spectra_dinv_memory);
 
         // Scratch: `[0..n+3]` is the high-half product frame of the estimate step, whose
         // window `[2..n+2]` then holds the block quotient estimate (`[n+2]` its carry
