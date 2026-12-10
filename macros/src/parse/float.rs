@@ -65,13 +65,17 @@ pub fn parse_binary_float(static_: bool, embedded: bool, input: TokenStream) -> 
         };
     }
 
+    // the static value has the precision of the literal, like the non-static one
     if static_ {
         let data_defs = quote_words(&mag.to_le_bytes(), embedded);
         let sign = quote_sign(embedded, sign);
         quote! {{
             static DATA: &'static [#ns::Word] = #data_defs;
             static VALUE: #type_tt = unsafe {
-                #type_tt::from_repr_const(#repr_tt::from_static_words(#sign, DATA, #exp))
+                #type_tt::new(
+                    #repr_tt::from_static_words(#sign, DATA, #exp),
+                    #ns::Context::<#ns::round::mode::Zero>::new(#prec),
+                )
             };
             &VALUE
         }}
@@ -115,6 +119,7 @@ pub fn parse_decimal_float(static_: bool, embedded: bool, input: TokenStream) ->
         };
     }
 
+    // the static value has the precision of the literal, like the non-static one
     if static_ {
         let bytes = mag.to_le_bytes();
         let data_defs = quote_words(&bytes, embedded);
@@ -122,7 +127,10 @@ pub fn parse_decimal_float(static_: bool, embedded: bool, input: TokenStream) ->
         quote! {{
             static DATA: &'static [#ns::Word] = #data_defs;
             static VALUE: #ns::DBig = unsafe {
-                #ns::DBig::from_repr_const(#ns::Repr::<10>::from_static_words(#sign, DATA, #exp))
+                #ns::DBig::new(
+                    #ns::Repr::<10>::from_static_words(#sign, DATA, #exp),
+                    #ns::Context::new(#prec),
+                )
             };
             &VALUE
         }}

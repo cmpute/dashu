@@ -28,6 +28,9 @@
   out `master` and failed to build since the branch was renamed.
 
 ### Fix
+- Refresh `lint/Cargo.lock` for the released versions of the path dependencies (`dashu-base`
+  0.6.2, `dashu-int` and `dashu-float` 0.6.3, `dashu-ratio` 0.6.2). The release bump left it
+  stale, so the `Dylint` CI job (`cargo test --lib --locked`) failed on every pull request.
 - Keep example UI tests and lint implementation checks in their own CI job, separately
   verifying that the library builds, loads, and emits the expected diagnostics.
 - Fix CI toolchain installation by passing a separate `--component` for each component.

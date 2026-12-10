@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Change
+- **(breaking) `static_fbig!` / `static_dbig!` give the number the precision of the literal**, the
+  number of significant digits written, like `fbig!` / `dbig!` do and whatever the size of the
+  significand. The docs promised unlimited precision, but only literals with more than 32
+  significant bits had it: `static_dbig!(4294967295)` had precision 10 while
+  `static_dbig!(4294967296)` had unlimited precision. Such literals now have the precision of
+  their digits (`static_dbig!(10000000001) / static_dbig!(3)` is `3333333333.7`, it was
+  `3000000000`), and operations that need a finite precision (division, `sqrt`, …) work on them
+  directly.
+- The docs of `static_cbig!` no longer promise unlimited precision: the number has the precision of
+  its coefficients, as before.
+
+### Fix
+- A zero float literal has the precision of its digits, like any other literal and like `from_str`
+  (`dbig!(0.000)` has precision 4 and `fbig!(0)` has precision 1; they had unlimited precision).
+  Arithmetic on zero literals can therefore keep more digits: `(dbig!(0.000) + 1) / 3` is
+  `0.3333`, it was `0.3`. A zero literal is no longer neutral for the precision of a sum or a
+  product: `dbig!(0.000) + x` has precision 4 when `x` has fewer digits, with its value unchanged.
+
 ## 0.6.0
 
 ### Change

@@ -9,7 +9,7 @@ type FBig = dashu_float::FBig;
 fn test_fbig() {
     // binary digits
     assert_eq!(fbig!(0), FBig::ZERO);
-    assert_eq!(fbig!(0).precision(), 0);
+    assert_eq!(fbig!(0).precision(), 1); // one digit, as for `FBig::from_str("0")`
     assert_eq!(fbig!(00001), FBig::ONE);
     assert_eq!(fbig!(00001).precision(), 5);
     assert_eq!(fbig!(-1.), FBig::NEG_ONE);
@@ -64,9 +64,88 @@ fn test_static_fbig() {
 }
 
 #[test]
+#[rustfmt::skip::macros(fbig, dbig)]
+fn test_zero_literal_precision() {
+    // the precision of a zero literal is the number of its digits, as for a nonzero
+    // literal and as for `from_str`
+    assert_eq!(dbig!(0.000).precision(), 4);
+    assert_eq!(dbig!(0.000).precision(), DBig::from_str("0.000").unwrap().precision());
+    assert_eq!(dbig!(0.001).precision(), 4);
+    assert_eq!(dbig!(0).precision(), DBig::from_str("0").unwrap().precision());
+    assert_eq!(dbig!(000).precision(), 3);
+    assert_eq!(dbig!(0.0e5).precision(), DBig::from_str("0.0e5").unwrap().precision());
+    assert_eq!(dbig!(+0.00).precision(), 3);
+    assert_eq!(fbig!(0.00).precision(), 3);
+    assert_eq!(fbig!(0.00).precision(), FBig::from_str("0.00").unwrap().precision());
+    assert_eq!(fbig!(0).precision(), FBig::from_str("0").unwrap().precision());
+    assert_eq!(fbig!(0x00p3).precision(), FBig::from_str("0x00p3").unwrap().precision());
+    assert_eq!(fbig!(0x00p3).precision(), 8);
+
+    // the value is still zero, also in const position
+    const D: DBig = dbig!(0.000);
+    const F: FBig = fbig!(0.00);
+    assert!(D.repr().is_pos_zero() && D.precision() == 4);
+    assert!(F.repr().is_pos_zero() && F.precision() == 3);
+
+    // so that arithmetic agrees with the parsed value
+    let parsed = (DBig::from_str("0.000").unwrap() + dbig!(1)) / dbig!(3);
+    let literal = (dbig!(0.000) + dbig!(1)) / dbig!(3);
+    assert_eq!(literal, parsed);
+    assert_eq!(literal.to_string(), "0.3333");
+}
+
+// A negative zero literal has the precision of its digits as well, like a positive one.
+#[test]
+#[rustfmt::skip::macros(fbig, dbig, static_fbig, static_dbig)]
+fn test_negative_zero_literal_precision() {
+    use dashu_macros::{static_dbig, static_fbig};
+
+    assert_eq!(dbig!(-0.000).precision(), 4);
+    assert_eq!(fbig!(-0.0).precision(), 2);
+    assert_eq!(static_dbig!(-0.00).precision(), 3);
+    assert_eq!(static_fbig!(-0.0).precision(), 2);
+}
+
+// The precision of a static float literal is the one of the literal alone, whether or not the
+// significand fits in a u32: the static holds the number the non-static macro creates.
+#[test]
+#[rustfmt::skip::macros(fbig, static_fbig)]
+fn test_static_float_precision() {
+    use dashu_macros::{static_dbig, static_fbig};
+
+    static B1: &FBig = static_fbig!(0x1234p-4);
+    static B2: &FBig = static_fbig!(0x123456789p-4);
+    static B3: &FBig = static_fbig!(-0x123456789p-4);
+    static B4: &FBig = static_fbig!(0x5a4653ca673768565b41f775d6947d55cf3813d1p-200);
+    assert_eq!(
+        (B1.precision(), B2.precision(), B3.precision(), B4.precision()),
+        (16, 36, 36, 160)
+    );
+    assert_eq!(*B1, fbig!(0x1234p-4));
+    assert_eq!(*B2, fbig!(0x123456789p-4));
+    assert_eq!(*B3, fbig!(-0x123456789p-4));
+    assert_eq!(*B4, fbig!(0x5a4653ca673768565b41f775d6947d55cf3813d1p-200));
+
+    static D1: &DBig = static_dbig!(4294967295);
+    static D2: &DBig = static_dbig!(4294967296);
+    static D3: &DBig = static_dbig!(515377520732011331036461129765621272702107522001e-100);
+    assert_eq!((D1.precision(), D2.precision(), D3.precision()), (10, 10, 48));
+    assert_eq!(*D1, dbig!(4294967295));
+    assert_eq!(*D2, dbig!(4294967296));
+    assert_eq!(*D3, dbig!(515377520732011331036461129765621272702107522001e-100));
+
+    // so a wide static operand brings its digits to the operations it takes part in
+    static D4: &DBig = static_dbig!(10000000001);
+    static D5: &DBig = static_dbig!(3);
+    let quotient = D4.clone() / D5.clone();
+    assert_eq!(quotient.precision(), 11);
+    assert_eq!(quotient, dbig!(3333333333.7));
+}
+
+#[test]
 fn test_dbig() {
     assert_eq!(dbig!(0), DBig::ZERO);
-    assert_eq!(dbig!(0).precision(), 0);
+    assert_eq!(dbig!(0).precision(), 1); // one digit, as for `DBig::from_str("0")`
     assert_eq!(dbig!(00001), DBig::ONE);
     assert_eq!(dbig!(00001).precision(), 5);
     assert_eq!(dbig!(-1.), DBig::NEG_ONE);
