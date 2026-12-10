@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fix
+- `FBig::from_parts_const` infers the same precision as `FBig::from_parts`: trailing zero
+  digits count, and a significand at the top of the `DoubleWord` range keeps its last digit
+  (`from_parts_const(Sign::Positive, 1230, 0, None)` has precision 4, it was 3).
+  `Repr::new_const` saturates the exponent at `isize::MAX` like `Repr::new` does (folding
+  trailing zeros next to `isize::MAX` overflowed: a panic in debug builds, a wrapped exponent
+  in release builds).
+
 ## 0.6.3
 
 ### Add

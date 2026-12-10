@@ -113,3 +113,36 @@ fn test_static_dbig() {
         DBig::from_str("515377520732011331036461129765621272702107522001e-100").unwrap()
     );
 }
+
+#[test]
+#[rustfmt::skip::macros(fbig, dbig)]
+fn test_negative_zero() {
+    // the sign of a zero literal is kept, as by `from_str`
+    assert!(FBig::from_str("-0.0").unwrap().repr().is_neg_zero());
+    assert!(fbig!(-0.0).repr().is_neg_zero());
+    assert!(fbig!(-0).repr().is_neg_zero());
+    assert!(fbig!(-0x0p3).repr().is_neg_zero());
+    assert!(fbig!(0.0).repr().is_pos_zero());
+    assert!(fbig!(+0.0).repr().is_pos_zero());
+
+    assert!(DBig::from_str("-0.0").unwrap().repr().is_neg_zero());
+    assert!(dbig!(-0.0).repr().is_neg_zero());
+    assert!(dbig!(-0).repr().is_neg_zero());
+    assert!(dbig!(-0e5).repr().is_neg_zero());
+    assert!(dbig!(0.0).repr().is_pos_zero());
+    assert!(dbig!(+0.0).repr().is_pos_zero());
+    assert_eq!(dbig!(-0.0).to_string(), "-0");
+
+    // also in const and static position
+    const F: FBig = fbig!(-0.0);
+    const D: DBig = dbig!(-0.0);
+    assert!(F.repr().is_neg_zero() && D.repr().is_neg_zero());
+    use dashu_macros::{static_dbig, static_fbig};
+    assert!(static_fbig!(-0.0).repr().is_neg_zero());
+    assert!(static_dbig!(-0.0).repr().is_neg_zero());
+    assert!(static_dbig!(0.0).repr().is_pos_zero());
+
+    // nonzero literals are unaffected
+    assert_eq!(dbig!(-1.0), DBig::from_str("-1.0").unwrap());
+    assert_eq!(fbig!(-1.0), FBig::from_str("-1.0").unwrap());
+}
