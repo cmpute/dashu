@@ -133,9 +133,12 @@ fn check_monty_rings(words_list: &[usize]) {
         let b = &m - UBig::from(3u8);
         let (ma, mb) = (ring.reduce(a.clone()), ring.reduce(b.clone()));
         assert_eq!((&ma * &mb).residue(), (&a * &b) % &m, "{} words", words);
-        assert_eq!(ma.sqr().residue(), (&a * &a) % &m, "{} words", words);
+        assert_eq!(ma.sqr().residue(), a.sqr() % &m, "{} words", words);
         assert_eq!(ma.residue(), &a % &m, "{} words", words);
-        assert_eq!(ma.pow(&UBig::from(3u8)).residue(), (&a * &a * &a) % &m, "{} words", words);
+        // a³ is assembled from the square so the house lint's dedicated operations
+        // stay applicable (the operands here are deliberately distinct values).
+        let a2 = a.sqr();
+        assert_eq!(ma.pow(&UBig::from(3u8)).residue(), (&a2 * &a) % &m, "{} words", words);
     }
 }
 
