@@ -6,6 +6,7 @@ use crate::{
     cmp,
     error::panic_different_rings,
     math::inv_mod_pow2,
+    mul::{self, ntt},
     primitive::{double_word, shrink_dword, split_dword, DWORD_BITS, WORD_BITS_USIZE},
     repr::TypedReprRef,
     ubig::UBig,
@@ -64,6 +65,13 @@ pub(crate) struct MontgomeryLargeRepr {
     /// mullo-based REDC path (`monty::mul::redc_mullo_in_place`) uses it to cancel the low
     /// half of the product with one low-window multiplication instead of the per-limb loop.
     pub(crate) neg_mod_inv: Box<[Word]>,
+    /// Cached forward spectra of the mullo-based REDC's two fixed multipliers — the
+    /// full-width constant and the modulus itself. `Some` only once the products dispatch
+    /// to the transform kernels (the modulus is at or above `mul::threshold::ntt`): each
+    /// reduction then transforms only the varying sides. Below that band both are `None`
+    /// and the packed data would never be read.
+    pub(crate) prepared_neg_mod_inv: Option<ntt::PackedOperand>,
+    pub(crate) prepared_modulus: Option<ntt::PackedOperand>,
     /// `R^2 mod m` (where `R = 2^(WORD_BITS * s)`) — used to convert plain values into
     /// Montgomery form. The Montgomery form of 1 (`R mod m`) is derived from this on demand.
     pub(crate) r2_mod_m: Box<[Word]>,
@@ -147,10 +155,25 @@ impl MontgomeryLargeRepr {
         let r = UBig::ONE << (s * WORD_BITS_USIZE);
         let r2_mod_m = r.sqr() % &m;
 
+        let neg_mod_inv = neg_inv_mod_pow2(&m);
+        // Cache the spectra of the mullo REDC's two fixed multipliers once its
+        // products dispatch to the transform kernels; each reduction then
+        // transforms only the varying sides.
+        let (prepared_neg_mod_inv, prepared_modulus) = if s >= mul::threshold::ntt() {
+            (
+                Some(ntt::PackedOperand::pack(s, &neg_mod_inv)),
+                Some(ntt::PackedOperand::pack(s, &modulus)),
+            )
+        } else {
+            (None, None)
+        };
+
         Self {
             modulus,
             n0_dword,
-            neg_mod_inv: neg_inv_mod_pow2(&m),
+            neg_mod_inv,
+            prepared_neg_mod_inv,
+            prepared_modulus,
             r2_mod_m: to_exact_words(&r2_mod_m, s),
         }
     }

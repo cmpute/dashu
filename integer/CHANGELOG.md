@@ -61,8 +61,11 @@
   of the cancellation is `[low half ≠ 0]`, known without reading it back), and canonicalizes as
   before — so the reduction rides the same subquadratic multiplication dispatches as the operand
   product. End-to-end ring multiplications measure 1.8× at 1k words (65k bits), 2.4× at 2k words,
-  7.5× at 16k words and ~29× at 64k words (4M-bit moduli: 3.48s → 121ms); squarings are similar
-  (2.8s → 110ms at 4M bits). Memory budgets grow accordingly (scratch for the two products).
+  7.5× at 16k words and ~37× at 64k words (4M-bit moduli: 3.48s → 95ms); squarings are similar
+  (2.8s → 81ms at 4M bits). Memory budgets grow accordingly (scratch for the two products). When
+  the products dispatch to the transform kernels the ring also caches the two fixed multipliers'
+  forward spectra (owned packed data, prepared once per ring), so each reduction transforms only
+  the varying sides (~1.3× further in the transform band, no change below it).
 - Mark `Repr::drop` as `#[inline]` so inline-sized `UBig`/`IBig` temporaries eliminate cross-crate
   drop calls.
 - Specialize `Rem`, `DivRem`, and `DivRemAssign` with primitive divisors on `UBig` and `IBig` to

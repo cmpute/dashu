@@ -10,7 +10,7 @@ use crate::{
     memory::{self, Memory},
     Sign::{self, *},
 };
-use alloc::alloc::Layout;
+use alloc::{alloc::Layout, boxed::Box, vec::Vec};
 use core::mem;
 
 pub mod crt;
@@ -452,7 +452,8 @@ fn add_signed_mul_conv(
 /// example the fixed divisor of a block reduction — pay its transform once
 /// instead of once per multiplication.
 ///
-/// Created by [`prepare_operand`]; consumed by
+/// Created by [`prepare_operand`] (over per-call memory) or
+/// [`PackedOperand::prepared`] (over owned packed spectra); consumed by
 /// [`add_signed_mul_with_prepared`] and
 /// [`add_signed_mul_same_len_with_prepared`]. The spectra live in memory
 /// handed out by the caller's `Memory` allocation and
@@ -486,6 +487,118 @@ impl PreparedOperand<'_> {
     }
 }
 
+/// Split one contiguous spectra region (see [`PackedOperand`]) into the three
+/// prepared views.
+fn split_spectra(
+    cache: &mut [crate::arch::ntt::Lane],
+    k_eff: usize,
+    nn: usize,
+) -> (
+    &mut [crate::arch::ntt::Lane],
+    &mut [crate::arch::ntt::Lane],
+    &mut [crate::arch::ntt::Lane],
+) {
+    let (b_hat, rest) = cache.split_at_mut(k_eff * nn);
+    let (fwd_tw_cache, inv_tw_cache) = rest.split_at_mut(k_eff * (nn / 2));
+    (b_hat, fwd_tw_cache, inv_tw_cache)
+}
+
+/// Transform `b`'s spectra and the pipeline twiddles into the three views of a
+/// contiguous `2 * k_eff * nn`-lane region ([`split_spectra`]).
+fn prepare_spectra_into(
+    b_hat: &mut [crate::arch::ntt::Lane],
+    fwd_tw_cache: &mut [crate::arch::ntt::Lane],
+    inv_tw_cache: &mut [crate::arch::ntt::Lane],
+    b_pack: u32,
+    nn: usize,
+    k_eff: usize,
+    b: &[Word],
+) {
+    let geom = NttGeometry {
+        nn,
+        b_pack,
+        k_eff,
+        output_coeffs: 0, // unused by prepare_b_hat_and_twiddles
+    };
+    // The preparation's temporary lanes live in their own short-lived
+    // allocation: the cache slices above borrow the caller's memory for 'a and
+    // cannot lend it out again.
+    let mut scratch_allocation =
+        MemoryAllocation::new(memory::array_layout::<crate::arch::ntt::Lane>(2 * nn));
+    prepare_b_hat_and_twiddles(
+        b_hat,
+        fwd_tw_cache,
+        inv_tw_cache,
+        b,
+        &geom,
+        &mut scratch_allocation.memory(),
+    );
+}
+
+/// An operand pre-transformed for the NTT pipeline, in **owned** storage.
+///
+/// The [`PreparedOperand`] borrows the caller's per-call `Memory`, which ties
+/// it to one call; callers that keep a fixed multiplier across calls (a
+/// modular ring's constants, for example) hold a `PackedOperand` instead and
+/// construct a per-call [`PreparedOperand`] view with
+/// [`PackedOperand::prepared`] — the transform pipeline only reads through it.
+#[derive(Clone, Debug)]
+pub struct PackedOperand {
+    packed: Box<[crate::arch::ntt::Lane]>,
+    b_pack: u32,
+    nn: usize,
+    k_eff: usize,
+    /// Bit length of the prepared operand at preparation time.
+    b_bits: u64,
+    /// Word length of the prepared operand.
+    b_len: usize,
+    /// Word length of the varying side the geometry was selected for.
+    a_len: usize,
+}
+
+impl PackedOperand {
+    /// Pre-transform `b` for repeated use as the fixed side against varying
+    /// sides of exactly `a_len` words, in owned storage.
+    pub fn pack(a_len: usize, b: &[Word]) -> Self {
+        use crate::arch::ntt::Lane;
+
+        let lb = b.len();
+        let (b_pack, nn, k_eff) = select_params(a_len, lb);
+        let mut allocation = MemoryAllocation::new(memory::array_layout::<Lane>(2 * k_eff * nn));
+        let mut mem = allocation.memory();
+        let (cache, _) = mem.allocate_slice_fill::<Lane>(2 * k_eff * nn, 0);
+        let (b_hat, fwd_tw_cache, inv_tw_cache) = split_spectra(&mut *cache, k_eff, nn);
+        prepare_spectra_into(b_hat, fwd_tw_cache, inv_tw_cache, b_pack, nn, k_eff, b);
+        Self {
+            packed: Vec::from(&*cache).into_boxed_slice(),
+            b_pack,
+            nn,
+            k_eff,
+            b_bits: bit_len(b),
+            b_len: lb,
+            a_len,
+        }
+    }
+
+    /// A per-call view over the packed spectra, borrowing `self` (the
+    /// pipeline reads the caches; only preparation writes them).
+    pub fn prepared(&self) -> PreparedOperand<'_> {
+        let (b_hat, rest) = self.packed.split_at(self.k_eff * self.nn);
+        let (fwd_tw_cache, inv_tw_cache) = rest.split_at(self.k_eff * (self.nn / 2));
+        PreparedOperand {
+            b_hat,
+            fwd_tw_cache,
+            inv_tw_cache,
+            b_pack: self.b_pack,
+            nn: self.nn,
+            k_eff: self.k_eff,
+            b_bits: self.b_bits,
+            b_len: self.b_len,
+            a_len: self.a_len,
+        }
+    }
+}
+
 /// Pre-transform an operand for repeated use with
 /// [`add_signed_mul_with_prepared`].
 ///
@@ -509,27 +622,8 @@ pub fn prepare_operand<'a>(
     // 'a).
     let (cache, _): (&'a mut [Lane], Memory<'a>) =
         memory.allocate_slice_fill::<Lane>(2 * k_eff * nn, 0);
-    let (b_hat, rest) = cache.split_at_mut(k_eff * nn);
-    let (fwd_tw_cache, inv_tw_cache) = rest.split_at_mut(k_eff * (nn / 2));
-
-    let geom = NttGeometry {
-        nn,
-        b_pack,
-        k_eff,
-        output_coeffs: 0, // unused by prepare_b_hat_and_twiddles
-    };
-    // The preparation's temporary lanes live in their own short-lived
-    // allocation: the cache slices above borrow the caller's memory for 'a and
-    // cannot lend it out again.
-    let mut scratch_allocation = MemoryAllocation::new(memory::array_layout::<Lane>(2 * nn));
-    prepare_b_hat_and_twiddles(
-        b_hat,
-        fwd_tw_cache,
-        inv_tw_cache,
-        b,
-        &geom,
-        &mut scratch_allocation.memory(),
-    );
+    let (b_hat, fwd_tw_cache, inv_tw_cache) = split_spectra(cache, k_eff, nn);
+    prepare_spectra_into(b_hat, fwd_tw_cache, inv_tw_cache, b_pack, nn, k_eff, b);
 
     PreparedOperand {
         b_hat,

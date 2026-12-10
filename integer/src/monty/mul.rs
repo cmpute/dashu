@@ -12,6 +12,7 @@ use crate::{
     mul,
     primitive::{double_word, extend_word, locate_top_word_plus_one, split_dword},
     sqr,
+    Sign::Positive,
 };
 use alloc::alloc::Layout;
 use core::ops::{Mul, MulAssign};
@@ -236,7 +237,8 @@ pub(crate) fn redc_fused_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr) {
 /// columns) and the second product is a plain full multiplication, so both ride
 /// the subquadratic multiplication dispatches — this variant wins where the
 /// fused loop's quadratic word work dominates, i.e. for large moduli (see
-/// [`threshold::redc_mullo`]).
+/// [`threshold::redc_mullo`]). In the transform band the ring's cached spectra
+/// (the `prepared_*` fields) replace the fixed sides' per-call transforms.
 pub(crate) fn redc_mullo_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr, memory: &mut Memory) {
     let s = ring.modulus.len();
     let modulus = &ring.modulus;
@@ -248,18 +250,36 @@ pub(crate) fn redc_mullo_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr, me
 
     // q = T_lo · c mod B^s — the exact low window of a full-width product.
     let (q, mut sub) = memory.allocate_slice_fill::<Word>(s, 0);
-    let _dropped = mul_low_into(q, &t[..s], &ring.neg_mod_inv, None, &mut sub);
+    if t_lo_nonzero {
+        let prepared = ring
+            .prepared_neg_mod_inv
+            .as_ref()
+            .map(|packed| packed.prepared());
+        let _dropped = mul_low_into(q, &t[..s], &ring.neg_mod_inv, prepared.as_ref(), &mut sub);
+    }
 
     let nq = locate_top_word_plus_one(q);
     if nq > 0 {
-        // P = q·m in full; its words at or above B^s are high_s(P).
+        // P = q·m in full, at the padded width the cached spectra are prepared
+        // for; its high s words are high_s(P).
         let (p, mut sub) = sub.allocate_slice_fill::<Word>(2 * s, 0);
-        mul::multiply(&mut p[..nq + s], &q[..nq], modulus, &mut sub);
+        match ring
+            .prepared_modulus
+            .as_ref()
+            .map(|packed| packed.prepared())
+        {
+            Some(prepared) => {
+                let carry =
+                    mul::ntt::add_signed_mul_with_prepared(p, Positive, q, &prepared, &mut sub);
+                debug_assert!(carry == 0);
+            }
+            None => mul::multiply(p, q, modulus, &mut sub),
+        }
 
         // u = T_hi + high_s(P) + j, assembled in the output half of `t`. The
         // `j` is part of the value, not a carry into the top word: it enters at
         // the bottom of the (s-word) sum and propagates like any other carry.
-        let overflow = add::add_in_place(&mut t[s..2 * s], &p[s..nq + s]);
+        let overflow = add::add_in_place(&mut t[s..2 * s], &p[s..2 * s]);
         let carry = add::add_word_in_place(&mut t[s..2 * s], t_lo_nonzero as Word);
         t[2 * s] += overflow as Word + carry as Word;
         debug_assert!(t[2 * s] <= 1, "the reduced value must stay below 2·B^s");
@@ -664,10 +684,16 @@ mod tests {
             }
         }
 
-        // One shape in the transform band (the products dispatch to the NTT).
+        // One shape in the transform band (the products dispatch to the NTT and
+        // the ring carries cached spectra): mullo against fused, and mullo with
+        // the ring's cached spectra against mullo without them (per-call
+        // transforms) — both fixed sides take both routes.
         let words = 4200;
         let m = odd_modulus(words);
         let r = large_ring(&m);
+        let mut r_plain = r.clone();
+        r_plain.prepared_neg_mod_inv = None;
+        r_plain.prepared_modulus = None;
         let mut allocation = MemoryAllocation::new(mul_memory_requirement(&r));
         let mut memory = allocation.memory();
         let pairs = pairs_of(&m, words);
@@ -675,9 +701,32 @@ mod tests {
             let mut fused = alloc::vec![0 as Word; 2 * words + 1];
             assert!(fill_mul_product(&mut fused, a, b, &mut memory));
             let mut mullo = fused.clone();
+            let mut mullo_plain = fused.clone();
             redc_fused_in_place(&mut fused, &r);
             redc_mullo_in_place(&mut mullo, &r, &mut memory);
+            redc_mullo_in_place(&mut mullo_plain, &r_plain, &mut memory);
             assert_eq!(&fused[words..], &mullo[words..], "{words}-word ring");
+            assert_eq!(
+                &mullo[words..],
+                &mullo_plain[words..],
+                "{words}-word ring, spectra stripped"
+            );
+        }
+    }
+
+    /// The ring caches its two fixed multipliers' spectra exactly when the mullo
+    /// REDC's products dispatch to the transform kernels.
+    #[test]
+    fn test_prepared_spectra_engagement() {
+        let ntt_threshold = crate::mul::threshold::ntt();
+        for words in [3usize, 40, 400, 4200] {
+            let r = large_ring(&odd_modulus(words));
+            let engaged = words >= ntt_threshold;
+            assert_eq!(
+                r.prepared_neg_mod_inv.is_some() && r.prepared_modulus.is_some(),
+                engaged,
+                "{words}-word ring"
+            );
         }
     }
 

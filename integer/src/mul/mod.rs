@@ -236,6 +236,24 @@ pub(crate) mod ntt {
     ) -> SignedWord {
         unreachable!("NTT unavailable on 16-bit-word targets")
     }
+
+    /// Placeholder packed operand; never constructed.
+    #[derive(Clone, Debug)]
+    pub struct PackedOperand {
+        _marker: PhantomData<()>,
+    }
+
+    impl PackedOperand {
+        /// Never called on 16-bit-word targets.
+        pub fn pack(_a_len: usize, _b: &[Word]) -> Self {
+            unreachable!("NTT unavailable on 16-bit-word targets")
+        }
+
+        /// Never called on 16-bit-word targets.
+        pub fn prepared(&self) -> PreparedOperand<'_> {
+            unreachable!("NTT unavailable on 16-bit-word targets")
+        }
+    }
 }
 mod simple;
 pub(crate) mod toom_3;
