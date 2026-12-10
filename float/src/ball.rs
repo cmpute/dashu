@@ -323,7 +323,10 @@ fn finish_mid<const B: Word>(
         Approximation::Exact(f) => (f.into_repr(), Mag::ZERO),
         Approximation::Inexact(f, _) => {
             let mid = f.into_repr();
-            let eps = half_ulp_mag(&mid, prec);
+            // Half a work-ulp bounds the rounding of a `HalfEven`-correctly-rounded mid.
+            // For non-power-of-two bases `ulp_mag` rounds `B^k` up, so half of it still
+            // bounds `½·B^k`.
+            let eps = ulp_mag(&mid, prec).half();
             (mid, eps)
         }
     }
@@ -352,17 +355,6 @@ fn finish_mid_full<const B: Word>(
 pub fn ulp_mag<const B: Word>(mid: &Repr<B>, prec: usize) -> Mag {
     let lead_ub = mid.exponent().saturating_add(mid.digits_ub() as isize);
     Mag::from_base_pow::<B>(lead_ub.saturating_sub(prec as isize))
-}
-
-/// Half a work-ulp of a midpoint: the fresh-ε bound for a result that is
-/// `HalfEven`-correctly rounded at `prec` (`|mid − true| ≤ ½ ulp`). For `B = 2` the
-/// halving is exact; for other bases `ulp_mag` itself is a round-up of `B^k`, so half of
-/// it still bounds `½·B^k`. When `digits_ub` over-estimates the digit count (only within
-/// the f32-log₂ slack of a base-power top), the bound loosens to `(B/2)·ulp` — still
-/// ≥ `½·ulp_exact`.
-#[inline]
-fn half_ulp_mag<const B: Word>(mid: &Repr<B>, prec: usize) -> Mag {
-    ulp_mag(mid, prec).half()
 }
 
 /// `k` ulps of `mid` at `prec` — the currency of `add_error` tail bounds and the cached
