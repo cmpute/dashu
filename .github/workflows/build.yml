@@ -84,7 +84,7 @@ jobs:
           cargo doc -p dashu-python --all-features --no-deps --document-private-items
       # x86_64 has no fused fma by default, so the FMA-NTT backend is compiled out
       # of the run above; this one documents it (rustdoc type-checks private items).
-      - name: cargo doc (dashu-int, +fma: documents the FMA-NTT backend)
+      - name: cargo doc (dashu-int +fma, documents the FMA-NTT backend)
         env:
           RUSTFLAGS: -C target-feature=+fma
           RUSTDOCFLAGS: -D warnings

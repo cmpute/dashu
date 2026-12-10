@@ -138,7 +138,7 @@ jobs:
         run: cargo clippy --all-features --all-targets --workspace --exclude dashu-python -- -D warnings
       # x86_64 has no fused fma by default, so the FMA-NTT backend is
       # compiled out of the runs above; this one compiles it in.
-      - name: Clippy (x86_64, +fma: compiles the FMA-NTT backend)
+      - name: Clippy (x86_64 +fma, compiles the FMA-NTT backend)
         env:
           RUSTFLAGS: -C target-feature=+fma
         run: cargo clippy --all-features --all-targets --workspace --exclude dashu-python -- -D warnings
