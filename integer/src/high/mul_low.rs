@@ -40,14 +40,14 @@ const MIN_THRESHOLD_SIMPLE: usize = 4;
 /// Environment-variable override for the base-case threshold.
 ///
 /// When the `tuning` feature is active the user may set
-/// `DASHU_THRESHOLD_MULLOW_SIMPLE` to override the compile-time default.
+/// `DASHU_THRESHOLD_MUL_LOW_SIMPLE` to override the compile-time default.
 /// Values below [`MIN_THRESHOLD_SIMPLE`] are clamped to that constant.
 mod threshold {
     #[inline]
     pub fn simple() -> usize {
         #[cfg(feature = "tuning")]
         {
-            if let Ok(s) = std::env::var("DASHU_THRESHOLD_MULLOW_SIMPLE") {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_MUL_LOW_SIMPLE") {
                 if let Ok(v) = s.parse::<usize>() {
                     return v.max(super::MIN_THRESHOLD_SIMPLE);
                 }
@@ -465,11 +465,11 @@ mod tests {
 
     /// Compare the windowed sweep against the full-product fallback to find the
     /// base-case threshold. Run with:
-    ///   cargo test -p dashu-int --release -- high::mul_low::tests::crossover_mullow --ignored --nocapture
+    ///   cargo test -p dashu-int --release -- high::mul_low::tests::crossover_mul_low --ignored --nocapture
     #[test]
     #[ignore]
     #[cfg(feature = "std")] // std::time::Instant; a manual tuning aid, not a CI test
-    fn crossover_mullow() {
+    fn crossover_mul_low() {
         use std::time::Instant;
 
         let sizes: &[usize] = &[64, 96, 128, 192, 256, 384, 512, 768, 1024];
