@@ -40,14 +40,14 @@ fn is_min_base_power<const B: Word>(value: &IBig, precision: usize) -> bool {
             None => false,
         }
     } else if B == 10 {
-        // 10^exp = 5^exp << exp: exact binary trailing-zero count must equal `exp`.
+        // 10^exp has exact binary trailing-zero count `exp`, rejecting almost every value
+        // before the power is computed; survivors compare against `shl_digits(1, exp)`,
+        // whose base-10 path multiplies by a single precomputed double-word for the small
+        // exponents that are practically reachable.
         if value.trailing_zeros() != Some(exp) {
             return false;
         }
-        // Check `(|value| >> exp) == 5^exp`; the 5-power is ~30% smaller than 10^exp.
-        let mut mag = value.unsigned_abs();
-        mag >>= exp;
-        mag == UBig::from_word(5).pow(exp)
+        value.abs_cmp(&shl_digits::<10>(&IBig::ONE, exp)).is_eq()
     } else {
         // For any even base B = 2^tz * odd, B^exp has exact trailing-zero count `exp * tz`.
         let tz = B.trailing_zeros() as usize;
@@ -66,11 +66,10 @@ fn is_min_base_power<const B: Word>(value: &IBig, precision: usize) -> bool {
         if bl < est * lb - slack || bl > est * ub + slack {
             return false;
         }
-        let mag = value.unsigned_abs();
-        if &mag % B != 0 {
+        if value.unsigned_abs() % B != 0 {
             return false;
         }
-        mag == UBig::from_word(B).pow(exp)
+        value.abs_cmp(&shl_digits::<B>(&IBig::ONE, exp)).is_eq()
     }
 }
 
