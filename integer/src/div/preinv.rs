@@ -46,7 +46,7 @@ pub(crate) fn is_applicable(lhs_len: usize, rhs_len: usize) -> bool {
 /// `ConstDivisor`) and lent here as views, so no reduction pays their
 /// transforms; both `None` runs the per-block products with their own
 /// transforms.
-pub(crate) struct PreparedSpectra<'a> {
+pub(crate) struct PreparedMultipliers<'a> {
     pub(crate) d: Option<ntt::PreparedOperand<'a>>,
     pub(crate) dinv: Option<ntt::PreparedOperand<'a>>,
 }
@@ -125,7 +125,7 @@ pub(crate) fn div_rem_in_place(
     rhs: &[Word],
     preinv: &[Word],
     fast_div_rhs_top: FastDivideNormalized2,
-    spectra: &PreparedSpectra<'_>,
+    multipliers: &PreparedMultipliers<'_>,
     memory: &mut Memory,
 ) -> bool {
     let n = rhs.len();
@@ -161,7 +161,7 @@ pub(crate) fn div_rem_in_place(
             // quotient word.
             frame.fill(0);
             let _sticky =
-                mul_high_into(frame, preinv, &window[n..], spectra.dinv.as_ref(), &mut memory);
+                mul_high_into(frame, preinv, &window[n..], multipliers.dinv.as_ref(), &mut memory);
             let mut carry = add::add_same_len_in_place(&mut frame[2..n + 2], &window[n..]);
             debug_assert!(!carry || m == lhs_len);
 
@@ -173,7 +173,7 @@ pub(crate) fn div_rem_in_place(
             frame[n + 2] = carry as Word;
             e.fill(0);
             let _sticky_low =
-                mul_low_into(e, &frame[2..n + 3], rhs, spectra.d.as_ref(), &mut memory);
+                mul_low_into(e, &frame[2..n + 3], rhs, multipliers.d.as_ref(), &mut memory);
             for word in e.iter_mut() {
                 *word = !*word;
             }
@@ -236,7 +236,7 @@ pub(crate) fn div_rem_unshifted_in_place(
     shift: u32,
     preinv: &[Word],
     fast_div_rhs_top: FastDivideNormalized2,
-    spectra: &PreparedSpectra<'_>,
+    multipliers: &PreparedMultipliers<'_>,
     memory: &mut Memory,
 ) -> Word {
     // prerequisite: let (shift, fast_div_rhs_top) = normalize(rhs);
@@ -246,7 +246,7 @@ pub(crate) fn div_rem_unshifted_in_place(
     } else {
         0
     };
-    q_top += div_rem_in_place(lhs, rhs, preinv, fast_div_rhs_top, spectra, memory) as Word;
+    q_top += div_rem_in_place(lhs, rhs, preinv, fast_div_rhs_top, multipliers, memory) as Word;
     q_top
 }
 
@@ -319,7 +319,7 @@ mod tests {
         let mut lhs = Buffer::from(x_words);
         let mut allocation =
             MemoryAllocation::new(memory_requirement_exact(lhs.len(), d_words.len()));
-        let spectra = PreparedSpectra {
+        let multipliers = PreparedMultipliers {
             d: None,
             dinv: None,
         };
@@ -329,7 +329,7 @@ mod tests {
             shift,
             &preinv,
             fast_div_top,
-            &spectra,
+            &multipliers,
             &mut allocation.memory(),
         );
 
@@ -430,7 +430,7 @@ mod tests {
                 // packed
                 let mut lhs = Buffer::from(&x[..]);
                 let mut allocation = MemoryAllocation::new(memory_requirement_exact(lhs.len(), n));
-                let spectra = PreparedSpectra {
+                let multipliers = PreparedMultipliers {
                     d: Some(prepared_d.prepared()),
                     dinv: Some(prepared_dinv.prepared()),
                 };
@@ -440,7 +440,7 @@ mod tests {
                     shift,
                     &preinv,
                     fast_div_top,
-                    &spectra,
+                    &multipliers,
                     &mut allocation.memory(),
                 );
                 // unpacked, through the reference-checked helper

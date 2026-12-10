@@ -245,7 +245,7 @@ impl ConstLargeDivisor {
             .filter(|_| div::preinv::is_applicable(words.len(), modulus.len()));
         match preinverse {
             Some(preinv) => {
-                let spectra = div::preinv::PreparedSpectra {
+                let multipliers = div::preinv::PreparedMultipliers {
                     d: self.prepared_d.as_ref().map(|packed| packed.prepared()),
                     dinv: self.prepared_dinv.as_ref().map(|packed| packed.prepared()),
                 };
@@ -258,7 +258,7 @@ impl ConstLargeDivisor {
                     modulus,
                     preinv,
                     self.fast_div_top,
-                    &spectra,
+                    &multipliers,
                     &mut allocation.memory(),
                 )
             }
@@ -287,7 +287,7 @@ impl ConstLargeDivisor {
             .filter(|_| div::preinv::is_applicable(words.len(), modulus.len()));
         match preinverse {
             Some(preinv) => {
-                let spectra = div::preinv::PreparedSpectra {
+                let multipliers = div::preinv::PreparedMultipliers {
                     d: self.prepared_d.as_ref().map(|packed| packed.prepared()),
                     dinv: self.prepared_dinv.as_ref().map(|packed| packed.prepared()),
                 };
@@ -301,7 +301,7 @@ impl ConstLargeDivisor {
                     self.shift,
                     preinv,
                     self.fast_div_top,
-                    &spectra,
+                    &multipliers,
                     &mut allocation.memory(),
                 )
             }
