@@ -132,7 +132,7 @@ jobs:
       - run: cargo build --target aarch64-unknown-linux-gnu --all-features --workspace --exclude dashu-python
       # aarch64 NEON has a fused fma, so this compiles the FMA-NTT backend into
       # the no_std build and exercises its libm scalar fallbacks.
-      - run: cargo check --target aarch64-unknown-linux-gnu -p dashu-int --no-default-features --features fma-ntt
+      - run: cargo check --target aarch64-unknown-linux-gnu -p dashu-int --no-default-features --features fma-ntt --tests
 
   build-thumbv7em:
     name: Build bare metal

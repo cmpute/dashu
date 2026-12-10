@@ -16,30 +16,10 @@
     )
 ))]
 
-use dashu_int::{UBig, Word};
+mod helpers;
 
-const WORD_BITS: usize = Word::BITS as usize;
-
-fn with_env<T>(vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
-    for (name, value) in vars {
-        std::env::set_var(name, value);
-    }
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-    for (name, _) in vars {
-        std::env::remove_var(name);
-    }
-    match result {
-        Ok(v) => v,
-        Err(e) => {
-            let message = e
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| e.downcast_ref::<&str>().copied())
-                .unwrap_or_default();
-            panic!("panicked with {:?}: {}", vars, message)
-        }
-    }
-}
+use dashu_int::UBig;
+use helpers::{operands, product, square, with_env, WORD_BITS};
 
 /// Force the FMA-NTT thresholds low so the shape windows open across the
 /// whole measured range. The balanced and squaring values clamp to their
@@ -53,28 +33,6 @@ fn forced_on() -> Vec<(&'static str, &'static str)> {
         ("DASHU_THRESHOLD_FMA_NTT_BALANCED", "10"),
         ("DASHU_THRESHOLD_FMA_NTT_SQR", "10"),
     ]
-}
-
-/// `2^(p words) - 1` and `2^(q words) - 3`
-fn operands(p: usize, q: usize) -> (UBig, UBig) {
-    (
-        (UBig::ONE << (WORD_BITS * p)) - UBig::ONE,
-        (UBig::ONE << (WORD_BITS * q)) - UBig::from(3u8),
-    )
-}
-
-/// `(2^P - 1)(2^Q - 3) = 2^(P+Q) - 3*2^P - 2^Q + 3`, with no big
-/// multiplication involved (an independent oracle).
-fn product(p: usize, q: usize) -> UBig {
-    (UBig::ONE << (WORD_BITS * (p + q)))
-        - (UBig::from(3u8) << (WORD_BITS * p))
-        - (UBig::ONE << (WORD_BITS * q))
-        + UBig::from(3u8)
-}
-
-/// `(2^P - 1)^2 = 2^(2P) - 2^(P+1) + 1`
-fn square(p: usize) -> UBig {
-    (UBig::ONE << (2 * WORD_BITS * p)) - (UBig::ONE << (WORD_BITS * p + 1)) + UBig::ONE
 }
 
 #[test]

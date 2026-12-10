@@ -118,15 +118,12 @@ impl Plan {
 }
 
 /// Select the transform parameters for operands of `la >= 0`, `lb >= 0`
-/// words, or `None` when no digit width fits any prime count.
+/// words, or `None` when no digit width fits the two-prime capacity.
 ///
-/// The planner enumerates the two- and three-prime capacities and, within
-/// each, the digit widths from the widest down. Wider digits never need a
-/// larger transform (fewer or equal coefficients), so the first feasible
-/// width is that capacity's best; the two capacities then compete on the
-/// estimated transform work `k * len * log2(len)` (three pipelines must buy
-/// their extra cost with a shorter transform — the length cliffs are where
-/// they do), with ties keeping the smaller prime count.
+/// The digit widths are scanned from the widest down. Wider digits never
+/// need a larger transform (fewer or equal coefficients) and minimize the
+/// digit count — hence the pack, pointwise and CRT work — so the first
+/// feasible width is simply the best.
 ///
 /// Feasibility means every non-negative convolution coefficient fits the
 /// capacity: `min(m, n) * (2^b - 1)^2 < P` (checked in the division form to
@@ -172,7 +169,6 @@ pub(crate) fn plan(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
     let la_bits = la_words as u64 * u64::from(Word::BITS);
     let lb_bits = lb_words as u64 * u64::from(Word::BITS);
 
-    let mut best: Option<(usize, u32, u64, u64, u64, usize, u64)> = None;
     // A three-prime arm (P0*P1*P2 ~ 2^150, digits up to 49 bits) was
     // benchmarked and rejected: at the length cliffs where its half-length
     // transform buys a 2x, the third pipeline gives the advantage back and
@@ -180,49 +176,41 @@ pub(crate) fn plan(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
     // there — measured 7-8% faster (2896/5657-word shapes, M1 NEON). The
     // machinery below (k-parameterized pipeline and Garner) stays; re-add
     // the arm here if a per-prime cost improvement changes the balance.
-    let (k, capacity, max_b) = (2usize, (P0 as u128) * (P1 as u128), MAX_DIGIT_BITS_TWO_PRIME);
-    {
-        for b in (MIN_DIGIT_BITS..=max_b).rev() {
-            // ceil division, MSRV-friendly form
-            let m = (la_bits + u64::from(b) - 1) / u64::from(b);
-            let n = (lb_bits + u64::from(b) - 1) / u64::from(b);
-            let t = m.checked_add(n)?.checked_sub(1)?;
-            if t > MAX_LEN_POINTS {
-                continue;
-            }
-            let len = plan_len(t)?;
-            if len as u128 > MAX_LEN_POINTS as u128 {
-                continue;
-            }
-            // min(m,n) * (2^b - 1)^2 < P  <=>  min(m,n) <= (P - 1) / (2^b - 1)^2
-            let digit_max = (1u128 << b) - 1;
-            let coeff_bound = (capacity - 1) / (digit_max * digit_max);
-            if m.min(n) as u128 > coeff_bound {
-                continue;
-            }
-            let cost = k as u64 * transform_mulmods(len);
-            best = match best {
-                Some((_, _, _, _, _, _, best_cost)) if best_cost <= cost => best,
-                _ => Some((k, b, m, n, t, len, cost)),
-            };
-            // The widest feasible width is this capacity's best: narrower
-            // widths only grow the digit count.
-            break;
+    let capacity: u128 = (P0 as u128) * (P1 as u128);
+    for b in (MIN_DIGIT_BITS..=MAX_DIGIT_BITS_TWO_PRIME).rev() {
+        // ceil division, MSRV-friendly form
+        let m = (la_bits + u64::from(b) - 1) / u64::from(b);
+        let n = (lb_bits + u64::from(b) - 1) / u64::from(b);
+        let t = m.checked_add(n)?.checked_sub(1)?;
+        if t > MAX_LEN_POINTS {
+            continue;
         }
+        let len = plan_len(t)?;
+        if len as u128 > MAX_LEN_POINTS as u128 {
+            continue;
+        }
+        // min(m,n) * (2^b - 1)^2 < P  <=>  min(m,n) <= (P - 1) / (2^b - 1)^2
+        let digit_max = (1u128 << b) - 1;
+        let coeff_bound = (capacity - 1) / (digit_max * digit_max);
+        if m.min(n) as u128 > coeff_bound {
+            continue;
+        }
+        // The widest feasible width is simply the best: narrower widths only
+        // grow the digit count.
+        // Every size fits `usize` from here: t <= len <= 2^32 and the module
+        // is only built where pointers are at least 32 bits wide (and sizes
+        // this large cannot be allocated anyway).
+        return Some(Plan {
+            b,
+            m: m as usize,
+            n: n as usize,
+            t: t as usize,
+            len,
+            k: 2,
+            op,
+        });
     }
-    let (k, b, m, n, t, len, _) = best?;
-    // Every size fits `usize` from here: t <= len <= 2^32 and the module is
-    // only built where pointers are at least 32 bits wide (and sizes this
-    // large cannot be allocated anyway).
-    Some(Plan {
-        b,
-        m: m as usize,
-        n: n as usize,
-        t: t as usize,
-        len,
-        k,
-        op,
-    })
+    None
 }
 
 /// Combine the two canonical residues into the unique value in `[0, P)`:
@@ -287,9 +275,8 @@ pub(crate) fn memory_requirement_plan(plan: &Plan, total_words: usize) -> Layout
 /// `ceil(x) + ceil(y) - 1 <= ceil(x + y)`; the transform length is taken as
 /// the next power of two above `t` (an actual plan may pick the shorter
 /// mixed-radix length, which this bound safely overestimates), capped like
-/// any plan. The bound is sized for the
-/// three-prime layout (its spectra and residues carry one extra prime), so
-/// it also covers the two-prime plans. Monotone in `total_cap`, so it also
+/// any plan. The bound is sized for the two-prime layout the planner
+/// selects. Monotone in `total_cap`, so it also
 /// bounds the tail shapes that recursive chunked callers may re-dispatch
 /// into this backend. A square needs strictly less than the multiplication
 /// layout, so the bound covers both operations.
@@ -302,11 +289,7 @@ pub(crate) fn memory_requirement_envelope(total_cap: usize) -> Layout {
         .min(MAX_LEN_POINTS);
     let len_cap = t_cap.max(2).next_power_of_two().min(MAX_LEN_POINTS);
     let lane_words = mem::size_of::<f64>() / mem::size_of::<Word>();
-    let total_words = total_cap
-        + 3 * t_cap as usize
-        + 3 * len_cap as usize * lane_words
-        + len_cap as usize * lane_words
-        + 64;
+    let total_words = total_cap + 2 * t_cap as usize + 3 * len_cap as usize * lane_words + 64;
     memory::array_layout::<Word>(total_words)
 }
 
@@ -390,8 +373,9 @@ fn chunk_transform_butterflies(la: usize, chunk_words: usize, len: usize) -> u64
 /// transform-based multiply at the integer NTT's 48-bit packing over two
 /// primes, weighted by 5/2 for the per-butterfly work a one-shot multiply
 /// pays and the chunk loop amortizes (pack, pointwise, CRT, write-back).
-/// The 48-bit width and the 5/2 weight are calibrated against the measured
-/// plans of `crossover_fma_ntt_chunked_plans`, which they rank correctly.
+/// The 48-bit width and the 5/2 weight are calibrated against measured
+/// plans (best-of-5 timings against the default dispatch), which they
+/// rank correctly.
 fn tail_dispatch_cost(ta: usize, tb: usize) -> u64 {
     let (ta, tb) = if ta >= tb { (ta, tb) } else { (tb, ta) };
     if ta == 0 {
@@ -536,8 +520,8 @@ pub(crate) fn memory_requirement_chunked_plan(plan: &ChunkedPlan, la: usize, lb:
 }
 
 /// Monotone upper bound of [`memory_requirement_chunked_plan`] over every
-/// chunked shape with total operand length `<= total_cap` words and
-/// smaller operand `<= smaller_cap` words.
+/// chunked shape with smaller operand `<= smaller_cap` words (the bound is
+/// independent of the total).
 ///
 /// Every plan at this smaller side has `len <= len_cap` (the largest
 /// candidate length is the `2 * smaller` chunk's convolution at the
@@ -559,7 +543,7 @@ pub(crate) fn memory_requirement_chunked_plan(plan: &ChunkedPlan, la: usize, lb:
 /// at least one full chunk). One nested plan's own budget plus the
 /// chunk-free envelope therefore dominates either case, and level 0's own
 /// budget is alive through both, giving `own + (own + plain)`.
-pub(crate) fn memory_requirement_chunked_envelope(_total_cap: usize, smaller_cap: usize) -> Layout {
+pub(crate) fn memory_requirement_chunked_envelope(smaller_cap: usize) -> Layout {
     let bits_cap = smaller_cap as u128 * 3 * u128::from(Word::BITS);
     let t_cap = u64::try_from((bits_cap + 39) / 40)
         .unwrap_or(u64::MAX)
@@ -985,6 +969,10 @@ fn load_residues(residues: &[u64]) -> f64x8 {
 mod tests {
     use super::*;
     use crate::memory::MemoryAllocation;
+    #[cfg(not(feature = "std"))]
+    use alloc::vec;
+    #[cfg(not(feature = "std"))]
+    use alloc::vec::Vec;
 
     /// Reference schoolbook product as little-endian 64-bit digits (each
     /// u128 entry is kept below 2^64, so `words_from_digits` is lossless).
@@ -1130,9 +1118,6 @@ mod tests {
                 (lcg(&mut state) % P0, lcg(&mut state) % P1, lcg(&mut state) % P2)
             };
             let limbs = garner_three(r0, r1, r2);
-            if limbs[2] >= 1 << 30 || reduce(&limbs, P0) != r0 % P0 {
-                eprintln!("dbg: i={i} r0={r0} r1={r1} r2={r2} limbs={limbs:?}");
-            }
             assert!(limbs[2] < 1 << 30, "ck exceeds 150 bits: {limbs:?}");
             assert_eq!(reduce(&limbs, P0), r0 % P0);
             assert_eq!(reduce(&limbs, P1), r1 % P1);
@@ -1493,7 +1478,7 @@ mod tests {
         ] {
             let plan = plan_chunked(la, lb).expect("chunked plan feasible");
             let exact = memory_requirement_chunked_plan(&plan, la, lb);
-            let env = memory_requirement_chunked_envelope(la + lb, lb);
+            let env = memory_requirement_chunked_envelope(lb);
             assert!(
                 exact.size() <= env.size(),
                 "exact {exact:?} > chunked envelope {env:?} at {la}x{lb} (chunk {})",
@@ -1656,7 +1641,7 @@ mod tests {
                 let a = words(l, 5 + ratio as u64);
                 let b = words(s, 6 + ratio as u64);
                 let layout = {
-                    let chunked = memory_requirement_chunked_envelope(l, s);
+                    let chunked = memory_requirement_chunked_envelope(s);
                     let ntt = crate::mul::ntt::memory_requirement_up_to(l + s, s);
                     let t4 = crate::mul::toom_4::memory_requirement_up_to(s);
                     [chunked, ntt, t4]
@@ -1750,232 +1735,6 @@ mod tests {
                 t_fma,
                 t_default
             );
-        }
-    }
-
-    /// Chunked-plan exploration. The chunked planner inherits
-    /// `chunk_words = 2 * lb` from the integer NTT's scheme, which can push
-    /// the chunk convolution just past a transform-length doubling (e.g.
-    /// 48_000 x 8_000 words lands on len 65_536 with 54% utilization).
-    /// Holding the digit width fixed, this enumerates every transform
-    /// length that can hold a chunk of at least `lb` words — the chunk
-    /// capacity at length `len` is `(len - n + 1) * b / 64` words — and
-    /// measures the 2*lb-capped, the uncapped-capacity and the
-    /// no-tail-aligned chunkings of each length against the integer NTT
-    /// chunked baseline (which chunks at exactly `2 * lb`).
-    ///
-    /// Run on the target machine with native codegen:
-    /// ```sh
-    /// RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
-    ///   --features fma-ntt,tuning --lib crossover_fma_ntt_chunked_plans \
-    ///   -- --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore]
-    #[allow(clippy::let_underscore_must_use)]
-    #[cfg(feature = "std")]
-    fn crossover_fma_ntt_chunked_plans() {
-        use crate::Sign::Positive;
-        use std::time::Instant;
-
-        let shapes: &[(usize, usize)] = &[
-            (1_000, 3_000),  // 3:1, one chunk + a short tail on both sides
-            (1_000, 4_000),  // 4:1, two chunks, no tail
-            (8_000, 48_000), // 6:1 flagship
-            (8_000, 80_000), // 10:1
-        ];
-
-        fn best_time_ms(mut f: impl FnMut()) -> f64 {
-            f(); // warmup
-            let mut best = f64::MAX;
-            for _ in 0..5 {
-                let start = Instant::now();
-                f();
-                let ms = start.elapsed().as_secs_f64() * 1000.0;
-                if ms < best {
-                    best = ms;
-                }
-            }
-            best
-        }
-
-        /// Every feasible plan at `base`'s digit width, scored by the
-        /// butterfly count of its chunk transforms (the tail re-dispatch is
-        /// excluded from the score but shown in the output).
-        fn adaptive_plans(la: usize, lb: usize, base: &ChunkedPlan) -> Vec<(u64, ChunkedPlan)> {
-            let b = u64::from(base.b);
-            let n = base.n as u64;
-            let word_bits = u64::from(Word::BITS);
-            let mut out: Vec<(u64, ChunkedPlan)> = Vec::new();
-            let mut push = |len: u64, chunk: u64| {
-                if chunk < lb as u64 || chunk > la as u64 {
-                    return; // chunk-callback contract, and at least one full chunk
-                }
-                let m = (chunk * word_bits + b - 1) / b;
-                let t = m + n - 1;
-                if t > len {
-                    return;
-                }
-                let fulls = la as u64 / chunk;
-                let log_len = len.trailing_zeros();
-                // Short-spectrum forward + per-chunk forward/inverse, both
-                // primes: 2 * (1 + 2 * fulls) transforms of `len` points.
-                let score = 2 * (1 + 2 * fulls) * (len / 2) * u64::from(log_len);
-                let plan = ChunkedPlan {
-                    b: base.b,
-                    m: m as usize,
-                    n: base.n,
-                    t: t as usize,
-                    len: len as usize,
-                    chunk_words: chunk as usize,
-                };
-                if !out
-                    .iter()
-                    .any(|(_, p)| p.len == plan.len && p.chunk_words == plan.chunk_words)
-                {
-                    out.push((score, plan));
-                }
-            };
-            let mut len: u64 = 2;
-            while len <= base.len as u64 {
-                if len + 1 >= n {
-                    // Maximum words one chunk may hold at this length.
-                    let cap = (len + 1 - n) * b / word_bits;
-                    push(len, 2 * lb as u64); // capped at the integer scheme's shape
-                    push(len, cap); // uncapped capacity
-                                    // Aligned chunking: `ceil(la / cap)` equal chunks that
-                                    // divide `la` exactly (no tail); cap == 0 simply skips.
-                    let la64 = la as u64;
-                    let fulls = cap
-                        .checked_sub(1)
-                        .and_then(|c| la64.checked_add(c))
-                        .and_then(|v| v.checked_div(cap));
-                    if let Some(fulls) = fulls {
-                        let chunk = la64 / fulls;
-                        if chunk * fulls == la64 {
-                            push(len, chunk);
-                        }
-                    }
-                }
-                len *= 2;
-            }
-            assert!(!out.is_empty());
-            out
-        }
-
-        let mut state = 0xBEEF_CAFE_F00D_1234u64;
-        let mut words = |n: usize, salt: u64| -> Vec<Word> {
-            (0..n)
-                .map(|i| {
-                    state = state.wrapping_mul(6364136223846793005).wrapping_add(salt);
-                    (state >> 11) ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                })
-                .collect()
-        };
-
-        // Bring the SoC to steady-state clocks before the first measurement:
-        // millisecond-scale bursts otherwise run at ramp-up frequencies (the
-        // first shape measured cold read ~2-3x slower than steady state).
-        {
-            let wa = words(48_000, 21);
-            let wb = words(8_000, 22);
-            let warm = plan_chunked(48_000, 8_000).expect("chunked plan feasible");
-            let layout = memory::max_layout(
-                crate::mul::ntt::memory_requirement_up_to(56_000, 8_000),
-                memory_requirement_chunked_plan(&warm, 48_000, 8_000),
-            );
-            for _ in 0..15 {
-                let mut alloc = MemoryAllocation::new(layout);
-                let mut mem = alloc.memory();
-                let mut c = vec![0 as Word; 56_000];
-                let _ = add_signed_product_chunked(&mut c, Positive, &wa, &wb, &warm, &mut mem);
-            }
-            for _ in 0..5 {
-                let mut alloc = MemoryAllocation::new(layout);
-                let mut mem = alloc.memory();
-                let mut c = vec![0 as Word; 56_000];
-                let _ = crate::mul::ntt::add_signed_mul(&mut c, Positive, &wa, &wb, &mut mem);
-            }
-        }
-
-        for &(s, l) in shapes {
-            let base = plan_chunked(l, s).expect("chunked plan feasible");
-            let mut plans = adaptive_plans(l, s, &base);
-            plans.sort_by_key(|&(score, _)| score);
-
-            let a = words(l, 11);
-            let b = words(s, 12);
-
-            // One scratch block covering every kernel measured at this shape.
-            let mut layout = crate::mul::ntt::memory_requirement_up_to(l + s, s);
-            for (_, plan) in &plans {
-                layout = memory::max_layout(layout, memory_requirement_chunked_plan(plan, l, s));
-            }
-
-            let mut c_ref = vec![0 as Word; l + s];
-            {
-                let mut alloc = MemoryAllocation::new(layout);
-                let mut mem = alloc.memory();
-                let _ = crate::mul::ntt::add_signed_mul(&mut c_ref, Positive, &a, &b, &mut mem);
-            }
-
-            // Record the integer baseline's actual chunk structure too.
-            let (b_pack, nn_chunk, k_eff) = crate::mul::ntt::select_params(2 * s, s);
-            println!("=== {s} x {l} ===");
-            println!(
-                "intntt: chunk_len={} fulls={} tail={} b_pack={} nn={} k={}",
-                2 * s,
-                l / (2 * s),
-                l % (2 * s),
-                b_pack,
-                nn_chunk,
-                k_eff
-            );
-            let t_int = best_time_ms(|| {
-                let mut alloc = MemoryAllocation::new(layout);
-                let mut mem = alloc.memory();
-                let mut c = vec![0 as Word; l + s];
-                let _ = crate::mul::ntt::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
-            });
-
-            for &(score, plan) in &plans {
-                let mut c = vec![0 as Word; l + s];
-                {
-                    let mut alloc = MemoryAllocation::new(layout);
-                    let mut mem = alloc.memory();
-                    let _ = add_signed_product_chunked(&mut c, Positive, &a, &b, &plan, &mut mem);
-                }
-                assert_eq!(&c[..], &c_ref[..], "plan mismatch at {s}x{l}");
-                let t = best_time_ms(|| {
-                    let mut alloc = MemoryAllocation::new(layout);
-                    let mut mem = alloc.memory();
-                    let mut c = vec![0 as Word; l + s];
-                    let _ = add_signed_product_chunked(&mut c, Positive, &a, &b, &plan, &mut mem);
-                });
-                let tail_words = l % plan.chunk_words;
-                let tail_str = if tail_words == 0 {
-                    "-".to_string()
-                } else if tail_words >= s {
-                    format!("{tail_words}x{s}")
-                } else {
-                    format!("{s}x{tail_words}")
-                };
-                println!(
-                    "fma: b={} len={} util={:>2}% chunk={} fulls={} tail={} score={}{} : \
-                     {:.3} ms ({:.3}x intntt)",
-                    plan.b,
-                    plan.len,
-                    plan.t * 100 / plan.len,
-                    plan.chunk_words,
-                    l / plan.chunk_words,
-                    tail_str,
-                    score,
-                    if plan == base { " <- planner" } else { "" },
-                    t,
-                    t / t_int
-                );
-            }
-            println!();
         }
     }
 }

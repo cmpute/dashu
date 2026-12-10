@@ -14,8 +14,9 @@
 
 import re
 import shutil
+import sys
 
-fma_only = '--fma-only' in __import__('sys').argv
+fma_only = '--fma-only' in sys.argv
 
 if not fma_only:
     # Strip criterion from dev-dependencies and postgres from float's dev-deps.

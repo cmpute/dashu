@@ -87,16 +87,7 @@ pub(crate) fn inverse(
         return;
     }
     dit_sweep(a, len, field, omega_inv, scratch);
-    // Scale by the inverse of len (len is a power of two below 2^32).
-    let inv_len = inverse_power_of_two_mod_p(len.trailing_zeros(), field.modulus_u64()) as f64;
-    debug_assert!(inv_len < field.modulus());
-    for chunk in a[..len].chunks_exact_mut(8) {
-        let v = load8(chunk, 0);
-        store8(chunk, 0, field.mulmod_lanes(v, f64x8::splat(inv_len)));
-    }
-    for x in &mut a[len - len % 8..] {
-        *x = field.mulmod(*x, inv_len);
-    }
+    scale_by_inverse_len(a, len, field);
 }
 
 /// Stage-major twiddle table for transforms of `len` points in one
@@ -198,16 +189,7 @@ pub(crate) fn forward_with_table(a: &mut [f64], len: usize, field: Field, table:
         mixed_dif_pair_impl(None, a, field, omega3, omega3sq, frac, stage);
         return;
     }
-    for stage in (1..=len.trailing_zeros()).rev() {
-        let m = 1usize << stage;
-        let h = m / 2;
-        let w = &table[h - 1..2 * h - 1];
-        if m < 16 {
-            scalar_stage_dif(a, None, len, m, h, field, w);
-        } else {
-            simd_stage_dif(a, None, len, m, h, field, w);
-        }
-    }
+    dif_prebuilt(a, len, field, table);
 }
 
 /// In-place inverse transform over a [`build_stage_table`] layout built
@@ -238,7 +220,12 @@ pub(crate) fn inverse_with_table(a: &mut [f64], len: usize, field: Field, table:
         return;
     }
     dit_prebuilt(a, len, field, table);
-    // Scale by the inverse of len (len is a power of two below 2^32).
+    scale_by_inverse_len(a, len, field);
+}
+
+/// Scale `a[..len]` by the inverse of `len` on lanes (len a power of two
+/// below 2^32): the shared normalization tail of the inverse transforms.
+fn scale_by_inverse_len(a: &mut [f64], len: usize, field: Field) {
     let inv_len = inverse_power_of_two_mod_p(len.trailing_zeros(), field.modulus_u64()) as f64;
     debug_assert!(inv_len < field.modulus());
     for chunk in a[..len].chunks_exact_mut(8) {
@@ -719,6 +706,8 @@ fn simd_stage_dit(
         simd_block_dit(lo, hi, scratch, h, field);
     }
 }
+/// Load eight consecutive lane values starting at element `i`.
+#[inline]
 fn load8(buf: &[f64], i: usize) -> f64x8 {
     let mut arr = [0.0f64; 8];
     arr.copy_from_slice(&buf[i..i + 8]);
@@ -755,6 +744,10 @@ fn inverse_power_of_two_mod_p(k: u32, p: u64) -> u64 {
 mod tests {
     use super::*;
     use crate::mul::fma_ntt::field::{OMEGA0, OMEGA1, OMEGA_INV0, OMEGA_INV1, P0};
+    #[cfg(not(feature = "std"))]
+    use alloc::vec;
+    #[cfg(not(feature = "std"))]
+    use alloc::vec::Vec;
 
     fn omega_of(field: Field) -> (f64, f64) {
         if field.modulus_u64() == P0 {

@@ -207,80 +207,38 @@ pub fn memory_requirement_exact(len: usize) -> Layout {
 /// length `<= max_len` words.
 ///
 /// The exact budget is piecewise-monotone: each engine's own budget grows
-/// with the operand length, but the claim windows interleave. Most visibly,
-/// a `DASHU_THRESHOLD_NTT_SQR` value tuned below the FMA squaring threshold
-/// hands the stretch in between to the integer NTT — an order-of-magnitude
-/// bigger budget — while the FMA engine keeps the window above its own
-/// threshold, so the exact budget *drops* at that seam. Callers that
-/// reserve once for the largest square of a recursion (the root recursions
-/// square at n/2, n/4, ... words under a single reservation) must dominate
-/// every budget below their bound, and this sweep does: the peak of every
-/// piecewise-monotone piece sits at its upper edge, and the edges are the
-/// kernel thresholds, the digit-width switch points of the FMA planner and,
-/// per transform length, the lower/upper edges of the FMA utilization
-/// window. Evaluating the exact budget at each edge (plus one neighbor on
-/// the far side, so the adjacent piece's own peak is caught) therefore
-/// dominates every budget in `[1, max_len]`.
-pub(crate) fn memory_requirement_up_to(max_len: usize) -> Layout {
-    let mut best = memory::zero_layout();
-    let mut eval = |len: u64| {
-        if len >= 1 && len <= max_len as u64 {
-            best = memory::max_layout(best, memory_requirement_exact(len as usize));
-        }
-    };
-
-    // Kernel thresholds: the seams of the ladder below the tier (and one
-    // length on each side, so both adjoining pieces' peaks are evaluated).
-    #[cfg(all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        ),
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    ))]
-    let fma_ntt_sqr_edge = Some(threshold::fma_ntt_sqr() as u64);
-    #[cfg(not(all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        ),
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    )))]
-    let fma_ntt_sqr_edge: Option<u64> = None;
-    let mut edges = alloc::vec![
-        threshold::simple(),
-        threshold::karatsuba(),
-        threshold::toom4(),
-        threshold::ntt(),
-    ];
-    if let Some(edge) = fma_ntt_sqr_edge {
-        edges.push(edge as usize);
+/// with the operand length, but the claim windows interleave — most
+/// visibly, a `DASHU_THRESHOLD_NTT_SQR` value tuned below the FMA squaring
+/// threshold hands the stretch in between to the integer NTT (an
+/// order-of-magnitude bigger budget) while the FMA engine keeps the window
+/// above its own threshold, so the exact budget *drops* at that seam.
+/// Callers that reserve once for the largest square of a loop whose
+/// operands can be shorter (the root and power recursions square at
+/// n/2, n/4, ... words; the modular loops trim leading zero words) must
+/// dominate every budget below their bound. Four monotone bounds cover
+/// all of them: the exact budget at `max_len` (whichever engine claims
+/// the top length, and the piecewise path beyond the largest transform),
+/// the exact budget at the top ladder length (the Toom ladder below the
+/// transform threshold is monotone), the integer NTT's own budget
+/// (monotone in the operand lengths, so it bounds every length the tier's
+/// integer arm can claim below), and the FMA engine's envelope over every
+/// shape with the operand's total (a square of at most `max_len` words),
+/// which bounds every length its windows claim.
+pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
+    // the two engine terms below are compiled out on 16-bit configurations,
+    // where the exact budget (monotone there) is the whole story
+    #[cfg_attr(any(force_bits = "16", target_pointer_width = "16"), allow(unused_mut))]
+    let mut best = memory::max_layout(
+        memory_requirement_exact(max_len),
+        memory_requirement_exact(max_len.min(threshold::ntt())),
+    );
+    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    {
+        best = memory::max_layout(
+            best,
+            crate::mul::ntt::memory_requirement_up_to(max_len.saturating_mul(2), max_len),
+        );
     }
-    for &edge in &edges {
-        eval(edge.saturating_sub(1) as u64);
-        eval(edge as u64);
-        eval(edge.saturating_add(1) as u64);
-    }
-
-    // The FMA planner's kinks: digit-width switch points (where the widest
-    // feasible width steps down) and, per transform length, the utilization
-    // window's edges. A transform length P claims the square lengths whose
-    // significant coefficients `t = 2 * m - 1` (m = ceil(len * 64 / b)
-    // packed digits) satisfy 10 * t >= 7 * P and `plan_len(t) = P`, i.e.
-    // m in [m_min, m_max]; in length space each m bound becomes an edge at
-    // `b * bound / 64`.
     #[cfg(all(
         feature = "fma-ntt",
         any(
@@ -295,57 +253,11 @@ pub(crate) fn memory_requirement_up_to(max_len: usize) -> Layout {
         ))
     ))]
     {
-        use crate::mul::fma_ntt::field::{P0, P1};
-        use crate::mul::fma_ntt::{MAX_DIGIT_BITS_TWO_PRIME, MIN_DIGIT_BITS};
-        let bits = u64::from(Word::BITS);
-        let capacity: u128 = (P0 as u128) * (P1 as u128);
-        // Where each digit width stops being feasible: m exceeds the
-        // two-prime capacity bound, so the planner steps down to the next
-        // width and the per-length digit count (hence the budget) jumps.
-        for b in MIN_DIGIT_BITS..=MAX_DIGIT_BITS_TWO_PRIME {
-            let digit_max = (1u128 << b) - 1;
-            let coeff_bound = ((capacity - 1) / (digit_max * digit_max)) as u64;
-            let switch = b as u64 * coeff_bound / bits + 1;
-            eval(switch.saturating_sub(1));
-            eval(switch);
-            eval(switch.saturating_add(1));
-        }
-        // Utilization windows per transform length, smallest first; past
-        // the smallest lower edge beyond `max_len` every later window is
-        // further out.
-        let (mut p2, mut p3) = (2u64, 6u64);
-        loop {
-            let p = p2.min(p3);
-            // 10 * (2 * m_min - 2) < 7 * P <= 10 * (2 * m_min - 1): the
-            // smallest digit count passing the 7/10 floor at this length.
-            let t_min = (7 * p + 9) / 10;
-            let m_min = (t_min + 2) / 2;
-            let m_max = (p + 1) / 2;
-            let lo_first = MIN_DIGIT_BITS as u64 * m_min.saturating_sub(1) / bits + 1;
-            if lo_first > max_len as u64 {
-                break;
-            }
-            for b in MIN_DIGIT_BITS as u64..=MAX_DIGIT_BITS_TWO_PRIME as u64 {
-                let l_lo = b * m_min.saturating_sub(1) / bits + 1;
-                let l_hi = b * m_max / bits;
-                if l_lo > max_len as u64 {
-                    continue;
-                }
-                eval(l_lo.saturating_sub(1));
-                eval(l_lo);
-                eval(l_hi);
-                eval(l_hi + 1);
-            }
-            if p2 == p {
-                p2 = p2.saturating_mul(2);
-            }
-            if p3 == p {
-                p3 = p3.saturating_mul(2);
-            }
-        }
+        best = memory::max_layout(
+            best,
+            crate::mul::fma_ntt::memory_requirement_envelope(max_len.saturating_mul(2)),
+        );
     }
-
-    eval(max_len as u64);
     best
 }
 
@@ -360,7 +272,9 @@ pub(crate) fn memory_requirement_up_to(max_len: usize) -> Layout {
 pub(crate) fn sqr_memory_requirement(n: usize) -> Layout {
     memory::add_layout(
         memory::array_layout::<Word>(2 * n),
-        memory::max_layout(memory_requirement_exact(n), div::memory_requirement_exact(2 * n, n)),
+        // the modular loops square reduced values whose leading zero words
+        // are trimmed, so the squaring budget must cover shorter shapes too
+        memory::max_layout(memory_requirement_envelope(n), div::memory_requirement_exact(2 * n, n)),
     )
 }
 
@@ -425,16 +339,16 @@ mod threshold_tests {
     /// grow monotonically: the root and power recursions square at decreasing
     /// sizes under a single reservation computed from the top size.
     #[test]
-    fn test_memory_requirement_up_to_is_monotone() {
+    fn test_memory_requirement_envelope_is_monotone() {
         let mut prev = 0usize;
         for max_len in (4..=2000).step_by(7) {
-            let bound = memory_requirement_up_to(max_len).size();
+            let bound = memory_requirement_envelope(max_len).size();
             assert!(bound >= prev, "range bound regressed at max_len={max_len}: {bound} < {prev}");
             assert!(bound >= memory_requirement_exact(max_len).size());
             prev = bound;
         }
         // domination over a dense sweep at the largest bound
-        let bound = memory_requirement_up_to(2000).size();
+        let bound = memory_requirement_envelope(2000).size();
         for len in 4..=2000 {
             assert!(
                 bound >= memory_requirement_exact(len).size(),

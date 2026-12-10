@@ -393,10 +393,7 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma
         // division and GCD recursions can reach them through envelopes
         // too.
         if include_chunked_fma && cap >= threshold::fma_ntt_chunked() {
-            best = memory::max_layout(
-                best,
-                fma_ntt::memory_requirement_chunked_envelope(total_cap, cap),
-            );
+            best = memory::max_layout(best, fma_ntt::memory_requirement_chunked_envelope(cap));
         }
     }
     best

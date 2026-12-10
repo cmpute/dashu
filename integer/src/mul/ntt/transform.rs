@@ -37,9 +37,7 @@ pub fn precompute_twiddles<R: Reducer<Lane>>(
 
 /// Bit-reverse `a` in place.  Length must be a power of two.
 ///
-/// Generic over the element type: the FMA-NTT backend reuses the same
-/// permutation for its `f64` arrays.
-pub fn bit_reverse<T>(a: &mut [T]) {
+pub fn bit_reverse(a: &mut [Lane]) {
     let n = a.len();
     assert!(n.is_power_of_two());
     let log_n = n.trailing_zeros();

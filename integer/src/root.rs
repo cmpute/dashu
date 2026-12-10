@@ -32,7 +32,7 @@ pub fn memory_requirement_sqrt_rem(n: usize) -> Layout {
         // range bound over the smaller sizes, not the exact budget at n
         // (the exact budget is piecewise-monotone under tuned thresholds).
         memory::max_layout(
-            sqr::memory_requirement_up_to(n),
+            sqr::memory_requirement_envelope(n),
             div::memory_requirement_exact(n, n - n / 2),
         )
     }
@@ -243,7 +243,7 @@ pub fn memory_requirement_nth_root(bits: usize, root_bits: usize, n: usize) -> L
             // the largest squaring — as a range bound: the Newton iteration's
             // squares run over smaller sizes too, and the exact budget is
             // piecewise-monotone under tuned thresholds
-            sqr::memory_requirement_up_to(capacities.pow_cap / 2 + 1),
+            sqr::memory_requirement_envelope(capacities.pow_cap / 2 + 1),
             // the products by the odd part of the estimate
             mul::memory_chain_budget_envelope(capacities.buf_cap, capacities.cap),
             // the division, whatever the length of the power turns out to be

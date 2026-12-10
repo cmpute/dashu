@@ -362,6 +362,23 @@ mod fma_ntt_dispatch_tests {
     }
 }
 
+/// FMA-NTT backend: exact modular arithmetic on `f64` lanes over two Proth
+/// primes near `2^50`, processed eight lanes at a time with `wide::f64x8`.
+/// Only built for 64-bit words and only with the `fma-ntt` feature.
+#[cfg(all(
+    feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+pub(crate) mod fma_ntt;
 mod helpers;
 mod karatsuba;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
@@ -447,10 +464,6 @@ mod simple;
 pub(crate) mod toom_3;
 mod toom_4;
 mod toom_4_2;
-
-/// FMA-NTT backend: exact modular arithmetic on `f64` lanes over two Proth
-/// primes near `2^50`, processed eight lanes at a time with `wide::f64x8`.
-/// Only built for 64-bit words and only with the `fma-ntt` feature.
 #[cfg(all(
     feature = "fma-ntt",
     any(
@@ -465,6 +478,14 @@ mod toom_4_2;
     ))
 ))]
 pub(crate) mod fma_ntt;
+mod helpers;
+mod karatsuba;
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+pub(crate) mod ntt;
+mod simple;
+pub(crate) mod toom_3;
+mod toom_4;
+mod toom_4_2;
 
 /// The transform tier: one dispatch position of the multiplication ladder,
 /// occupied per shape window by competing engines (the integer NTT and the

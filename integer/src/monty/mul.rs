@@ -147,7 +147,10 @@ impl<'a> Montgomery<'a> {
 fn product_fill_budget(s: usize) -> Layout {
     memory::max_layout(
         mul::memory_requirement_up_to_operand_len(s),
-        sqr::memory_requirement_exact(s),
+        // fill_sqr_product trims the leading zero words before squaring, so
+        // the squaring budget must cover shorter shapes too (the exact
+        // budget is piecewise-monotone under tuned thresholds)
+        sqr::memory_requirement_envelope(s),
     )
 }
 
