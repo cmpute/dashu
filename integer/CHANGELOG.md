@@ -9,6 +9,13 @@
   words of window it sweeps the product triangle at about half the cost of a full
   schoolbook multiplication (2.4× at 40 words); above that it falls back to the
   subquadratic full multiplication of the window-trimmed operands.
+- `high::sqr_low(a, out_words)`: the squaring counterpart — the exact low `out_words`
+  words of `a²` with the same sticky flag. Unlike `mul_low` it ships without a
+  windowed sweep band: squaring already exploits its symmetric triangle recursively
+  (Karatsuba/Toom square cheaper than the equivalent multiply), and a quarter-square
+  windowed sweep measured break-even at best against the dispatching `sqr`, so the
+  kernel computes the full square of the window-trimmed operand and keeps the low
+  words; the value here is the exact-window API, not a speedup.
 - The constant-divisor block kernel (`ConstDivisor::new_with_full_preinv`) recovers the
   exact residual of each block from the low `n + 1` words of `q̂·d` through `mul_low`
   instead of multiplying the full product, halving that step for divisors up to ~256

@@ -51,17 +51,21 @@
 //! The low part is exact by construction (its dropped terms lie strictly
 //! above every kept column); that is the property the constant-divisor block
 //! kernel uses to recover each block's exact residual from the low words of
-//! its quotient-estimate product alone.
+//! its quotient-estimate product alone. [`sqr_low`](crate::high::sqr_low) is
+//! the squaring member of the low family: its symmetric triangle sweeps a
+//! quarter of the full product's terms, half of [`mul_low`](crate::high::mul_low).
 
 mod div;
 mod mul;
 mod mul_low;
 mod sqr;
+mod sqr_low;
 
 pub use div::div_high;
 pub use mul::mul_high;
 pub use mul_low::mul_low;
 pub use sqr::sqr_high;
+pub use sqr_low::sqr_low;
 
 // Slice-level kernels, shared with the constant-divisor block division (div::preinv).
 pub(crate) use mul::{memory_requirement_up_to, mul_high_into};
