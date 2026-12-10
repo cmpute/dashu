@@ -139,13 +139,6 @@ impl<'a> Montgomery<'a> {
     }
 }
 
-/// Whether the mul_low-based REDC runs for a ring (the fused per-limb loop
-/// otherwise). The reduction dispatch and the scratch budget branch on this
-/// together, so the budget always describes the route that will run.
-fn uses_mul_low(ring: &MontgomeryLargeRepr) -> bool {
-    ring.modulus.len() >= threshold::redc_mul_low()
-}
-
 /// Scratch budget of the operand-product fill (shared by both reduction
 /// variants). The leading zero words of the operands are trimmed before
 /// multiplying, so the product can have any shape with operands of at most `s`
@@ -177,13 +170,14 @@ fn redc_mul_low_budget(s: usize) -> Layout {
 
 /// Temporary scratch space required for Montgomery multiplication on a large
 /// ring: the product buffer plus the budget of the route the ring's size
-/// selects (see [`uses_mul_low`]).
+/// selects — the same predicate the reduction dispatch applies, so the budget
+/// always describes the route that will run.
 pub(crate) fn mul_memory_requirement(ring: &MontgomeryLargeRepr) -> Layout {
     let s = ring.modulus.len();
     memory::add_layout(
         // Product buffer: 2s words for a*b plus one word for the REDC carry.
         memory::array_layout::<Word>(2 * s + 1),
-        if uses_mul_low(ring) {
+        if ring.modulus.len() >= threshold::redc_mul_low() {
             redc_mul_low_budget(s)
         } else {
             // The fused per-limb REDC is in place; the scratch serves the operand
