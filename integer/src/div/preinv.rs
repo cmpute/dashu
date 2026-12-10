@@ -21,10 +21,14 @@ use crate::{
     buffer::Buffer,
     cmp, div,
     helper_macros::debug_assert_zero,
-    high::{memory_requirement_up_to as mul_high_memory_up_to, mul_high_into},
+    high::{
+        memory_requirement_up_to as mul_high_memory_up_to, mul_high_into, mul_low_into,
+        mul_low_memory_exact,
+    },
     math::FastDivideNormalized2,
     memory::{self, Memory, MemoryAllocation},
-    mul, shift, Sign,
+    mul::ntt,
+    shift,
 };
 use alloc::{alloc::Layout, boxed::Box};
 
@@ -34,6 +38,62 @@ use alloc::{alloc::Layout, boxed::Box};
 #[inline]
 pub(crate) fn is_applicable(lhs_len: usize, rhs_len: usize) -> bool {
     lhs_len >= 2 * rhs_len
+}
+
+/// Scratch layout of a prepared NTT operand for a varying side of `a_len` words
+/// and a prepared side of `b_len` words (see `ntt::prepare_operand`).
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+fn prepared_operand_layout(a_len: usize, b_len: usize) -> Layout {
+    let (_, nn, k_eff) = ntt::select_params(a_len, b_len);
+    memory::array_layout::<crate::arch::ntt::Lane>(2 * k_eff * nn)
+}
+
+/// Scratch layouts for the block kernel's two prepared spectra — the divisor
+/// (against `n + 1`-word varying sides) and the reciprocal's top `k = n − n/4`
+/// words (against `k`-word sides). On word widths without transform kernels
+/// nothing is ever prepared and no scratch is needed.
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+fn spectra_layouts(n: usize) -> (Layout, Layout) {
+    let l = n / 4;
+    let k = n - l;
+    (prepared_operand_layout(n + 1, n), prepared_operand_layout(k, k))
+}
+
+#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+fn spectra_layouts(_n: usize) -> (Layout, Layout) {
+    (memory::zero_layout(), memory::zero_layout())
+}
+
+/// Pre-transform the block kernel's two fixed multipliers — the divisor (the
+/// residual step) and the reciprocal's top `k = n − n/4` words (the estimate
+/// step; the exact block multiplies the TOP `k` words, `preinv[l..]`) — once
+/// for the whole reduction instead of once per block. The spectra borrow the
+/// two scratch allocations, which must outlive the returned operands.
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+fn prepare_spectra<'a>(
+    rhs: &[Word],
+    preinv: &[Word],
+    spectra_d: &'a mut Memory<'a>,
+    spectra_dinv: &'a mut Memory<'a>,
+) -> (Option<ntt::PreparedOperand<'a>>, Option<ntt::PreparedOperand<'a>>) {
+    let n = rhs.len();
+    let l = n / 4;
+    let k = n - l;
+    let prepared_d =
+        (n >= crate::mul::threshold::ntt()).then(|| ntt::prepare_operand(n + 1, rhs, spectra_d));
+    let prepared_dinv = (k >= crate::mul::threshold::ntt())
+        .then(|| ntt::prepare_operand(k, &preinv[l..], spectra_dinv));
+    (prepared_d, prepared_dinv)
+}
+
+#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+fn prepare_spectra<'a>(
+    _rhs: &[Word],
+    _preinv: &[Word],
+    _spectra_d: &'a mut Memory<'a>,
+    _spectra_dinv: &'a mut Memory<'a>,
+) -> (Option<ntt::PreparedOperand<'a>>, Option<ntt::PreparedOperand<'a>>) {
+    (None, None)
 }
 
 /// Compute the low `n` words of `floor(B² / (divisor + 1))`, where `B = 2^(WORD_BITS·n)`
@@ -76,13 +136,14 @@ pub(crate) fn compute_preinverse(normalized_divisor: &[Word]) -> Box<[Word]> {
 pub(crate) fn memory_requirement_exact(lhs_len: usize, rhs_len: usize) -> Layout {
     debug_assert!(is_applicable(lhs_len, rhs_len));
     // One (rhs_len+3)-word accumulator for the quotient estimate (doubling as the
-    // high-half product window), then the scratch of the two multiplication kernels,
-    // which run in sequence and can reuse the same region.
+    // high-half product window) and one (rhs_len+1)-word buffer for the exact
+    // residual, then the scratch of the two multiplication kernels, which run in
+    // sequence and can reuse the same region.
     let block_memory = memory::add_layout(
-        memory::array_layout::<Word>(rhs_len + 3),
+        memory::array_layout::<Word>(2 * rhs_len + 4),
         memory::max_layout(
             mul_high_memory_up_to(rhs_len),
-            mul::memory_requirement_exact(2 * rhs_len, rhs_len),
+            mul_low_memory_exact(rhs_len + 1, rhs_len, rhs_len + 1),
         ),
     );
     // After the full blocks are consumed, `tail_len = rhs_len + (lhs_len % rhs_len)` words
@@ -119,10 +180,30 @@ pub(crate) fn div_rem_in_place(
     let lhs_len = lhs.len();
     let mut m = lhs_len;
     {
-        // Scratch: the high `n` words (`[2..n+2]`) hold the block quotient estimate, first as
-        // the high half of `dinv * H`, then as the estimate itself; `[0..2]` and `[n+2]` are
-        // the error guard columns of the high-half product.
-        let (product, mut memory) = memory.allocate_slice_fill::<Word>(n + 3, 0);
+        // In the transform range the fixed multipliers of the two per-block
+        // products — the divisor (step 2) and the reciprocal's high words
+        // (step 1's exact block) — are pre-transformed once for the whole
+        // reduction instead of once per block. Each spectrum lives in its own
+        // allocation (hoisted to this scope so the prepared operands can
+        // borrow it for the whole reduction) so that the per-block scratch
+        // (the passed-in memory) remains independently borrowable. On word
+        // widths without transform kernels nothing is prepared and the
+        // per-block products run their own transforms.
+        let (spectra_d_layout, spectra_dinv_layout) = spectra_layouts(n);
+        let mut spectra_d = MemoryAllocation::new(spectra_d_layout);
+        let mut spectra_dinv = MemoryAllocation::new(spectra_dinv_layout);
+        let mut spectra_d_memory = spectra_d.memory();
+        let mut spectra_dinv_memory = spectra_dinv.memory();
+        let (prepared_d, prepared_dinv) =
+            prepare_spectra(rhs, preinv, &mut spectra_d_memory, &mut spectra_dinv_memory);
+
+        // Scratch: `[0..n+3]` is the high-half product frame of the estimate step, whose
+        // window `[2..n+2]` then holds the block quotient estimate (`[n+2]` its carry
+        // word, making the estimate an `(n+1)`-word number); `[n+3..2n+4]` holds the
+        // exact residual `e = x − q̂·d` as an `(n+1)`-word value.
+        let (scratch, mut memory) = memory.allocate_slice_fill::<Word>(2 * n + 4, 0);
+        let (frame, e) = scratch.split_at_mut(n + 3);
+        let e = &mut e[..n + 1];
 
         while m >= 2 * n {
             let window = &mut lhs[m - 2 * n..m];
@@ -131,44 +212,51 @@ pub(crate) fn div_rem_in_place(
             // first has H below the divisor (the previous remainder), so the estimate cannot
             // exceed one block there; on the first window an overflow becomes the top
             // quotient word.
-            product.fill(0);
-            let _sticky = mul_high_into(product, preinv, &window[n..], &mut memory);
-            let mut carry = add::add_same_len_in_place(&mut product[2..n + 2], &window[n..]);
+            frame.fill(0);
+            let _sticky =
+                mul_high_into(frame, preinv, &window[n..], prepared_dinv.as_ref(), &mut memory);
+            let mut carry = add::add_same_len_in_place(&mut frame[2..n + 2], &window[n..]);
             debug_assert!(!carry || m == lhs_len);
 
-            // Subtract the estimated product. The estimate never over-shoots the quotient, so
-            // the remainder stays non-negative; a carried estimate contributes its top block.
-            let rem_carry =
-                mul::add_signed_mul(window, Sign::Negative, &product[2..n + 2], rhs, &mut memory);
-            debug_assert_zero!(rem_carry);
-            if carry {
-                let underflow = add::sub_in_place(&mut window[n..], rhs);
-                debug_assert!(!underflow);
+            // Recover the exact residual e = x − q̂·d from the low `n + 1` words of the
+            // product alone (the short-product kernel returns them exactly): since the
+            // estimate never over-shoots the quotient and misses it by at most a handful of
+            // units, `0 ≤ e < (C+1)·d < B^{n+1}`, so the `(n+1)`-word residue of the
+            // subtraction pins `e` exactly.
+            frame[n + 2] = carry as Word;
+            e.fill(0);
+            let _sticky_low =
+                mul_low_into(e, &frame[2..n + 3], rhs, prepared_d.as_ref(), &mut memory);
+            for word in e.iter_mut() {
+                *word = !*word;
             }
+            let neg_carry = add::add_one_in_place(e);
+            let sub_carry = add::add_same_len_in_place(e, &window[..n + 1]);
+            let _ = (neg_carry, sub_carry);
 
-            // Recover the exact quotient: while the remainder exceeds one block, subtract rhs
-            // and count up; then at most one more subtraction brings it below rhs. Counting up
-            // may carry out of the estimate's words on the first window, where the block
-            // quotient can reach two blocks; the carried unit is kept in `carry`.
-            while window[n..].iter().any(|&word| word != 0) {
-                let underflow = add::sub_in_place(window, rhs);
-                debug_assert!(!underflow);
-                if add::add_one_in_place(&mut product[2..n + 2]) {
+            // Recover the exact quotient: subtract `d` from `e` while it exceeds the divisor,
+            // counting up the estimate. The estimate's own analysis bounds `e = x − q̂·d` by
+            // `(H/B)·(s + dinv) + d·(B−1)/B + H + L < 5B` (all quantities below `B`), to
+            // which the short-product error of the estimate adds at most `n + 2` units of
+            // `d`; with `d ≥ B/2` at most `n + 12` rounds occur. Counting up may carry out
+            // of the estimate's words on the first window, where the block quotient can
+            // reach two blocks; the carried unit is kept in `carry`.
+            let mut steps = 0;
+            while e[n] != 0 || cmp::cmp_same_len(&e[..n], rhs).is_ge() {
+                let borrow = add::sub_same_len_in_place(&mut e[..n], rhs);
+                debug_assert!(e[n] >= borrow as Word);
+                e[n] -= borrow as Word;
+                if add::add_one_in_place(&mut frame[2..n + 2]) {
                     debug_assert!(!carry, "block quotient must stay below two blocks");
                     carry = true;
                 }
-            }
-            if cmp::cmp_same_len(&window[..n], rhs).is_ge() {
-                let underflow = add::sub_same_len_in_place(&mut window[..n], rhs);
-                debug_assert!(!underflow);
-                if add::add_one_in_place(&mut product[2..n + 2]) {
-                    debug_assert!(!carry, "block quotient must stay below two blocks");
-                    carry = true;
-                }
+                steps += 1;
+                debug_assert!(steps <= n + 16, "correction steps: {steps}");
             }
 
-            // The exact quotient block replaces the consumed high half of the window.
-            window[n..].copy_from_slice(&product[2..n + 2]);
+            // The exact remainder and quotient block replace the consumed window.
+            window[..n].copy_from_slice(&e[..n]);
+            window[n..].copy_from_slice(&frame[2..n + 2]);
             if carry {
                 debug_assert!(m == lhs.len());
                 overflow = true;
@@ -339,7 +427,7 @@ mod tests {
     #[test]
     fn test_block_division_above_thresholds() {
         // Shapes above the schoolbook thresholds, exercising the recursive high-half
-        // product, the full multiplication dispatch, and the divide-and-conquer tail path
+        // product, the short-product kernel, and the divide-and-conquer tail path
         // (when m = 3n - 1 leaves n - 1 quotient words for the tail).
         for n in [33usize, 40, 100] {
             for d in divisor_cases(n) {
@@ -348,6 +436,19 @@ mod tests {
                         check_block_division(&d, &x);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn test_block_division_transform_fallback() {
+        // A divisor above the short product's sweep threshold: the low-product
+        // kernel falls back to a full multiplication and the division still goes
+        // through the block loop.
+        let n = 4201usize;
+        for d in divisor_cases(n).into_iter().take(2) {
+            for x in dividend_cases(2 * n, &d).into_iter().take(2) {
+                check_block_division(&d, &x);
             }
         }
     }

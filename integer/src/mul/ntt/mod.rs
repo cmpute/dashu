@@ -3,6 +3,7 @@
 //! Uses Number Theoretic Transforms over Proth primes of the form
 //! `K * 2^N + 1` combined with the Chinese Remainder Theorem (CRT).
 
+use crate::memory::MemoryAllocation;
 use crate::{
     add,
     arch::word::{SignedWord, Word},
@@ -443,6 +444,161 @@ fn add_signed_mul_conv(
     };
     prepare_b_hat_and_twiddles(b_hat, fwd_tw_cache, inv_tw_cache, b, &geom, &mut mem);
     run_ntt_pipeline(a, b_hat, fwd_tw_cache, inv_tw_cache, &geom, la + lb, c, sign, &mut mem)
+}
+
+/// An operand pre-transformed for the NTT pipeline (per-prime forward spectra
+/// plus the forward/inverse twiddle caches for the geometry it was prepared
+/// with), so that repeated multiplications involving the same operand — for
+/// example the fixed divisor of a block reduction — pay its transform once
+/// instead of once per multiplication.
+///
+/// Created by [`prepare_operand`]; consumed by
+/// [`add_signed_mul_with_prepared`] and
+/// [`add_signed_mul_same_len_with_prepared`]. The spectra live in memory
+/// handed out by the caller's `Memory` allocation and
+/// borrow it.
+pub struct PreparedOperand<'a> {
+    b_hat: &'a [crate::arch::ntt::Lane],
+    fwd_tw_cache: &'a [crate::arch::ntt::Lane],
+    inv_tw_cache: &'a [crate::arch::ntt::Lane],
+    b_pack: u32,
+    nn: usize,
+    k_eff: usize,
+    /// Bit length of the prepared operand at preparation time.
+    b_bits: u64,
+    /// Word length of the prepared operand.
+    b_len: usize,
+    /// Word length of the varying side the geometry was selected for.
+    a_len: usize,
+}
+
+impl PreparedOperand<'_> {
+    /// Word length of the prepared operand.
+    pub fn b_len(&self) -> usize {
+        self.b_len
+    }
+
+    /// Word length of the varying side the geometry was selected for; a
+    /// prepared operand may only be paired with a varying side of exactly
+    /// this length.
+    pub fn a_len(&self) -> usize {
+        self.a_len
+    }
+}
+
+/// Pre-transform an operand for repeated use with
+/// [`add_signed_mul_with_prepared`].
+///
+/// The convolution geometry is selected for the shape `(a_len, b.len())` where
+/// `a_len` is the length of the varying side the caller intends to pair with
+/// this operand; every later call must pass a varying side of exactly
+/// `a_len` words.
+pub fn prepare_operand<'a>(
+    a_len: usize,
+    b: &[Word],
+    memory: &'a mut Memory<'a>,
+) -> PreparedOperand<'a> {
+    use crate::arch::ntt::Lane;
+
+    let lb = b.len();
+    let lb_bits = bit_len(b);
+    let (b_pack, nn, k_eff) = select_params(a_len, lb);
+
+    // One contiguous region for the spectra and both twiddle caches, split into
+    // the three views (a single chained allocation could not lend the slices for
+    // 'a).
+    let (cache, _): (&'a mut [Lane], Memory<'a>) =
+        memory.allocate_slice_fill::<Lane>(2 * k_eff * nn, 0);
+    let (b_hat, rest) = cache.split_at_mut(k_eff * nn);
+    let (fwd_tw_cache, inv_tw_cache) = rest.split_at_mut(k_eff * (nn / 2));
+
+    let geom = NttGeometry {
+        nn,
+        b_pack,
+        k_eff,
+        output_coeffs: 0, // unused by prepare_b_hat_and_twiddles
+    };
+    // The preparation's temporary lanes live in their own short-lived
+    // allocation: the cache slices above borrow the caller's memory for 'a and
+    // cannot lend it out again.
+    let mut scratch_allocation = MemoryAllocation::new(memory::array_layout::<Lane>(2 * nn));
+    prepare_b_hat_and_twiddles(
+        b_hat,
+        fwd_tw_cache,
+        inv_tw_cache,
+        b,
+        &geom,
+        &mut scratch_allocation.memory(),
+    );
+
+    PreparedOperand {
+        b_hat,
+        fwd_tw_cache,
+        inv_tw_cache,
+        b_pack,
+        nn,
+        k_eff,
+        b_bits: lb_bits,
+        b_len: lb,
+        a_len,
+    }
+}
+
+/// `c += sign * a * prepared` for a caller-chosen varying side `a` of exactly
+/// the length the operand was prepared for.
+///
+/// Returns carry.
+#[must_use]
+pub fn add_signed_mul_with_prepared(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    prepared: &PreparedOperand<'_>,
+    memory: &mut Memory<'_>,
+) -> SignedWord {
+    let a_bits = bit_len(a);
+    if a_bits == 0 || prepared.b_bits == 0 {
+        return 0;
+    }
+    let coeffs_a = coeff_count(a_bits, prepared.b_pack);
+    let coeffs_b = coeff_count(prepared.b_bits, prepared.b_pack);
+    let output_coeffs = coeffs_a + coeffs_b - 1;
+    let out_words = a.len() + prepared.b_len;
+
+    let geom = NttGeometry {
+        nn: prepared.nn,
+        b_pack: prepared.b_pack,
+        k_eff: prepared.k_eff,
+        output_coeffs,
+    };
+    run_ntt_pipeline(
+        a,
+        prepared.b_hat,
+        prepared.fwd_tw_cache,
+        prepared.inv_tw_cache,
+        &geom,
+        out_words,
+        c,
+        sign,
+        memory,
+    )
+}
+
+/// [`add_signed_mul_same_len`] with a pre-transformed operand.
+///
+/// Returns carry.
+#[must_use]
+#[inline]
+pub fn add_signed_mul_same_len_with_prepared(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    prepared: &PreparedOperand<'_>,
+    memory: &mut Memory<'_>,
+) -> SignedWord {
+    let n = a.len();
+    debug_assert!(prepared.b_len == n && c.len() == 2 * n);
+    add_signed_mul_with_prepared(c, sign, a, prepared, memory)
 }
 
 /// CRT + accumulate, generic over the accumulator type.
@@ -912,5 +1068,89 @@ mod tests {
         let mut memory = alloc.memory();
         add_signed_mul_conv(&mut c, Positive, &a, &b, &mut memory);
         assert_eq!(&c[..], &expected[..], "sparse operand mismatch");
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod prepared_tests {
+    use super::*;
+    use crate::memory::MemoryAllocation;
+    use crate::test_utils::pattern_words;
+    use alloc::vec;
+
+    /// The prepared variants must produce bit-identical results to the
+    /// plain convolutions for every shape they are used with.
+    #[test]
+    fn prepared_matches_plain() {
+        for &(a_len, b_len) in &[
+            (4_100usize, 4_100),
+            (5_400, 4_100),
+            (5_400, 4_200),
+            // the exact step-2 shapes of the block kernel: (n+1) x n with an
+            // all-ones divisor (the wrap-around-friendly worst case) and a
+            // small top word on the varying side (the carry word of the estimate)
+            (5337, 5336),
+            (4202, 4201),
+        ] {
+            let (a, b) = if b_len == a_len - 1 {
+                // step-2 shape: b = all ones (worst-case divisor), a's top word tiny
+                let mut a_ = pattern_words(a_len, 0x1111_2222_3333_4445);
+                a_[a_len - 1] = 1;
+                let b_ = vec![Word::MAX; b_len];
+                (a_, b_)
+            } else {
+                (
+                    pattern_words(a_len, 0x0123_4567_89ab_cdef),
+                    pattern_words(b_len, 0xfedc_ba98_7654_3211),
+                )
+            };
+
+            // plain conv
+            let mut c_plain = vec![0 as Word; a_len + b_len];
+            let layout = memory_requirement_up_to(a_len + b_len, b_len);
+            let mut allocation = MemoryAllocation::new(layout);
+            let _carry = add_signed_mul(&mut c_plain, Positive, &a, &b, &mut allocation.memory());
+
+            // prepared conv (prepared side = b, varying side = a)
+            let mut prepared_alloc =
+                MemoryAllocation::new(memory::array_layout::<crate::arch::ntt::Lane>(
+                    2 * select_params(a_len, b_len).2 * select_params(a_len, b_len).1,
+                ));
+            let mem = &mut prepared_alloc.memory();
+            let prepared = prepare_operand(a_len, &b, mem);
+            let mut c_prepared = vec![0 as Word; a_len + b_len];
+            let mut allocation = MemoryAllocation::new(layout);
+            let _carry = add_signed_mul_with_prepared(
+                &mut c_prepared,
+                Positive,
+                &a,
+                &prepared,
+                &mut allocation.memory(),
+            );
+            assert_eq!(c_plain, c_prepared, "a={a_len} b={b_len}");
+
+            // same_len prepared
+            if a_len == b_len {
+                let mut c_plain2 = vec![0 as Word; 2 * a_len];
+                let mut allocation = MemoryAllocation::new(layout);
+                let _carry2 = add_signed_mul_same_len(
+                    &mut c_plain2,
+                    Positive,
+                    &a,
+                    &b,
+                    &mut allocation.memory(),
+                );
+                let mut c_prepared2 = vec![0 as Word; 2 * a_len];
+                let mut allocation = MemoryAllocation::new(layout);
+                let _carry2 = add_signed_mul_same_len_with_prepared(
+                    &mut c_prepared2,
+                    Positive,
+                    &a,
+                    &prepared,
+                    &mut allocation.memory(),
+                );
+                assert_eq!(c_plain2, c_prepared2);
+            }
+        }
     }
 }

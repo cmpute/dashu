@@ -70,7 +70,7 @@ const_assert!(THRESHOLD_NTT_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
 /// `ntt_asym_min` and `ntt_asym_ratio`, which are taken unclamped: their uses
 /// combine them with saturating arithmetic, so an out-of-range value only skews
 /// the dispatch, it cannot overflow.
-mod threshold {
+pub(crate) mod threshold {
     #[inline]
     pub fn simple() -> usize {
         #[cfg(feature = "tuning")]
@@ -166,7 +166,77 @@ mod threshold {
 mod helpers;
 mod karatsuba;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) mod ntt;
+
+/// Stub for 16-bit-word targets, where the NTT is unavailable: the prepared
+/// operand is never constructed (the transform threshold is `usize::MAX`, so
+/// every gate that would engage a prepared operand is always false), but the
+/// plumbing through the windowed kernels and the block division still
+/// type-checks.
+#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+pub(crate) mod ntt {
+    #![allow(dead_code)] // the stub exists only so the plumbing type-checks
+
+    use crate::{
+        arch::word::{SignedWord, Word},
+        memory::Memory,
+        Sign,
+    };
+    use core::marker::PhantomData;
+
+    /// Placeholder prepared operand; never constructed.
+    pub struct PreparedOperand<'a> {
+        _marker: PhantomData<&'a ()>,
+    }
+
+    impl<'a> PreparedOperand<'a> {
+        pub fn b_len(&self) -> usize {
+            0
+        }
+        pub fn a_len(&self) -> usize {
+            0
+        }
+    }
+
+    /// Never called on 16-bit-word targets; kept so the plumbing through the
+    /// windowed kernels type-checks without per-callsite cfg attributes.
+    #[allow(dead_code)]
+    pub fn prepare_operand<'a>(
+        _a_len: usize,
+        _b: &[Word],
+        _memory: &'a mut Memory<'a>,
+    ) -> PreparedOperand<'a> {
+        unreachable!("NTT unavailable on 16-bit-word targets")
+    }
+
+    /// Never called on 16-bit-word targets.
+    pub fn select_params(_a: usize, _b: usize) -> (u32, usize, usize) {
+        unreachable!("NTT unavailable on 16-bit-word targets")
+    }
+
+    /// Never called on 16-bit-word targets.
+    pub fn add_signed_mul_with_prepared(
+        _c: &mut [Word],
+        _sign: Sign,
+        _a: &[Word],
+        _prepared: &PreparedOperand<'_>,
+        _memory: &mut Memory<'_>,
+    ) -> SignedWord {
+        unreachable!("NTT unavailable on 16-bit-word targets")
+    }
+
+    /// Never called on 16-bit-word targets.
+    pub fn add_signed_mul_same_len_with_prepared(
+        _c: &mut [Word],
+        _sign: Sign,
+        _a: &[Word],
+        _prepared: &PreparedOperand<'_>,
+        _memory: &mut Memory<'_>,
+    ) -> SignedWord {
+        unreachable!("NTT unavailable on 16-bit-word targets")
+    }
+}
 mod simple;
 pub(crate) mod toom_3;
 mod toom_4;
