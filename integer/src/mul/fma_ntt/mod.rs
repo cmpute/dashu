@@ -35,9 +35,9 @@ use wide::f64x8;
 /// residues: all four primes exceed `2^49`, so digits of up to 49 bits are
 /// automatically `< p` (50-bit digits would need a canonicalizing pack and
 /// are skipped); they are also far below the exact binary64 range.
-const MIN_DIGIT_BITS: u32 = 40;
+pub(crate) const MIN_DIGIT_BITS: u32 = 40;
 /// Widest digit under the two-prime capacity (`P0 * P1 ~ 2^100`).
-const MAX_DIGIT_BITS_TWO_PRIME: u32 = 45;
+pub(crate) const MAX_DIGIT_BITS_TWO_PRIME: u32 = 45;
 /// Widest digit under the three-prime capacity (`P0 * P1 * P2 ~ 2^150`).
 /// Unused while the planner's three-prime arm is disabled (see `plan`);
 /// kept as the documented width if that arm returns.

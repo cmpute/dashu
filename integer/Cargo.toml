@@ -59,7 +59,7 @@ rkyv_v08 = { optional = true, version = "0.8", package = "rkyv", default-feature
 wide = { optional = true, version = "=1.7.1", default-features = false }
 # scalar fused multiply-add and ties-to-even rounding for the FMA-NTT
 # backend's no_std builds (std's f64 methods are unavailable without std)
-libm = { optional = true, version = "0.2.15", default-features = false }
+libm = { optional = true, version = "0.2.15", default-features = false, features = ["arch"] }
 
 [dev-dependencies]
 rand_v08 = { version = "0.8.3", package = "rand" }

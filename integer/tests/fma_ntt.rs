@@ -104,10 +104,10 @@ fn test_fma_ntt_end_to_end() {
             assert_eq!(&a * &b, product(p, q), "{p} x {q} words");
             assert_eq!(&b * &a, product(p, q), "{q} x {p} words");
         }
-        // Squares: 1000 words sits below the clamp (1340), while 1448
-        // (69% of its mixed len 6144) and 2800 (66% of len 12288) stay
-        // below the 7/10 utilization floor on the ladder; 1400 (99%-full
-        // pure len 4096) routes to the backend.
+        // Squares: 1000 words sits below the clamp (1340) and 1448 (69%
+        // of its mixed len 6144) stays below the 7/10 utilization floor,
+        // both on the ladder; 1400 (99%-full pure len 4096) and 2800
+        // (99%-full pure len 8192) route to the backend.
         for &p in &[1000usize, 1400, 1448, 2800] {
             let (a, _) = operands(p, 1);
             assert_eq!(a.sqr(), square(p), "{p} words squared");

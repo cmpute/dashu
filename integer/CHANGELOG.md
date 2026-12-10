@@ -8,7 +8,9 @@
   performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time via `wide::f64x8`).
   Digit packing and the coefficient write-back are shared with the existing integer
   NTT; the two-prime Garner reconstruction, the shape planner and the scratch budget are new. The
-  backend requires Rust ≥ 1.89 (the `wide` dependency) and compiles only for targets whose
+  backend requires Rust ≥ 1.89 (the `wide` dependency, pinned to exactly 1.7.1 because a later
+  snapshot miscompiles under bare `avx512f` targets — a downstream crate needing a different
+  `wide` 1.x patch will conflict) and compiles only for targets whose
   `f64::mul_add` is genuinely fused — x86 with the `fma` feature (e.g. `-C target-cpu=native`)
   and aarch64 (NEON). `wide`'s generic `mul_add` fallback is an unfused `(a * b) + c`, whose
   double rounding would break the mulmod error budget, so on other targets the feature is a
@@ -52,7 +54,10 @@
   banked with full root/CRT constants, 150/200-bit capacity) was implemented and benchmarked
   for the balanced regime: at the length-cliff shapes where its half-length transform applies,
   the integer NTT running the same three primes measured 7-8% faster, so it is not selected;
-  the k-parameterized pipeline and three-prime Garner remain in place under test.
+  the k-parameterized pipeline and three-prime Garner remain in place under test. The scratch
+  budgets that reserve once for a recursion's largest square (the root and power recursions
+  square at decreasing sizes) consume the squaring budget through a monotone range bound
+  (`sqr::memory_requirement_up_to`), so tuned thresholds cannot under-reserve their loops.
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas

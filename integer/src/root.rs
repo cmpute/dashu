@@ -27,9 +27,12 @@ pub fn memory_requirement_sqrt_rem(n: usize) -> Layout {
     if n == 2 {
         memory::zero_layout()
     } else {
-        // We need to perform a squaring with n words and an n by n/2 division
+        // The Karatsuba recursion below squares at n/2, n/4, ... words
+        // under this one reservation, so the squaring budget must be a
+        // range bound over the smaller sizes, not the exact budget at n
+        // (the exact budget is piecewise-monotone under tuned thresholds).
         memory::max_layout(
-            sqr::memory_requirement_exact(n),
+            sqr::memory_requirement_up_to(n),
             div::memory_requirement_exact(n, n - n / 2),
         )
     }
@@ -237,8 +240,10 @@ pub fn memory_requirement_nth_root(bits: usize, root_bits: usize, n: usize) -> L
             2 * capacities.buf_cap + capacities.cap + capacities.lhs_cap + capacities.sum_cap,
         ),
         mul::max_layout3(
-            // the largest squaring
-            sqr::memory_requirement_exact(capacities.pow_cap / 2 + 1),
+            // the largest squaring — as a range bound: the Newton iteration's
+            // squares run over smaller sizes too, and the exact budget is
+            // piecewise-monotone under tuned thresholds
+            sqr::memory_requirement_up_to(capacities.pow_cap / 2 + 1),
             // the products by the odd part of the estimate
             mul::memory_chain_budget_envelope(capacities.buf_cap, capacities.cap),
             // the division, whatever the length of the power turns out to be
