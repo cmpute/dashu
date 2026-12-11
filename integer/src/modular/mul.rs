@@ -90,7 +90,7 @@ pub(crate) fn mul_memory_requirement(ring: &ConstLargeDivisor) -> Layout {
             // of a shorter, unbalanced product can exceed that of the full n by n one.
             mul::memory_requirement_up_to_operand_len(n),
             memory::max_layout(
-                sqr::memory_requirement_exact(n),
+                sqr::memory_requirement_envelope(n),
                 div::memory_requirement_exact(2 * n, n),
             ),
         ),

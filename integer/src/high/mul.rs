@@ -72,10 +72,17 @@ pub(crate) fn memory_requirement_up_to(n: usize) -> Layout {
     } else {
         let l = n / 4;
         let k = n - l;
-        let block = memory::add_layout(
-            memory::array_layout::<Word>(2 * k),
-            mul::memory_requirement_up_to(2 * k, k),
-        );
+        // The exact block runs the ladder — or the integer NTT pipeline
+        // directly, when the caller's block reduction hands over a
+        // pre-transformed fixed multiplier of this shape (bypassing the
+        // transform tier) — so both engines' budgets must be covered.
+        #[cfg_attr(any(force_bits = "16", target_pointer_width = "16"), allow(unused_mut))]
+        let mut block = mul::memory_requirement_up_to(2 * k, k);
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        {
+            block = memory::max_layout(block, crate::mul::ntt::memory_requirement_up_to(2 * k, k));
+        }
+        let block = memory::add_layout(memory::array_layout::<Word>(2 * k), block);
         let cross =
             memory::add_layout(memory::array_layout::<Word>(l + 3), memory_requirement_up_to(l));
         memory::max_layout(block, cross)

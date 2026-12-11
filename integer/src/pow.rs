@@ -145,7 +145,9 @@ pub(crate) mod repr {
         let mut allocation = MemoryAllocation::new(
             memory::add_layout(
                 memory::array_layout::<Word>(exp / 2 + 1), // store res before squaring
-                sqr::memory_requirement_exact(exp / 2 + 1),
+                // the squares double in size up to this bound, and the exact
+                // squaring budget is piecewise-monotone under tuned thresholds
+                sqr::memory_requirement_envelope(exp / 2 + 1),
             ), // memory for squaring
         );
         let mut memory = allocation.memory();
@@ -188,7 +190,9 @@ pub(crate) mod repr {
         let mut allocation = MemoryAllocation::new(
             memory::add_layout(
                 memory::array_layout::<Word>(exp), // store res before squaring
-                sqr::memory_requirement_exact(exp),
+                // the squares double in size up to this bound, and the exact
+                // squaring budget is piecewise-monotone under tuned thresholds
+                sqr::memory_requirement_envelope(exp),
             ), // memory for squaring
         );
         let mut memory = allocation.memory();

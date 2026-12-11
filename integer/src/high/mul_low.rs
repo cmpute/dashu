@@ -65,11 +65,21 @@ pub(crate) fn memory_requirement_exact(na: usize, nb: usize, window: usize) -> L
     debug_assert!(na >= 1 && nb >= 1 && window >= 1 && window <= na + nb);
     if window >= na + nb || window > threshold::simple() {
         // Full product of the (window-trimmed) operands, low words kept.
+        // The subquadratic fallback runs either the ladder (no prepared
+        // operand) or the integer NTT pipeline directly (a pre-transformed
+        // fixed multiplier bypasses the transform tier), so both engines'
+        // budgets must be covered.
         let (a, b) = (na.min(window), nb.min(window));
-        memory::add_layout(
-            memory::array_layout::<Word>(a + b),
-            mul::memory_requirement_exact(a + b, a.min(b)),
-        )
+        #[cfg_attr(any(force_bits = "16", target_pointer_width = "16"), allow(unused_mut))]
+        let mut scratch = mul::memory_requirement_exact(a + b, a.min(b));
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        {
+            scratch = memory::max_layout(
+                scratch,
+                crate::mul::ntt::memory_requirement_up_to(a + b, a.min(b)),
+            );
+        }
+        memory::add_layout(memory::array_layout::<Word>(a + b), scratch)
     } else {
         // The sweep needs no scratch.
         memory::zero_layout()
