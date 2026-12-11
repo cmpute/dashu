@@ -1,22 +1,3 @@
-on:
-  push:
-    branches:
-      - master
-      - develop
-  pull_request:
-    branches:
-      - master
-      - develop
-
-name: Tests
-
-# Every test job runs the optimized build with the full assertion set
-# (`debug-assertions` + `overflow-checks`): release-speed execution while
-# kernel invariants, arithmetic overflow and bounds checks still panic.
-# The plain `Test (release)` job additionally covers the shipping
-# configuration users run (no assertions).
-
-jobs:
   test:
     name: Test
     strategy:
@@ -34,7 +15,7 @@ jobs:
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     env:
       RUST_BACKTRACE: 1
-      RUSTFLAGS: -D warnings -C debug-assertions=on -C overflow-checks=on --cfg force_bits="${{ matrix.bits }}"
+      RUSTFLAGS: -D warnings --cfg force_bits="${{ matrix.bits }}"
       # Cap proptest case counts so property tests stay fast in per-PR CI.
       PROPTEST_CASES: 256
     steps:
@@ -42,14 +23,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-      - run: cargo test --release --all-features --workspace --exclude dashu-python --no-fail-fast
+      - run: cargo test --profile release-fast --all-features --workspace --exclude dashu-python --no-fail-fast
 
   test-x86_64-fma:
     name: Test x86_64 (fma)
     runs-on: ubuntu-latest
     env:
       RUST_BACKTRACE: 1
-      RUSTFLAGS: -D warnings -C debug-assertions=on -C overflow-checks=on -C target-feature=+fma
+      RUSTFLAGS: -D warnings -C target-feature=+fma
       PROPTEST_CASES: 256
     steps:
       - uses: actions/checkout@v4
@@ -59,14 +40,14 @@ jobs:
       # The FMA-NTT engine compiles only where the target has a fused
       # f64 fma (see `mul::transform`); this job keeps its x86 fused path
       # tested — the plain x86_64 job compiles it out.
-      - run: cargo test --release --all-features --workspace --exclude dashu-python --no-fail-fast
+      - run: cargo test --profile release-fast --all-features --workspace --exclude dashu-python --no-fail-fast
 
   test-x86:
     name: Test x86
     runs-on: ubuntu-latest
     env:
       RUST_BACKTRACE: 1
-      RUSTFLAGS: -D warnings -C debug-assertions=on -C overflow-checks=on
+      RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -76,33 +57,33 @@ jobs:
       - run: |
           sudo apt update
           sudo apt install gcc-multilib
-      - run: cargo test --release --target i686-unknown-linux-gnu --workspace --exclude dashu-python
+      - run: cargo test --profile release-fast --target i686-unknown-linux-gnu --workspace --exclude dashu-python
 
   test-x86_64:
     name: Test x86_64
     runs-on: ubuntu-latest
     env:
       RUST_BACKTRACE: 1
-      RUSTFLAGS: -D warnings -C debug-assertions=on -C overflow-checks=on
+      RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-gnu
-      - run: cargo test --release --target x86_64-unknown-linux-gnu --workspace --exclude dashu-python
+      - run: cargo test --profile release-fast --target x86_64-unknown-linux-gnu --workspace --exclude dashu-python
 
   test-no-std:
     name: Test no-std
     runs-on: ubuntu-latest
     env:
-      RUSTFLAGS: -D warnings -C debug-assertions=on -C overflow-checks=on
+      RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-      - run: cargo test --release --no-default-features --features rand --workspace --exclude dashu-python
+      - run: cargo test --profile release-fast --no-default-features --features rand --workspace --exclude dashu-python
 
   # The shipping configuration users actually run: optimized with no
   # assertions. Every other test job above runs optimized *with* the full

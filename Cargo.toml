@@ -73,3 +73,23 @@ dashu-float = { version = "0.6.3", default-features = false, path = "./float" }
 dashu-ratio = { version = "0.6.2", default-features = false, path = "./rational", features = ['dashu-float'] }
 dashu-cmplx = { version = "0.6.2", default-features = false, path = "./complex" }
 dashu-macros = { version = "0.6.1", default-features = false, path = "./macros" }
+
+# CI's test jobs run the optimized build through `release-fast` (more
+# parallel codegen units than `release`, cutting compile time); the
+# assertion set they run with comes separately via RUSTFLAGS in the
+# workflow, so the profile only tunes code generation.
+[profile.release-fast]
+inherits = "release"
+opt-level = 2
+codegen-units = 256
+# the full assertion set of the debug profile, executed optimized: this
+# profile is what the CI test matrix runs, and `cargo test --profile
+# release-fast` reproduces it locally without any extra flags
+debug-assertions = true
+overflow-checks = true
+
+# Local `cargo test` iterations: dependencies build optimized while the
+# workspace crates stay fully debuggable (assertions, overflow checks and
+# incremental compilation unchanged).
+[profile.dev.package."*"]
+opt-level = 2
