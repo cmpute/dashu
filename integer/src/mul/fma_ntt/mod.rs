@@ -9,7 +9,7 @@
 //! inverse-transform, and reconstruct the convolution coefficients by
 //! two-prime Garner. Coefficients are written into a zeroed product word
 //! array at their bit offsets with carry ripple (reusing
-//! [`crate::mul::ntt::add_shifted_bits`]), then accumulated into the
+//! [`crate::arch::shift_add::add_shifted_bits`]), then accumulated into the
 //! caller's buffer. Squaring packs and transforms one operand only.
 //!
 //! See the module docs of `field` and `transform` for the numerical
@@ -630,7 +630,7 @@ pub(crate) fn add_signed_product_chunked(
         } else {
             &mut b_hat1[..]
         };
-        crate::mul::ntt::pack::pack(b_hat_pi, b, plan.b, plan.len);
+        crate::arch::pack::pack(b_hat_pi, b, plan.b, plan.len);
         let table = if pi == 0 { &fwd0[..] } else { &fwd1[..] };
         transform::forward_with_table(b_hat_pi, plan.len, field, table);
     }
@@ -649,7 +649,7 @@ pub(crate) fn add_signed_product_chunked(
         }
 
         for (pi, &field) in fields.iter().enumerate() {
-            crate::mul::ntt::pack::pack(work_a, a_chunk, plan.b, plan.len);
+            crate::arch::pack::pack(work_a, a_chunk, plan.b, plan.len);
             let fwd = if pi == 0 { &fwd0[..] } else { &fwd1[..] };
             transform::forward_with_table(work_a, plan.len, field, fwd);
             let b_hat_pi = if pi == 0 { &b_hat0[..] } else { &b_hat1[..] };
@@ -727,8 +727,8 @@ pub(crate) fn add_signed_product(
 
     for (pi, field) in fields.into_iter().take(k).enumerate() {
         // Pack low digit first, zero-padding to the full transform length.
-        crate::mul::ntt::pack::pack(work_a, a, plan.b, plan.len);
-        crate::mul::ntt::pack::pack(work_b, b, plan.b, plan.len);
+        crate::arch::pack::pack(work_a, a, plan.b, plan.len);
+        crate::arch::pack::pack(work_b, b, plan.b, plan.len);
         transform::forward_pair(work_a, work_b, plan.len, field, omega_list[pi], twiddles);
         transform::pointwise_mul(work_a, work_b, plan.len, field);
         transform::inverse(work_a, plan.len, field, omega_inv_list[pi], twiddles);
@@ -782,7 +782,7 @@ pub(crate) fn square_into_zeroed(
     let omega_inv_list = [OMEGA_INV0 as f64, OMEGA_INV1 as f64, OMEGA_INV2 as f64];
 
     for (pi, field) in fields.into_iter().take(k).enumerate() {
-        crate::mul::ntt::pack::pack(work_a, a, plan.b, plan.len);
+        crate::arch::pack::pack(work_a, a, plan.b, plan.len);
         transform::forward(work_a, plan.len, field, omega_list[pi], twiddles);
         transform::pointwise_sqr(work_a, plan.len, field);
         transform::inverse(work_a, plan.len, field, omega_inv_list[pi], twiddles);
@@ -829,7 +829,7 @@ fn garner_write_back_2(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
     fn write_digit(prod: &mut [Word], k: usize, r0: u64, u: f64, b: u32) {
         let ck = u128::from(r0) + u128::from(P0) * u128::from(u as u64);
         let limbs = [ck as u64, (ck >> 64) as u64];
-        crate::mul::ntt::add_shifted_bits(prod, &limbs, k as u64 * b as u64);
+        crate::arch::shift_add::add_shifted_bits(prod, &limbs, k as u64 * b as u64);
     }
 
     let mut k = 0;
@@ -851,7 +851,7 @@ fn garner_write_back_2(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
     for k in k..t {
         let ck = garner_two(residues[k], residues[t + k]);
         let limbs = [ck as u64, (ck >> 64) as u64];
-        crate::mul::ntt::add_shifted_bits(prod, &limbs, k as u64 * b as u64);
+        crate::arch::shift_add::add_shifted_bits(prod, &limbs, k as u64 * b as u64);
     }
 }
 
@@ -890,7 +890,7 @@ fn garner_write_back_3(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
         };
         let w2 = ((t1 >> 64) as u64) + c1; // mid < 2^64: no carry into limb 2 beyond t1's
         let limbs = [w0, w1, w2];
-        crate::mul::ntt::add_shifted_bits(prod, &limbs, k as u64 * b as u64);
+        crate::arch::shift_add::add_shifted_bits(prod, &limbs, k as u64 * b as u64);
     }
 
     let mut k = 0;
@@ -919,7 +919,7 @@ fn garner_write_back_3(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
     }
     for k in k..t {
         let ck = garner_three(residues[k], residues[t + k], residues[2 * t + k]);
-        crate::mul::ntt::add_shifted_bits(prod, &ck, k as u64 * b as u64);
+        crate::arch::shift_add::add_shifted_bits(prod, &ck, k as u64 * b as u64);
     }
 }
 
@@ -1084,7 +1084,7 @@ mod tests {
         for k in 0..t {
             let ck = garner_two(residues[k], residues[t + k]);
             let limbs = [ck as u64, (ck >> 64) as u64];
-            crate::mul::ntt::add_shifted_bits(&mut via_scalar, &limbs, k as u64 * b as u64);
+            crate::arch::shift_add::add_shifted_bits(&mut via_scalar, &limbs, k as u64 * b as u64);
         }
         assert_eq!(via_simd, via_scalar);
     }

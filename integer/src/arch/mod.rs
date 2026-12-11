@@ -9,6 +9,12 @@ pub(crate) use arch_impl::word;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) use arch_impl::ntt;
 
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+pub(crate) use arch_impl::shift_add;
+
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+pub(crate) mod pack;
+
 #[cfg(test)]
 mod tests;
 

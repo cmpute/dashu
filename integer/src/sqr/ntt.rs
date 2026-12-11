@@ -7,9 +7,10 @@
 use crate::{
     add,
     arch::ntt::{Lane, CRT_INV_IJ, MODULI, OMEGA_MAX, P0, P1, P2},
+    arch::pack,
     arch::word::{SignedWord, Word},
     memory::Memory,
-    mul::ntt::{self, bit_len, coeff_count, do_crt, pack, transform, NttGeometry},
+    mul::ntt::{self, bit_len, coeff_count, do_crt, transform, NttGeometry},
     Sign::{self, *},
 };
 

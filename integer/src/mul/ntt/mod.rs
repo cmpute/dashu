@@ -14,7 +14,6 @@ use alloc::{alloc::Layout, boxed::Box, vec::Vec};
 use core::mem;
 
 pub mod crt;
-pub mod pack;
 pub mod transform;
 
 use crate::arch::ntt::{
@@ -675,7 +674,11 @@ pub fn do_crt<A: CrtAccum>(
         let crt_val = garner_combine::<A>(&coeff_residues[..g.k_eff], crt_inv, primes);
         let mut crt_buf = [Word::default(); 6];
         let crt_n = crt_val.write_words(&mut crt_buf);
-        add_shifted_bits(prod, &crt_buf[..crt_n as usize], k as u64 * g.b_pack as u64);
+        crate::arch::shift_add::add_shifted_bits(
+            prod,
+            &crt_buf[..crt_n as usize],
+            k as u64 * g.b_pack as u64,
+        );
     }
 }
 
@@ -706,7 +709,7 @@ fn transform_b_forward<R: Reducer<crate::arch::ntt::Lane>>(
     fwd_twiddles: &[crate::arch::ntt::Lane],
     r: &R,
 ) {
-    pack::pack(b_lane, b, b_pack, nn);
+    crate::arch::pack::pack(b_lane, b, b_pack, nn);
     for c in b_lane[..nn].iter_mut() {
         *c = r.transform(*c);
     }
@@ -782,7 +785,7 @@ fn process_prime<R: Reducer<crate::arch::ntt::Lane>>(
     let b_pack = ctx.geom.b_pack;
 
     // Transform a
-    pack::pack(ctx.a_lane, a, b_pack, nn);
+    crate::arch::pack::pack(ctx.a_lane, a, b_pack, nn);
     for c in ctx.a_lane[..nn].iter_mut() {
         *c = r.transform(*c);
     }
@@ -800,55 +803,6 @@ fn process_prime<R: Reducer<crate::arch::ntt::Lane>>(
 
     let offset = pi * nn;
     residues[offset..offset + nn].copy_from_slice(&ctx.a_lane[..nn]);
-}
-
-/// Add a `Word`-sized limb value to `prod`, shifted left by `shift_bits`.
-///
-/// Words of the shifted value that lie beyond the end of `prod` are dropped (they are zero
-/// whenever the full product fits in `prod`). The bit-offset form serves the chunked
-/// FMA-NTT pipeline, whose chunk base offsets are not multiples of the digit width.
-pub fn add_shifted_bits(prod: &mut [Word], words: &[Word], shift_bits: u64) {
-    let start_idx = (shift_bits / Word::BITS as u64) as usize;
-    let bit_shift = (shift_bits % Word::BITS as u64) as u32;
-    if start_idx >= prod.len() {
-        return;
-    }
-
-    // Add the shifted value limb by limb. `spill` holds the bits of the previous word that were
-    // shifted across the word boundary, and `carry` is the carry of the previous limb addition:
-    // both belong to the current position.
-    let mut spill: Word = 0;
-    let mut carry = false;
-    let mut dest = prod[start_idx..].iter_mut();
-    for &word in words {
-        let limb = (word << bit_shift) | spill;
-        spill = if bit_shift == 0 {
-            0
-        } else {
-            word >> (Word::BITS - bit_shift)
-        };
-        let slot = match dest.next() {
-            Some(slot) => slot,
-            None => return,
-        };
-        let (sum, c1) = slot.overflowing_add(limb);
-        let (sum, c2) = sum.overflowing_add(Word::from(carry));
-        *slot = sum;
-        carry = c1 | c2;
-    }
-
-    // The spilled top bits and the carry, then the carry alone, ripple through the higher words.
-    let mut pending = spill;
-    for slot in dest {
-        if pending == 0 && !carry {
-            break;
-        }
-        let (sum, c1) = slot.overflowing_add(pending);
-        let (sum, c2) = sum.overflowing_add(Word::from(carry));
-        *slot = sum;
-        carry = c1 | c2;
-        pending = 0;
-    }
 }
 
 #[cfg(test)]
@@ -992,7 +946,11 @@ mod tests {
                             prod[11] = 0;
                             let mut expected = prod;
                             reference(&mut expected, words, k * b_pack as usize);
-                            add_shifted_bits(&mut prod, words, k as u64 * b_pack as u64);
+                            crate::arch::shift_add::add_shifted_bits(
+                                &mut prod,
+                                words,
+                                k as u64 * b_pack as u64,
+                            );
                             assert_eq!(
                                 prod, expected,
                                 "b_pack = {b_pack}, k = {k}, words = {words:?}, fill = {fill}"
