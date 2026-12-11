@@ -9,7 +9,7 @@
 //! inverse-transform, and reconstruct the convolution coefficients by
 //! two-prime Garner. Coefficients are written into a zeroed product word
 //! array at their bit offsets with carry ripple (reusing
-//! [`crate::mul::ntt::add_shifted_to_prod`]), then accumulated into the
+//! [`crate::mul::ntt::add_shifted_bits`]), then accumulated into the
 //! caller's buffer. Squaring packs and transforms one operand only.
 //!
 //! See the module docs of `field` and `transform` for the numerical
@@ -25,10 +25,8 @@ use alloc::alloc::Layout;
 use core::mem;
 
 use super::helpers;
-use field::{
-    Field, INV_P01_MOD_P2, INV_P0_MOD_P1, OMEGA0, OMEGA1, OMEGA2, OMEGA_INV0, OMEGA_INV1,
-    OMEGA_INV2, P0, P1, P2,
-};
+use field::banked::{INV_P01_MOD_P2, OMEGA2, OMEGA_INV2, P2};
+use field::{Field, INV_P0_MOD_P1, OMEGA0, OMEGA1, OMEGA_INV0, OMEGA_INV1, P0, P1};
 use wide::f64x8;
 
 /// Digit width bounds of the planner, in bits. Digits must be canonical

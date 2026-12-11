@@ -36,7 +36,6 @@ pub fn precompute_twiddles<R: Reducer<Lane>>(
 }
 
 /// Bit-reverse `a` in place.  Length must be a power of two.
-///
 pub fn bit_reverse(a: &mut [Lane]) {
     let n = a.len();
     assert!(n.is_power_of_two());

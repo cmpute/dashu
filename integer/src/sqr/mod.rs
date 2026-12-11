@@ -8,6 +8,9 @@ use crate::{
     div,
     memory::{self, Memory},
 };
+
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+use crate::mul::transform;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 use crate::{helper_macros::debug_assert_zero, Sign};
 
@@ -54,19 +57,10 @@ const_assert!(THRESHOLD_NTT_SQR_DEFAULT > THRESHOLD_TOOM4_SQR_DEFAULT);
 /// too small and the ladder wins stretches of every window (1340 words was
 /// the smallest admitted shape, the 1800-1900-word stretch measured up to
 /// 8% slower at the lower utilization floor the multiplication window uses).
-#[cfg(all(
-    feature = "fma-ntt",
-    any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ),
-    not(any(
-        force_bits = "16",
-        force_bits = "32",
-        target_pointer_width = "16",
-        target_pointer_width = "32"
-    ))
-))]
+// Defined on every target: the threshold is a plain constant, and it is
+// unused where the FMA-NTT backend is compiled out (no fused fma), which
+// the threshold itself never minds.
+#[allow(dead_code)]
 const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 1_340;
 
 /// Environment-variable overrides for squaring thresholds.
@@ -135,23 +129,12 @@ pub(crate) mod threshold {
         }
         super::THRESHOLD_NTT_SQR_DEFAULT
     }
-    /// FMA-NTT backend dispatch threshold, only compiled with the `fma-ntt`
-    /// feature on 64-bit words. Clamped like the multiplication thresholds
+    /// FMA-NTT backend dispatch threshold. Clamped like the multiplication
+    /// thresholds
     /// (never below the Toom-3/Toom-4 recursion children, whose closed-form
     /// budgets do not model an FMA child).
-    #[cfg(all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        ),
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    ))]
+    // unused where the FMA-NTT backend is compiled out (no fused fma)
+    #[allow(dead_code)]
     #[inline]
     pub fn fma_ntt_sqr() -> usize {
         let floor = ntt() / 3 + 2;
@@ -176,10 +159,8 @@ pub fn memory_requirement_exact(len: usize) -> Layout {
         // The transform tier mirrors the dispatch in [`sqr`]: each
         // engine's budget exists exactly when its window claims the shape.
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        if let Some(plan) =
-            crate::mul::transform::candidate(len, len, crate::mul::transform::Op::Sqr)
-        {
-            return crate::mul::transform::memory_requirement(&plan, len, len);
+        if let Some(plan) = transform::candidate(len, len, transform::Op::Sqr) {
+            return transform::memory_requirement(&plan, len, len);
         }
         if len <= threshold::toom4() {
             toom_3::memory_requirement_up_to(len)
@@ -296,10 +277,8 @@ pub fn sqr(b: &mut [Word], a: &[Word], memory: &mut Memory) {
         // Toom ladder, shapes beyond the largest transform to the
         // piecewise path.
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        if let Some(plan) =
-            crate::mul::transform::candidate(a.len(), a.len(), crate::mul::transform::Op::Sqr)
-        {
-            debug_assert_zero!(crate::mul::transform::execute_sqr(b, a, &plan, memory));
+        if let Some(plan) = transform::candidate(a.len(), a.len(), transform::Op::Sqr) {
+            debug_assert_zero!(transform::execute_sqr(b, a, &plan, memory));
             return;
         }
         if a.len() <= threshold::toom4() {

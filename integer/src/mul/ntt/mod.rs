@@ -675,7 +675,7 @@ pub fn do_crt<A: CrtAccum>(
         let crt_val = garner_combine::<A>(&coeff_residues[..g.k_eff], crt_inv, primes);
         let mut crt_buf = [Word::default(); 6];
         let crt_n = crt_val.write_words(&mut crt_buf);
-        add_shifted_to_prod(prod, &crt_buf[..crt_n as usize], k, g.b_pack);
+        add_shifted_bits(prod, &crt_buf[..crt_n as usize], k as u64 * g.b_pack as u64);
     }
 }
 
@@ -800,15 +800,6 @@ fn process_prime<R: Reducer<crate::arch::ntt::Lane>>(
 
     let offset = pi * nn;
     residues[offset..offset + nn].copy_from_slice(&ctx.a_lane[..nn]);
-}
-
-/// Add a CRT value (as `Word`-sized limbs) to `prod`, shifted left by
-/// `k * b_pack` bits.
-///
-/// Words of the shifted value that lie beyond the end of `prod` are dropped (they are zero
-/// whenever the full product fits in `prod`).
-pub fn add_shifted_to_prod(prod: &mut [Word], words: &[Word], k: usize, b_pack: u32) {
-    add_shifted_bits(prod, words, k as u64 * b_pack as u64);
 }
 
 /// Add a `Word`-sized limb value to `prod`, shifted left by `shift_bits`.
@@ -961,7 +952,7 @@ mod tests {
     }
 
     #[test]
-    fn test_add_shifted_to_prod_carries() {
+    fn test_add_shifted_bits_carries() {
         // Reference: add `value << shift` bit by bit.
         fn reference(prod: &mut [Word], words: &[Word], shift: usize) {
             for (i, &w) in words.iter().enumerate() {
@@ -1001,7 +992,7 @@ mod tests {
                             prod[11] = 0;
                             let mut expected = prod;
                             reference(&mut expected, words, k * b_pack as usize);
-                            add_shifted_to_prod(&mut prod, words, k, b_pack);
+                            add_shifted_bits(&mut prod, words, k as u64 * b_pack as u64);
                             assert_eq!(
                                 prod, expected,
                                 "b_pack = {b_pack}, k = {k}, words = {words:?}, fill = {fill}"

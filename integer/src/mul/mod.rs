@@ -57,23 +57,14 @@ const_assert!(THRESHOLD_NTT_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
 /// Smaller operand length at or above which products above the Toom-4x2
 /// band (2.5:1 to just under 3:1) go to the FMA-NTT backend instead of the
 /// chunked Toom-4 tier (within the utilization window of
-/// [`fma_ntt::Plan::utilized`]). Compiled only with the `fma-ntt` feature
-/// on 64-bit words. The value is the smallest confirmed winning shape on
+/// [`fma_ntt::Plan::utilized`]). The value is the smallest confirmed winning
+/// shape on
 /// Apple M1 (NEON, native codegen, 700x2099 words: 37% faster end to end
 /// than the chunked Toom-4 tier it replaces).
-#[cfg(all(
-    feature = "fma-ntt",
-    any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ),
-    not(any(
-        force_bits = "16",
-        force_bits = "32",
-        target_pointer_width = "16",
-        target_pointer_width = "32"
-    ))
-))]
+// Defined on every target: the thresholds are plain constants, and they
+// are unused where the FMA-NTT backend is compiled out (no fused fma),
+// which the thresholds themselves never mind.
+#[allow(dead_code)]
 const THRESHOLD_FMA_NTT_MUL_DEFAULT: usize = 700;
 
 /// Smaller operand length at or above which balanced products (ratio at or
@@ -83,19 +74,10 @@ const THRESHOLD_FMA_NTT_MUL_DEFAULT: usize = 700;
 /// measured faster even inside the near-full transform windows (1024 words
 /// at 5/8 utilization: 11% slower); the smallest admitted balanced shape
 /// (1340 words) measured 34% faster.
-#[cfg(all(
-    feature = "fma-ntt",
-    any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ),
-    not(any(
-        force_bits = "16",
-        force_bits = "32",
-        target_pointer_width = "16",
-        target_pointer_width = "32"
-    ))
-))]
+// Defined on every target: the thresholds are plain constants, and they
+// are unused where the FMA-NTT backend is compiled out (no fused fma),
+// which the thresholds themselves never mind.
+#[allow(dead_code)]
 const THRESHOLD_FMA_NTT_BALANCED_DEFAULT: usize = 1_300;
 
 /// Smaller operand length at or above which heavily unbalanced products
@@ -104,19 +86,10 @@ const THRESHOLD_FMA_NTT_BALANCED_DEFAULT: usize = 1_300;
 /// Compiled only with the `fma-ntt` feature on 64-bit words. The value is
 /// the smallest short side with a measured end-to-end win (1000 words at
 /// 3:1: 29% faster than the chunked Toom-4 tier it replaced).
-#[cfg(all(
-    feature = "fma-ntt",
-    any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ),
-    not(any(
-        force_bits = "16",
-        force_bits = "32",
-        target_pointer_width = "16",
-        target_pointer_width = "32"
-    ))
-))]
+// Defined on every target: the thresholds are plain constants, and they
+// are unused where the FMA-NTT backend is compiled out (no fused fma),
+// which the thresholds themselves never mind.
+#[allow(dead_code)]
 const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
 
 /// Environment-variable overrides for multiplication thresholds.
@@ -232,22 +205,11 @@ pub(crate) mod threshold {
         super::THRESHOLD_NTT_DEFAULT
     }
     /// FMA-NTT backend dispatch threshold for products above the Toom-4x2
-    /// band, only compiled with the `fma-ntt` feature on 64-bit words.
-    /// Unlike the other thresholds this carries no clamp: a plan rejection
+    /// band. Unlike the other thresholds this carries no clamp: a plan
+    /// rejection
     /// falls through to the ladder, so any value only skews the dispatch.
-    #[cfg(all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        ),
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    ))]
+    // unused where the FMA-NTT backend is compiled out (no fused fma)
+    #[allow(dead_code)]
     #[inline]
     pub fn fma_ntt_mul() -> usize {
         #[cfg(feature = "tuning")]
@@ -272,19 +234,8 @@ pub(crate) mod threshold {
     /// model an FMA child, so the backend must never run there (the
     /// above-band window only ever applies to top-level products, whose
     /// budgets the chain models exactly).
-    #[cfg(all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        ),
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    ))]
+    // unused where the FMA-NTT backend is compiled out (no fused fma)
+    #[allow(dead_code)]
     #[inline]
     pub fn fma_ntt_balanced() -> usize {
         let floor = ntt() / 3 + 2;
@@ -303,19 +254,8 @@ pub(crate) mod threshold {
     /// feature on 64-bit words. Like [`fma_ntt_mul`], any value only
     /// skews the dispatch (chunked products are top-level, their budgets
     /// the chain models exactly).
-    #[cfg(all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        ),
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    ))]
+    // unused where the FMA-NTT backend is compiled out (no fused fma)
+    #[allow(dead_code)]
     #[inline]
     pub fn fma_ntt_chunked() -> usize {
         #[cfg(feature = "tuning")]

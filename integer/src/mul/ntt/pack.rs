@@ -2,9 +2,6 @@
 
 use crate::arch::word::Word;
 
-#[cfg(test)]
-use crate::arch::ntt::Lane;
-
 /// A type that can hold a `b_pack`-bit packed coefficient exactly.
 ///
 /// Implementations: the integer `Lane` types (u64/u32) used by the integer
@@ -130,6 +127,7 @@ pub fn pack<T: PackedCoeff>(out: &mut [T], words: &[Word], b_pack: u32, n: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arch::ntt::Lane;
     #[cfg(not(feature = "std"))]
     use alloc::vec;
     #[cfg(not(feature = "std"))]
