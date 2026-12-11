@@ -163,6 +163,24 @@ pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
     if let Some(plan) = fma_balanced_candidate(a, b, op) {
         return Some(TransformPlan::FmaBalanced(plan));
     }
+    #[cfg(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))]
+    if op == Op::Mul {
+        if let Some(plan) = fma_three_prime_candidate(a, b) {
+            return Some(TransformPlan::FmaBalanced(plan));
+        }
+    }
     // The integer NTT: each operation keeps its own transform threshold —
     // the squaring ladder's historical tail arm used `sqr`'s — so a tuned
     // threshold disengages the engine for its operation only.
@@ -389,11 +407,15 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma
         // re-dispatched by the other wrappers. Its budget bound is
         // monotone in the total cap, so it dominates every such outcome;
         // below the lowest threshold no window can claim a shape, so the
-        // gate takes the minimum across the three: tuning any one
-        // threshold up must not strand a routed shape without budget.
+        // gate takes the minimum across the four (the three-prime window's
+        // plans are covered by the same envelope: its digit count at whole
+        // words stays below the narrowest-digit bound the envelope sizes
+        // for): tuning any one threshold up must not strand a routed shape
+        // without budget.
         let fma_min = threshold::fma_ntt_mul()
             .min(threshold::fma_ntt_balanced())
-            .min(crate::sqr::threshold::fma_ntt_sqr());
+            .min(crate::sqr::threshold::fma_ntt_sqr())
+            .min(threshold::fma_ntt_three_prime());
         if cap >= fma_min {
             best = memory::max_layout(best, fma_ntt::memory_requirement_envelope(total_cap));
         }
@@ -511,6 +533,71 @@ fn fma_chunked_candidate(a: usize, b: usize) -> Option<fma_ntt::ChunkedPlan> {
     }
 }
 
+/// Window predicate of the three-prime whole-word pipeline, `a >= b`
+/// words, for multiplications the two-prime planner has declined.
+///
+/// The three-prime engine runs the convolution over `P0*P1*P2 ~ 2^150`
+/// with one whole 64-bit word per digit (`fma_ntt::plan_three_prime`), so
+/// its coefficient count is far below the two-prime planner's — but the
+/// third pipeline costs +50% transforms, which the measurements resolve
+/// into a sharp rule (Apple M1, NEON, `crossover_fma_ntt_three_prime`):
+///
+/// * where the integer NTT's own parameter selection is forced onto three
+///   pipelines at the *same* transform length (its `b_pack = 64`
+///   candidate, chosen whenever the 48-bit packing would push the length
+///   one doubling up), the `f64` engine runs the identical `(N, k)` shape
+///   1.6-1.7x faster end to end — the window fires there (measured
+///   -38% at 12300^2, -41% at 24600^2 and 26000^2, -42% at 49200^2
+///   against the dispatch those shapes previously took);
+/// * where the integer NTT keeps two pipelines, the same-length
+///   comparison reverses (+10% at 12288^2), so the window must not fire.
+///
+/// The remaining guards keep the engine out of shapes that measured
+/// worse: the plan's own 5/8 floor rejects sparse transforms, and the window
+/// floor `THRESHOLD_FMA_NTT_THREE_PRIME_DEFAULT` sits just under the
+/// two-prime capacity boundary where the measured wins begin.
+#[cfg(all(
+    feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+fn fma_three_prime_candidate(a: usize, b: usize) -> Option<fma_ntt::Plan> {
+    // Only where the two-prime planner declines; where it claims, its two
+    // pipelines beat the third pipeline's cost (the 2/3-length step at
+    // 32000^2 measured +3% for the three-prime engine, while the same
+    // step above the two-prime capacity measured -7%: the planner's
+    // decision is the boundary the measurements support).
+    if fma_balanced_candidate(a, b, Op::Mul).is_some() {
+        return None;
+    }
+    if ntt::is_chunked(a, b) || super::toom_4_2::in_band(a, b) {
+        return None;
+    }
+    if b < threshold::fma_ntt_three_prime() || !ntt::fits(a, b) {
+        return None;
+    }
+    let plan = fma_ntt::plan_three_prime(a, b, fma_ntt::Op::Mul)?;
+    if !plan.utilized() {
+        return None;
+    }
+    // Fire only where the integer NTT runs three-or-more pipelines on a
+    // transform at least as long as ours: there the identical shape is
+    // measurably ours to win, and the two-pipeline selections stay ahead.
+    let (_, n_int, k_int) = ntt::select_params(a, b);
+    if k_int < 3 || n_int < plan.len {
+        return None;
+    }
+    Some(plan)
+}
+
 #[cfg(all(
     test,
     feature = "fma-ntt",
@@ -601,6 +688,50 @@ mod fma_window_tests {
         assert!(fma_chunked_candidate(999, 300).is_none()); // below the threshold
         assert!(fma_ntt::plan_chunked(1000, 300).is_some());
         assert!(fma_ntt::plan_chunked(20_000, 2000).is_some());
+
+        // The three-prime window: fires only where the two-prime planner
+        // declines AND the integer NTT's own selection is forced onto
+        // three pipelines at the same length — there the f64 engine runs
+        // the identical (N, k) shape 1.6-1.7x faster (bench rows of
+        // `crossover_fma_ntt_three_prime`).
+        assert!(fma_three_prime_candidate(12300, 12300).is_some()); // -38%
+        assert!(fma_three_prime_candidate(13000, 13000).is_some()); // -39%
+        assert!(fma_three_prime_candidate(24600, 24600).is_some()); // -41%
+        assert!(fma_three_prime_candidate(26000, 26000).is_some()); // -41%
+        assert!(fma_three_prime_candidate(49200, 49200).is_some()); // -42%
+                                                                    // The two-prime engine still claims these (they measured wins of
+                                                                    // only -7..-18%, and overriding it measured up to +3% worse at
+                                                                    // the 2/3-length step, 32000^2): the window stays shut.
+        assert!(fma_three_prime_candidate(13700, 13700).is_none());
+        assert!(fma_three_prime_candidate(16000, 16000).is_none());
+        assert!(fma_three_prime_candidate(16384, 16384).is_none());
+        assert!(fma_three_prime_candidate(30000, 30000).is_none());
+        assert!(fma_three_prime_candidate(32000, 32000).is_none());
+        assert!(fma_three_prime_candidate(32768, 32768).is_none());
+        assert!(fma_three_prime_candidate(56000, 56000).is_none());
+        assert!(fma_three_prime_candidate(64000, 64000).is_none());
+        assert!(fma_three_prime_candidate(65536, 65536).is_none());
+        // The integer NTT keeps two pipelines here (same length, fewer
+        // pipelines wins): +10% at 12288^2, +6% at 24576^2, ties at
+        // 11500^2/12000^2.
+        assert!(fma_three_prime_candidate(11500, 11500).is_none());
+        assert!(fma_three_prime_candidate(12000, 12000).is_none());
+        assert!(fma_three_prime_candidate(12288, 12288).is_none());
+        assert!(fma_three_prime_candidate(22000, 22000).is_none());
+        assert!(fma_three_prime_candidate(24576, 24576).is_none());
+        // Sparse three-prime transforms (utilization below the 5/8 floor):
+        // 32800^2 and 65600^2 fill 50% of their lengths.
+        assert!(fma_three_prime_candidate(32800, 32800).is_none());
+        assert!(fma_three_prime_candidate(65600, 65600).is_none());
+        // 45000^2 passes the 5/8 floor (69%) but the integer NTT selects
+        // two pipelines there (48-bit packing, len 131072).
+        assert!(fma_three_prime_candidate(45000, 45000).is_none());
+        // Squares never take this window (its sqr table is not calibrated);
+        // the 13000^2 square passes the two-prime squaring window instead
+        // (its 7/10 floor is per-operation and admits what multiplication's
+        // 13/16 mixed floor declines).
+        assert!(fma_ntt::plan_three_prime(13000, 13000, fma_ntt::Op::Sqr).is_some());
+        assert!(candidate(13000, 13000, Op::Sqr).is_some());
     }
 
     /// The full tier routes each shape to the engine its windows claim:

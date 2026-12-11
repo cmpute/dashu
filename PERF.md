@@ -15,7 +15,7 @@ RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
   --features fma-ntt,tuning --lib mul::fma_ntt::tests::crossover_fma_ntt -- --ignored --nocapture --exact
 RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
   --features fma-ntt,tuning --lib sqr::threshold_tests::crossover_fma_ntt_sqr -- --ignored --nocapture --exact
-# three-prime prototype window (proto/fma-ntt-3prime branch only)
+# three-prime window (the adopted multiplication window)
 RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
   --features fma-ntt,tuning --lib mul::fma_ntt::tests::crossover_fma_ntt_three_prime -- --ignored --nocapture --exact
 ```
@@ -58,30 +58,23 @@ RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
   mulmod 多一个 select，换取加减层免条件约减。**点乘绝不能吃 ≥2p 输入**：
   16p² ≈ 2¹⁰⁴ 破坏 e 的可表示性，q 界直接崩。任何值域改动必须整层重写
   误差表（规格 §4 的要求）。
-- [~] **3/4-prime 整字打包候选**：`p = 2⁵⁰ − d`（d = 13·2³²−1 / 19·2³²−1 /
-  21·2³²−1，对 P0/P1/P2 精确成立）的无损打包：pack = lo + (x>>50)·d，
-  hi < 2¹⁴、v < 3p < 2⁵²，全程 u64 无除法。3-prime 容量 2¹⁵⁰ 下 64×64 位
-  系数乘积要求 min 系数数 ≤ 2²² 词，全部现实形状可行——但整数 NTT 在
-  chunked 形状按形状选 (b_pack=48/56, k=2)，同 len 下 fma 需 3 管线 vs
-  整数 2 管线，~30% 每蝶形优势抵不过 +50% 蝶形；该候选只作为 2-prime
-  容量（b=43 时短边 ≤ ~1.07 万词）溢出后的大短边备选，且须与整数侧
-  (b_pack, k) 同台对比后再定。
-  **[2026-12-11 原型实测（M1 NEON，`proto/fma-ntt-3prime` 分支，
-  `crossover_fma_ntt_three_prime`）——b=64 整字打包在平衡带的结构化窗口
-  有真实收益，但必须做成窗口路由而非容量兜底：**
-  (a) 2-prime 利用率地板拒绝的形状（b=42 档落到 mixed 76% < 13/16 或
-  pure 57% < 5/8，默认跌去整数 NTT），3p 的 t=2n 整字数字数使变换长度
-  减半且满利用 → 端到端 **−38~42%**（12300²、24600²、49200²×..56000²）；
-  (b) 恰好 t=len 满利用的 2^j 边界（16384、32768、64000~65536）→
-  **−17~18%**（3 管线 × 半长 vs 2 管线 × 全长 ≈ 0.83× 实测）；
-  (c) 2-prime 仍接管的形状 3p 不可路由（最差 +48%，65600²：同 len 下
-  3 管线 vs 2 管线）；chunked 带 10:1 等形状同样完败（+27~49%），
-  仅 4:1 洞形（13000×52000，fma chunked 被窗口排除、默认走整数）赢
-  −37%。结论：候选成立，路由谓词 ≈ “b=43 容量边界 ≤ 短边 且 2p 规划
-  拒绝 且 3p len < 2p 可行 len”（须与 crossover 表逐行标定，sqr 需
-  另测）；原型含 plan_three_prime + pack64 + 强制路径对拍测试，未接线
-  分派。若采纳：plan() 加 k=3 臂、envelope 补 3·t 残差项、阈值/窗口
-  测试/CHANGELOG 同步。]
+- [x] **3-prime 整字打包（2026-12-11 已采纳，乘法窗口）**：`p = 2⁵⁰ − d`
+  （d = 13·2³²−1 / 19·2³²−1 / 21·2³²−1，对 P0/P1/P2 精确成立）的无损打包：
+  pack = lo + (x>>50)·d，hi < 2¹⁴、v < 3p < 2⁵²，两次条件减法归范，全程
+  u64 无除法。窗口谓词（`transform::fma_three_prime_candidate`，实测标定
+  于 `crossover_fma_ntt_three_prime`）：**2-prime 规划拒绝 ∧ 整数 NTT 自身
+  被选到 K=3（b_pack=64 档，N 与 3p 相同）∧ 3p 计划 ≥5/8 利用**。机理：
+  int 的 b48 档系数数迫使 N 翻倍时它会改选 (b_pack=64, K=3)——与 3p 完全
+  相同的 (N, 3 管线) 形状，f64 引擎实测快 1.6-1.7×（12300² −38%、24600²/
+  26000² −41%、49200² −42%）；int 走 K=2 时同 N 下第三条管线输（12288²
+  +10%），窗口必须关闭。b64 当选在数学上蕴含 3p 利用率 >75%（T > 0.75N），
+  5/8 地板是形式保险。**未采纳的相邻区**：2p 仍接管的 2/3 长度步（32000²
+  实测 +3%、同结构 64000² 却 −18%——不一致，保守不路由，放弃 16384²/32768²
+  /64000² 的 −17~18% 满利用赢面）；chunked 带只测到 4:1 洞形单点 −37%，
+  不构成连续区间，暂不路由；**sqr 表未标定，平方一律不走 3p**。多素数
+  Garner 写回与 k 参数化管线随本窗口转正（P3 的 4-prime 档继续 banked：
+  同 len 下 K=4 劣于 K=3，无容量动机——min 边 ≤ 2²² 词已覆盖全部可分配
+  形状）。
 
 ## 已确认的边界与教训
 

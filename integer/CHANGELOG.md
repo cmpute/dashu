@@ -60,6 +60,20 @@
   recursions square at decreasing sizes; the modular loops trim leading zero words) consume
   the squaring budget through a monotone range bound
   (`sqr::memory_requirement_envelope`), so tuned thresholds cannot under-reserve their loops.
+  Balanced products past the two-prime capacity (~11008 words of the smaller operand) gain a
+  three-prime window: the convolution runs over three Proth primes (`P0·P1·P2 ~ 2^150`) with one
+  whole 64-bit word packed per digit through the `p = 2^50 − d` fold, and the reconstruction
+  extends to a three-prime Garner (lane-arithmetic, three-limb write-back). The window fires only
+  where the two-prime planner declines and the integer NTT's own parameter selection is forced
+  onto three pipelines at the same transform length — there the `f64` engine runs the identical
+  shape 1.6-1.7x faster, measuring 38-42% faster end to end at 12300², 24600², 26000² and 49200²
+  words (Apple M1, NEON, best of 5). Every shape where the two-prime engine still claims the
+  product, or the integer NTT keeps two pipelines, or the transform fills less than 5/8, measured
+  worse for the third pipeline (up to +10% and +48%) and keeps the existing dispatch; the window
+  floor is tunable via `DASHU_THRESHOLD_FMA_NTT_THREE_PRIME` (multiplication only — the squaring
+  table is not calibrated, squares keep the two-prime window). The three-prime budgets are covered
+  by the existing FMA envelope (its narrowest-digit sizing already dominates the whole-word digit
+  counts), so tuned thresholds cannot under-reserve them either.
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas
