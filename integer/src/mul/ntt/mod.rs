@@ -10,7 +10,7 @@ use crate::{
     memory::{self, Memory},
     Sign::{self, *},
 };
-use alloc::alloc::Layout;
+use alloc::{alloc::Layout, boxed::Box, vec::Vec};
 use core::mem;
 
 pub mod crt;
@@ -452,11 +452,12 @@ fn add_signed_mul_conv(
 /// example the fixed divisor of a block reduction — pay its transform once
 /// instead of once per multiplication.
 ///
-/// Created by [`prepare_operand`]; consumed by
+/// Created as a per-call view over owned packed spectra
+/// ([`PackedOperand::prepared`]); consumed by
 /// [`add_signed_mul_with_prepared`] and
-/// [`add_signed_mul_same_len_with_prepared`]. The spectra live in memory
-/// handed out by the caller's `Memory` allocation and
-/// borrow it.
+/// [`add_signed_mul_same_len_with_prepared`]. The spectra live in the owner's
+/// storage and are only read through the view — preparation is the sole
+/// writer.
 pub struct PreparedOperand<'a> {
     b_hat: &'a [crate::arch::ntt::Lane],
     fwd_tw_cache: &'a [crate::arch::ntt::Lane],
@@ -486,32 +487,33 @@ impl PreparedOperand<'_> {
     }
 }
 
-/// Pre-transform an operand for repeated use with
-/// [`add_signed_mul_with_prepared`].
-///
-/// The convolution geometry is selected for the shape `(a_len, b.len())` where
-/// `a_len` is the length of the varying side the caller intends to pair with
-/// this operand; every later call must pass a varying side of exactly
-/// `a_len` words.
-pub fn prepare_operand<'a>(
-    a_len: usize,
-    b: &[Word],
-    memory: &'a mut Memory<'a>,
-) -> PreparedOperand<'a> {
-    use crate::arch::ntt::Lane;
-
-    let lb = b.len();
-    let lb_bits = bit_len(b);
-    let (b_pack, nn, k_eff) = select_params(a_len, lb);
-
-    // One contiguous region for the spectra and both twiddle caches, split into
-    // the three views (a single chained allocation could not lend the slices for
-    // 'a).
-    let (cache, _): (&'a mut [Lane], Memory<'a>) =
-        memory.allocate_slice_fill::<Lane>(2 * k_eff * nn, 0);
+/// Split one contiguous spectra region (see [`PackedOperand`]) into the three
+/// prepared views.
+fn split_spectra(
+    cache: &mut [crate::arch::ntt::Lane],
+    k_eff: usize,
+    nn: usize,
+) -> (
+    &mut [crate::arch::ntt::Lane],
+    &mut [crate::arch::ntt::Lane],
+    &mut [crate::arch::ntt::Lane],
+) {
     let (b_hat, rest) = cache.split_at_mut(k_eff * nn);
     let (fwd_tw_cache, inv_tw_cache) = rest.split_at_mut(k_eff * (nn / 2));
+    (b_hat, fwd_tw_cache, inv_tw_cache)
+}
 
+/// Transform `b`'s spectra and the pipeline twiddles into the three views of a
+/// contiguous `2 * k_eff * nn`-lane region ([`split_spectra`]).
+fn prepare_spectra_into(
+    b_hat: &mut [crate::arch::ntt::Lane],
+    fwd_tw_cache: &mut [crate::arch::ntt::Lane],
+    inv_tw_cache: &mut [crate::arch::ntt::Lane],
+    b_pack: u32,
+    nn: usize,
+    k_eff: usize,
+    b: &[Word],
+) {
     let geom = NttGeometry {
         nn,
         b_pack,
@@ -521,7 +523,8 @@ pub fn prepare_operand<'a>(
     // The preparation's temporary lanes live in their own short-lived
     // allocation: the cache slices above borrow the caller's memory for 'a and
     // cannot lend it out again.
-    let mut scratch_allocation = MemoryAllocation::new(memory::array_layout::<Lane>(2 * nn));
+    let mut scratch_allocation =
+        MemoryAllocation::new(memory::array_layout::<crate::arch::ntt::Lane>(2 * nn));
     prepare_b_hat_and_twiddles(
         b_hat,
         fwd_tw_cache,
@@ -530,17 +533,69 @@ pub fn prepare_operand<'a>(
         &geom,
         &mut scratch_allocation.memory(),
     );
+}
 
-    PreparedOperand {
-        b_hat,
-        fwd_tw_cache,
-        inv_tw_cache,
-        b_pack,
-        nn,
-        k_eff,
-        b_bits: lb_bits,
-        b_len: lb,
-        a_len,
+/// An operand pre-transformed for the NTT pipeline, in **owned** storage.
+///
+/// The [`PreparedOperand`] borrows the caller's per-call `Memory`, which ties
+/// it to one call; callers that keep a fixed multiplier across calls (a
+/// modular ring's constants, for example) hold a `PackedOperand` instead and
+/// construct a per-call [`PreparedOperand`] view with
+/// [`PackedOperand::prepared`] — the transform pipeline only reads through it.
+#[derive(Clone, Debug)]
+pub struct PackedOperand {
+    packed: Box<[crate::arch::ntt::Lane]>,
+    b_pack: u32,
+    nn: usize,
+    k_eff: usize,
+    /// Bit length of the prepared operand at preparation time.
+    b_bits: u64,
+    /// Word length of the prepared operand.
+    b_len: usize,
+    /// Word length of the varying side the geometry was selected for.
+    a_len: usize,
+}
+
+impl PackedOperand {
+    /// Pre-transform `b` for repeated use as the fixed side against varying
+    /// sides of exactly `a_len` words, in owned storage.
+    pub fn pack(a_len: usize, b: &[Word]) -> Self {
+        use crate::arch::ntt::Lane;
+
+        let lb = b.len();
+        let (b_pack, nn, k_eff) = select_params(a_len, lb);
+        let mut allocation = MemoryAllocation::new(memory::array_layout::<Lane>(2 * k_eff * nn));
+        let mut mem = allocation.memory();
+        let (cache, _) = mem.allocate_slice_fill::<Lane>(2 * k_eff * nn, 0);
+        let (b_hat, fwd_tw_cache, inv_tw_cache) = split_spectra(&mut *cache, k_eff, nn);
+        prepare_spectra_into(b_hat, fwd_tw_cache, inv_tw_cache, b_pack, nn, k_eff, b);
+        Self {
+            packed: Vec::from(&*cache).into_boxed_slice(),
+            b_pack,
+            nn,
+            k_eff,
+            b_bits: bit_len(b),
+            b_len: lb,
+            a_len,
+        }
+    }
+
+    /// A per-call view over the packed spectra, borrowing `self` (the
+    /// pipeline reads the caches; only preparation writes them).
+    pub fn prepared(&self) -> PreparedOperand<'_> {
+        let (b_hat, rest) = self.packed.split_at(self.k_eff * self.nn);
+        let (fwd_tw_cache, inv_tw_cache) = rest.split_at(self.k_eff * (self.nn / 2));
+        PreparedOperand {
+            b_hat,
+            fwd_tw_cache,
+            inv_tw_cache,
+            b_pack: self.b_pack,
+            nn: self.nn,
+            k_eff: self.k_eff,
+            b_bits: self.b_bits,
+            b_len: self.b_len,
+            a_len: self.a_len,
+        }
     }
 }
 
@@ -556,6 +611,7 @@ pub fn add_signed_mul_with_prepared(
     prepared: &PreparedOperand<'_>,
     memory: &mut Memory<'_>,
 ) -> SignedWord {
+    debug_assert_eq!(a.len(), prepared.a_len, "varying side must match the prepared geometry");
     let a_bits = bit_len(a);
     if a_bits == 0 || prepared.b_bits == 0 {
         return 0;
@@ -1112,12 +1168,8 @@ mod prepared_tests {
             let _carry = add_signed_mul(&mut c_plain, Positive, &a, &b, &mut allocation.memory());
 
             // prepared conv (prepared side = b, varying side = a)
-            let mut prepared_alloc =
-                MemoryAllocation::new(memory::array_layout::<crate::arch::ntt::Lane>(
-                    2 * select_params(a_len, b_len).2 * select_params(a_len, b_len).1,
-                ));
-            let mem = &mut prepared_alloc.memory();
-            let prepared = prepare_operand(a_len, &b, mem);
+            let packed = PackedOperand::pack(a_len, &b);
+            let prepared = packed.prepared();
             let mut c_prepared = vec![0 as Word; a_len + b_len];
             let mut allocation = MemoryAllocation::new(layout);
             let _carry = add_signed_mul_with_prepared(

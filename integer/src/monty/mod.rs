@@ -5,16 +5,22 @@
 //! followed by a Montgomery reduction (REDC) instead of a division, so it is faster than Barrett
 //! whenever the REDC is cheaper than the division.
 //!
-//! The operand product reuses the crate's fast multiplication (Karatsuba / Toom-3 / NTT); the
-//! reduction is a word-by-word REDC using the double-word fused multiply-subtract kernel. Each result is fully
-//! reduced to the canonical range `[0, m)`.
+//! The operand product reuses the crate's fast multiplication (Karatsuba / Toom-3 / NTT). The
+//! reduction on multi-word rings is a word-by-word REDC using the double-word fused
+//! multiply-subtract kernel — quadratic in the modulus size but fastest in its band — and above
+//! a tunable threshold it switches to a mul_low-based variant whose two full-width products ride
+//! the same subquadratic multiplication dispatches, so large rings reduce in subquadratic time
+//! as well. Construct the ring with
+//! [`new_with_spectra`](MontgomeryRepr::new_with_spectra) to also pack the variant's two fixed
+//! multipliers' forward spectra once per ring (opt-in: it costs `O(m)` words of memory), so
+//! each reduction transforms only the varying sides. Each result is fully reduced to the canonical range `[0, m)`.
 //!
 //! # When to use Montgomery vs Barrett
 //!
 //! Montgomery multiplication, squaring and exponentiation beat [`modular::Reduced`] across roughly
-//! the 256–4096-bit range, where the word-by-word REDC is cheaper than Barrett's division. Beyond
-//! ~8 kbits the two are comparable, as the O(n²) REDC meets Barrett's sub-quadratic
-//! divide-and-conquer division.
+//! the 256–4096-bit range, where the word-by-word REDC is cheaper than Barrett's division. At
+//! larger moduli the mul_low-based REDC keeps the reduction subquadratic, so Montgomery stays ahead
+//! into the transform range instead of falling behind its own quadratic loop.
 //!
 //! **For inverse-heavy workloads, prefer [`modular::Reduced`].** Computing a Montgomery inverse
 //! requires exiting Montgomery form (a REDC), running the extended GCD, then re-entering (a

@@ -7,14 +7,16 @@
 #![cfg(feature = "tuning")]
 
 use dashu_int::{
-    high::{mul_high, sqr_high},
+    high::{mul_high, mul_low, sqr_high},
+    monty::MontgomeryRepr,
     UBig, Word,
 };
 
 const WORD_BITS: usize = Word::BITS as usize;
 
-/// Every threshold variable read by the multiplication, squaring and short product kernels.
-const VARS: [&str; 13] = [
+/// Every threshold variable read by the multiplication, squaring, short product and
+/// Montgomery reduction kernels.
+const VARS: [&str; 15] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
@@ -28,6 +30,8 @@ const VARS: [&str; 13] = [
     "DASHU_THRESHOLD_NTT_SQR",
     "DASHU_THRESHOLD_MULHIGH_SIMPLE",
     "DASHU_THRESHOLD_SQRHIGH_SIMPLE",
+    "DASHU_THRESHOLD_MUL_LOW_SIMPLE",
+    "DASHU_THRESHOLD_REDC_MUL_LOW",
 ];
 
 fn with_env<T>(vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
@@ -118,6 +122,45 @@ fn check_high_products(lens: &[usize]) {
     }
 }
 
+/// The documented contract of `mul_low`: the low window of the product, exactly,
+/// with the sticky flag reporting anything above it. Exercises both of its
+/// kernels (the windowed sweep and the full-product fallback).
+fn check_mul_low_products(lens: &[usize]) {
+    for &len in lens {
+        let a = (UBig::ONE << (WORD_BITS * len)) - UBig::ONE;
+        let b = (UBig::ONE << (WORD_BITS * len - 1)) + UBig::from(12345u32);
+        for n in (1..=len).filter(|&n| n <= 3 || n + 2 >= len || n == len / 2) {
+            let mask = (UBig::ONE << (WORD_BITS * n)) - UBig::ONE;
+            for (x, y) in [(&a, &b), (&a, &a), (&b, &b)] {
+                let full = x * y;
+                let (v, sticky) = mul_low(x, y, n);
+                assert_eq!(v, &full & &mask, "len = {}, n = {}", len, n);
+                assert_eq!(sticky, full > mask, "len = {}, n = {}", len, n);
+            }
+        }
+    }
+}
+
+/// Montgomery rings around the mul_low-REDC threshold: with the override at `0` (clamped
+/// to the minimum) the two-product reduction runs everywhere, with the maximum the fused
+/// per-limb loop does; both must agree with plain arithmetic.
+fn check_monty_rings(words_list: &[usize]) {
+    for &words in words_list {
+        let m = (UBig::ONE << (WORD_BITS * words)) - UBig::from(9u8);
+        let ring = MontgomeryRepr::new_with_spectra(m.clone());
+        let a = &m - UBig::from(7u8);
+        let b = &m - UBig::from(3u8);
+        let (ma, mb) = (ring.reduce(a.clone()), ring.reduce(b.clone()));
+        assert_eq!((&ma * &mb).residue(), (&a * &b) % &m, "{} words", words);
+        assert_eq!(ma.sqr().residue(), a.sqr() % &m, "{} words", words);
+        assert_eq!(ma.residue(), &a % &m, "{} words", words);
+        // a³ is assembled from the square so the house lint's dedicated operations
+        // stay applicable (the operands here are deliberately distinct values).
+        let a2 = a.sqr();
+        assert_eq!(ma.pow(&UBig::from(3u8)).residue(), (&a2 * &a) % &m, "{} words", words);
+    }
+}
+
 #[test]
 fn test_threshold_overrides_never_fail() {
     // the Toom-4x2 kernel entered below its minimum length
@@ -165,6 +208,21 @@ fn test_threshold_overrides_never_fail() {
         );
     }
 
+    // the mul_low low windows switch between sweep and full product
+    for value in ["0", "4", "5", "10000000"] {
+        with_env(&[("DASHU_THRESHOLD_MUL_LOW_SIMPLE", value)], || {
+            check_mul_low_products(&[3, 5, 9, 17, 40])
+        });
+    }
+
+    // the Montgomery reduction switches between the fused per-limb loop and the
+    // mul_low-based two-product reduction
+    for value in ["0", "3", "4", "5", "41", "10000000"] {
+        with_env(&[("DASHU_THRESHOLD_REDC_MUL_LOW", value)], || {
+            check_monty_rings(&[3, 4, 5, 12, 40, 130])
+        });
+    }
+
     // every threshold at once, over shapes around the minimum lengths of the kernels
     let lens = [
         1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 40, 63, 64, 65, 80, 130,
@@ -192,6 +250,7 @@ fn test_threshold_overrides_never_fail() {
             check_products(&shapes);
             check_squares(&lens);
             check_high_products(&[3, 9, 17, 40]);
+            check_monty_rings(&[3, 4, 12, 40]);
         });
     }
 }
