@@ -108,7 +108,7 @@ pub(crate) enum TransformPlan {
 /// must agree, so both call this one function. Selection order, each
 /// window measured end to end against what the other engines do on the
 /// same shapes (Apple M1, NEON, native codegen — the benchmark tables in
-/// the library tests and `PERF.md` at the repository root):
+/// the library tests, runnable via the `#[ignore]`d crossover tests):
 ///
 /// 1. the chunked FMA-NTT for ratio >= 3 shapes from the short-side
 ///    threshold up, except the measured 4:1-5:1 hole above the Toom-4x2

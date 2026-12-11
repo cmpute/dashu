@@ -24,6 +24,12 @@
 //! `|d + e| < p`; a single conditional addition of `p` brings it back to
 //! the canonical range. The second `mul_add` and the final sum are exact
 //! because `|h − q·p| < p + 2^46 < 2^53`.
+//!
+//! The budget is what forbids lazy reduction: with inputs relaxed to 2p,
+//! the error of `h · fl(1/p)` grows to 1/4 and the total hits 1.02 ≥ 1
+//! (a double correction would restore it — one extra select per mulmod).
+//! It also caps the pointwise stage: feeding it values ≥ 2p pushes
+//! `a·b` towards 16p² ≈ 2¹⁰⁴, breaking the representability of `e`.
 
 // The fma-ntt feature (and thus this whole module) requires Rust 1.89
 // through its `wide` dependency, so `round_ties_even` (stable since 1.77)
@@ -62,7 +68,8 @@ const PINV1: f64 = 8.882427988702696e-16;
 
 /// The three- and four-prime constants (150/200-bit capacity): the
 /// pipelines they serve were benchmarked against the two-prime regime and
-/// rejected for now (see `PERF.md` and `plan`), so the whole module is
+/// rejected for now (analysis in the branch history of PR #159; see also
+/// `plan`), so the whole module is
 /// banked — exercised only by unit tests and carried without pipeline
 /// wiring.
 #[allow(dead_code)]
