@@ -50,13 +50,13 @@ const_assert!(THRESHOLD_NTT_SQR_DEFAULT > THRESHOLD_TOOM4_SQR_DEFAULT);
 
 /// Operand length at or above which squaring goes to the FMA-NTT backend
 /// instead of the Toom-4/NTT tiers (within the utilization window of
-/// [`crate::mul::fma_ntt::Plan::heavily_utilized`]). Compiled only with the
-/// `fma-ntt` feature on 64-bit words. The value is the smallest confirmed
-/// winning shape on Apple M1 (NEON, native codegen, 1340 words: 25% faster
-/// than the Toom-4 tier it replaces); below it the FMA edge of squaring is
-/// too small and the ladder wins stretches of every window (1340 words was
-/// the smallest admitted shape, the 1800-1900-word stretch measured up to
-/// 8% slower at the lower utilization floor the multiplication window uses).
+/// `crate::mul::fma_ntt::Plan::heavily_utilized`). The value is the
+/// smallest confirmed winning shape on Apple M1 (NEON, native codegen,
+/// 1340 words: 25% faster than the Toom-4 tier it replaces); below it the
+/// FMA edge of squaring is too small and the ladder wins stretches of
+/// every window (1340 words was the smallest admitted shape, the
+/// 1800-1900-word stretch measured up to 8% slower at the lower
+/// utilization floor the multiplication window uses).
 // Defined on every target: the threshold is a plain constant, and it is
 // unused where the FMA-NTT backend is compiled out (no fused fma), which
 // the threshold itself never minds.

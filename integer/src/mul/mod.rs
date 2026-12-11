@@ -57,7 +57,7 @@ const_assert!(THRESHOLD_NTT_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
 /// Smaller operand length at or above which products above the Toom-4x2
 /// band (2.5:1 to just under 3:1) go to the FMA-NTT backend instead of the
 /// chunked Toom-4 tier (within the utilization window of
-/// [`fma_ntt::Plan::utilized`]). The value is the smallest confirmed winning
+/// `fma_ntt::Plan::utilized`). The value is the smallest confirmed winning
 /// shape on
 /// Apple M1 (NEON, native codegen, 700x2099 words: 37% faster end to end
 /// than the chunked Toom-4 tier it replaces).
