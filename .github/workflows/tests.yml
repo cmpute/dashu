@@ -1,3 +1,22 @@
+on:
+  push:
+    branches:
+      - master
+      - develop
+  pull_request:
+    branches:
+      - master
+      - develop
+
+name: Tests
+
+# Every test job runs the optimized build with the full assertion set
+# (`debug-assertions` + `overflow-checks`): release-speed execution while
+# kernel invariants, arithmetic overflow and bounds checks still panic.
+# The plain `Test (release)` job additionally covers the shipping
+# configuration users run (no assertions).
+
+jobs:
   test:
     name: Test
     strategy:
