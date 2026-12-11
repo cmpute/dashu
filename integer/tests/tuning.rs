@@ -11,7 +11,7 @@ mod helpers;
 use dashu_int::{
     high::{mul_high, mul_low, sqr_high},
     monty::MontgomeryRepr,
-    UBig, Word,
+    UBig,
 };
 use helpers::{operands, product, square, with_env, WORD_BITS};
 
@@ -19,7 +19,7 @@ use helpers::{operands, product, square, with_env, WORD_BITS};
 /// Montgomery reduction kernels.
 /// The FMA-NTT variables are only read with the `fma-ntt` feature; setting them
 /// is harmless (they go unread) when it is off.
-const VARS: [&str; 17] = [
+const VARS: [&str; 19] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",

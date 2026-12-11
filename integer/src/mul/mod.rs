@@ -464,28 +464,6 @@ mod simple;
 pub(crate) mod toom_3;
 mod toom_4;
 mod toom_4_2;
-#[cfg(all(
-    feature = "fma-ntt",
-    any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ),
-    not(any(
-        force_bits = "16",
-        force_bits = "32",
-        target_pointer_width = "16",
-        target_pointer_width = "32"
-    ))
-))]
-pub(crate) mod fma_ntt;
-mod helpers;
-mod karatsuba;
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-pub(crate) mod ntt;
-mod simple;
-pub(crate) mod toom_3;
-mod toom_4;
-mod toom_4_2;
 
 /// The transform tier: one dispatch position of the multiplication ladder,
 /// occupied per shape window by competing engines (the integer NTT and the

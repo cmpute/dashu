@@ -187,7 +187,15 @@ pub(crate) fn execute(
     memory: &mut Memory,
 ) -> SignedWord {
     match plan {
-        TransformPlan::IntegerNtt => ntt::add_signed_mul(c, sign, a, b, memory),
+        TransformPlan::IntegerNtt => {
+            if a.len() == b.len() {
+                // the equal-length entry skips the chunked-shape check the
+                // general entry would reject anyway (a square's ratio is 1)
+                ntt::add_signed_mul_same_len(c, sign, a, b, memory)
+            } else {
+                ntt::add_signed_mul(c, sign, a, b, memory)
+            }
+        }
         #[cfg(all(
             feature = "fma-ntt",
             any(

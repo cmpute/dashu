@@ -191,6 +191,23 @@ pub fn memory_requirement_up_to(total_len: usize, _smaller_len: usize) -> Layout
     memory::array_layout::<Word>(total_words)
 }
 
+/// `c += sign * a * b` with equal-length operands.
+///
+/// Returns carry.
+#[must_use]
+#[inline]
+pub fn add_signed_mul_same_len(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    b: &[Word],
+    memory: &mut Memory,
+) -> SignedWord {
+    let n = a.len();
+    debug_assert!(b.len() == n && c.len() == 2 * n);
+    add_signed_mul_conv(c, sign, a, b, memory)
+}
+
 /// `c += sign * a * b` (general, a may be longer than b).
 ///
 /// When `a ≫ b` the implementation forks:

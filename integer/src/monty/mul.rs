@@ -163,12 +163,21 @@ fn product_fill_budget(s: usize) -> Layout {
 /// full `q·m` product `p` (2s words) plus that product's multiplication
 /// scratch.
 fn redc_mul_low_budget(s: usize) -> Layout {
+    // Phase 2's `q·m` product runs the integer NTT pipeline directly when
+    // the modulus's spectra are pre-transformed (bypassing the transform
+    // tier), so both engines' budgets must be covered.
+    #[cfg_attr(any(force_bits = "16", target_pointer_width = "16"), allow(unused_mut))]
+    let mut product_scratch = mul::memory_requirement_exact(2 * s, s);
+    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    {
+        product_scratch = memory::max_layout(
+            product_scratch,
+            crate::mul::ntt::memory_requirement_up_to(2 * s, s),
+        );
+    }
     memory::max_layout(
         memory::add_layout(memory::array_layout::<Word>(s), mul_low_memory_exact(s, s, s)),
-        memory::add_layout(
-            memory::array_layout::<Word>(3 * s),
-            mul::memory_requirement_exact(2 * s, s),
-        ),
+        memory::add_layout(memory::array_layout::<Word>(3 * s), product_scratch),
     )
 }
 
