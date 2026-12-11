@@ -267,7 +267,7 @@ pub(crate) fn plan_three_prime(la_words: usize, lb_words: usize, op: Op) -> Opti
         return None;
     }
     let len = t.max(2).checked_next_power_of_two()?;
-    if len > MAX_LEN_POINTS as u64 {
+    if len > MAX_LEN_POINTS {
         return None;
     }
     Some(Plan {
@@ -1975,7 +1975,8 @@ mod tests {
             let mut alloc = MemoryAllocation::new(crate::mul::memory_chain_budget(la, lb));
             let mut mem = alloc.memory();
             let mut expected = vec![0 as Word; la + lb];
-            let _ = crate::mul::add_signed_mul(&mut expected, Sign::Positive, &a, &b, &mut mem);
+            let carry = crate::mul::add_signed_mul(&mut expected, Sign::Positive, &a, &b, &mut mem);
+            assert_eq!(carry, 0);
             assert_eq!(got, expected, "3p vs default {la}x{lb}");
         }
     }
