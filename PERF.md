@@ -15,6 +15,9 @@ RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
   --features fma-ntt,tuning --lib mul::fma_ntt::tests::crossover_fma_ntt -- --ignored --nocapture --exact
 RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
   --features fma-ntt,tuning --lib sqr::threshold_tests::crossover_fma_ntt_sqr -- --ignored --nocapture --exact
+# three-prime window (the adopted multiplication window)
+RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
+  --features fma-ntt,tuning --lib mul::fma_ntt::tests::crossover_fma_ntt_three_prime -- --ignored --nocapture --exact
 ```
 
 基准纪律：短形状（< 5 ms）必须在稳态时钟下测——冷启动首形状会慢 2-3×，
@@ -61,14 +64,23 @@ RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
   mulmod 多一个 select，换取加减层免条件约减。**点乘绝不能吃 ≥2p 输入**：
   16p² ≈ 2¹⁰⁴ 破坏 e 的可表示性，q 界直接崩。任何值域改动必须整层重写
   误差表（规格 §4 的要求）。
-- [~] **3/4-prime 整字打包候选**：`p = 2⁵⁰ − d`（d = 13·2³²−1 / 19·2³²−1 /
-  21·2³²−1，对 P0/P1/P2 精确成立）的无损打包：pack = lo + (x>>50)·d，
-  hi < 2¹⁴、v < 3p < 2⁵²，全程 u64 无除法。3-prime 容量 2¹⁵⁰ 下 64×64 位
-  系数乘积要求 min 系数数 ≤ 2²² 词，全部现实形状可行——但整数 NTT 在
-  chunked 形状按形状选 (b_pack=48/56, k=2)，同 len 下 fma 需 3 管线 vs
-  整数 2 管线，~30% 每蝶形优势抵不过 +50% 蝶形；该候选只作为 2-prime
-  容量（b=43 时短边 ≤ ~1.07 万词）溢出后的大短边备选，且须与整数侧
-  (b_pack, k) 同台对比后再定。
+- [x] **3-prime 整字打包（2026-12-11 已采纳，乘法窗口）**：`p = 2⁵⁰ − d`
+  （d = 13·2³²−1 / 19·2³²−1 / 21·2³²−1，对 P0/P1/P2 精确成立）的无损打包：
+  pack = lo + (x>>50)·d，hi < 2¹⁴、v < 3p < 2⁵²，两次条件减法归范，全程
+  u64 无除法。窗口谓词（`transform::fma_three_prime_candidate`，实测标定
+  于 `crossover_fma_ntt_three_prime`）：**2-prime 规划拒绝 ∧ 整数 NTT 自身
+  被选到 K=3（b_pack=64 档，N 与 3p 相同）∧ 3p 计划 ≥5/8 利用**。机理：
+  int 的 b48 档系数数迫使 N 翻倍时它会改选 (b_pack=64, K=3)——与 3p 完全
+  相同的 (N, 3 管线) 形状，f64 引擎实测快 1.6-1.7×（12300² −38%、24600²/
+  26000² −41%、49200² −42%）；int 走 K=2 时同 N 下第三条管线输（12288²
+  +10%），窗口必须关闭。b64 当选在数学上蕴含 3p 利用率 >75%（T > 0.75N），
+  5/8 地板是形式保险。**未采纳的相邻区**：2p 仍接管的 2/3 长度步（32000²
+  实测 +3%、同结构 64000² 却 −18%——不一致，保守不路由，放弃 16384²/32768²
+  /64000² 的 −17~18% 满利用赢面）；chunked 带只测到 4:1 洞形单点 −37%，
+  不构成连续区间，暂不路由；**sqr 表未标定，平方一律不走 3p**。多素数
+  Garner 写回与 k 参数化管线随本窗口转正（P3 的 4-prime 档继续 banked：
+  同 len 下 K=4 劣于 K=3，无容量动机——min 边 ≤ 2²² 词已覆盖全部可分配
+  形状）。
 
 ## 已确认的边界与教训
 

@@ -1,13 +1,14 @@
 //! FMA-NTT multiplication backend.
 //!
-//! Exact integer multiplication/squaring via two NTTs over Proth primes near
-//! `2^50`, with the modular arithmetic performed on `f64` lanes using fused
-//! multiply-add. Eight butterflies run at once through `wide::f64x8`.
+//! Exact integer multiplication/squaring via NTTs over two or three Proth
+//! primes near `2^50`, with the modular arithmetic performed on `f64` lanes
+//! using fused multiply-add. Eight butterflies run at once through
+//! `wide::f64x8`.
 //!
 //! Pipeline (multiplication): pack each operand into `2^b`-bit digits (low
 //! first), forward-transform both spectra per prime, multiply pointwise,
 //! inverse-transform, and reconstruct the convolution coefficients by
-//! two-prime Garner. Coefficients are written into a zeroed product word
+//! multi-prime Garner. Coefficients are written into a zeroed product word
 //! array at their bit offsets with carry ripple (reusing
 //! [`crate::arch::shift_add::add_shifted_bits`]), then accumulated into the
 //! caller's buffer. Squaring packs and transforms one operand only.
@@ -36,11 +37,6 @@ use wide::f64x8;
 pub(crate) const MIN_DIGIT_BITS: u32 = 40;
 /// Widest digit under the two-prime capacity (`P0 * P1 ~ 2^100`).
 pub(crate) const MAX_DIGIT_BITS_TWO_PRIME: u32 = 45;
-/// Widest digit under the three-prime capacity (`P0 * P1 * P2 ~ 2^150`).
-/// Unused while the planner's three-prime arm is disabled (see `plan`);
-/// kept as the documented width if that arm returns.
-#[allow(dead_code)]
-const MAX_DIGIT_BITS_THREE_PRIME: u32 = 49;
 
 /// Largest transform length (`len` counts points). With digits of at least
 /// `MIN_DIGIT_BITS` bits, a length of `2^32` points covers operands of
@@ -167,13 +163,11 @@ pub(crate) fn plan(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
     let la_bits = la_words as u64 * u64::from(Word::BITS);
     let lb_bits = lb_words as u64 * u64::from(Word::BITS);
 
-    // A three-prime arm (P0*P1*P2 ~ 2^150, digits up to 49 bits) was
-    // benchmarked and rejected: at the length cliffs where its half-length
-    // transform buys a 2x, the third pipeline gives the advantage back and
-    // the 3-prime integer NTT — which runs the same prime count and length
-    // there — measured 7-8% faster (2896/5657-word shapes, M1 NEON). The
-    // machinery below (k-parameterized pipeline and Garner) stays; re-add
-    // the arm here if a per-prime cost improvement changes the balance.
+    // Three-prime shapes are the windowed arm's business: digits wider than
+    // `MAX_DIGIT_BITS_TWO_PRIME` need whole-word packing and only win where
+    // the integer NTT is itself forced onto three pipelines, so the window
+    // lives in `mul::transform`'s candidates (`plan_three_prime` here
+    // provides the plans).
     let capacity: u128 = (P0 as u128) * (P1 as u128);
     for b in (MIN_DIGIT_BITS..=MAX_DIGIT_BITS_TWO_PRIME).rev() {
         // ceil division, MSRV-friendly form
@@ -209,6 +203,71 @@ pub(crate) fn plan(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
         });
     }
     None
+}
+
+/// The `min(m, n)` word-count bound of the three-prime capacity: the
+/// largest count whose coefficient products stay below
+/// `P0 * P1 * P2 ~ 2^150`. The capacity exceeds `u128`, so
+/// `(capacity - 1) / (2^64 - 1)^2` is evaluated by the nested-floor
+/// identity `floor(floor(x/a)/b) = floor(x/(a*b))` over the 100-bit
+/// product `P0 * P1`, which fits.
+fn three_prime_coeff_bound() -> u64 {
+    let a: u128 = (P0 as u128) * (P1 as u128);
+    let d: u128 = (1u128 << 64) - 1;
+    let q = a / d;
+    let r = a % d;
+    let p2 = P2 as u128;
+    // floor((a * p2 - 1) / d) = q * p2 + floor(r * p2 / d), minus one only
+    // when d divides a * p2 exactly.
+    let mut n1 = q * p2 + (r * p2 / d);
+    if r * p2 % d == 0 {
+        n1 -= 1;
+    }
+    (n1 / d) as u64
+}
+
+/// Select the transform parameters for a three-prime plan
+/// (`P0 * P1 * P2 ~ 2^150`), or `None` when the smaller operand overflows
+/// that capacity.
+///
+/// Digits are whole 64-bit words (`b = 64`): wider digits never need a
+/// larger transform and never produce more of them, and at 150-bit
+/// capacity the coefficient bound `min(m, n) * (2^64 - 1)^2 < 2^150` allows
+/// a smaller side of `~2^22` words — every allocatable shape — so the
+/// widest width is always feasible and always the best.
+///
+/// Whole-word digits exceed the `2^49` auto-canonical bound, so
+/// [`pack64`] folds each word into `[0, p)` through the `p = 2^50 - d`
+/// packing. Transform lengths are pure powers of two: `P2`'s `p - 1` lacks
+/// the factor 3, so the mixed-radix lengths `3 * 2^j` have no third prime
+/// to run on — one reason the dispatch window for these plans (see
+/// `mul::transform`'s candidates) is measured before it admits a shape.
+pub(crate) fn plan_three_prime(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
+    if la_words == 0 || lb_words == 0 {
+        return None;
+    }
+    let m = (la_words as u64 * u64::from(Word::BITS) + 63) / 64;
+    let n = (lb_words as u64 * u64::from(Word::BITS) + 63) / 64;
+    if m.min(n) as u128 > u128::from(three_prime_coeff_bound()) {
+        return None;
+    }
+    let t = m.checked_add(n)?.checked_sub(1)?;
+    if t > MAX_LEN_POINTS {
+        return None;
+    }
+    let len = t.max(2).checked_next_power_of_two()?;
+    if len > MAX_LEN_POINTS {
+        return None;
+    }
+    Some(Plan {
+        b: 64,
+        m: m as usize,
+        n: n as usize,
+        t: t as usize,
+        len: len as usize,
+        k: 3,
+        op,
+    })
 }
 
 /// Combine the two canonical residues into the unique value in `[0, P)`:
@@ -681,6 +740,50 @@ pub(crate) fn add_signed_product_chunked(
     )
 }
 
+/// Pack one operand under the plan's digit width: plain bit-slicing for
+/// widths whose digits are canonical residues as-is (all primes exceed
+/// `2^49`), whole-word packing with per-prime reduction for the
+/// three-prime `b = 64`.
+#[inline]
+fn pack_operand(out: &mut [f64], src: &[Word], b: u32, len: usize, field: Field) {
+    if b == 64 {
+        pack64(out, src, field);
+    } else {
+        crate::arch::pack::pack(out, src, b, len);
+    }
+}
+
+/// Pack whole 64-bit words as digits (`b = 64`) into canonical `[0, p)`
+/// residues, for the three-prime capacity.
+///
+/// Each word satisfies `x ≡ lo + (x >> 50) * d (mod p)` with
+/// `lo = x & (2^50 - 1)` and `d = 2^50 - p`: all primes have the form
+/// `p = 2^50 - d` with `d < 2^37`, so the folded value stays below
+/// `3p < 2^52` and exact in binary64; two conditional subtractions bring it
+/// back into `[0, p)`.
+// The widening cast is a no-op where this module compiles (64-bit words).
+#[allow(clippy::unnecessary_cast)]
+fn pack64(out: &mut [f64], words: &[Word], field: Field) {
+    let p = field.modulus();
+    let d = (1u64 << 50) - field.modulus_u64();
+    let lo_mask = (1u64 << 50) - 1;
+    for (i, &w) in words.iter().enumerate() {
+        let x = w as u64;
+        let v = (x & lo_mask) + (x >> 50) * d; // < 3p < 2^52
+        debug_assert!(v < 3 * (p as u64));
+        let mut r = v as f64;
+        if r >= p {
+            r -= p;
+        }
+        if r >= p {
+            r -= p;
+        }
+        debug_assert!((0.0..p).contains(&r));
+        out[i] = r;
+    }
+    out[words.len()..].fill(0.0);
+}
+
 /// `c += sign * a * b` under the given plan (a and b as presented to
 /// [`plan`]; leading zero words are tolerated and count conservatively).
 ///
@@ -727,8 +830,8 @@ pub(crate) fn add_signed_product(
 
     for (pi, field) in fields.into_iter().take(k).enumerate() {
         // Pack low digit first, zero-padding to the full transform length.
-        crate::arch::pack::pack(work_a, a, plan.b, plan.len);
-        crate::arch::pack::pack(work_b, b, plan.b, plan.len);
+        pack_operand(work_a, a, plan.b, plan.len, field);
+        pack_operand(work_b, b, plan.b, plan.len, field);
         transform::forward_pair(work_a, work_b, plan.len, field, omega_list[pi], twiddles);
         transform::pointwise_mul(work_a, work_b, plan.len, field);
         transform::inverse(work_a, plan.len, field, omega_inv_list[pi], twiddles);
@@ -782,7 +885,7 @@ pub(crate) fn square_into_zeroed(
     let omega_inv_list = [OMEGA_INV0 as f64, OMEGA_INV1 as f64, OMEGA_INV2 as f64];
 
     for (pi, field) in fields.into_iter().take(k).enumerate() {
-        crate::arch::pack::pack(work_a, a, plan.b, plan.len);
+        pack_operand(work_a, a, plan.b, plan.len, field);
         transform::forward(work_a, plan.len, field, omega_list[pi], twiddles);
         transform::pointwise_sqr(work_a, plan.len, field);
         transform::inverse(work_a, plan.len, field, omega_inv_list[pi], twiddles);
@@ -1731,6 +1834,288 @@ mod tests {
                 t_toom4,
                 t_ntt,
                 t_fma,
+                t_default
+            );
+        }
+    }
+
+    fn run_mul_3p(a: &[Word], b: &[Word]) -> Vec<Word> {
+        let plan = plan_three_prime(a.len(), b.len(), Op::Mul).expect("3-prime plan feasible");
+        let layout = memory_requirement_plan(&plan, a.len() + b.len());
+        let mut alloc = MemoryAllocation::new(layout);
+        let mut memory = alloc.memory();
+        let mut c = vec![0 as Word; a.len() + b.len()];
+        let carry = add_signed_product(&mut c, Sign::Positive, a, b, &plan, &mut memory);
+        assert_eq!(carry, 0);
+        c
+    }
+
+    fn run_sqr_3p(a: &[Word]) -> Vec<Word> {
+        let plan = plan_three_prime(a.len(), a.len(), Op::Sqr).expect("3-prime plan feasible");
+        let layout = memory_requirement_plan(&plan, 2 * a.len());
+        let mut alloc = MemoryAllocation::new(layout);
+        let mut memory = alloc.memory();
+        let mut out = vec![0 as Word; 2 * a.len()];
+        let carry = square_into_zeroed(&mut out, a, &plan, &mut memory);
+        assert_eq!(carry, 0);
+        out
+    }
+
+    #[test]
+    fn test_plan_three_prime_shapes() {
+        // Whole-word digits: digit counts equal word counts, len is the pure
+        // power of two covering t = m + n - 1.
+        let p = plan_three_prime(2, 2, Op::Mul).unwrap();
+        assert_eq!((p.b, p.m, p.n, p.t, p.len, p.k), (64, 2, 2, 3, 4, 3));
+
+        // Just below / above the len-32768 boundary (t = 2n - 1).
+        let p = plan_three_prime(16_384, 16_384, Op::Mul).unwrap();
+        assert_eq!((p.t, p.len), (32_767, 32_768));
+        let p = plan_three_prime(16_385, 16_385, Op::Mul).unwrap();
+        assert_eq!((p.t, p.len), (32_769, 65_536));
+
+        // Zero operands plan to nothing.
+        assert!(plan_three_prime(0, 5, Op::Mul).is_none());
+        assert!(plan_three_prime(5, 0, Op::Mul).is_none());
+
+        // Capacity: the smaller side may not exceed
+        // (P0*P1*P2 - 1) / (2^64 - 1)^2 words, and the bound must be sane:
+        // the coefficient products of a `bound x bound`-shaped multiply
+        // stay below the 150-bit capacity, one more word breaks it.
+        let bound = three_prime_coeff_bound();
+        assert!(bound > 1 << 21, "unexpectedly small 3-prime bound: {bound}");
+        assert!(bound < 1 << 23);
+        assert!(plan_three_prime(10, bound as usize, Op::Mul).is_some());
+        assert!(plan_three_prime(bound as usize, bound as usize, Op::Mul).is_some());
+        assert!(plan_three_prime(bound as usize + 1, bound as usize + 1, Op::Mul).is_none());
+    }
+
+    #[test]
+    fn test_three_prime_matches_schoolbook() {
+        let mut state = 0x1234_5678_9abc_def0u64;
+        // Length-boundary shapes (t just under/over several powers of two),
+        // unbalanced shapes, and sizes where the lane count forces batches.
+        let shapes: &[(usize, usize)] = &[
+            (1, 1),
+            (2, 2),
+            (3, 5),
+            (16, 16),   // t = 31, len 32
+            (17, 17),   // t = 33, len 64
+            (64, 64),   // t = 127, len 128
+            (100, 37),  // unbalanced within one transform
+            (256, 129), // t = 384, len 512
+            (300, 300),
+            (1000, 700),
+            (1300, 900),
+        ];
+        for &(la, lb) in shapes {
+            let a = random_words(la, &mut state);
+            let b = random_words(lb, &mut state);
+            let got = run_mul_3p(&a, &b);
+            let expected = schoolbook_mul(&a, &b);
+            assert_eq!(got, words_from_digits(&expected), "3p mul {la}x{lb}");
+            // leading-zero high words must not matter
+            let mut a_padded = a.clone();
+            a_padded[la - 1] = 0;
+            let got = run_mul_3p(&a_padded, &b);
+            let expected = schoolbook_mul(&a_padded, &b);
+            assert_eq!(got, words_from_digits(&expected), "3p mul {la}x{lb} padded");
+        }
+        // all-ones operands stress the coefficient carry chains (the top
+        // convolution coefficient stays a single product, the middle ones
+        // overflow 128 bits into the three-limb write-back)
+        for &(la, lb) in &[(64usize, 64usize), (100, 35), (130, 130)] {
+            let a = vec![Word::MAX; la];
+            let b = vec![Word::MAX; lb];
+            let got = run_mul_3p(&a, &b);
+            assert_eq!(got, words_from_digits(&schoolbook_mul(&a, &b)));
+        }
+        // squaring
+        for &n in &[1usize, 16, 17, 100, 257] {
+            let a = random_words(n, &mut state);
+            let got = run_sqr_3p(&a);
+            assert_eq!(got, words_from_digits(&schoolbook_sqr(&a)), "3p sqr {n}");
+        }
+        let ones = vec![Word::MAX; 70];
+        assert_eq!(run_sqr_3p(&ones), words_from_digits(&schoolbook_sqr(&ones)));
+    }
+
+    #[test]
+    fn test_three_prime_matches_default_dispatch() {
+        // Shapes past the two-prime capacity (short side over ~10.7K words):
+        // the default dispatch runs the integer NTT there; the forced
+        // three-prime path must agree bitwise. Balanced and chunked-band
+        // shapes both covered.
+        let mut state = 0xfeed_beef_face_c0deu64;
+        let shapes: &[(usize, usize)] = &[
+            (12_000, 12_000),
+            (13_001, 13_001), // t = 26001, len 32768
+            (16_384, 16_384), // t = 32767, len 32768 (full transform)
+            (16_385, 16_385), // t = 32769, len 65536
+            (20_000, 20_000),
+            (49_152, 16_384), // 3:1 band past 2-prime reach (a >= b)
+            (37_500, 12_500), // 3:1, chunked on the default side
+        ];
+        for &(la, lb) in shapes {
+            debug_assert!(la >= lb);
+            let a = random_words(la, &mut state);
+            let b = random_words(lb, &mut state);
+            let got = run_mul_3p(&a, &b);
+            let mut alloc = MemoryAllocation::new(crate::mul::memory_chain_budget(la, lb));
+            let mut mem = alloc.memory();
+            let mut expected = vec![0 as Word; la + lb];
+            let carry = crate::mul::add_signed_mul(&mut expected, Sign::Positive, &a, &b, &mut mem);
+            assert_eq!(carry, 0);
+            assert_eq!(got, expected, "3p vs default {la}x{lb}");
+        }
+    }
+
+    /// PROTOTYPE measurement: the three-prime whole-word-packing path
+    /// against the integer NTT (what the default dispatch runs past the
+    /// two-prime capacity) and the default dispatch itself, at the shapes
+    /// the candidate targets — short sides over the two-prime limit of
+    /// ~10.7K words, balanced and chunked.
+    ///
+    /// Run on the target machine with native codegen:
+    /// ```sh
+    /// RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
+    ///   --features fma-ntt,tuning --lib crossover_fma_ntt_three_prime \
+    ///   -- --ignored --nocapture --exact
+    /// ```
+    #[test]
+    #[ignore]
+    #[allow(clippy::let_underscore_must_use)]
+    #[cfg(feature = "std")]
+    fn crossover_fma_ntt_three_prime() {
+        use crate::Sign::Positive;
+        use std::time::Instant;
+
+        fn best_time_ms(mut f: impl FnMut()) -> f64 {
+            f(); // warmup
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let start = Instant::now();
+                f();
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                if ms < best {
+                    best = ms;
+                }
+            }
+            best
+        }
+
+        let mut state = 0xBEEF_CAFE_F00D_1234u64;
+        let mut words = |n: usize, salt: u64| -> Vec<Word> {
+            (0..n)
+                .map(|i| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(salt);
+                    (state >> 11) ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                })
+                .collect()
+        };
+
+        // Balanced: from the 2-prime limit (~10.7K) through several length
+        // doublings; dense samples at the pure-length boundaries (t = 2n-1
+        // crossing 2^j), where the missing radix-3 lengths cost utilization.
+        let balanced: &[usize] = &[
+            10_700, 11_000, 11_500, 12_000, 12_288, 12_300, 13_000, 13_700, 14_000, 15_000, 16_000,
+            16_384, 16_400, 17_500, 20_000, 22_000, 24_576, 24_600, 26_000, 30_000, 32_000, 32_768,
+            32_800, 36_000, 40_000, 45_000, 49_152, 49_200, 56_000, 64_000, 65_536, 65_600,
+        ];
+        println!("=== three-prime, balanced (n x n) ===");
+        println!(
+            "{:>7} {:>3} {:>7} {:>10} {:>10} {:>10}",
+            "words", "b", "L", "intntt(ms)", "fma3(ms)", "default(ms)"
+        );
+        println!("{}", "-".repeat(56));
+        for &n in balanced {
+            let a = words(n, 1);
+            let b = words(n, 2);
+            let plan = plan_three_prime(n, n, Op::Mul).expect("feasible");
+            // One scratch block covering both pipelines at this shape.
+            let layout = crate::memory::max_layout(
+                crate::mul::ntt::memory_requirement_up_to(2 * n, n),
+                memory_requirement_plan(&plan, 2 * n),
+            );
+
+            let t_ntt = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; 2 * n];
+                let _ = crate::mul::ntt::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
+            });
+            let t_fma3 = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; 2 * n];
+                let _ = add_signed_product(&mut c, Positive, &a, &b, &plan, &mut mem);
+            });
+            let t_default = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; 2 * n];
+                let _ = crate::mul::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
+            });
+            println!(
+                "{:>7} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3}",
+                n, plan.b, plan.len, t_ntt, t_fma3, t_default
+            );
+        }
+
+        // Chunked band: the default dispatch runs the integer chunked
+        // pipeline there; the plain three-prime path runs the full
+        // convolution (its chunked variant would only improve utilization).
+        println!();
+        println!("=== three-prime, chunked band (short x long) ===");
+        println!(
+            "{:>12} {:>3} {:>7} {:>10} {:>10} {:>10}",
+            "words", "b", "L", "intntt(ms)", "fma3(ms)", "default(ms)"
+        );
+        println!("{}", "-".repeat(62));
+        for &(s, l) in &[
+            (11_000usize, 33_000usize),
+            (11_000, 110_000),
+            (12_500, 37_500),
+            (13_000, 52_000),
+            (16_384, 49_152),
+            (16_384, 163_840),
+            (20_000, 60_000),
+            (24_576, 73_728),
+            (32_768, 327_680),
+        ] {
+            let a = words(l, 7);
+            let b = words(s, 8);
+            let plan = plan_three_prime(l, s, Op::Mul).expect("feasible");
+            let layout = crate::memory::max_layout(
+                crate::mul::ntt::memory_requirement_up_to(l + s, s),
+                memory_requirement_plan(&plan, l + s),
+            );
+
+            let t_ntt = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; l + s];
+                let _ = crate::mul::ntt::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
+            });
+            let t_fma3 = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; l + s];
+                let _ = add_signed_product(&mut c, Positive, &a, &b, &plan, &mut mem);
+            });
+            let t_default = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; l + s];
+                let _ = crate::mul::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
+            });
+            println!(
+                "{:>12} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3}",
+                format!("{s}x{l}"),
+                plan.b,
+                plan.len,
+                t_ntt,
+                t_fma3,
                 t_default
             );
         }
