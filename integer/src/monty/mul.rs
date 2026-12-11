@@ -755,7 +755,8 @@ mod tests {
     }
 
     /// The ring caches its two fixed multipliers' spectra exactly when it was
-    /// constructed with [`MontgomeryRepr::new_with_spectra`] **and** the mul_low REDC's
+    /// constructed with
+    /// [`new_with_spectra`](crate::monty::MontgomeryRepr::new_with_spectra) **and** the mul_low REDC's
     /// products dispatch to the transform kernels; plain rings never carry them.
     #[test]
     fn test_prepared_spectra_engagement() {
