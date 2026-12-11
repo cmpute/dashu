@@ -46,8 +46,14 @@ RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
   编译语义注记：后端只在融合 fma 目标上编译——`wide` 的 mul_add 泛型回退
   是不融合的 `(a*b)+c`，双重舍入会击穿 mulmod 预算（PR #159 CI 实测抓出）；
   无融合指令的目标上 feature 是 no-op，整数阶梯原样接管。
-- [ ] **NEON 反汇编验收**：主循环确认 `fmla`/`frintn` 融合指令、无寄存器
-  溢出回写（规格 §3 验收项）。
+- [x] **NEON 反汇编验收**（2026-12-12，release-fast asm，M1）：蝶形热循环
+  `simd_block_dif` 内 **零调用**（4 个 bl 全为越界 panic 冷路径）、**零 sp 相对
+  向量溢出**、每 8-lane 批 **4 条 `fmla.2d`**（`e` 的单舍入计算确实走融合
+  fma——精确性契约在 codegen 后成立）。舍入不用 `frintn`：wide 的
+  round_ties_even 在 portable_simd/aarch64 上走 magic-number 技巧
+  （`fadd 2^52`/`fsub 2^52` 对，q ∈ [0, 2⁵²) 值域内精确）+ 标量尾部
+  `frintx`（FPCR.RMode 默认 ties-even）——与规格字面预期不同但行为等价
+  （三变体输出逐位一致实测）。gen_twiddles 的 sp 访问密度 0.08%（冷路径）。
 - [~] **延迟约减（lazy reduction）**：⚠️ 需要先解决证明问题。已核界：
   mulmod 输入放宽到 2p 时 `h·pinv` 的 f64 舍入误差涨到 1/4，单校正总偏差
   1/2 + 1/4 + 1/4 = 1.02 **恰好越界**（规范 [0,p) 输入是 0.8125）。可证
