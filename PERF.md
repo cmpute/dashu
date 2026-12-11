@@ -15,6 +15,9 @@ RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
   --features fma-ntt,tuning --lib mul::fma_ntt::tests::crossover_fma_ntt -- --ignored --nocapture --exact
 RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
   --features fma-ntt,tuning --lib sqr::threshold_tests::crossover_fma_ntt_sqr -- --ignored --nocapture --exact
+# three-prime prototype window (proto/fma-ntt-3prime branch only)
+RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
+  --features fma-ntt,tuning --lib mul::fma_ntt::tests::crossover_fma_ntt_three_prime -- --ignored --nocapture --exact
 ```
 
 基准纪律：短形状（< 5 ms）必须在稳态时钟下测——冷启动首形状会慢 2-3×，
