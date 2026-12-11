@@ -11,6 +11,11 @@ use crate::{
 ///
 /// Splits a into chunks of chunk_len, using regular multiplication for the remainder if any.
 ///
+/// The chunk callback receives the slice of `c` the chunk product must be
+/// accumulated into, the full `b`, and the remaining scratch memory; it may
+/// mutate state it has captured (the FMA-NTT backend keeps its work arrays
+/// there). Tail re-dispatch goes through [`mul::add_signed_mul`].
+///
 /// Returns carry.
 pub fn add_signed_mul_split_into_chunks<F>(
     mut c: &mut [Word],
@@ -19,10 +24,10 @@ pub fn add_signed_mul_split_into_chunks<F>(
     b: &[Word],
     chunk_len: usize,
     memory: &mut Memory,
-    f_add_signed_mul_chunk: F,
+    mut f_add_signed_mul_chunk: F,
 ) -> SignedWord
 where
-    F: Fn(&mut [Word], Sign, &[Word], &[Word], &mut Memory) -> SignedWord,
+    F: FnMut(&mut [Word], Sign, &[Word], &[Word], &mut Memory) -> SignedWord,
 {
     debug_assert!(a.len() >= b.len() && c.len() == a.len() + b.len());
     debug_assert!(b.len() <= chunk_len);

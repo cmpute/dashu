@@ -3,37 +3,63 @@
 ## Unreleased
 
 ### Add
-- `MontgomeryRepr::new_with_spectra(m)`: like `new`, but a multi-word ring additionally
-  packs the forward spectra of the mul_low-based REDC's two fixed multipliers at
-  construction (about `O(m)` words of memory), so each reduction transforms only the
-  varying sides (~1.3× further in the transform band). Spectra are prepared only when
-  the products dispatch to the transform kernels; below that band the request is a no-op.
-- `high::mul_low(a, b, out_words)` computes the low `out_words` words of a product
-  **exactly** (dropped terms never influence the kept columns, unlike `high::mul_high`),
-  with a flag reporting whether any product content lies above the window. Below ~256
-  words of window it sweeps the product triangle at about half the cost of a full
-  schoolbook multiplication (2.4× at 40 words); above that it falls back to the
-  subquadratic full multiplication of the window-trimmed operands.
-- `high::sqr_low(a, out_words)`: the squaring counterpart — the exact low `out_words`
-  words of `a²` with the same sticky flag. Unlike `mul_low` it ships without a
-  windowed sweep band: squaring already exploits its symmetric triangle recursively
-  (Karatsuba/Toom square cheaper than the equivalent multiply), and a quarter-square
-  windowed sweep measured break-even at best against the dispatching `sqr`, so the
-  kernel computes the full square of the window-trimmed operand and keeps the low
-  words; the value here is the exact-window API, not a speedup.
-- The constant-divisor block kernel (`ConstDivisor::new_with_full_preinv`) recovers the
-  exact residual of each block from the low `n + 1` words of `q̂·d` through `mul_low`
-  instead of multiplying the full product, halving that step for divisors up to ~256
-  words (block reductions with e.g. 200-word divisors measure ~3% faster end to end;
-  larger divisors are unchanged — they were already bound by the high-half product and
-  the transform-range multiplication).
-- In the transform range (divisors ≥ 4 000 words) the block kernel pre-transforms its
-  two fixed multipliers — the divisor and the reciprocal's high words — and reuses the
-  spectra across all blocks of a reduction. This drops one of the three transforms of
-  every per-block NTT multiplication: the 48M/4M-bit reduction measures 0.87s → 0.77s
-  (~12% faster end to end), exactness unchanged. (Within this same release the spectra
-  moved to the divisor itself — packed once per divisor at construction, see the
-  `new_with_full_preinv` change below — and the per-call entry point was removed.)
+- Experimental `fma-ntt` feature: a single-threaded multiplication/squaring backend for 64-bit
+  words that runs two radix-2 NTTs over Proth primes near 2⁵⁰ with the modular arithmetic
+  performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time via `wide::f64x8`).
+  Digit packing and the coefficient write-back are shared with the existing integer
+  NTT; the two-prime Garner reconstruction, the shape planner and the scratch budget are new. The
+  backend requires Rust ≥ 1.89 (the `wide` dependency, pinned to exactly 1.7.1 because a later
+  snapshot miscompiles under bare `avx512f` targets — a downstream crate needing a different
+  `wide` 1.x patch will conflict) and compiles only for targets whose
+  `f64::mul_add` is genuinely fused — x86 with the `fma` feature (e.g. `-C target-cpu=native`)
+  and aarch64 (NEON). `wide`'s generic `mul_add` fallback is an unfused `(a * b) + c`, whose
+  double rounding would break the mulmod error budget, so on other targets the feature is a
+  no-op and the integer ladder handles every product unchanged.
+  The dispatch enables it inside shape windows measured end-to-end on Apple M1 (NEON, native
+  codegen, including a vectorized twiddle generator, interleaved dual-operand butterfly sweeps
+  and a lane-arithmetic Garner reconstruction): products above the Toom-4x2 band (2.5:1 to just
+  under 3:1) with a moderately-filled transform from 700 words of the smaller operand (24-40%
+  faster than the chunked Toom-4 tier they replace), band products from 1300 words even with a
+  low-utilization transform (11-37%), and balanced near-full-transform products from 1300 words
+  and squares from 1340 words (17-34% faster than the Toom-4/NTT tiers; above 4000 words the
+  backend also beats the integer NTT by 16-17%). Everything outside the windows measured slower
+  and stays on the existing dispatch; the balanced/squaring thresholds are floored above the
+  Toom recursion children (the 1300-word default lands at 1335 words after the clamp, the
+  squaring default at 1340), and all three can be re-tuned per machine via
+  `DASHU_THRESHOLD_FMA_NTT_MUL` / `DASHU_THRESHOLD_FMA_NTT_BALANCED` / `DASHU_THRESHOLD_FMA_NTT_SQR`.
+  The forward transform now runs as a Gentleman-Sande decimation-in-frequency sweep and the
+  inverse as a Cooley-Tukey decimation-in-time sweep, so their bit-reversed orders cancel around
+  the pointwise product and the pipeline runs no explicit bit-reversal pass (another 28-30% off
+  the transform-heavy shapes; it also exposed and fixed a latent twiddle-table state dependency
+  where the first stage relied on a previous stage having written W[0] = 1).
+  Mixed-radix transform lengths `3 * 2^k` (both primes carry the factor 3 in `p - 1`) remove
+  most transform-length doublings: the planner enumerates `{2^j} ∪ {3·2^j}` and scores both
+  families, so shapes that previously straddled a length cliff (up to 87% wasted transform)
+  now pick a 1.5x-granular length. The radix-3 stage needs an order-3 root per prime (banked
+  alongside the order-2^32 roots); mixed lengths carry a higher utilization floor (13/16) in
+  the multiplication window, while the squaring window keeps 7/10 and measured the FMA engine
+  ahead of its ladder replacement on every admitted mixed shape.
+  A chunked pipeline for heavily unbalanced products (the short operand's spectra transformed
+  once per prime and reused across the long operand's chunks) is enabled from 1000 words of the
+  smaller operand. Its planner chooses the transform length and the chunk size jointly (the
+  widest feasible digit width, then the best of the fixed, full-capacity and aligned no-tail
+  chunkings per candidate length, scored by chunk-transform butterflies plus a calibrated tail
+  estimate) instead of inheriting the integer NTT's fixed chunking, and its per-stage twiddle
+  tables are built once per call instead of per transform. With that, the chunked backend beats
+  the previous dispatch end to end on 19 of 20 measured shapes (short side 1000-8000 words,
+  ratios 3:1 to 20:1, by 3-68%); the one measured loss (4:1 with a short side above the
+  Toom-4x2 band, where the integer NTT's per-shape 48-bit packing fits the same transform
+  length in fewer coefficients) is excluded from the window. The threshold is tunable via
+  `DASHU_THRESHOLD_FMA_NTT_CHUNKED`. A three-prime variant (third and fourth Proth primes
+  banked with full root/CRT constants, 150/200-bit capacity) was implemented and benchmarked
+  for the balanced regime: at the length-cliff shapes where its half-length transform applies,
+  the integer NTT running the same three primes measured 7-8% faster, so it is not selected;
+  the k-parameterized pipeline and the three-prime Garner remain banked (the scalar
+  reconstruction is covered by unit tests; the lane write-back has no pipeline wiring yet).
+  The scratch budgets that reserve once for a loop's largest square (the root and power
+  recursions square at decreasing sizes; the modular loops trim leading zero words) consume
+  the squaring budget through a monotone range bound
+  (`sqr::memory_requirement_envelope`), so tuned thresholds cannot under-reserve their loops.
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas
@@ -83,6 +109,11 @@
 - Specialize `Rem`, `DivRem`, and `DivRemAssign` with primitive divisors on `UBig` and `IBig` to
   dispatch directly to word/double-word kernels without constructing intermediate `UBig`/`IBig`
   values or `TryFrom` checks, and add a single-word fast path for inline dividends.
+- Behavior-preserving refactors of the multiplication internals ahead of the `fma-ntt` backend:
+  the NTT coefficient packing is generic over a `PackedCoeff` element trait (the integer lane
+  types are unchanged, `f64` is added), digit write-back goes through the shared
+  `add_shifted_bits` helper, the chunk-split helper takes `FnMut` closures, and squaring
+  dispatches through the same `mul::transform` engine tier as multiplication.
 
 ### Fix
 - `UBig::checked_legendre` now returns `None` for `n <= 1` and even composites `n >= 4` (avoiding

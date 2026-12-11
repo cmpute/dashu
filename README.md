@@ -16,7 +16,9 @@ A library set of arbitrary precision numbers (aka. big numbers) for mathematics 
 - Focus on ergonomics & readability, and then efficiency.
 - Optimized speed and memory usage.
 - Current MSRV is 1.68. The MSRV covers the default build (no optional features); optional
-  features may require a newer Rust version (e.g. `rkyv_v08` needs Rust ≥ 1.81).
+  features may require a newer Rust version (e.g. `rkyv_v08` needs Rust ≥ 1.81, and `fma-ntt`
+  needs Rust ≥ 1.89 plus a target whose `f64::mul_add` is genuinely fused — x86 with the `fma`
+  target feature or aarch64 NEON; on other targets the feature is a no-op).
 
 ## Sub-crates
 

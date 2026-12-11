@@ -6,17 +6,20 @@
 
 #![cfg(feature = "tuning")]
 
+mod helpers;
+
 use dashu_int::{
     high::{mul_high, mul_low, sqr_high},
     monty::MontgomeryRepr,
-    UBig, Word,
+    UBig,
 };
-
-const WORD_BITS: usize = Word::BITS as usize;
+use helpers::{operands, product, square, with_env, WORD_BITS};
 
 /// Every threshold variable read by the multiplication, squaring, short product and
 /// Montgomery reduction kernels.
-const VARS: [&str; 15] = [
+/// The FMA-NTT variables are only read with the `fma-ntt` feature; setting them
+/// is harmless (they go unread) when it is off.
+const VARS: [&str; 19] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
@@ -24,57 +27,19 @@ const VARS: [&str; 15] = [
     "DASHU_THRESHOLD_NTT_MUL",
     "DASHU_THRESHOLD_NTT_ASYM_MIN",
     "DASHU_THRESHOLD_NTT_ASYM_RATIO",
+    "DASHU_THRESHOLD_FMA_NTT_MUL",
+    "DASHU_THRESHOLD_FMA_NTT_CHUNKED",
+    "DASHU_THRESHOLD_FMA_NTT_BALANCED",
     "DASHU_THRESHOLD_SIMPLE_SQR",
     "DASHU_THRESHOLD_KARATSUBA_SQR",
     "DASHU_THRESHOLD_TOOM4_SQR",
     "DASHU_THRESHOLD_NTT_SQR",
+    "DASHU_THRESHOLD_FMA_NTT_SQR",
     "DASHU_THRESHOLD_MULHIGH_SIMPLE",
     "DASHU_THRESHOLD_SQRHIGH_SIMPLE",
     "DASHU_THRESHOLD_MUL_LOW_SIMPLE",
     "DASHU_THRESHOLD_REDC_MUL_LOW",
 ];
-
-fn with_env<T>(vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
-    for (name, value) in vars {
-        std::env::set_var(name, value);
-    }
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-    for (name, _) in vars {
-        std::env::remove_var(name);
-    }
-    match result {
-        Ok(v) => v,
-        Err(e) => {
-            let message = e
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| e.downcast_ref::<&str>().copied())
-                .unwrap_or_default();
-            panic!("panicked with {:?}: {}", vars, message)
-        }
-    }
-}
-
-/// `2^(p words) - 1` and `2^(q words) - 3`
-fn operands(p: usize, q: usize) -> (UBig, UBig) {
-    (
-        (UBig::ONE << (WORD_BITS * p)) - UBig::ONE,
-        (UBig::ONE << (WORD_BITS * q)) - UBig::from(3u8),
-    )
-}
-
-/// `(2^P - 1)(2^Q - 3) = 2^(P+Q) - 3*2^P - 2^Q + 3`, with no multiplication involved.
-fn product(p: usize, q: usize) -> UBig {
-    (UBig::ONE << (WORD_BITS * (p + q)))
-        - (UBig::from(3u8) << (WORD_BITS * p))
-        - (UBig::ONE << (WORD_BITS * q))
-        + UBig::from(3u8)
-}
-
-/// `(2^P - 1)^2 = 2^(2P) - 2^(P+1) + 1`
-fn square(p: usize) -> UBig {
-    (UBig::ONE << (2 * WORD_BITS * p)) - (UBig::ONE << (WORD_BITS * p + 1)) + UBig::ONE
-}
 
 fn check_products(shapes: &[(usize, usize)]) {
     for &(p, q) in shapes {
@@ -196,6 +161,39 @@ fn test_threshold_overrides_never_fail() {
     with_env(&[("DASHU_THRESHOLD_NTT_ASYM_RATIO", "18446744073709551615")], || {
         check_products(&[(2600, 2600)])
     });
+    // the FMA-NTT backend entered at its Toom-recursion clamps (the
+    // balanced and squaring values clamp to `ntt()/3 + 2`: 1335 and 1340
+    // words; the band value is taken verbatim): products above the Toom-4x2
+    // band (2.5:1 to 3:1) with a moderately-filled transform, and balanced
+    // near-full-transform products. The ladder below and the band stay
+    // untouched. (Without a fused-`mul_add` target the backend compiles
+    // out and these overrides have no reader, so the gate mirrors the
+    // engine's.)
+    #[cfg(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )
+    ))]
+    with_env(
+        &[
+            ("DASHU_THRESHOLD_FMA_NTT_MUL", "10"),
+            ("DASHU_THRESHOLD_FMA_NTT_BALANCED", "10"),
+            ("DASHU_THRESHOLD_FMA_NTT_SQR", "10"),
+        ],
+        || {
+            check_products(&[
+                (1400, 1400),
+                (2999, 1000),
+                (4197, 1400),
+                (5399, 1800),
+                (1500, 700),
+                (3001, 1000),
+            ]);
+            check_squares(&[1400, 2800]);
+        },
+    );
 
     // the short products split windows that are too short
     for value in ["0", "1", "2", "3", "5"] {
