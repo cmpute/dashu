@@ -92,15 +92,62 @@ const THRESHOLD_FMA_NTT_BALANCED_DEFAULT: usize = 1_300;
 #[allow(dead_code)]
 const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
 
+/// Smaller operand length at or above which the IFMA-NTT backend takes
+/// the asymmetry regimes its windows measured: the above-band stretch
+/// (2.5:1 to just under 3:1, within the utilization window of
+/// `ifma::ntt::Plan::utilized`) and — through the chunked-territory arm
+/// of the same window — the ratio >= 3 shapes up to the measured 20:1
+/// bound (see `ifma_asym_candidate`).
+///
+/// Measured end to end on the reference IFMA hardware (Xeon 6462C,
+/// EVEX.512, interleaved `crossover_ifma_ntt_asymmetric`): above the
+/// band, 1000x2600 +10-17% and 2048x5400 +14-20% over the previous
+/// dispatch; across the chunked territory the raw single-shot engine
+/// beat both chunked pipelines (1000x3001 +4-9%, 1000x4000 +28%,
+/// 2000x8000 +38%, 3000x12000 +23%, 4000x16000 +40%, 2000x20000 +31%,
+/// 4000x40000 +39%, 4000x80000 +20-28%), with the two measured losses
+/// excluded structurally: the 1000x6000 transform-length cliff by the
+/// utilization floor, and the extreme ratios by the 20:1 bound (at
+/// 50:1 the chunked FMA-NTT measured 26% ahead — the chunked engines
+/// keep serving beyond the bound). The value is the smallest measured
+/// winning short side; the 1000x3001 point won only by 4-9% (within
+/// this machine's noise), re-measure on target hardware before tuning
+/// it lower.
+// Defined on every target: the thresholds are plain constants, and they
+// are unused where the IFMA-NTT backend is compiled out (no `ifma`
+// feature), which the thresholds themselves never mind.
+#[allow(dead_code)]
+const THRESHOLD_IFMA_NTT_MUL_DEFAULT: usize = 1_000;
+
+/// Smaller operand length at or above which balanced products (ratio at
+/// or below 1.5:1) go to the IFMA-NTT backend instead of the Toom-4/NTT
+/// tiers (see the IFMA windows in `transform`).
+///
+/// Measured end to end on the reference IFMA hardware (Xeon 6462C,
+/// EVEX.512, best of 5 after warmup, via `crossover_ifma_ntt`): from
+/// 2048 words the backend beats every measured replacement continuously
+/// (2048 words: 12% over the integer NTT; 2500-32000 words: 21-48%;
+/// the utilizations and power-of-two lengths of the window predicate
+/// keep the losing shapes just below and just above the transform-length
+/// cliffs out), while below it the Toom-4 ladder wins the whole measured
+/// stretch. The 1340-word shape also measured ahead but is not a
+/// continuous window, so it stays out.
+// Defined on every target: the thresholds are plain constants, and they
+// are unused where the IFMA-NTT backend is compiled out (no `ifma`
+// feature), which the thresholds themselves never mind.
+#[allow(dead_code)]
+const THRESHOLD_IFMA_NTT_BALANCED_DEFAULT: usize = 2_048;
+
 /// Environment-variable overrides for multiplication thresholds.
 ///
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_MUL`,
 /// `DASHU_THRESHOLD_KARATSUBA_MUL`, `DASHU_THRESHOLD_TOOM42_MIN`,
-/// `DASHU_THRESHOLD_TOOM4_MUL`, `DASHU_THRESHOLD_NTT_MUL` or, with the
-/// `fma-ntt` feature, `DASHU_THRESHOLD_FMA_NTT_MUL`,
-/// `DASHU_THRESHOLD_FMA_NTT_BALANCED` and `DASHU_THRESHOLD_FMA_NTT_CHUNKED`
-/// (the squaring thresholds live in `sqr::threshold`) to override the
-/// compile-time defaults.
+/// `DASHU_THRESHOLD_TOOM4_MUL`, `DASHU_THRESHOLD_NTT_MUL`, with the
+/// `fma-ntt` feature `DASHU_THRESHOLD_FMA_NTT_MUL`,
+/// `DASHU_THRESHOLD_FMA_NTT_BALANCED` and `DASHU_THRESHOLD_FMA_NTT_CHUNKED`,
+/// and with the `ifma` feature `DASHU_THRESHOLD_IFMA_NTT_MUL` and
+/// `DASHU_THRESHOLD_IFMA_NTT_BALANCED` (the squaring thresholds live in
+/// `sqr::threshold`) to override the compile-time defaults.
 ///
 /// A tuning value only selects between algorithms, it must never make a product
 /// fail. Each value is therefore clamped to the range in which the kernel it
@@ -108,11 +155,12 @@ const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
 /// `MIN_LEN` (nor the schoolbook kernel above its `MAX_SMALLER_LEN`), and the
 /// transform threshold is not below the Toom-4 one, as the scratch budgets rely on
 /// the transform taking the longest operands only. The exceptions taken unclamped
-/// are `ntt_asym_min`, `ntt_asym_ratio`, `fma_ntt_mul` and `fma_ntt_chunked`:
-/// their uses combine them with saturating arithmetic, or gate the same value on
-/// both sides of the dispatch/budget/envelope trio (the FMA envelope takes the
-/// minimum across its windows), so an out-of-range value only skews the
-/// dispatch, it cannot overflow or underflow a budget.
+/// are `ntt_asym_min`, `ntt_asym_ratio`, `fma_ntt_mul`, `fma_ntt_chunked` and
+/// `ifma_ntt_mul`: their uses combine them with saturating arithmetic, or gate
+/// the same value on both sides of the dispatch/budget/envelope trio (the FMA
+/// and IFMA envelopes take the minimum across their windows), so an
+/// out-of-range value only skews the dispatch, it cannot overflow or underflow
+/// a budget.
 pub(crate) mod threshold {
     #[inline]
     pub fn simple() -> usize {
@@ -268,6 +316,49 @@ pub(crate) mod threshold {
         }
         super::THRESHOLD_FMA_NTT_CHUNKED_DEFAULT
     }
+    /// IFMA-NTT backend dispatch threshold for products above the Toom-4x2
+    /// band. Like [`fma_ntt_mul`] this carries no clamp: a plan rejection
+    /// falls through to the next engine, so any value only skews the
+    /// dispatch.
+    // unused where the IFMA-NTT backend is compiled out (no `ifma` feature)
+    #[allow(dead_code)]
+    #[inline]
+    pub fn ifma_ntt_mul() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_IFMA_NTT_MUL") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v;
+                }
+            }
+        }
+        super::THRESHOLD_IFMA_NTT_MUL_DEFAULT
+    }
+    /// IFMA-NTT backend dispatch threshold for balanced products and for
+    /// band products with a low-utilization transform. Any value only
+    /// skews the dispatch, see [`ifma_ntt_mul`].
+    ///
+    /// Clamped to at least a third of the integer-NTT threshold plus two,
+    /// exactly like [`fma_ntt_balanced`]: the Toom-3/Toom-4 recursions
+    /// evaluate balanced children of up to `ntt()/3 + 1` words with
+    /// closed-form scratch budgets that do not model an IFMA child, so
+    /// the backend must never run there.
+    // unused where the IFMA-NTT backend is compiled out (no `ifma` feature)
+    #[allow(dead_code)]
+    #[inline]
+    pub fn ifma_ntt_balanced() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            // A tuned value keeps the Toom-recursion floor; the inert
+            // `usize::MAX` default needs no clamp.
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_IFMA_NTT_BALANCED") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v.max(ntt() / 3 + 2);
+                }
+            }
+        }
+        super::THRESHOLD_IFMA_NTT_BALANCED_DEFAULT
+    }
 }
 
 #[cfg(all(
@@ -320,6 +411,22 @@ mod fma_ntt_dispatch_tests {
 ))]
 pub(crate) mod fma_ntt;
 mod helpers;
+/// IFMA-NTT backend: the two-prime NTT over the `VPMADD52` lane kernels.
+/// Only built with the `ifma` feature on x86-64 64-bit-word targets; the
+/// ISA itself is detected at runtime (`std`) or fixed at compile time
+/// (`no_std`), so the compiled-in backend stays inert on machines without
+/// an IFMA path and dispatch falls through to the other engines.
+#[cfg(all(
+    feature = "ifma",
+    target_arch = "x86_64",
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+pub(crate) mod ifma;
 mod karatsuba;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) mod ntt;

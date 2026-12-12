@@ -35,6 +35,11 @@ rkyv = ["rkyv_v08"]
 # SIMD-accelerated FMA-NTT multiplication backend (requires Rust >= 1.89,
 # 64-bit words, and a target with a fused f64 multiply-add)
 fma-ntt = ["dep:wide", "dep:libm"]
+# SIMD-accelerated IFMA-NTT multiplication backend (requires Rust >= 1.89
+# for the stable IFMA intrinsics, x86-64, and 64-bit words). The ISA is
+# detected at runtime under `std`; a `no_std` build only selects a path
+# whose target features are enabled at compile time.
+ifma = []
 
 [dependencies]
 dashu-base = { version = "0.6.2", default-features = false, path = "../base" }

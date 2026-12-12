@@ -60,6 +60,78 @@
   recursions square at decreasing sizes; the modular loops trim leading zero words) consume
   the squaring budget through a monotone range bound
   (`sqr::memory_requirement_envelope`), so tuned thresholds cannot under-reserve their loops.
+- Experimental `ifma` feature: a single-threaded multiplication/squaring backend for x86-64
+  64-bit words that runs two radix-2 NTTs over the same two Proth primes near 2⁵⁰ as the
+  `fma-ntt` backend, with the modular arithmetic performed on the `VPMADD52LUQ/HUQ` (AVX-IFMA)
+  lane kernels: 52-bit operand truncation, twiddle factors multiplied through Shoup's
+  precomputed-quotient scheme and the pointwise stage through a subtraction-form Montgomery
+  reduction, all over the ring base 2⁵² with canonical residues throughout (no lazy
+  reduction). The kernels are compiled for all three instruction encodings — VEX.256
+  (`avxifma`), EVEX.256 (`avx512ifma+avx512vl`) and EVEX.512 (`avx512ifma`), four or eight
+  64-bit lanes per vector — and are selected at runtime under `std` (`is_x86_feature_detected!`
+  with the full feature set of each encoding) or fixed at compile time under `no_std`; on
+  machines without any IFMA path the backend stays inert and the dispatch falls through
+  unchanged. Because the selection is a runtime property, the backend also engages in baseline
+  builds where `fma-ntt` is compiled out for lack of a `target_feature`; inside the balanced
+  windows it is consulted before the FMA-NTT on IFMA-capable machines. The backend requires
+  Rust ≥ 1.89 (the intrinsics stabilized there; the default build keeps the crate's 1.68 MSRV)
+  and, like `fma-ntt`, has no dependencies. The pipeline packs `40..=45`-bit digits directly
+  into the transform arrays, transforms both spectra per prime as a Gentleman-Sande DIF /
+  Cooley-Tukey DIT pair whose bit-reversed orders cancel around the pointwise product, removes
+  the single scaling factor (`R * len⁻¹`, always the exact power of two `2^(52 − log₂len)`
+  reduced below `p`) with one Shoup pass over the first `t` coefficients, and reconstructs the
+  convolution by two-prime Garner written back at the digit bit offsets with carry ripple
+  (shared `add_shifted_bits` primitive); squaring transforms one operand only. This first
+  version produces pure power-of-two transform lengths only (no radix-3 stage yet) and runs
+  the two prime passes sequentially in one scratch block of `(la + lb) + t + 2.5·len + 64` words
+  (`+ t + 1.5·len + 64` for squares). The twiddle factors are stored in Montgomery form and
+  every per-stage table is generated through the IFMA kernel itself in blocked vector steps
+  (a `W`-entry mini-vector of seed powers times a scalar chain of block bases) — no exact
+  division anywhere on the pipeline; the cold per-stage seeds and the two scaling constants
+  come from `num_modular`'s `powm`/`mulm`/`invm`. The shape windows mirror the FMA-NTT's
+  measured ones (utilization floors 5/8 multiplication, 7/10 squaring, the same Toom-4x2 band
+  exclusion, thresholds floored above the Toom recursion children exactly like the FMA ones).
+  Balanced multiplication and squaring are enabled from 2048 words of the smaller operand,
+  where the crossover bench on the reference IFMA hardware (Xeon 6462C, EVEX.512 path;
+  interleaved best-of-5, every engine alternating one run per round so shared-machine
+  drift cannot skew the columns) measured continuous end-to-end wins over the previous
+  dispatch —
+  multiplication 2048 words: 12% over the integer NTT, 2500-32000 words: 21-48% (32000 words
+  8.35ms vs 15.93ms); squaring 2048 words: 36%, 2500-32000 words: 42-51% (32000 words 5.70ms
+  vs 11.55ms). Head to head against the FMA-NTT engine on the same machine (both forced,
+  window predicates aside), the IFMA lanes win at every measured shape: multiplication
+  15-26% (2800 words 0.53ms vs 0.72ms, 32000 words 8.35ms vs 10.42ms), squaring 14-27%
+  (2800 words 0.39ms vs 0.51ms, 32000 words 5.70ms vs 7.66ms) — so on IFMA-capable hardware
+  the tier consults this engine before the FMA-NTT inside the balanced windows —
+  while everything below measured slower and stays on the ladder (the
+  utilization floors keep the losing just-below-cliff shapes out; the one non-continuous
+  1340-word point stays out too). The asymmetry regimes are routed to this engine as
+  well, on measured windows: the above-band stretch (2.5:1 to just under 3:1) and the
+  chunked territory (ratio >= 3) up to a measured 20:1 bound, from a 1000-word short
+  side (`THRESHOLD_IFMA_NTT_MUL`), all at the 5/8 utilization floor — the raw
+  single-shot engine measured ahead of both chunked pipelines across the whole window
+  (3:1: +4-9%; 4:1: +28-42% — 4000x16000 2.04ms vs the chunked FMA-NTT's 3.50ms;
+  10:1: +31-39%; 20:1: +20-28%), while its two measured losses are excluded
+  structurally: the 1000x6000 transform-length cliff by the utilization floor (the
+  chunked pipelines' adaptive chunking exists precisely for those), and the extreme
+  ratios by the 20:1 bound (at 50:1 the chunked FMA-NTT measured 26% ahead, and its
+  advantage grows with the ratio as the single-shot working set outgrows the cache —
+  the chunked engines keep serving beyond the bound; a chunked IFMA pipeline remains
+  the identified niche follow-up). The Toom-4x2 band (1.5:1-2.5:1) keeps its current
+  engine: the measured verdict is mixed (Toom-4x2 ahead at 2:1 with a 1000-word short
+  side, the IFMA engine ahead by 22-43% from a 2000-word short side — enabling it
+  there needs a short-side floor of its own). All windows are re-tunable per machine
+  via `DASHU_THRESHOLD_IFMA_NTT_MUL` / `DASHU_THRESHOLD_IFMA_NTT_BALANCED` /
+  `DASHU_THRESHOLD_IFMA_NTT_SQR`, and `crossover_ifma_ntt_asymmetric` is the
+  measurement bench for the asymmetric regimes (interleaved timing, like the balanced
+  bench). All three thresholds are re-tunable per
+  machine via `DASHU_THRESHOLD_IFMA_NTT_MUL` / `DASHU_THRESHOLD_IFMA_NTT_BALANCED` /
+  `DASHU_THRESHOLD_IFMA_NTT_SQR`. The exact per-plan scratch budget and the monotone envelope
+  participate in the same dispatch/budget/envelope agreement the other engines are held to,
+  with the ISA detection and the threshold floors gating the envelope terms so non-engaged
+  configurations do not over-reserve. The scratch budgets (exact per plan and monotone envelope)
+  participate in the same dispatch/budget/envelope agreement the other engines are held to,
+  and the ISA detection is part of the envelope gates so non-IFMA machines do not over-reserve.
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas

@@ -59,6 +59,9 @@ rkyv_v07 = ["dashu-int/rkyv_v07", "dashu-float/rkyv_v07", "dashu-ratio/rkyv_v07"
 rkyv_v08 = ["dashu-int/rkyv_v08", "dashu-float/rkyv_v08", "dashu-ratio/rkyv_v08", "dashu-cmplx/rkyv_v08"]
 # SIMD-accelerated FMA-NTT multiplication forwarding (requires Rust >= 1.89, 64-bit words)
 fma-ntt = ["dashu-int/fma-ntt"]
+# SIMD-accelerated IFMA-NTT multiplication forwarding (requires Rust >= 1.89,
+# x86-64, 64-bit words)
+ifma = ["dashu-int/ifma"]
 
 # this feature enables all related features related to decimal crates.
 decimal-extras = ["dashu-float/postgres-types", "dashu-float/diesel"]

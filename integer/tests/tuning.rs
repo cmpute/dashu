@@ -18,8 +18,11 @@ use helpers::{operands, product, square, with_env, WORD_BITS};
 /// Every threshold variable read by the multiplication, squaring, short product and
 /// Montgomery reduction kernels.
 /// The FMA-NTT variables are only read with the `fma-ntt` feature; setting them
-/// is harmless (they go unread) when it is off.
-const VARS: [&str; 19] = [
+/// is harmless (they go unread) when it is off. The IFMA-NTT variables are
+/// only read with the `ifma` feature on x86-64 64-bit-word machines **with
+/// an IFMA path** (the backend is runtime-detected); elsewhere they go
+/// unread, which is equally harmless.
+const VARS: [&str; 22] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
@@ -30,11 +33,14 @@ const VARS: [&str; 19] = [
     "DASHU_THRESHOLD_FMA_NTT_MUL",
     "DASHU_THRESHOLD_FMA_NTT_CHUNKED",
     "DASHU_THRESHOLD_FMA_NTT_BALANCED",
+    "DASHU_THRESHOLD_IFMA_NTT_MUL",
+    "DASHU_THRESHOLD_IFMA_NTT_BALANCED",
     "DASHU_THRESHOLD_SIMPLE_SQR",
     "DASHU_THRESHOLD_KARATSUBA_SQR",
     "DASHU_THRESHOLD_TOOM4_SQR",
     "DASHU_THRESHOLD_NTT_SQR",
     "DASHU_THRESHOLD_FMA_NTT_SQR",
+    "DASHU_THRESHOLD_IFMA_NTT_SQR",
     "DASHU_THRESHOLD_MULHIGH_SIMPLE",
     "DASHU_THRESHOLD_SQRHIGH_SIMPLE",
     "DASHU_THRESHOLD_MUL_LOW_SIMPLE",
@@ -192,6 +198,42 @@ fn test_threshold_overrides_never_fail() {
                 (3001, 1000),
             ]);
             check_squares(&[1400, 2800]);
+        },
+    );
+
+    // the IFMA-NTT backend entered at its Toom-recursion clamps (the
+    // balanced and squaring values clamp to `ntt()/3 + 2`: 1335 and 1340
+    // words; the band value is taken verbatim): balanced near-full-
+    // transform products, products above the Toom-4x2 band, the
+    // chunked-territory shapes inside the measured 3:1-20:1 window (the
+    // band threshold gates them; the utilization floor keeps the
+    // 1000x6000 cliff out), and the squares over their tighter 7/10
+    // floor. The power-of-two-only planner keeps the mixed-radix-friendly
+    // shapes (2896) away. (The gate mirrors the engine's compile gate;
+    // on machines without an IFMA path the overrides have no reader and
+    // every shape keeps its normal route.)
+    #[cfg(all(feature = "ifma", target_arch = "x86_64"))]
+    with_env(
+        &[
+            ("DASHU_THRESHOLD_IFMA_NTT_MUL", "10"),
+            ("DASHU_THRESHOLD_IFMA_NTT_BALANCED", "10"),
+            ("DASHU_THRESHOLD_IFMA_NTT_SQR", "10"),
+        ],
+        || {
+            check_products(&[
+                (1400, 1400),
+                (2048, 2048),
+                (2800, 2800),
+                (4197, 1400),
+                (1500, 700),
+                (2896, 2896),
+                (3001, 1000),
+                (1000, 4000),
+                (8000, 2000),
+                (16000, 4000),
+                (48000, 8000),
+            ]);
+            check_squares(&[1400, 1448, 2800]);
         },
     );
 
