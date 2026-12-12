@@ -61,7 +61,8 @@
   the squaring budget through a monotone range bound
   (`sqr::memory_requirement_envelope`), so tuned thresholds cannot under-reserve their loops.
 - Experimental `ifma-ntt` feature: a single-threaded multiplication/squaring backend for x86-64
-  64-bit words that runs two radix-2 NTTs over the same two Proth primes near 2⁵⁰ as the
+  64-bit words that runs two NTTs (radix-2, plus a radix-3 stage for the mixed `3 * 2^k`
+  transform lengths) over the same two Proth primes near 2⁵⁰ as the
   `fma-ntt` backend, with the modular arithmetic performed on the `VPMADD52LUQ/HUQ` (AVX-IFMA)
   lane kernels: 52-bit operand truncation, twiddle factors held in the Montgomery domain so
   they act on plain values through the same kernel, and the pointwise stage through a
@@ -75,7 +76,16 @@
   machines without any IFMA path the backend stays inert and the dispatch falls through
   unchanged. Because the selection is a runtime property, the backend also engages in baseline
   builds where `fma-ntt` is compiled out for lack of a `target_feature`; inside the balanced
-  windows it is consulted before the FMA-NTT on IFMA-capable machines. The backend requires
+  windows it is consulted before the FMA-NTT on IFMA-capable machines. The transform lengths
+  come from the families `{2^j}` and `{3 * 2^k}` — a radix-3 stage over the three contiguous
+  sub-transforms serves the mixed family, lifting shapes that used to sit below the
+  utilization floors over them (a 1900-word square: 66% of len 8192 → 88% of len 6144; the
+  1000x6000 product: 62% of len 16384 → 83% of len 12288, now inside the single-shot window)
+  and cutting transform points ~25% whenever `t` lands in the lower half of a length doubling.
+  Measured on the reference IFMA hardware: at 2048 words the engine is now 40% ahead of the
+  Toom-4 tier it replaces (was 12% over the integer NTT); at 2896 and 4000 words 35-56%
+  ahead of the tiers it newly claims; at 8192/16384 words it ties the chunked FMA-NTT while
+  staying 2-3x ahead of the integer tiers. The backend requires
   Rust ≥ 1.89 (the intrinsics stabilized there; the default build keeps the crate's 1.68 MSRV)
   and, like `fma-ntt`, has no dependencies. The pipeline packs `40..=45`-bit digits directly
   into the transform arrays, transforms both spectra per prime as a Gentleman-Sande DIF /
