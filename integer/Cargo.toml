@@ -40,6 +40,11 @@ fma-ntt = ["dep:wide", "dep:libm"]
 # detected at runtime under `std`; a `no_std` build only selects a path
 # whose target features are enabled at compile time.
 ifma-ntt = []
+# SIMD-accelerated 8-lane Montgomery arithmetic for the `monty::Montgomery8x`
+# type (requires Rust >= 1.89, x86-64, and 64-bit words; same ISA detection
+# as `ifma-ntt`). Without the feature the type falls back to eight single
+# lanes on the scalar path.
+ifma-monty = []
 
 [dependencies]
 dashu-base = { version = "0.6.2", default-features = false, path = "../base" }

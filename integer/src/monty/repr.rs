@@ -15,6 +15,8 @@ use alloc::boxed::Box;
 use core::ptr;
 use num_modular::{Montgomery as NumMontgomery, Reducer};
 
+use super::vec8::{large_ctx_new, VecCtx};
+
 /// Precomputed Montgomery constants for a fixed odd modulus.
 ///
 /// This is the Montgomery analogue of [`ConstDivisor`](crate::fast_div::ConstDivisor):
@@ -76,6 +78,14 @@ pub(crate) struct MontgomeryLargeRepr {
     /// `R^2 mod m` (where `R = 2^(WORD_BITS * s)`) — used to convert plain values into
     /// Montgomery form. The Montgomery form of 1 (`R mod m`) is derived from this on demand.
     pub(crate) r2_mod_m: Box<[Word]>,
+    /// The radix constants of the batched kernel behind
+    /// [`Montgomery8x`](super::Montgomery8x) — the modulus packed into
+    /// 52-bit limb-major SoA digits, the negated low-digit inverse, `R^2
+    /// mod N` in the kernel's radix `R = 2^(52*s)` and the Montgomery one —
+    /// precomputed once here and shared read-only by every batch of the
+    /// ring. `None` when the CPU lacks IFMA at runtime or the modulus size
+    /// has no kernel instantiation (those batches run eight scalar lanes).
+    pub(crate) vec8_ctx: Option<Box<VecCtx>>,
 }
 
 /// A value in Montgomery form tied to a [`MontgomeryRepr`].
@@ -229,6 +239,7 @@ impl MontgomeryLargeRepr {
             prepared_neg_mod_inv,
             prepared_modulus,
             r2_mod_m: to_exact_words(&r2_mod_m, s),
+            vec8_ctx: large_ctx_new(&m),
         }
     }
 

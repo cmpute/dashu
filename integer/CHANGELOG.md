@@ -3,6 +3,22 @@
 ## Unreleased
 
 ### Add
+- `monty::Montgomery8x`: a batched Montgomery type holding eight independent residues of one
+  ring (one per AVX-512 lane), driven by one operation per batch — `reduce8`/`one8` to enter the ring,
+  `mul`/`sqr`/`pow` in place, `residues` to leave it. The backend behind the experimental
+  `ifma-monty` feature runs a column-wise Montgomery multiplication with the reduction fused into
+  the column sweep over radix-2^52 limb-major SoA lanes (zero cross-lane shuffles: the SIMD
+  dimension runs across the eight independent values, never across the limbs of one value), plus
+  a masked MSB ladder that shares one instruction stream across eight independent exponents. Each
+  modular multiplication costs `4*S^2 + S` IFMA instructions for all eight lanes (`3*S^2 + 2S` for
+  squarings), the CIOS minimum. Measured end-to-end on the reference IFMA hardware (Xeon 6462C,
+  batched powm with full-size independent exponents vs eight scalar `Montgomery::pow` calls):
+  2.5x at 413 bits, 2.8x at 517, 2.4x at 1037 and 1.6x at 2077 bits (the ring radix constants are
+  precomputed once at ring construction and shared read-only by every batch). The type is always
+  compiled: without the feature, without `avx512ifma` at runtime, or outside the unrolled limb
+  shapes (about 155..=2077-bit moduli) every batch transparently runs eight scalar lanes with
+  identical results. Requires Rust >= 1.89 for the SIMD path; ISA runtime-detected (`avx512ifma` +
+  `avx512f`), `no_std` builds only engage it with the target features enabled.
 - Experimental `fma-ntt` feature: a single-threaded multiplication/squaring backend for 64-bit
   words that runs two radix-2 NTTs over Proth primes near 2⁵⁰ with the modular arithmetic
   performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time via `wide::f64x8`).
