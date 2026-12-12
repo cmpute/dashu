@@ -45,7 +45,7 @@ use alloc::alloc::Layout;
 use super::fma_ntt;
 
 #[cfg(all(
-    feature = "ifma",
+    feature = "ifma-ntt",
     target_arch = "x86_64",
     not(any(
         force_bits = "16",
@@ -54,7 +54,7 @@ use super::fma_ntt;
         target_pointer_width = "32"
     ))
 ))]
-use super::ifma;
+use super::ifma_ntt;
 
 /// What the caller wants computed at the transform tier. Free of the FMA
 /// engine's feature gates so both operations route through the tier with
@@ -115,7 +115,7 @@ pub(crate) enum TransformPlan {
     /// machine dependency the window predicates of the other engines
     /// have, only resolved at run time instead of compile time.
     #[cfg(all(
-        feature = "ifma",
+        feature = "ifma-ntt",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -124,7 +124,7 @@ pub(crate) enum TransformPlan {
             target_pointer_width = "32"
         ))
     ))]
-    IfmaNtt(ifma::ntt::Plan),
+    IfmaNtt(ifma_ntt::Plan),
 }
 
 /// Dispatch condition of the transform tier for `a >= b` words under the
@@ -161,7 +161,7 @@ pub(crate) enum TransformPlan {
 /// structurally reject them and only the balanced arms decide.
 pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
     #[cfg(all(
-        feature = "ifma",
+        feature = "ifma-ntt",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -196,7 +196,7 @@ pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
         return Some(TransformPlan::IntegerNtt);
     }
     #[cfg(all(
-        feature = "ifma",
+        feature = "ifma-ntt",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -290,7 +290,7 @@ pub(crate) fn execute(
             fma_ntt::add_signed_product_chunked(c, sign, a, b, plan, memory)
         }
         #[cfg(all(
-            feature = "ifma",
+            feature = "ifma-ntt",
             target_arch = "x86_64",
             not(any(
                 force_bits = "16",
@@ -299,7 +299,7 @@ pub(crate) fn execute(
                 target_pointer_width = "32"
             ))
         ))]
-        TransformPlan::IfmaNtt(plan) => ifma::ntt::add_signed_product(c, sign, a, b, plan, memory),
+        TransformPlan::IfmaNtt(plan) => ifma_ntt::add_signed_product(c, sign, a, b, plan, memory),
     }
 }
 
@@ -352,7 +352,7 @@ pub(crate) fn execute_sqr(
             unreachable!("squares are never routed to the chunked engine")
         }
         #[cfg(all(
-            feature = "ifma",
+            feature = "ifma-ntt",
             target_arch = "x86_64",
             not(any(
                 force_bits = "16",
@@ -361,7 +361,7 @@ pub(crate) fn execute_sqr(
                 target_pointer_width = "32"
             ))
         ))]
-        TransformPlan::IfmaNtt(plan) => ifma::ntt::square_into_zeroed(out, a, plan, memory),
+        TransformPlan::IfmaNtt(plan) => ifma_ntt::square_into_zeroed(out, a, plan, memory),
     }
 }
 
@@ -416,7 +416,7 @@ pub(crate) fn memory_requirement(plan: &TransformPlan, a: usize, b: usize) -> La
         ))]
         TransformPlan::FmaChunked(plan) => fma_ntt::memory_requirement_chunked_plan(plan, a, b),
         #[cfg(all(
-            feature = "ifma",
+            feature = "ifma-ntt",
             target_arch = "x86_64",
             not(any(
                 force_bits = "16",
@@ -425,7 +425,7 @@ pub(crate) fn memory_requirement(plan: &TransformPlan, a: usize, b: usize) -> La
                 target_pointer_width = "32"
             ))
         ))]
-        TransformPlan::IfmaNtt(plan) => ifma::ntt::memory_requirement_plan(plan, a + b),
+        TransformPlan::IfmaNtt(plan) => ifma_ntt::memory_requirement_plan(plan, a + b),
     }
 }
 
@@ -499,7 +499,7 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma
         }
     }
     #[cfg(all(
-        feature = "ifma",
+        feature = "ifma-ntt",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -516,13 +516,13 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma
         // to the backend and the term is dropped). Monotone bound, so it
         // dominates every routed outcome; tuning any one threshold up
         // must not strand a routed shape without budget.
-        if ifma::supported().is_some()
+        if ifma_ntt::supported().is_some()
             && cap
                 >= threshold::ifma_ntt_mul()
                     .min(threshold::ifma_ntt_balanced())
                     .min(crate::sqr::threshold::ifma_ntt_sqr())
         {
-            best = memory::max_layout(best, ifma::ntt::memory_requirement_envelope(total_cap));
+            best = memory::max_layout(best, ifma_ntt::memory_requirement_envelope(total_cap));
         }
     }
     best
@@ -609,7 +609,7 @@ fn fma_balanced_candidate(a: usize, b: usize, op: Op) -> Option<fma_ntt::Plan> {
 /// convolution loses nothing to the chunked pipelines' per-chunk
 /// overhead. Two measured losses shape the window:
 /// * the transform-length cliffs (1000x6000 at 62% utilization: -5%) —
-///   excluded by the same `ifma::ntt::Plan::utilized` floor every
+///   excluded by the same `ifma_ntt::Plan::utilized` floor every
 ///   balanced window carries (the cliff shapes belong to the chunked
 ///   engines, whose adaptive chunking exists precisely for them);
 /// * the extreme ratios (2000x100000 at 50:1: -26%; 100:1 worse) —
@@ -624,10 +624,10 @@ fn fma_balanced_candidate(a: usize, b: usize, op: Op) -> Option<fma_ntt::Plan> {
 ///
 /// SAFETY/correctness note: the plan it returns carries no ISA promise —
 /// the ISA is re-checked by the executor; this predicate only refuses to
-/// route when [`super::super::ifma::supported`] says the machine cannot
+/// route when [`super::super::ifma_ntt::supported`] says the machine cannot
 /// run the engine at all.
 #[cfg(all(
-    feature = "ifma",
+    feature = "ifma-ntt",
     target_arch = "x86_64",
     not(any(
         force_bits = "16",
@@ -636,8 +636,8 @@ fn fma_balanced_candidate(a: usize, b: usize, op: Op) -> Option<fma_ntt::Plan> {
         target_pointer_width = "32"
     ))
 ))]
-fn ifma_asym_candidate(a: usize, b: usize, op: Op) -> Option<ifma::ntt::Plan> {
-    if op != Op::Mul || !ifma::supported().is_some() {
+fn ifma_asym_candidate(a: usize, b: usize, op: Op) -> Option<ifma_ntt::Plan> {
+    if op != Op::Mul || !ifma_ntt::supported().is_some() {
         return None;
     }
     // squares are never chunked (ratio 1); this arm is chunked-only
@@ -646,7 +646,7 @@ fn ifma_asym_candidate(a: usize, b: usize, op: Op) -> Option<ifma::ntt::Plan> {
         && a <= b.saturating_mul(20)
         && b >= threshold::ifma_ntt_mul()
     {
-        let plan = ifma::ntt::plan_shape(a, b, ifma::ntt::Op::Mul)?;
+        let plan = ifma_ntt::plan_shape(a, b, ifma_ntt::Op::Mul)?;
         if plan.utilized() {
             return Some(plan);
         }
@@ -703,7 +703,7 @@ fn fma_chunked_candidate(a: usize, b: usize) -> Option<fma_ntt::ChunkedPlan> {
 /// shape on every machine; the `tuning` overrides open the windows and
 /// the forced-threshold tests exercise the whole engine.
 #[cfg(all(
-    feature = "ifma",
+    feature = "ifma-ntt",
     target_arch = "x86_64",
     not(any(
         force_bits = "16",
@@ -712,17 +712,17 @@ fn fma_chunked_candidate(a: usize, b: usize) -> Option<fma_ntt::ChunkedPlan> {
         target_pointer_width = "32"
     ))
 ))]
-fn ifma_balanced_candidate(a: usize, b: usize, op: Op) -> Option<ifma::ntt::Plan> {
-    if !ifma::supported().is_some() {
+fn ifma_balanced_candidate(a: usize, b: usize, op: Op) -> Option<ifma_ntt::Plan> {
+    if !ifma_ntt::supported().is_some() {
         return None;
     }
     if !ntt::is_chunked(a, b) && !super::toom_4_2::in_band(a, b) {
-        let plan = ifma::ntt::plan_shape(
+        let plan = ifma_ntt::plan_shape(
             a,
             b,
             match op {
-                Op::Mul => ifma::ntt::Op::Mul,
-                Op::Sqr => ifma::ntt::Op::Sqr,
+                Op::Mul => ifma_ntt::Op::Mul,
+                Op::Sqr => ifma_ntt::Op::Sqr,
             },
         )?;
         let fits = match op {
@@ -771,7 +771,7 @@ mod fma_window_tests {
     /// FMA-NTT (mixed `3*2^k` length, higher utilization) and rejected by
     /// the IFMA-NTT, which then falls through to the FMA arm.
     #[cfg(all(
-        feature = "ifma",
+        feature = "ifma-ntt",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -785,7 +785,7 @@ mod fma_window_tests {
     }
 
     #[cfg(not(all(
-        feature = "ifma",
+        feature = "ifma-ntt",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -801,7 +801,7 @@ mod fma_window_tests {
     /// Whether the IFMA-NTT's chunked-territory arm claims this shape on
     /// this machine (runtime detection + measured window).
     #[cfg(all(
-        feature = "ifma",
+        feature = "ifma-ntt",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -815,7 +815,7 @@ mod fma_window_tests {
     }
 
     #[cfg(not(all(
-        feature = "ifma",
+        feature = "ifma-ntt",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -978,7 +978,7 @@ mod fma_window_tests {
     /// length, but the plan exists. Plan-level facts hold on any machine.
     #[test]
     #[cfg(all(
-        feature = "ifma",
+        feature = "ifma-ntt",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -995,7 +995,7 @@ mod fma_window_tests {
         // plan may still exist, just wider).
         for shape in [(2800, 2800), (2048, 2048), (1400, 1400), (2099, 700)] {
             let (a, b) = shape;
-            let ifma_plan = ifma::ntt::plan_shape(a, b, ifma::ntt::Op::Mul);
+            let ifma_plan = ifma_ntt::plan_shape(a, b, ifma_ntt::Op::Mul);
             let fma_plan = fma_ntt::plan(a, b, fma_ntt::Op::Mul);
             if fma_plan.is_some() {
                 assert!(
@@ -1007,7 +1007,7 @@ mod fma_window_tests {
         // Squares.
         for n in [1400usize, 1900, 2048, 6000] {
             assert!(
-                ifma::ntt::plan_shape(n, n, ifma::ntt::Op::Sqr).is_some(),
+                ifma_ntt::plan_shape(n, n, ifma_ntt::Op::Sqr).is_some(),
                 "no IFMA square plan at {n} words"
             );
         }
@@ -1016,7 +1016,7 @@ mod fma_window_tests {
 
 #[cfg(all(
     test,
-    feature = "ifma",
+    feature = "ifma-ntt",
     target_arch = "x86_64",
     not(any(
         force_bits = "16",
@@ -1034,16 +1034,16 @@ mod ifma_window_tests {
     fn test_ifma_balanced_candidate_windows() {
         // Plan-level (hardware-independent): feasible plans across the
         // balanced window, on power-of-two lengths.
-        assert!(ifma::ntt::plan_shape(2800, 2800, ifma::ntt::Op::Mul).is_some());
-        assert!(ifma::ntt::plan_shape(2, 2, ifma::ntt::Op::Mul).is_some());
-        assert!(ifma::ntt::plan_shape(2896, 2896, ifma::ntt::Op::Mul).is_some());
+        assert!(ifma_ntt::plan_shape(2800, 2800, ifma_ntt::Op::Mul).is_some());
+        assert!(ifma_ntt::plan_shape(2, 2, ifma_ntt::Op::Mul).is_some());
+        assert!(ifma_ntt::plan_shape(2896, 2896, ifma_ntt::Op::Mul).is_some());
         // Utilization floors of the plans themselves (hardware-independent):
         // 2800 words fills 97% of the len-8192 transform (heavily filled),
         // 1900 words of a square only 66% of len-8192 (the mixed length
         // 6144 of the FMA planner is what lifts it over the floor there).
-        let plan_2800 = ifma::ntt::plan_shape(2800, 2800, ifma::ntt::Op::Mul).unwrap();
+        let plan_2800 = ifma_ntt::plan_shape(2800, 2800, ifma_ntt::Op::Mul).unwrap();
         assert!(plan_2800.utilized() && plan_2800.heavily_utilized());
-        let plan_1900_sqr = ifma::ntt::plan_shape(1900, 1900, ifma::ntt::Op::Sqr).unwrap();
+        let plan_1900_sqr = ifma_ntt::plan_shape(1900, 1900, ifma_ntt::Op::Sqr).unwrap();
         assert!(!plan_1900_sqr.heavily_utilized());
 
         // Routing at the default thresholds (balanced/squaring 2048,
@@ -1054,7 +1054,7 @@ mod ifma_window_tests {
         // everywhere. The tuned (forced-low) windows are exercised end to
         // end by `tests/ifma_ntt.rs` and `tests/tuning.rs` through the
         // env overrides (process-global, so out of scope here).
-        let supported = ifma::supported().is_some();
+        let supported = ifma_ntt::supported().is_some();
         for (shape, op) in [
             ((2800usize, 2800usize), Op::Mul),
             ((2048, 2048), Op::Mul),

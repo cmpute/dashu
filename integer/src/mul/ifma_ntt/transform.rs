@@ -22,7 +22,7 @@
 //!   plainly: `mont(x, w*R) = x*w*R/R = x*w`, so the butterflies keep the
 //!   spectra in the plain domain (the Montgomery form acts exactly like a
 //!   Shoup pair, minus the quotient column);
-//! * [`super::super::field`]`::mont` is closed on two in-domain operands,
+//! * [`super::field`]`::mont` is closed on two in-domain operands,
 //!   so the table generator advances through the domain as well.
 //!
 //! The generation is *blocked* to break the scalar dependency chain: a
@@ -38,11 +38,11 @@
 //! `c = R^2 * len^-1 mod p` undoes it together with the unnormalized
 //! inverse transform's `len` (see `scale`).
 
-use super::super::field::{Prime, R};
+use super::field::{Prime, R};
 // the scalar model functions below call the field kernels directly
 #[cfg(test)]
-use super::super::field::{addmod_scalar, mont_scalar, submod_scalar};
-use crate::mul::ifma::isa::Isa;
+use super::field::{addmod_scalar, mont_scalar, submod_scalar};
+use crate::mul::ifma_ntt::isa::Isa;
 use num_modular::{ModularCoreOps, ModularPow};
 
 /// Exponent of the per-stage twiddle seed: `omega^(2^32 / M)` for the
@@ -79,8 +79,8 @@ macro_rules! drivers {
             // The lanes modules and these driver modules share their names
             // (one pair per instruction set), so the field side must be
             // reached by its absolute path.
-            use crate::mul::ifma::field::$lanes as l;
-            use crate::mul::ifma::field::{self, Prime, R};
+            use crate::mul::ifma_ntt::field::$lanes as l;
+            use crate::mul::ifma_ntt::field::{self, Prime, R};
             use l::Reg;
 
             /// The per-transform register constants, splatted once instead
@@ -642,7 +642,7 @@ pub(crate) fn pointwise_sqr_model(data: &mut [u64], prime: Prime) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mul::ifma::field::{Prime, PRIMES, R};
+    use crate::mul::ifma_ntt::field::{Prime, PRIMES, R};
     use alloc::vec::Vec;
     use num_modular::{ModularCoreOps, ModularPow, ModularUnaryOps};
 
@@ -729,7 +729,7 @@ mod tests {
     /// Skipped on machines without an IFMA path.
     #[test]
     fn test_vector_drivers_match_model() {
-        let Some(isa) = crate::mul::ifma::supported() else {
+        let Some(isa) = crate::mul::ifma_ntt::supported() else {
             return;
         };
         let mut tw = [0u64; 256];

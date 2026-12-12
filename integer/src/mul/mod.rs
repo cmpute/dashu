@@ -95,7 +95,7 @@ const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
 /// Smaller operand length at or above which the IFMA-NTT backend takes
 /// the asymmetry regimes its windows measured: the above-band stretch
 /// (2.5:1 to just under 3:1, within the utilization window of
-/// `ifma::ntt::Plan::utilized`) and — through the chunked-territory arm
+/// `ifma_ntt::Plan::utilized`) and — through the chunked-territory arm
 /// of the same window — the ratio >= 3 shapes up to the measured 20:1
 /// bound (see `ifma_asym_candidate`).
 ///
@@ -417,7 +417,7 @@ mod helpers;
 /// (`no_std`), so the compiled-in backend stays inert on machines without
 /// an IFMA path and dispatch falls through to the other engines.
 #[cfg(all(
-    feature = "ifma",
+    feature = "ifma-ntt",
     target_arch = "x86_64",
     not(any(
         force_bits = "16",
@@ -426,7 +426,7 @@ mod helpers;
         target_pointer_width = "32"
     ))
 ))]
-pub(crate) mod ifma;
+pub(crate) mod ifma_ntt;
 mod karatsuba;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) mod ntt;

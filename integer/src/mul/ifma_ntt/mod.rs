@@ -1,9 +1,16 @@
-//! IFMA-NTT multiplication backend: planning, pipeline, budgets.
+//! IFMA-instruction backends.
 //!
+//! Currently one backend lives here: the two-prime NTT over the
+//! `VPMADD52` lane kernels ([`transform`]), laid out like `mul::fma_ntt`
+//! (`field` for the constants and lane kernels, `transform` for the
+//! drivers, `isa` for the runtime instruction-set detection). The module
+//! tree reserves room for the radix-2⁵² Karatsuba leaf/recursive kernels
+//! of the same instruction family, which would share [`isa`] and the
+//! packing helpers.
 //! Exact integer multiplication/squaring via two radix-2 NTTs over the
 //! Proth primes `p0 = 262131 * 2^32 + 1` and `p1 = 262125 * 2^32 + 1`
 //! (both below `2^50`), with the modular arithmetic performed on the
-//! `VPMADD52` lane kernels of [`super::field`] and the transforms driven
+//! `VPMADD52` lane kernels of [`field`] and the transforms driven
 //! by [`transform`]. Eight (or four) butterflies run at once, one prime
 //! pass after the other in the same scratch.
 //!
@@ -32,15 +39,25 @@
 //! canonical residues, so no error accumulates anywhere — the backend is
 //! as exact as the rest of the library.
 
+pub(crate) mod field;
+pub(crate) mod isa;
 pub(crate) mod transform;
+
+/// The fastest IFMA path this machine (and build) can execute, if any.
+///
+/// Cheap to call repeatedly: the underlying detection caches its answer.
+#[inline]
+pub(crate) fn supported() -> Option<isa::Isa> {
+    isa::detect()
+}
 
 use crate::arch::word::{SignedWord, Word};
 use crate::memory::{self, Memory};
 use crate::{add, Sign};
 use alloc::alloc::Layout;
 
-use super::field::{Prime, INV_P0_MOD_P1, P0, P1, PRIMES, R};
-use super::isa::Isa;
+use field::{Prime, INV_P0_MOD_P1, P0, P1, PRIMES, R};
+use isa::Isa;
 use num_modular::{ModularCoreOps, ModularUnaryOps};
 
 /// Digit width bounds of the planner, in bits. Digits are canonical
@@ -321,7 +338,7 @@ pub(crate) fn add_signed_product(
     if crate::mul::ntt::bit_len(a) == 0 || crate::mul::ntt::bit_len(b) == 0 {
         return 0;
     }
-    let Some(isa) = super::supported() else {
+    let Some(isa) = supported() else {
         unreachable!("ifma plans are only routed when the ISA is supported")
     };
     let prod_len = a.len() + b.len();
@@ -363,7 +380,7 @@ pub(crate) fn square_into_zeroed(
     if crate::mul::ntt::bit_len(a) == 0 {
         return 0;
     }
-    let Some(isa) = super::supported() else {
+    let Some(isa) = supported() else {
         unreachable!("ifma plans are only routed when the ISA is supported")
     };
     let prod_len = out.len();
@@ -449,10 +466,8 @@ mod tests {
     }
 
     fn run_mul_scalar_model(a: &[Word], b: &[Word], plan: &Plan) -> Vec<Word> {
-        use super::super::field::mont_scalar;
-        use crate::mul::ifma::ntt::transform::{
-            forward_dif_model, inverse_dit_model, pointwise_mul_model,
-        };
+        use field::mont_scalar;
+        use transform::{forward_dif_model, inverse_dit_model, pointwise_mul_model};
         let log_len = plan.len.trailing_zeros();
         let mut prod = vec![0 as Word; a.len() + b.len()];
         let mut residues = vec![0u64; plan.t];
@@ -490,10 +505,8 @@ mod tests {
     }
 
     fn run_sqr_scalar_model(a: &[Word], plan: &Plan) -> Vec<Word> {
-        use super::super::field::mont_scalar;
-        use crate::mul::ifma::ntt::transform::{
-            forward_dif_model, inverse_dit_model, pointwise_sqr_model,
-        };
+        use field::mont_scalar;
+        use transform::{forward_dif_model, inverse_dit_model, pointwise_sqr_model};
         let log_len = plan.len.trailing_zeros();
         let mut prod = vec![0 as Word; 2 * a.len()];
         let mut residues = vec![0u64; plan.t];
@@ -688,7 +701,7 @@ mod tests {
     /// schoolbook oracle. Skipped on machines without an IFMA path.
     #[test]
     fn test_end_to_end_vector_matches_schoolbook() {
-        let Some(_isa) = crate::mul::ifma::supported() else {
+        let Some(_isa) = crate::mul::ifma_ntt::supported() else {
             return;
         };
         let mut state = 0x1357_9bdf_2468_ace0u64;
@@ -737,7 +750,7 @@ mod tests {
     /// Skipped on machines without an IFMA path.
     #[test]
     fn test_end_to_end_vector_matches_scalar_model() {
-        let Some(_isa) = crate::mul::ifma::supported() else {
+        let Some(_isa) = crate::mul::ifma_ntt::supported() else {
             return;
         };
         let mut state = 0x2468_ace0_1357_9bdfu64;
@@ -816,7 +829,7 @@ mod tests {
     /// `RUSTFLAGS="-C target-feature=+fma"`), the integer NTT, the Toom-4
     /// tier and the default dispatch, timed **interleaved** so machine
     /// drift cannot skew the column comparison. Run with `cargo test
-    /// --release -p dashu-int --features ifma -- --ignored
+    /// --release -p dashu-int --features ifma-ntt -- --ignored
     /// crossover_ifma_ntt --nocapture` on IFMA hardware; the current
     /// defaults (balanced/squaring 2048 words, band inert) came from this
     /// bench on a Xeon 6462C, and only windows where the IFMA column wins

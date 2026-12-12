@@ -65,7 +65,7 @@ const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 1_340;
 
 /// Operand length at or above which squaring goes to the IFMA-NTT backend
 /// instead of the Toom-4/NTT tiers (within the utilization window of
-/// `crate::mul::ifma::ntt::Plan::heavily_utilized`).
+/// `crate::mul::ifma_ntt::Plan::heavily_utilized`).
 ///
 /// Measured end to end on the reference IFMA hardware (Xeon 6462C,
 /// EVEX.512, best of 5 after warmup, via `crossover_ifma_ntt`): from
@@ -279,7 +279,7 @@ pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
         );
     }
     #[cfg(all(
-        feature = "ifma",
+        feature = "ifma-ntt",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -295,7 +295,7 @@ pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
         // budgets never carry its term, so the envelope drops it too
         // (tighter than the FMA arm, whose availability is a compile-time
         // fact).
-        if crate::mul::ifma::supported().is_some()
+        if crate::mul::ifma_ntt::supported().is_some()
             && max_len.saturating_mul(2)
                 >= crate::mul::threshold::ifma_ntt_mul()
                     .min(crate::mul::threshold::ifma_ntt_balanced())
@@ -303,7 +303,7 @@ pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
         {
             best = memory::max_layout(
                 best,
-                crate::mul::ifma::ntt::memory_requirement_envelope(max_len.saturating_mul(2)),
+                crate::mul::ifma_ntt::memory_requirement_envelope(max_len.saturating_mul(2)),
             );
         }
     }

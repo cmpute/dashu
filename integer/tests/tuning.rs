@@ -212,7 +212,7 @@ fn test_threshold_overrides_never_fail() {
     // shapes (2896) away. (The gate mirrors the engine's compile gate;
     // on machines without an IFMA path the overrides have no reader and
     // every shape keeps its normal route.)
-    #[cfg(all(feature = "ifma", target_arch = "x86_64"))]
+    #[cfg(all(feature = "ifma-ntt", target_arch = "x86_64"))]
     with_env(
         &[
             ("DASHU_THRESHOLD_IFMA_NTT_MUL", "10"),

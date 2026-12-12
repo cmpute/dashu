@@ -333,7 +333,7 @@ lanes512!(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mul::ifma::isa::Isa;
+    use crate::mul::ifma_ntt::isa::Isa;
     use num_modular::{ModularCoreOps, ModularPow, ModularUnaryOps};
 
     /// Deterministic pseudo-random generator (no external dependencies).
@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn test_lane_kernels_match_scalar() {
-        let Some(isa) = crate::mul::ifma::supported() else {
+        let Some(isa) = crate::mul::ifma_ntt::supported() else {
             // No IFMA hardware: the kernels cannot execute here (they would
             // fault); the scalar twins and the pipeline model tests above
             // still cover the algorithm on every machine.

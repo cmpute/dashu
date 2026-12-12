@@ -12,7 +12,7 @@
 //! IFMA path the forced thresholds simply have no reader — every shape
 //! keeps its normal route, and the closed-form assertions still hold.
 
-#![cfg(all(feature = "ifma", feature = "tuning", target_arch = "x86_64"))]
+#![cfg(all(feature = "ifma-ntt", feature = "tuning", target_arch = "x86_64"))]
 
 mod helpers;
 

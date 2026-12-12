@@ -99,7 +99,7 @@ for manifest in ['Cargo.toml', 'integer/Cargo.toml']:
 for manifest in ['Cargo.toml', 'integer/Cargo.toml']:
     text = open(manifest).read()
     text = re.sub(
-        r'^# SIMD-accelerated IFMA-NTT.*\n(?:^#.*\n)*^ifma = \[.*\n',
+        r'^# SIMD-accelerated IFMA-NTT.*\n(?:^#.*\n)*^ifma-ntt = \[.*\n',
         '', text, flags=re.MULTILINE)
     open(manifest, 'w').write(text)
 

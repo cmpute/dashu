@@ -39,7 +39,7 @@ fma-ntt = ["dep:wide", "dep:libm"]
 # for the stable IFMA intrinsics, x86-64, and 64-bit words). The ISA is
 # detected at runtime under `std`; a `no_std` build only selects a path
 # whose target features are enabled at compile time.
-ifma = []
+ifma-ntt = []
 
 [dependencies]
 dashu-base = { version = "0.6.2", default-features = false, path = "../base" }

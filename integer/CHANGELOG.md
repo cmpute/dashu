@@ -60,7 +60,7 @@
   recursions square at decreasing sizes; the modular loops trim leading zero words) consume
   the squaring budget through a monotone range bound
   (`sqr::memory_requirement_envelope`), so tuned thresholds cannot under-reserve their loops.
-- Experimental `ifma` feature: a single-threaded multiplication/squaring backend for x86-64
+- Experimental `ifma-ntt` feature: a single-threaded multiplication/squaring backend for x86-64
   64-bit words that runs two radix-2 NTTs over the same two Proth primes near 2⁵⁰ as the
   `fma-ntt` backend, with the modular arithmetic performed on the `VPMADD52LUQ/HUQ` (AVX-IFMA)
   lane kernels: 52-bit operand truncation, twiddle factors multiplied through Shoup's
