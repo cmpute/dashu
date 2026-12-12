@@ -754,13 +754,13 @@ pub(crate) fn memory_chain_budget_envelope(total_cap: usize, smaller_cap: usize)
 /// chunked FMA backend at all, or reaches it through a bound that already
 /// accounts for the re-entry. The integer NTT's nested chunk call is the
 /// first kind: every shape inside it sits below the 2:1 ratio, where no
-/// chunked backend is reachable. The chunked FMA envelope's own nested
-/// tail bound is the second kind: its tails can keep the chunking ratio,
-/// and there the envelope adds its own budget a second time to cover one
+/// chunked backend is reachable. The chunked engines' own nested tail
+/// bounds are the second kind: their tails can keep the chunking ratio,
+/// and there each envelope adds its own budget a second time to cover one
 /// nested level (`own + (own + plain)` — see
-/// `fma_ntt::memory_requirement_chunked_envelope`). The other arms are
-/// closed-form bounds without recursion, so the full ladder/band/transform
-/// coverage stays in place.
+/// `fma_ntt::memory_requirement_chunked_envelope` and the IFMA twin). The
+/// other arms are closed-form bounds without recursion, so the full
+/// ladder/band/transform coverage stays in place.
 // Dead on 16-bit configurations, where the tier (its only caller) is
 // compiled out.
 #[cfg_attr(any(force_bits = "16", target_pointer_width = "16"), allow(dead_code))]
@@ -774,11 +774,11 @@ pub(crate) fn memory_chain_budget_envelope_without_chunked(
 fn memory_chain_budget_envelope_inner(
     total_cap: usize,
     smaller_cap: usize,
-    include_chunked_fma: bool,
+    include_chunked: bool,
 ) -> Layout {
     // The flag only feeds the tier envelope's chunked FMA arm; on
     // force_bits/pointer widths without the tier there is nothing to feed.
-    let _ = include_chunked_fma;
+    let _ = include_chunked;
     let cap = smaller_cap.min(total_cap / 2);
     if cap == 0 {
         return memory::zero_layout();
@@ -797,7 +797,7 @@ fn memory_chain_budget_envelope_inner(
     // see `transform::envelope`.
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
     {
-        best = memory::max_layout(best, transform::envelope(total_cap, cap, include_chunked_fma));
+        best = memory::max_layout(best, transform::envelope(total_cap, cap, include_chunked));
     }
     best
 }

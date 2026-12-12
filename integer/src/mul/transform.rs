@@ -125,6 +125,23 @@ pub(crate) enum TransformPlan {
         ))
     ))]
     IfmaNtt(ifma_ntt::Plan),
+    /// The IFMA-NTT chunked pipeline for the heavily unbalanced shapes
+    /// the single-shot arm's windows exclude: the transform-length cliffs
+    /// (whose low utilization makes one big convolution lose to adaptive
+    /// chunking) and the extreme ratios beyond the measured 20:1 bound
+    /// (where the single-shot working set outgrows the cache). Same
+    /// machine dependency as [`TransformPlan::IfmaNtt`].
+    #[cfg(all(
+        feature = "ifma-ntt",
+        target_arch = "x86_64",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))]
+    IfmaChunked(ifma_ntt::ChunkedPlan),
 }
 
 /// Dispatch condition of the transform tier for `a >= b` words under the
@@ -143,20 +160,23 @@ pub(crate) enum TransformPlan {
 ///    up to the measured 20:1 bound, from the band threshold up — see
 ///    `ifma_asym_candidate`), where it measured ahead of both chunked
 ///    pipelines — multiplication only, `ifma-ntt` feature, x86-64;
-/// 2. the chunked FMA-NTT for the remaining ratio >= 3 shapes (beyond the
-///    20:1 bound, under the threshold or off the utilization floor),
-///    except the measured 4:1-6:1 hole above the Toom-4x2 band (see
+/// 2. the IFMA-NTT chunked pipeline for the ratio >= 3 shapes the
+///    single-shot windows exclude (the transform-length cliffs and the
+///    beyond-20:1 ratios — see `ifma_chunked_candidate`) —
+///    multiplication only, same feature/target;
+/// 3. the chunked FMA-NTT for the remaining ratio >= 3 shapes, except
+///    the measured 4:1-6:1 hole above the Toom-4x2 band (see
 ///    `fma_chunked_candidate`) — multiplication only;
-/// 3. the chunked integer NTT for ratio >= 3 shapes from the asymmetry
+/// 4. the chunked integer NTT for ratio >= 3 shapes from the asymmetry
 ///    floor (`THRESHOLD_NTT_ASYM_MIN_DEFAULT`) up — multiplication only.
 ///    This is the chunked territory's fallback arm: with an IFMA (or FMA)
 ///    pipeline compiled in and supported it only runs for the shapes whose
 ///    faster planner has no plan (beyond that engine's two-prime capacity,
 ///    or every chunking off a measured window), not as a routine tier;
-/// 4. the balanced IFMA-NTT (see `ifma_balanced_candidate`; squares take
+/// 5. the balanced IFMA-NTT (see `ifma_balanced_candidate`; squares take
 ///    a dedicated utilization window measured in `sqr`'s tests);
-/// 5. the balanced FMA-NTT (see `fma_balanced_candidate`);
-/// 6. the balanced integer NTT for everything above its operation's
+/// 6. the balanced FMA-NTT (see `fma_balanced_candidate`);
+/// 7. the balanced integer NTT for everything above its operation's
 ///    transform threshold that fits one transform — the ladder's
 ///    historical tail arm, hoisted into the tier so both engines live at
 ///    the position.
@@ -176,6 +196,19 @@ pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
     ))]
     if let Some(plan) = ifma_asym_candidate(a, b, op) {
         return Some(TransformPlan::IfmaNtt(plan));
+    }
+    #[cfg(all(
+        feature = "ifma-ntt",
+        target_arch = "x86_64",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))]
+    if let Some(plan) = ifma_chunked_candidate(a, b) {
+        return Some(TransformPlan::IfmaChunked(plan));
     }
     #[cfg(all(
         feature = "fma-ntt",
@@ -304,6 +337,19 @@ pub(crate) fn execute(
             ))
         ))]
         TransformPlan::IfmaNtt(plan) => ifma_ntt::add_signed_product(c, sign, a, b, plan, memory),
+        #[cfg(all(
+            feature = "ifma-ntt",
+            target_arch = "x86_64",
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))]
+        TransformPlan::IfmaChunked(plan) => {
+            ifma_ntt::add_signed_product_chunked(c, sign, a, b, plan, memory)
+        }
     }
 }
 
@@ -366,6 +412,20 @@ pub(crate) fn execute_sqr(
             ))
         ))]
         TransformPlan::IfmaNtt(plan) => ifma_ntt::square_into_zeroed(out, a, plan, memory),
+        // A square's ratio is 1: the chunked arm structurally rejects it.
+        #[cfg(all(
+            feature = "ifma-ntt",
+            target_arch = "x86_64",
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))]
+        TransformPlan::IfmaChunked(_) => {
+            unreachable!("squares are never routed to the chunked engine")
+        }
     }
 }
 
@@ -430,6 +490,17 @@ pub(crate) fn memory_requirement(plan: &TransformPlan, a: usize, b: usize) -> La
             ))
         ))]
         TransformPlan::IfmaNtt(plan) => ifma_ntt::memory_requirement_plan(plan, a + b),
+        #[cfg(all(
+            feature = "ifma-ntt",
+            target_arch = "x86_64",
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))]
+        TransformPlan::IfmaChunked(plan) => ifma_ntt::memory_requirement_chunked_plan(plan, a, b),
     }
 }
 
@@ -437,15 +508,15 @@ pub(crate) fn memory_requirement(plan: &TransformPlan, a: usize, b: usize) -> La
 /// shape with total length `<= total_cap` and smaller side `<=
 /// smaller_cap`.
 ///
-/// `include_chunked_fma = false` suppresses the chunked FMA arm: the
-/// chunked FMA envelope's own tail bound needs a chunk-free level, and
+/// `include_chunked = false` suppresses the chunked arms (FMA and IFMA):
+/// the chunked engines' own tail bounds need a chunk-free level, and
 /// every shape bounded by the integer NTT's nested chunk call sits below
 /// the 2:1 ratio where no chunked backend is reachable, so suppressing
 /// there is exact rather than approximate.
-pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma: bool) -> Layout {
-    // The flag only gates the FMA chunked arm; without the engine there
+pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked: bool) -> Layout {
+    // The flag only gates the chunked arms; without those engines there
     // is nothing to gate.
-    let _ = include_chunked_fma;
+    let _ = include_chunked;
     let cap = smaller_cap.min(total_cap / 2);
     let mut best = memory::zero_layout();
     // The integer NTT: shapes above the transform threshold, plus chunked
@@ -498,8 +569,27 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma
         // Chunked shapes are top-level-only and chain-budgeted, but
         // division and GCD recursions can reach them through envelopes
         // too.
-        if include_chunked_fma && cap >= threshold::fma_ntt_chunked() {
+        if include_chunked && cap >= threshold::fma_ntt_chunked() {
             best = memory::max_layout(best, fma_ntt::memory_requirement_chunked_envelope(cap));
+        }
+    }
+    #[cfg(all(
+        feature = "ifma-ntt",
+        target_arch = "x86_64",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))]
+    {
+        // The IFMA-NTT's chunked pipeline: same gate shape as the FMA
+        // chunked arm (runtime detection re-checked; the threshold is
+        // the shared band threshold, which also gates the
+        // chunked-territory arm).
+        if include_chunked && ifma_ntt::supported().is_some() && cap >= threshold::ifma_ntt_mul() {
+            best = memory::max_layout(best, ifma_ntt::memory_requirement_chunked_envelope(cap));
         }
     }
     #[cfg(all(
@@ -656,6 +746,50 @@ fn ifma_asym_candidate(a: usize, b: usize, op: Op) -> Option<ifma_ntt::Plan> {
         }
     }
     None
+}
+
+/// Window predicate of the IFMA-NTT chunked pipeline for `a >= b` words
+/// (multiplication only), under the current thresholds.
+///
+/// It serves exactly the heavily unbalanced shapes the single-shot arm's
+/// windows exclude: the transform-length cliffs (the utilization floor
+/// rejects one big convolution there — 1000x6000 measured -5% for the
+/// raw engine — while a chunked plan keeps every chunk well-utilized)
+/// and the ratios beyond the measured 20:1 bound (50:1: the chunked
+/// FMA-NTT measured +26% over the single-shot engine, growing with the
+/// ratio as the single-shot working set outgrows the cache). Shapes the
+/// single-shot arm claims never reach this predicate — it runs after
+/// [`ifma_asym_candidate`] in [`candidate`].
+///
+/// The 4:1-5:1 hole above the integer-NTT threshold mirrors the chunked
+/// FMA-NTT's exclusion, which measured the integer chunked NTT ahead
+/// there on Apple M1; the hole keeps its int-NTT routing until the
+/// IFMA-NTT chunked engine is measured on those shapes (the
+/// `crossover_ifma_ntt_asymmetric` bench covers them).
+#[cfg(all(
+    feature = "ifma-ntt",
+    target_arch = "x86_64",
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+fn ifma_chunked_candidate(a: usize, b: usize) -> Option<ifma_ntt::ChunkedPlan> {
+    if !ifma_ntt::supported().is_some() {
+        return None;
+    }
+    if ntt::is_chunked(a, b)
+        && b >= threshold::ifma_ntt_mul()
+        // the FMA-NTT's measured 4:1-5:1 hole above the integer-NTT
+        // threshold, mirrored until this engine is measured there
+        && !(b > threshold::ntt() && a >= 4 * b && a < 6 * b)
+    {
+        ifma_ntt::plan_chunked(a, b)
+    } else {
+        None
+    }
 }
 
 /// Window predicate of the chunked FMA-NTT pipeline for `a >= b` words
@@ -958,6 +1092,31 @@ mod fma_window_tests {
         } else {
             assert!(matches!(candidate(32000, 8000, Op::Mul), Some(TransformPlan::IntegerNtt)));
         }
+        // The cliff shapes and the beyond-bound ratios: the IFMA-NTT
+        // chunked pipeline on machines with the ISA, the chunked FMA-NTT
+        // otherwise (the M1-measured 4:1-6:1 hole shapes are untouched
+        // above — the shapes here are the 6:1 cliff and 50:1, chunked
+        // territory either way).
+        for (la, lb) in [(6000usize, 1000usize), (100000usize, 2000usize)] {
+            let routed = candidate(la, lb, Op::Mul);
+            #[cfg(all(
+                feature = "ifma-ntt",
+                target_arch = "x86_64",
+                not(any(
+                    force_bits = "16",
+                    force_bits = "32",
+                    target_pointer_width = "16",
+                    target_pointer_width = "32"
+                ))
+            ))]
+            if crate::mul::ifma_ntt::supported().is_some()
+                && ifma_chunked_candidate(la, lb).is_some()
+            {
+                assert!(matches!(routed, Some(TransformPlan::IfmaChunked(_))));
+                continue;
+            }
+            assert!(matches!(routed, Some(TransformPlan::FmaChunked(_))));
+        }
         // 6000 words: 69% mixed utilization, under the 13/16 mixed
         // floor — the integer NTT's ladder tail keeps it.
         assert!(matches!(candidate(6000, 6000, Op::Mul), Some(TransformPlan::IntegerNtt)));
@@ -1116,6 +1275,43 @@ mod ifma_window_tests {
             }
             // squares never route through the chunked-territory arm
             assert!(ifma_asym_candidate(la.max(lb), la.max(lb), Op::Sqr).is_none());
+        }
+        // The chunked-territory pipeline takes the shapes the single-shot
+        // arm rejects: the 1000x6000 cliff (its own plan keeps every
+        // chunk well-utilized) and the beyond-bound ratios, while the
+        // in-window shapes were already claimed above and the holes stay
+        // put. Squares never route here.
+        let chunked_cases = [
+            ((6000usize, 1000usize), true), // 6:1 cliff: -5% single-shot
+            ((100000, 2000), true),         // 50:1: -26% single-shot
+            ((100000, 1000), true),         // 100:1
+            // 10:1: inside the chunked window too (the predicate is
+            // window-only — at the tier level the asym arm claims these
+            // well-utilized shapes first, tested in the asym_cases)
+            ((40000, 4000), true),
+            ((48000, 8000), true), // 6:1 well-utilized: the asym arm
+            // claims it at the tier level, but the window predicate is
+            // window-only and this shape is inside it
+            ((3000, 1000), true), // 3:1 at the threshold, in-window
+        ];
+        for ((la, lb), wins) in chunked_cases {
+            let routed = ifma_chunked_candidate(la, lb);
+            let tier = candidate(la, lb, Op::Mul);
+            if supported && wins {
+                assert!(routed.is_some(), "{la}x{lb}: inside the chunked window");
+                // the tier may route to either IFMA arm: the well-
+                // utilized shapes inside the chunked window were already
+                // claimed by the asym arm (tested in the asym_cases), the
+                // cliffs reach the chunked pipeline
+                assert!(
+                    matches!(tier, Some(TransformPlan::IfmaChunked(_)))
+                        || matches!(tier, Some(TransformPlan::IfmaNtt(_))),
+                    "{la}x{lb}: tier routed {tier:?}"
+                );
+            } else {
+                assert!(routed.is_none(), "{la}x{lb}: outside the chunked window");
+                assert!(!matches!(tier, Some(TransformPlan::IfmaChunked(_))));
+            }
         }
         // the band/asymmetry threshold serves the measured windows
         assert_eq!(crate::mul::threshold::ifma_ntt_mul(), 1_000);
