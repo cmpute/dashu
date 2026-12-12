@@ -46,10 +46,11 @@ pull-forward above.
 Three opt-in experimental backends shipped across the v0.6 cycle behind a single
 `simd` feature (enabling it raises the build's effective MSRV to Rust 1.89); the
 `ifma-monty` backend is the **last SIMD PR before v1.0**. All are 64-bit words only,
-with runtime ISA detection under `std` (`no_std` builds engage a backend solely via
-compile-time `target_feature`), and are stripped from MSRV builds by the drop script.
-Which engine (FMA vs IFMA) and which ISA variant runs is decided purely from CPU
-feature availability at runtime. Measured numbers live in the per-crate CHANGELOGs.
+with build-time ISA selection from the enabled target features (baseline builds keep
+every engine inert), and are stripped from MSRV builds by the drop script. Which
+engine (FMA vs IFMA) and which ISA variant runs is fixed by how the build was
+configured; binaries built with a SIMD target-feature set require a matching CPU at
+runtime. Measured numbers live in the per-crate CHANGELOGs.
 
 - **`fma-ntt`** — multiplication/squaring through a two-Proth-prime NTT (radix-2 plus a
   radix-3 stage for the mixed `3 * 2^k` transform lengths) evaluated on `f64` fused
@@ -106,9 +107,7 @@ folded back into the v0.6 release cycle (or a v0.7) rather than deferred silentl
   (and per-batch shared-exponent precomputation, ECM-style), and a bench-driven review
   of the limb-shape dispatch table.
 - **aarch64 NEON** — no SIMD backend exists for ARM; the `arch/` selection and the
-  runtime-detection pattern are expected to generalize.
-- **`no_std` runtime detection** — ISA probing is `std`-only today; `no_std` builds
-  engage a backend solely via compile-time `target_feature`.
+  build-time target-feature pattern are expected to generalize.
 
 - **Full C `<tgmath.h>` type-generic math surface.** The complete C standard math library
   for *both* real and complex — trig & inverse; hyperbolic & inverse; the exp/log family

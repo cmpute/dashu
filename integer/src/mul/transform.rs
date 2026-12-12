@@ -1118,9 +1118,16 @@ mod fma_window_tests {
             }
             assert!(matches!(routed, Some(TransformPlan::FmaChunked(_))));
         }
-        // 6000 words: 69% mixed utilization, under the 13/16 mixed
-        // floor — the integer NTT's ladder tail keeps it.
-        assert!(matches!(candidate(6000, 6000, Op::Mul), Some(TransformPlan::IntegerNtt)));
+        // 6000 words: 69% of the FMA planner's mixed len 24576 — under
+        // the 13/16 mixed floor; on machines with an IFMA path the
+        // `{3 * 2^k}` planner fills 71% of the same length, over the 5/8
+        // floor, so the IFMA balanced window claims it — the integer
+        // NTT's ladder tail keeps it only on other machines.
+        if crate::mul::ifma_ntt::supported().is_some() {
+            assert!(matches!(candidate(6000, 6000, Op::Mul), Some(TransformPlan::IfmaNtt(_))));
+        } else {
+            assert!(matches!(candidate(6000, 6000, Op::Mul), Some(TransformPlan::IntegerNtt)));
+        }
         // Squares route through the same two balanced arms: the FMA
         // engine inside its measured window (1400 words, 99%-full pure
         // len-4096 transform; 6000 words fills 73% of the mixed

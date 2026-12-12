@@ -411,10 +411,12 @@ mod fma_ntt_dispatch_tests {
 pub(crate) mod fma_ntt;
 mod helpers;
 /// IFMA-NTT backend: the two-prime NTT over the `VPMADD52` lane kernels.
-/// Only built with the `ifma-ntt` feature on x86-64 64-bit-word targets; the
-/// ISA itself is detected at runtime (`std`) or fixed at compile time
-/// (`no_std`), so the compiled-in backend stays inert on machines without
-/// an IFMA path and dispatch falls through to the other engines.
+/// Only built with the `ifma-ntt` feature on x86-64 64-bit-word targets.
+/// The ISA selection is fixed at build time: the backend engages only in
+/// builds compiled with the IFMA target features (e.g.
+/// `RUSTFLAGS="-C target-feature=+avx512ifma,+avx512f"`); such binaries
+/// require an IFMA-capable CPU at runtime, while baseline builds keep the
+/// backend inert and dispatch falls through to the other engines.
 #[cfg(all(
     feature = "simd",
     target_arch = "x86_64",

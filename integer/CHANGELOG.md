@@ -15,10 +15,12 @@
   batched powm with full-size independent exponents vs eight scalar `Montgomery::pow` calls):
   2.5x at 413 bits, 2.8x at 517, 2.4x at 1037 and 1.6x at 2077 bits (the ring radix constants are
   precomputed once at ring construction and shared read-only by every batch). The type is always
-  compiled: without the feature, without `avx512ifma` at runtime, or outside the unrolled limb
-  shapes (about 155..=2077-bit moduli) every batch transparently runs eight scalar lanes with
-  identical results. Requires Rust >= 1.89 for the SIMD path; ISA runtime-detected (`avx512ifma` +
-  `avx512f`), `no_std` builds only engage it with the target features enabled.
+  compiled: without the feature, without the `avx512ifma`/`avx512f` target features enabled at
+  build time, or outside the unrolled limb shapes (about 155..=2077-bit moduli) every batch
+  transparently runs eight scalar lanes with identical results. Requires Rust >= 1.89 for the SIMD
+  path; the ISA selection is fixed at build time from the enabled target features (`avx512ifma` +
+  `avx512f`) — such binaries require an IFMA-capable CPU, and baseline builds keep the SIMD path
+  inert.
 - Experimental `simd` feature — FMA-NTT backend: a single-threaded multiplication/squaring backend for 64-bit
   words that runs two radix-2 NTTs over Proth primes near 2⁵⁰ with the modular arithmetic
   performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time via `wide::f64x8`).
@@ -86,13 +88,12 @@
   throughout (no lazy reduction). The kernels are compiled for both instruction encodings —
   VEX.256 (`avxifma`) and EVEX.512 (`avx512ifma`), four or eight 64-bit lanes per vector
   (the ymm-width EVEX encoding is skipped on purpose: every `avx512ifma` processor also
-  implements `avx512f`, so the 512-bit path always wins the detection) — and are selected at
-  runtime under `std` (`is_x86_feature_detected!`
-  with the full feature set of each encoding) or fixed at compile time under `no_std`; on
-  machines without any IFMA path the backend stays inert and the dispatch falls through
-  unchanged. Because the selection is a runtime property, the backend also engages in baseline
-  builds where `fma-ntt` is compiled out for lack of a `target_feature`; inside the balanced
-  windows it is consulted before the FMA-NTT on IFMA-capable machines. The transform lengths
+  implements `avx512f`, so the 512-bit path always wins the selection) — and the selection is
+  fixed at build time from the enabled target features, mirroring the crate's other SIMD
+  backends: builds compiled with `avx512ifma` + `avx512f` (or `avxifma` + `avx2` for the VEX.256
+  path) route to the engine and require an IFMA-capable CPU at runtime, while baseline builds
+  keep the backend inert and the dispatch falls through unchanged. Inside the balanced windows
+  the engine is consulted before the FMA-NTT in builds that enable both. The transform lengths
   come from the families `{2^j}` and `{3 * 2^k}` — a radix-3 stage over the three contiguous
   sub-transforms serves the mixed family, lifting shapes that used to sit below the
   utilization floors over them (a 1900-word square: 66% of len 8192 → 88% of len 6144; the
@@ -198,10 +199,19 @@
   `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
+- The x86-64 schoolbook `mulx` kernel is now gated at build time instead of runtime: builds
+  with the `bmi2` target feature enabled (e.g. `-C target-cpu=native` or
+  `RUSTFLAGS=-C target-feature=+bmi2`) keep the `mulx` lowering, baseline builds run the same
+  arithmetic with plain `mul`. The crate no longer probes the CPU at runtime anywhere; all
+  SIMD/ISA dispatch is fixed at build time from the enabled target features (see the `simd`
+  feature entry above).
 - The experimental SIMD backends (`fma-ntt`, `ifma-ntt`, and the `Montgomery8x` arithmetic)
   are now enabled by a single `simd` feature instead of three separate ones; enabling it
-  raises the build's effective MSRV to Rust 1.89, and which engine (FMA vs IFMA, and which
-  ISA variant) runs is selected purely from CPU feature availability at runtime.
+  raises the build's effective MSRV to Rust 1.89, and which engine (FMA vs IFMA) and ISA
+  variant runs is fixed at build time from the enabled target features: baseline builds keep
+  every SIMD engine inert, while builds compiled with `avx512ifma` + `avx512f` (or `avxifma` +
+  `avx2` for the VEX.256 IFMA path, or `fma`/NEON for the FMA-NTT) route to the corresponding
+  engine and require a matching CPU at runtime.
 - Large Montgomery rings (`MontgomeryRepr` with multi-word moduli) reduce with a mul_low-based REDC
   instead of the quadratic fused per-limb loop above a threshold of 640 words (tunable via
   `DASHU_THRESHOLD_REDC_MUL_LOW` under the `tuning` feature; below it the fused loop is unchanged).

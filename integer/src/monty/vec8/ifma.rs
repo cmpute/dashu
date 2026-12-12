@@ -42,16 +42,10 @@ use super::{VecCtx, LANES};
 
 const M52: u64 = (1u64 << 52) - 1;
 
-/// Whether this machine (and build) can execute the kernel.
-#[cfg(feature = "std")]
-pub(crate) fn supported() -> bool {
-    std::is_x86_feature_detected!("avx512ifma") && std::is_x86_feature_detected!("avx512f")
-}
-
-/// Compile-time-only selection, mirroring `ifma_ntt::isa`: a `no_std` build
-/// cannot probe the CPU, so the kernel stays inert unless the target enables
-/// the full feature set.
-#[cfg(not(feature = "std"))]
+/// Whether this *build* can execute the kernel: fixed at compile time from
+/// the enabled target features (mirroring `ifma_ntt::isa`) — the crate
+/// never probes the CPU at runtime. Baseline builds keep the kernel inert
+/// and every batch runs on the scalar fallback.
 pub(crate) fn supported() -> bool {
     cfg!(all(target_feature = "avx512ifma", target_feature = "avx512f"))
 }
@@ -92,7 +86,8 @@ fn pack_words(words: &[u64], nd: usize) -> Vec<u64> {
     while bits > 0 && oi < nd {
         out[oi] = (acc & M52 as u128) as u64;
         acc >>= 52;
-        bits -= 52;
+        // the final digit holds fewer than 52 residual bits
+        bits = bits.saturating_sub(52);
         oi += 1;
     }
     out

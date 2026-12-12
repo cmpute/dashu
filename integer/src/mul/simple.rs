@@ -159,13 +159,14 @@ fn add_signed_mul_chunk(
 /// `(carry_lo, carry_hi)`, to be accumulated by the caller at `words[n]`
 /// and `words[n + 1]`.
 ///
-/// On x86-64 with the `std` feature this dispatches at runtime to a BMI2 build
-/// of the identical arithmetic; LLVM then lowers the widening multiplies to
-/// `mulx` (which leaves the flags untouched) and unrolls the loop, without
-/// changing the result. This lets a portable baseline binary use `mulx` on
-/// modern CPUs. If the crate is itself built with BMI2 (e.g.
-/// `-C target-cpu=native` or `-C target-cpu=x86-64-v3`), the portable build
-/// already lowers to `mulx`, so the runtime check is skipped entirely.
+/// Which kernel this compiles to is fixed at build time, mirroring the
+/// crate's other SIMD backends: in a build with the `bmi2` target feature
+/// enabled (e.g. `-C target-cpu=native`, `-C target-cpu=x86-64-v3`, or
+/// `RUSTFLAGS=-C target-feature=+bmi2`) LLVM lowers the widening
+/// multiplies to `mulx` — which leaves the flags untouched — and unrolls
+/// the loop; a baseline build runs the same arithmetic with plain `mul`.
+/// The crate never probes the CPU at runtime, so there is no runtime
+/// dispatch to fall through.
 #[inline]
 pub fn add_mul_dword_same_len_in_place(
     words: &mut [Word],
@@ -173,21 +174,9 @@ pub fn add_mul_dword_same_len_in_place(
     mult0: Word,
     mult1: Word,
 ) -> (Word, Word) {
-    // Crate already built with BMI2: `_impl` itself uses `mulx`, skip the check.
-    #[cfg(target_feature = "bmi2")]
-    {
-        add_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
-    }
-    // Otherwise detect BMI2 at runtime so a baseline binary still uses `mulx`.
-    #[cfg(not(target_feature = "bmi2"))]
-    {
-        #[cfg(all(target_arch = "x86_64", feature = "std"))]
-        if std::is_x86_feature_detected!("bmi2") {
-            // SAFETY: `bmi2` support was just confirmed at runtime.
-            return unsafe { add_mul_dword_same_len_in_place_bmi2(words, rhs, mult0, mult1) };
-        }
-        add_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
-    }
+    // Compiled with `bmi2`: `_impl`'s widening multiplies lower to `mulx`
+    // in this crate's codegen. Baseline builds run the portable `mul` body.
+    add_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
 }
 
 /// Shared body of [`add_mul_dword_same_len_in_place`] and its BMI2 build.
@@ -211,24 +200,6 @@ fn add_mul_dword_same_len_in_place_impl(
         (carry_lo, carry_hi) = math::mul_add_2carry(y, mult1, carry_lo, carry_hi);
     }
     (carry_lo, carry_hi)
-}
-
-/// BMI2/`mulx` build of [`add_mul_dword_same_len_in_place_impl`].
-///
-/// Only called from the baseline dispatch path. When the crate is itself built
-/// with BMI2 the dispatch short-circuits straight to `_impl` (which already uses
-/// `mulx`), so this wrapper is then unused and dropped by the linker.
-#[cfg(all(target_arch = "x86_64", feature = "std"))]
-#[cfg_attr(target_feature = "bmi2", allow(dead_code))]
-#[target_feature(enable = "bmi2")]
-#[inline]
-unsafe fn add_mul_dword_same_len_in_place_bmi2(
-    words: &mut [Word],
-    rhs: &[Word],
-    mult0: Word,
-    mult1: Word,
-) -> (Word, Word) {
-    add_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
 }
 
 /// c += a * b
@@ -277,21 +248,9 @@ pub fn sub_mul_dword_same_len_in_place(
     mult0: Word,
     mult1: Word,
 ) -> (Word, Word) {
-    // Crate already built with BMI2: `_impl` itself uses `mulx`, skip the check.
-    #[cfg(target_feature = "bmi2")]
-    {
-        sub_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
-    }
-    // Otherwise detect BMI2 at runtime so a baseline binary still uses `mulx`.
-    #[cfg(not(target_feature = "bmi2"))]
-    {
-        #[cfg(all(target_arch = "x86_64", feature = "std"))]
-        if std::is_x86_feature_detected!("bmi2") {
-            // SAFETY: `bmi2` support was just confirmed at runtime.
-            return unsafe { sub_mul_dword_same_len_in_place_bmi2(words, rhs, mult0, mult1) };
-        }
-        sub_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
-    }
+    // Compiled with `bmi2`: `_impl`'s widening multiplies lower to `mulx`
+    // in this crate's codegen. Baseline builds run the portable `mul` body.
+    sub_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
 }
 
 /// Shared body of [`sub_mul_dword_same_len_in_place`] and its BMI2 build; see
@@ -317,21 +276,6 @@ fn sub_mul_dword_same_len_in_place_impl(
     }
     let (lo, overflow) = carry_lo.overflowing_add(borrow);
     (lo, carry_hi.wrapping_add(overflow as Word))
-}
-
-/// BMI2/`mulx` build of [`sub_mul_dword_same_len_in_place_impl`]; see
-/// [`add_mul_dword_same_len_in_place_bmi2`] for the dead-code allowance.
-#[cfg(all(target_arch = "x86_64", feature = "std"))]
-#[cfg_attr(target_feature = "bmi2", allow(dead_code))]
-#[target_feature(enable = "bmi2")]
-#[inline]
-unsafe fn sub_mul_dword_same_len_in_place_bmi2(
-    words: &mut [Word],
-    rhs: &[Word],
-    mult0: Word,
-    mult1: Word,
-) -> (Word, Word) {
-    sub_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
 }
 
 /// c -= a * b
@@ -400,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn add_mul_dword_matches_reference_and_bmi2() {
+    fn add_mul_dword_matches_reference() {
         let mut rng = StdRng::seed_from_u64(0x1234_5678_9abc_def0);
         for _ in 0..4000 {
             let n = rng.gen_range(0..7usize); // 0..=6
@@ -416,53 +360,6 @@ mod tests {
             assert_eq!(&w[..], &expected[..n], "portable words mismatch");
             assert_eq!(cl, expected[n], "portable carry_lo mismatch");
             assert_eq!(ch, expected[n + 1], "portable carry_hi mismatch");
-
-            #[cfg(all(target_arch = "x86_64", feature = "std"))]
-            {
-                if std::is_x86_feature_detected!("bmi2") {
-                    let mut w2 = words.clone();
-                    // SAFETY: bmi2 was just confirmed at runtime.
-                    let (cl2, ch2) =
-                        unsafe { add_mul_dword_same_len_in_place_bmi2(&mut w2, &rhs, m0, m1) };
-                    assert_eq!(&w2[..], &expected[..n], "bmi2 words mismatch");
-                    assert_eq!(cl2, expected[n], "bmi2 carry_lo mismatch");
-                    assert_eq!(ch2, expected[n + 1], "bmi2 carry_hi mismatch");
-                    assert_eq!(&w[..], &w2[..], "portable != bmi2 words");
-                    assert_eq!((cl, ch), (cl2, ch2), "portable != bmi2 carries");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn sub_mul_dword_bmi2_matches_portable() {
-        let mut rng = StdRng::seed_from_u64(0xdead_beef_cafe_babe);
-        for _ in 0..4000 {
-            let n = 1 + rng.gen_range(0..6usize); // 1..=6
-            let words: Vec<Word> = (0..n).map(|_| rng.gen()).collect();
-            let rhs: Vec<Word> = (0..n).map(|_| rng.gen()).collect();
-            let m0: Word = rng.gen();
-            let m1: Word = rng.gen();
-
-            let mut w_p = words.clone();
-            // The portable carries are only compared against the BMI2 kernel below; on
-            // targets without that cfg there is nothing to check them against.
-            #[cfg(all(target_arch = "x86_64", feature = "std"))]
-            let (cl_p, ch_p) = sub_mul_dword_same_len_in_place_impl(&mut w_p, &rhs, m0, m1);
-            #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
-            sub_mul_dword_same_len_in_place_impl(&mut w_p, &rhs, m0, m1);
-
-            #[cfg(all(target_arch = "x86_64", feature = "std"))]
-            {
-                if std::is_x86_feature_detected!("bmi2") {
-                    let mut w_b = words.clone();
-                    // SAFETY: bmi2 was just confirmed at runtime.
-                    let (cl_b, ch_b) =
-                        unsafe { sub_mul_dword_same_len_in_place_bmi2(&mut w_b, &rhs, m0, m1) };
-                    assert_eq!(&w_p[..], &w_b[..], "sub portable != bmi2 words");
-                    assert_eq!((cl_p, ch_p), (cl_b, ch_b), "sub portable != bmi2 carries");
-                }
-            }
         }
     }
 }

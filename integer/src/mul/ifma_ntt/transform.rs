@@ -298,7 +298,7 @@ macro_rules! drivers {
                     let (w_m, w2_m, w3_m, w3sq_m) = super::forward_mixed_seeds_mont(prime, s);
                     build_stage_table(&mut tw[..s], s, w_m, prime);
                     build_stage_table(&mut tw[s..2 * s], s, w2_m, prime);
-                    // SAFETY: `isa` comes from the runtime detection.
+                    // SAFETY: `isa` comes from the build-time selection.
                     let regs = StageRegs::splat(prime);
                     r3_dif_stage(a, s, &tw[..s], &tw[s..2 * s], w3_m, w3sq_m, &regs, prime);
                     r3_dif_stage(b, s, &tw[..s], &tw[s..2 * s], w3_m, w3sq_m, &regs, prime);
@@ -352,7 +352,7 @@ macro_rules! drivers {
                     return;
                 }
                 debug_assert!(tw.len() >= len / 2);
-                // SAFETY: `isa` comes from the runtime detection.
+                // SAFETY: `isa` comes from the build-time selection.
                 let regs = StageRegs::splat(prime);
                 let mut m = len;
                 while m >= 2 {
@@ -389,7 +389,7 @@ macro_rules! drivers {
                     let (w_m, w2_m, w3_m, w3sq_m) = super::forward_mixed_seeds_mont(prime, s);
                     build_stage_table(&mut tw[..s], s, w_m, prime);
                     build_stage_table(&mut tw[s..2 * s], s, w2_m, prime);
-                    // SAFETY: `isa` comes from the runtime detection.
+                    // SAFETY: `isa` comes from the build-time selection.
                     let regs = StageRegs::splat(prime);
                     r3_dif_stage(data, s, &tw[..s], &tw[s..2 * s], w3_m, w3sq_m, &regs, prime);
                     let mut m = s;
@@ -426,7 +426,7 @@ macro_rules! drivers {
                     return;
                 }
                 debug_assert!(tw.len() >= len / 2);
-                // SAFETY: `isa` comes from the runtime detection.
+                // SAFETY: `isa` comes from the build-time selection.
                 let regs = StageRegs::splat(prime);
                 let mut m = len;
                 while m >= 2 {
@@ -789,7 +789,7 @@ macro_rules! drivers {
             ) {
                 if len % 3 == 0 {
                     let s = len / 3;
-                    // SAFETY: `isa` comes from the runtime detection.
+                    // SAFETY: `isa` comes from the build-time selection.
                     let regs = StageRegs::splat(prime);
                     let (w3_m, w3sq_m) = super::omega3_weights_mont(prime);
                     r3_dif_stage(data, s, &fwd[..s], &fwd[s..2 * s], w3_m, w3sq_m, &regs, prime);
@@ -825,7 +825,7 @@ macro_rules! drivers {
                     }
                     return;
                 }
-                // SAFETY: `isa` comes from the runtime detection.
+                // SAFETY: `isa` comes from the build-time selection.
                 let regs = StageRegs::splat(prime);
                 let mut m = len;
                 while m >= 2 {
@@ -855,7 +855,7 @@ macro_rules! drivers {
             ) {
                 if len % 3 == 0 {
                     let s = len / 3;
-                    // SAFETY: `isa` comes from the runtime detection.
+                    // SAFETY: `isa` comes from the build-time selection.
                     let regs = StageRegs::splat(prime);
                     let (w3_m, w3sq_m) = super::omega3_weights_mont(prime);
                     let k = s.trailing_zeros();
@@ -896,7 +896,7 @@ macro_rules! drivers {
                     r3_dit_combine(data, s, &inv[..s], &inv[s..2 * s], w3i_m, w3i2_m, &regs, prime);
                     return;
                 }
-                // SAFETY: `isa` comes from the runtime detection.
+                // SAFETY: `isa` comes from the build-time selection.
                 let regs = StageRegs::splat(prime);
                 let mut m = 2;
                 while m <= len {
@@ -932,7 +932,7 @@ macro_rules! drivers {
                     let (wi_m, wi2_m) = super::inverse_mixed_seeds_mont(prime, s);
                     build_stage_table(&mut tw[..s], s, wi_m, prime);
                     build_stage_table(&mut tw[s..2 * s], s, wi2_m, prime);
-                    // SAFETY: `isa` comes from the runtime detection.
+                    // SAFETY: `isa` comes from the build-time selection.
                     let regs = StageRegs::splat(prime);
                     let (w3_m, w3sq_m) = super::omega3_weights_mont(prime);
                     let k = s.trailing_zeros();
@@ -976,7 +976,7 @@ macro_rules! drivers {
                     return;
                 }
                 debug_assert!(tw.len() >= len / 2);
-                // SAFETY: `isa` comes from the runtime detection.
+                // SAFETY: `isa` comes from the build-time selection.
                 let regs = StageRegs::splat(prime);
                 let mut m = 2;
                 while m <= len {
