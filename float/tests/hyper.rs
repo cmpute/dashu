@@ -172,3 +172,212 @@ fn test_acosh_out_of_domain_panics() {
 fn test_atanh_out_of_domain_panics() {
     let _ = DBig::from_str("2").unwrap().atanh();
 }
+
+#[test]
+fn test_hyper_tiny_argument_rounding_modes() {
+    use core::convert::TryFrom;
+    use dashu_float::FpError;
+    use dashu_int::UBig;
+
+    // For tiny `x`, `cosh(x) = 1 + x²/2 + …` sits strictly above `1` (both signs), and
+    // `sinh(x) = x + x³/6 + …` pushes strictly away from zero (`res_sign = sign(x)`). Cover all
+    // four base-2 precision tiers, all six modes, both sides of the cutoffs, `sinh_cosh`,
+    // `cosh_pi`/`sinh_pi`/`sinh_cosh_pi`, and extreme exponents.
+    for p in [20usize, 50, 100, 500] {
+        let one = Repr::<2>::one();
+        let succ_one =
+            Repr::<2>::new(IBig::from((UBig::ONE << (p - 1)) + UBig::ONE), -(p as isize) + 1);
+
+        let cosh_exponents = [-(p as isize) / 2, -(p as isize) / 2 - 4]
+            .into_iter()
+            .chain(
+                [20u32, 40, 62]
+                    .into_iter()
+                    .filter_map(|k| isize::try_from(-(1i64 << k)).ok()),
+            )
+            .chain([isize::MIN + p as isize + 7])
+            .collect::<Vec<_>>();
+
+        macro_rules! check_all {
+            ($mode:ty, $cosh_want:expr, $sinh_pos_steps:expr, $sinh_neg_steps:expr) => {{
+                let ctx = Context::<$mode>::new(p);
+                for &e in &cosh_exponents {
+                    for sign in [Sign::Positive, Sign::Negative] {
+                        let x = Repr::<2>::new(IBig::from_parts(sign, UBig::ONE), e);
+                        let c = ctx.cosh(&x, None).unwrap().value();
+                        assert_eq!(
+                            c.repr(),
+                            &$cosh_want,
+                            "cosh(±2^{e}) at p={p} in {}",
+                            stringify!($mode)
+                        );
+
+                        // `sinh(±2^e)` pushing away from zero uses the outer gap `2^(e + 1 - p)`.
+                        let away = Repr::<2>::new(
+                            IBig::from_parts(sign, (UBig::ONE << (p - 1)) + UBig::ONE),
+                            e + 1 - p as isize,
+                        );
+                        let sinh_steps = if sign == Sign::Positive {
+                            $sinh_pos_steps
+                        } else {
+                            $sinh_neg_steps
+                        };
+                        let s_want = if sinh_steps { &away } else { &x };
+                        let s = ctx.sinh(&x, None).unwrap().value();
+                        assert_eq!(
+                            s.repr(),
+                            s_want,
+                            "sinh({sign:?} 2^{e}) at p={p} in {}",
+                            stringify!($mode)
+                        );
+
+                        // `sinh_cosh` matches `(sinh, cosh)` bit-for-bit.
+                        let (sc_s, sc_c) = ctx.sinh_cosh(&x, None);
+                        assert_eq!(sc_s.unwrap().value().repr(), s_want);
+                        assert_eq!(sc_c.unwrap().value().repr(), &$cosh_want);
+                    }
+                }
+            }};
+        }
+        // cosh(x) = 1 + δ (δ > 0): Away/Up -> succ(1); Zero/Down/HalfEven/HalfAway -> 1.
+        // sinh(x) = x + sign(x)·δ:
+        //   Zero: neither steps
+        //   Away: both step away from 0
+        //   Down: x>0 stays, x<0 steps away from 0
+        //   Up:   x>0 steps away from 0, x<0 stays
+        //   HalfEven / HalfAway: neither steps
+        check_all!(mode::Zero, one, false, false);
+        check_all!(mode::Away, succ_one, true, true);
+        check_all!(mode::Down, one, false, true);
+        check_all!(mode::Up, succ_one, true, false);
+        check_all!(mode::HalfEven, one, false, false);
+        check_all!(mode::HalfAway, one, false, false);
+    }
+
+    // ×π tiny arguments: `cosh_pi` / `sinh_cosh_pi` settle `cosh` directly, and `sinh_pi` still
+    // succeeds when `x²` underflows `isize::MIN` (never misreported as `Overflow`).
+    let p = 53usize;
+    let one = Repr::<2>::one();
+    let succ_one =
+        Repr::<2>::new(IBig::from((UBig::ONE << (p - 1)) + UBig::ONE), -(p as isize) + 1);
+    let pi_exps = [-40isize]
+        .into_iter()
+        .chain(
+            [20u32, 40, 62]
+                .into_iter()
+                .filter_map(|k| isize::try_from(-(1i64 << k)).ok()),
+        )
+        .chain([isize::MIN + 200])
+        .collect::<Vec<_>>();
+    for &e in &pi_exps {
+        for sign in [Sign::Positive, Sign::Negative] {
+            let x = Repr::<2>::new(IBig::from_parts(sign, UBig::ONE), e);
+            assert_eq!(
+                Context::<mode::Up>::new(p)
+                    .cosh_pi(&x, None)
+                    .unwrap()
+                    .value()
+                    .repr(),
+                &succ_one
+            );
+            assert_eq!(
+                Context::<mode::Zero>::new(p)
+                    .cosh_pi(&x, None)
+                    .unwrap()
+                    .value()
+                    .repr(),
+                &one
+            );
+            let (s_pi, c_pi) = Context::<mode::Up>::new(p).sinh_cosh_pi(&x, None);
+            assert_eq!(c_pi.unwrap().value().repr(), &succ_one);
+            let s_pi = s_pi.unwrap().value();
+            assert_eq!(
+                s_pi.repr(),
+                Context::<mode::Up>::new(p)
+                    .sinh_pi(&x, None)
+                    .unwrap()
+                    .value()
+                    .repr()
+            );
+            assert_eq!(s_pi.repr().sign(), sign);
+        }
+    }
+
+    // `sinh` near `isize::MIN` reports `Underflow` (NOT `Overflow`!) when stepping away from zero
+    // crosses `isize::MIN`, while huge positive and negative inputs still report `Overflow`.
+    let pos_edge = Repr::<2>::new(IBig::ONE, isize::MIN + 52);
+    assert_eq!(
+        Context::<mode::Up>::new(53).sinh(&pos_edge, None),
+        Err(FpError::Underflow(Sign::Positive))
+    );
+    let neg_edge = Repr::<2>::new(-IBig::ONE, isize::MIN + 52);
+    assert_eq!(
+        Context::<mode::Down>::new(53).sinh(&neg_edge, None),
+        Err(FpError::Underflow(Sign::Negative))
+    );
+    let huge_pos = Repr::<2>::new(IBig::from(isize::MAX), 2);
+    let huge_neg = Repr::<2>::new(-IBig::from(isize::MAX), 2);
+    assert_eq!(
+        Context::<mode::HalfEven>::new(53).sinh(&huge_pos, None),
+        Err(FpError::Overflow(Sign::Positive))
+    );
+    assert_eq!(
+        Context::<mode::HalfEven>::new(53).sinh(&huge_neg, None),
+        Err(FpError::Overflow(Sign::Negative))
+    );
+    assert_eq!(
+        Context::<mode::HalfEven>::new(53).cosh(&huge_neg, None),
+        Err(FpError::Overflow(Sign::Positive))
+    );
+    assert_eq!(
+        Context::<mode::HalfEven>::new(53).sinh_pi(&huge_neg, None),
+        Err(FpError::Overflow(Sign::Negative))
+    );
+    assert_eq!(
+        Context::<mode::HalfEven>::new(53).cosh_pi(&huge_neg, None),
+        Err(FpError::Overflow(Sign::Positive))
+    );
+
+    // Wide input (`d > p`) exact midpoint for `sinh`: `sinh(x)` pushes away from zero on both
+    // signs, breaking `HalfEven` ties away from zero.
+    let pos_mid = Repr::<2>::new((IBig::ONE << 53) + IBig::ONE, -200);
+    let pos_hi = Repr::<2>::new((IBig::ONE << 52) + IBig::ONE, -199);
+    assert_eq!(
+        Context::<mode::HalfEven>::new(53)
+            .sinh(&pos_mid, None)
+            .unwrap()
+            .value()
+            .repr(),
+        &pos_hi
+    );
+    let neg_mid = Repr::<2>::new(-((IBig::ONE << 53) + IBig::ONE), -200);
+    let neg_lo = Repr::<2>::new(-((IBig::ONE << 52) + IBig::ONE), -199);
+    assert_eq!(
+        Context::<mode::HalfEven>::new(53)
+            .sinh(&neg_mid, None)
+            .unwrap()
+            .value()
+            .repr(),
+        &neg_lo
+    );
+
+    // Base 10 check at `p = 10` (`x = 10^-50`):
+    let x10 = Repr::<10>::new(IBig::ONE, -50);
+    let succ10 = Repr::<10>::new(IBig::from(10u32).pow(9) + 1u8, -9);
+    assert_eq!(
+        Context::<mode::Up>::new(10)
+            .cosh(&x10, None)
+            .unwrap()
+            .value()
+            .repr(),
+        &succ10
+    );
+    assert_eq!(
+        Context::<mode::Zero>::new(10)
+            .cosh(&x10, None)
+            .unwrap()
+            .value()
+            .repr(),
+        &Repr::<10>::one()
+    );
+}

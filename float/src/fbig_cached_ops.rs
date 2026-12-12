@@ -749,6 +749,10 @@ impl<R: ErrorBounds, const B: Word> CachedFBig<R, B> {
     forward_to_context!(asin);
     forward_to_context!(acos);
     forward_to_context!(atan);
+    forward_to_context!(erf);
+    forward_to_context!(erfc);
+    forward_to_context!(erfcx);
+    forward_to_context!(erfi);
     forward_to_context!(sin_pi);
     forward_to_context!(cos_pi);
     forward_to_context!(tan_pi);

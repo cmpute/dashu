@@ -153,6 +153,13 @@ impl Mag {
         significand_bound(n, true)
     }
 
+    /// The largest `Mag` bounding the magnitude of `n` from below (sign ignored) — the twin
+    /// for the denominators of ratios, where an upper bound would shrink the quotient. Exact
+    /// up to `Word::BITS` significant bits; O(1), no allocation.
+    pub(crate) fn from_int_lower(n: &IBig) -> Mag {
+        significand_bound(n, false)
+    }
+
     /// The smallest `Mag` bounding the magnitude of the float `repr` from above
     /// (`|significand| · BASE^exponent`, sign ignored).
     pub fn from_repr<const B: Word>(repr: &Repr<B>) -> Mag {
@@ -403,13 +410,19 @@ impl Mag {
             return Repr::infinity();
         }
         // finite nonzero: value < 2^exp (man < 2^BITS) and ≥ 2^(exp−1).
-        // An exponent outside the `Repr` range has no finite export — `+∞` is the sound
-        // over-bound there (a radius above every representable value bounds them all).
+        // Above the finite exponent range no finite `Repr` bounds it from above (`+∞` is the only
+        // sound upper bound). Below the finite range, clamping upward to `B^(-EXP_LIMIT)` (or
+        // `B^top` when `2^exp` itself still sits inside the range) remains a sound finite upper
+        // bound — exporting `+∞` for a sub-range radius would prevent the Ziv containment test
+        // from certifying values whose exponent is near `isize::MIN`.
         const EXP_LIMIT: i128 = isize::MAX as i128 - 1;
         if B == 2 {
             let e = self.exp.saturating_sub(Word::BITS as i128);
-            if e.abs() > EXP_LIMIT {
+            if e > EXP_LIMIT {
                 return Repr::infinity();
+            }
+            if e < -EXP_LIMIT {
+                return Repr::new(IBig::ONE, self.exp.max(-EXP_LIMIT) as isize);
             }
             Repr::new(IBig::from(self.man), e as isize)
         } else {
@@ -419,21 +432,34 @@ impl Mag {
             // the ceil lands on the sound side (`log_B 2 ≤ true` for `a ≥ 0`, `≥ true` for
             // `a < 0`).
             let (l, fb) = log2_base::<B>();
+            let ceil_log_b_pow2 = |a: i128| -> i128 {
+                let den: i128 = if a >= 0 { l as i128 } else { l as i128 + 1 };
+                let scaled = a * (1i128 << fb);
+                let q = scaled.div_euclid(den);
+                if scaled.rem_euclid(den) != 0 {
+                    q + 1
+                } else {
+                    q
+                }
+            };
             let a = self.exp.saturating_sub(Word::BITS as i128);
-            if a.abs() > i128::MAX >> (fb + 1) {
-                // keeps `a * 2^fb` inside `i128`
+            let max_a = i128::MAX >> (fb + 1);
+            if a > max_a {
+                // keeps `a * 2^fb` inside `i128`; value is astronomically huge
                 return Repr::infinity();
             }
-            let den: i128 = if a >= 0 { l as i128 } else { l as i128 + 1 };
-            let scaled = a * (1i128 << fb);
-            let q = scaled.div_euclid(den);
-            let k = if scaled.rem_euclid(den) != 0 {
-                q + 1
-            } else {
-                q
-            };
-            if k.abs() > EXP_LIMIT {
+            if a < -max_a {
+                // astronomically tiny: `self < 2^(a + BITS) ≪ B^(-EXP_LIMIT)`
+                return Repr::new(IBig::ONE, (-EXP_LIMIT) as isize);
+            }
+            let k = ceil_log_b_pow2(a);
+            if k > EXP_LIMIT {
                 return Repr::infinity();
+            }
+            if k < -EXP_LIMIT {
+                // `self < 2^(self.exp) ≤ B^k_top`; clamp at `-EXP_LIMIT` so the bound stays finite.
+                let k_top = ceil_log_b_pow2(self.exp);
+                return Repr::new(IBig::ONE, k_top.max(-EXP_LIMIT) as isize);
             }
             Repr::new(IBig::from(self.man), k as isize)
         }
@@ -702,6 +728,21 @@ mod tests {
     }
 
     #[test]
+    fn from_int_lower_rounds_down_at_width() {
+        // fits a Word: exact, the same bound as the upper twin
+        let small = IBig::from(12345u32);
+        assert_eq!(Mag::from_int_lower(&small), Mag::from_word(12345));
+        // two words: lower-bounded, and within one Mag-ulp of the value
+        let wide = (IBig::ONE << (Word::BITS as usize + 1)) + IBig::from(3u32);
+        let low = Mag::from_int_lower(&wide);
+        assert!(dycmp(dy(&low), dyi(wide.clone())) != Greater);
+        let up = Mag::from_int(&wide);
+        assert!(dycmp(dy(&low), dyi(wide.clone())) != Equal);
+        assert!(dycmp(dy(&up), dy(&low)) != Equal);
+        assert_normalized(&[&low]);
+    }
+
+    #[test]
     fn from_repr_brackets_base2() {
         let sig = (IBig::ONE << (Word::BITS as usize + 37)) + IBig::from(0xdeadbeefu32);
         for e in [-200isize, -3, 0, 5, 137] {
@@ -956,5 +997,32 @@ mod tests {
         assert!(!r.significand().is_zero());
         let (man, et) = dy(&m);
         assert!(covers_base10(r.significand().clone(), r.exponent() as i128, man, et));
+    }
+
+    #[test]
+    fn to_repr_sub_range_radius_stays_finite() {
+        // A radius below `B^(-EXP_LIMIT)` clamps upward to the smallest representable base power
+        // instead of exporting `+∞` (which would prevent Ziv containment near `isize::MIN`).
+        // Base 2: below `2^(-EXP_LIMIT)` clamps to `2^(isize::MIN + 2)`.
+        let tiny2 = Mag::ONE.mul_pow2(isize::MIN as i128 - 200);
+        let r2 = tiny2.to_repr::<2>();
+        assert!(r2.is_finite() && !r2.significand().is_zero());
+        assert_eq!(r2, Repr::<2>::new(IBig::ONE, isize::MIN + 2));
+
+        // Base 10: `10^(isize::MIN)` sits at `~3.32 · isize::MIN` bits, so `4 · isize::MIN`
+        // crosses the `k < -EXP_LIMIT` arm cleanly.
+        let tiny10 = Mag::ONE.mul_pow2(4 * (isize::MIN as i128));
+        assert_eq!(tiny10.to_repr::<10>(), Repr::<10>::new(IBig::ONE, isize::MIN + 2));
+
+        // Astronomically tiny radius (`a < -(i128::MAX >> (fb + 1))` arm in base 10).
+        let ultra_tiny = Mag::ONE.mul_pow2(i128::MIN / 2);
+        let r10_ultra = ultra_tiny.to_repr::<10>();
+        assert_eq!(r10_ultra, Repr::<10>::new(IBig::ONE, isize::MIN + 2));
+
+        // Huge radius still exports `+∞`.
+        let huge2 = Mag::ONE.mul_pow2(isize::MAX as i128 + 200);
+        assert!(huge2.to_repr::<2>().is_infinite());
+        let huge10 = Mag::ONE.mul_pow2(4 * (isize::MAX as i128));
+        assert!(huge10.to_repr::<10>().is_infinite());
     }
 }
