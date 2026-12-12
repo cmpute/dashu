@@ -206,8 +206,9 @@ fn test_threshold_overrides_never_fail() {
     // the band value is taken verbatim): balanced near-full-
     // transform products, products above the Toom-4x2 band, the
     // chunked-territory shapes inside the measured 3:1-20:1 window (the
-    // band threshold gates them; the utilization floor keeps the
-    // 1000x6000 cliff out), and the squares over their tighter 7/10
+    // band threshold gates them; the utilization floor routes the
+    // 1000x6000 cliff to the chunked pipeline), and the squares over
+    // their tighter 7/10
     // floor. The power-of-two-only planner keeps the mixed-radix-friendly
     // shapes (2896) away. (The gate mirrors the engine's compile gate;
     // on machines without an IFMA path the overrides have no reader and
@@ -229,9 +230,11 @@ fn test_threshold_overrides_never_fail() {
                 (2896, 2896),
                 (3001, 1000),
                 (1000, 4000),
+                (1000, 6000),
                 (8000, 2000),
                 (16000, 4000),
                 (48000, 8000),
+                (100000, 2000),
             ]);
             check_squares(&[1400, 1448, 2800]);
         },

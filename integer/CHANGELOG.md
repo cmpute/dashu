@@ -129,9 +129,25 @@
   bench). The exact per-plan scratch budget and the monotone envelope
   participate in the same dispatch/budget/envelope agreement the other engines are held to,
   with the ISA detection and the threshold floors gating the envelope terms so non-engaged
-  configurations do not over-reserve. The scratch budgets (exact per plan and monotone envelope)
-  participate in the same dispatch/budget/envelope agreement the other engines are held to,
-  and the ISA detection is part of the envelope gates so non-IFMA machines do not over-reserve.
+  configurations do not over-reserve.
+- The `ifma-ntt` backend grows the chunked pipeline for heavily unbalanced
+  products (ratio >= 3) that the single-shot windows exclude: the
+  transform-length cliffs (1000x6000, where one big convolution lands at 62%
+  utilization and measured -5%) and the extreme ratios beyond the measured
+  20:1 bound (at 50:1 the chunked FMA-NTT measured 26% ahead of the
+  single-shot IFMA engine, growing with the ratio as its working set
+  outgrows the cache). Mirroring the chunked FMA-NTT's structure: the short
+  operand's spectra transformed once per prime and reused across every
+  chunk, persistent per-prime stage twiddle tables built once per call
+  through the IFMA kernel (still no exact division anywhere), and the
+  adaptive planner choosing the chunk size and transform length jointly
+  from three chunkings (integer scheme, full capacity, aligned no-tail)
+  scored by butterfly counts plus a calibrated tail re-dispatch cost —
+  power-of-two lengths only in this first version. The window takes the
+  same shapes the chunked FMA-NTT did (short side >= 1000 words, ratio >= 3,
+  its 4:1-5:1 hole mirrored until measured) and consults before the chunked
+  FMA-NTT in the tier, with the exact chunked budget and envelope wired
+  through the same dispatch/budget/envelope agreement.
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas
