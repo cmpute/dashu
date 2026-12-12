@@ -32,19 +32,15 @@ num-integer = ["num-integer_v01"]
 # `num-traits_v02`, so the latter must be enabled alongside
 num-integer_v01 = ["dep:num-integer_v01", "num-traits_v02"]
 rkyv = ["rkyv_v08"]
-# SIMD-accelerated FMA-NTT multiplication backend (requires Rust >= 1.89,
-# 64-bit words, and a target with a fused f64 multiply-add)
-fma-ntt = ["dep:wide", "dep:libm"]
-# SIMD-accelerated IFMA-NTT multiplication backend (requires Rust >= 1.89
-# for the stable IFMA intrinsics, x86-64, and 64-bit words). The ISA is
-# detected at runtime under `std`; a `no_std` build only selects a path
-# whose target features are enabled at compile time.
-ifma-ntt = []
-# SIMD-accelerated 8-lane Montgomery arithmetic for the `monty::Montgomery8x`
-# type (requires Rust >= 1.89, x86-64, and 64-bit words; same ISA detection
-# as `ifma-ntt`). Without the feature the type falls back to eight single
-# lanes on the scalar path.
-ifma-monty = []
+# SIMD-accelerated backends (requires Rust >= 1.89 — stabilized AVX-512
+# intrinsics and the `wide` dependency — and 64-bit words): the FMA-NTT and
+# IFMA-NTT multiplication engines and the batched `monty::Montgomery8x`
+# arithmetic. Enabling `simd` raises the build's effective MSRV to 1.89.
+# Which engine (and which ISA variant) actually runs is decided purely by
+# the CPU's feature availability at runtime (under `no_std`, via
+# compile-time `target_feature`); without the feature — or where the CPU
+# lacks the ISA — every operation runs the scalar implementations.
+simd = ["dep:wide", "dep:libm"]
 
 [dependencies]
 dashu-base = { version = "0.6.2", default-features = false, path = "../base" }

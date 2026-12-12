@@ -83,7 +83,7 @@ const THRESHOLD_FMA_NTT_BALANCED_DEFAULT: usize = 1_300;
 /// Smaller operand length at or above which heavily unbalanced products
 /// (ratio >= 3, the chunking territory) go to the chunked FMA-NTT
 /// pipeline instead of the chunked integer NTT / chunked Toom-4.
-/// Compiled only with the `fma-ntt` feature on 64-bit words. The value is
+/// Compiled only with the `simd` feature on 64-bit words. The value is
 /// the smallest short side with a measured end-to-end win (1000 words at
 /// 3:1: 29% faster than the chunked Toom-4 tier it replaced).
 // Defined on every target: the thresholds are plain constants, and they
@@ -362,7 +362,7 @@ pub(crate) mod threshold {
 
 #[cfg(all(
     test,
-    feature = "fma-ntt",
+    feature = "simd",
     any(
         target_feature = "fma",
         all(target_arch = "aarch64", target_feature = "neon")
@@ -396,7 +396,7 @@ mod fma_ntt_dispatch_tests {
 /// primes near `2^50`, processed eight lanes at a time with `wide::f64x8`.
 /// Only built for 64-bit words and only with the `fma-ntt` feature.
 #[cfg(all(
-    feature = "fma-ntt",
+    feature = "simd",
     any(
         target_feature = "fma",
         all(target_arch = "aarch64", target_feature = "neon")
@@ -416,7 +416,7 @@ mod helpers;
 /// (`no_std`), so the compiled-in backend stays inert on machines without
 /// an IFMA path and dispatch falls through to the other engines.
 #[cfg(all(
-    feature = "ifma-ntt",
+    feature = "simd",
     target_arch = "x86_64",
     not(any(
         force_bits = "16",

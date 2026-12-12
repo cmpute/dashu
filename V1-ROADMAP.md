@@ -43,16 +43,18 @@ pull-forward above.
 
 ## SIMD backends — v0.6 experimental cycle (closed)
 
-Three opt-in experimental backends shipped across the v0.6 cycle; the `ifma-monty`
-backend is the **last SIMD PR before v1.0**. All are x86-64, 64-bit words only, with
-runtime ISA detection under `std` (`no_std` builds engage a backend solely via
+Three opt-in experimental backends shipped across the v0.6 cycle behind a single
+`simd` feature (enabling it raises the build's effective MSRV to Rust 1.89); the
+`ifma-monty` backend is the **last SIMD PR before v1.0**. All are 64-bit words only,
+with runtime ISA detection under `std` (`no_std` builds engage a backend solely via
 compile-time `target_feature`), and are stripped from MSRV builds by the drop script.
-Measured numbers live in the per-crate CHANGELOGs.
+Which engine (FMA vs IFMA) and which ISA variant runs is decided purely from CPU
+feature availability at runtime. Measured numbers live in the per-crate CHANGELOGs.
 
 - **`fma-ntt`** — multiplication/squaring through a two-Proth-prime NTT (radix-2 plus a
   radix-3 stage for the mixed `3 * 2^k` transform lengths) evaluated on `f64` fused
   multiply-adds via the `wide` crate; adaptive chunked pipeline for heavily unbalanced
-  products. Requires a target with a native `fma`.
+  products. Runs on x86 targets with `fma` **and on aarch64 with NEON**.
 - **`ifma-ntt`** — the same two-prime NTT on the AVX-512 IFMA lanes
   (`VPMADD52LUQ`/`HUQ`, one big explicit register/scratch pipeline): mul, sqr, and the
   chunked pipeline for heavily unbalanced products.

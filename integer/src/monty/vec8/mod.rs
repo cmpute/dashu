@@ -51,7 +51,7 @@ use crate::{error::panic_different_rings, ubig::UBig};
 const LANES: usize = 8;
 
 #[cfg(all(
-    feature = "ifma-monty",
+    feature = "simd",
     target_arch = "x86_64",
     not(any(
         force_bits = "16",
@@ -66,7 +66,7 @@ mod ifma;
 // (or off x86-64) `Lane8` can never be constructed, so every batch runs on
 // the scalar fallback below.
 #[cfg(not(all(
-    feature = "ifma-monty",
+    feature = "simd",
     target_arch = "x86_64",
     not(any(
         force_bits = "16",

@@ -16,9 +16,8 @@
 - 优先关注易用性与可读性，其次才是运行效率。
 - 经过优化的运行速度与内存占用。
 - 当前 MSRV 为 1.68。MSRV 只覆盖默认构建（不启用任何可选特性）；可选特性可能要求更新的
-  Rust 版本（例如 `rkyv_v08` 需要 Rust ≥ 1.81；`fma-ntt` 需要 Rust ≥ 1.89，且目标平台的
-  `f64::mul_add` 必须真正融合——x86 的 `fma` target feature 或 aarch64 NEON；`ifma-ntt`
-  在 x86-64 上需要 Rust ≥ 1.89；其余平台上这些特性是空操作）。
+  Rust 版本（例如 `rkyv_v08` 需要 Rust ≥ 1.81；`simd` 需要 Rust ≥ 1.89，且 CPU 具备相应
+  ISA——各引擎在运行时根据 CPU 特性自行选择变体；其余平台上 `simd` 是空操作）。
 
 ## 套件内的crate
 

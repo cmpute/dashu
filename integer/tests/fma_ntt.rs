@@ -8,7 +8,7 @@
 //! `#[test]` function.
 
 #![cfg(all(
-    feature = "fma-ntt",
+    feature = "simd",
     feature = "tuning",
     any(
         target_feature = "fma",

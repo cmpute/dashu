@@ -8,9 +8,9 @@
 # Also removes `criterion` and `postgres` dev-deps, whose transitive
 # dependencies are incompatible with older Cargo's dependency resolver.
 #
-# `--fma-only` strips just the `fma-ntt` feature and its `wide` dependency
-# (rust-version 1.89), for intermediate toolchain jobs (1.85) that are past
-# the 1.68 dependency rot but still below the FMA engine's requirement.
+# The `--fma-only` flag (historical name) skips the dependency-rot strips
+# for intermediate toolchain jobs (1.85) that are past the 1.68 rot but
+# still below the SIMD feature's requirement.
 
 import re
 import shutil
@@ -78,34 +78,17 @@ if not fma_only:
         text = re.sub(r'^rkyv = \["rkyv_v08"\]\n', 'rkyv = ["rkyv_v07"]\n', text, flags=re.MULTILINE)
         open(manifest, 'w').write(text)
 
-# Strip `wide` and the `fma-ntt` feature: wide 1.7.1 declares rust-version
-# 1.89 and uses edition = "2024", so (like rand 0.10 / rkyv 0.8) even the
-# un-enabled optional dep breaks the 1.68 resolver. The feature stays
-# disabled by default, so no alias re-pointing is needed; the whole backend
-# is cfg-gated on the feature and compiles out with it. The feature build is
-# covered by the stable jobs.
+# Strip the `simd` feature (and the `wide` optional dependency it pulls:
+# wide 1.7.1 declares rust-version 1.89 and uses edition = "2024", so — like
+# rand 0.10 / rkyv 0.8 — even the un-enabled optional dep breaks the 1.68
+# resolver). The whole SIMD backend tree is cfg-gated on the feature and
+# compiles out with it; the feature build is covered by the stable jobs.
 for manifest in ['Cargo.toml', 'integer/Cargo.toml']:
     text = open(manifest).read()
-    text = re.sub(r'^# SIMD-accelerated FMA-NTT.*\n', '', text, flags=re.MULTILINE)
-    text = re.sub(r'^fma-ntt = \[".*\n', '', text, flags=re.MULTILINE)
+    text = re.sub(
+        r'^# SIMD-accelerated.*\n(?:^#.*\n)*^simd = \[.*\n',
+        '', text, flags=re.MULTILINE)
     text = re.sub(r'^wide = \{ optional = true,.*\n', '', text, flags=re.MULTILINE)
-    open(manifest, 'w').write(text)
-
-# Strip the `ifma-ntt` feature: it has no dependencies, but its backend uses
-# IFMA intrinsics that only stabilized in Rust 1.89, so the `--all-features`
-# job of the 1.85 toolchain cannot compile it (the 1.68 job checks an
-# explicit feature list without `ifma-ntt`; the strip below covers it
-# anyway). Like `fma-ntt`, the feature stays disabled by default and the
-# whole backend is cfg-gated on it; the feature build is covered by the
-# stable jobs.
-for manifest in ['Cargo.toml', 'integer/Cargo.toml']:
-    text = open(manifest).read()
-    text = re.sub(
-        r'^# SIMD-accelerated IFMA-NTT.*\n(?:^#.*\n)*^ifma-ntt = \[.*\n',
-        '', text, flags=re.MULTILINE)
-    text = re.sub(
-        r'^# SIMD-accelerated 8-lane Montgomery.*\n(?:^#.*\n)*^ifma-monty = \[.*\n',
-        '', text, flags=re.MULTILINE)
     open(manifest, 'w').write(text)
 
 if not fma_only:
