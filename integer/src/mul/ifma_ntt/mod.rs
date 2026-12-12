@@ -476,14 +476,18 @@ pub(crate) fn memory_requirement_chunked_plan(plan: &ChunkedPlan, la: usize, lb:
 /// total.
 ///
 /// The tail `(ta, tb)` re-dispatches through the ladder with
-/// `ta < cc, tb <= smaller_cap`. When `ta < 3 * smaller_cap` the
-/// dispatcher cannot re-enter the chunked backend (`is_chunked` is
-/// false), so a chunk-free chain envelope bounds it. When
-/// `ta >= 3 * smaller_cap`, the nested chunked plan obeys the same
-/// `len_cap`/`cc` bounds and its own tail is again below
-/// `3 * smaller_cap`. One nested plan's own budget plus the chunk-free
-/// envelope therefore dominates either case, and level 0's own budget is
-/// alive through both, giving `own + (own + plain)`.
+/// `ta < cc, tb <= smaller_cap`; its own sides can still sit at a ratio
+/// of 3 or more, so one nested chunked level is modeled explicitly.
+/// Deeper nesting is guarded empirically rather than by chunk geometry
+/// alone: an exhaustive sweep of the exact dispatch chain (a in
+/// `[3b, 5b)`, b in `[1000, 12500]`, ~22M shapes) never nested a chunked
+/// pipeline more than one level, and the envelope-dominance tests
+/// re-check the sampled shapes against this envelope on every build. The
+/// exact per-shape budgets recurse through the whole chain and are exact
+/// at any depth; only this closed-form envelope leans on the sweep. One
+/// nested plan's own budget plus the chunk-free envelope therefore
+/// dominates the swept shapes, and level 0's own budget is alive through
+/// both, giving `own + (own + plain)`.
 pub(crate) fn memory_requirement_chunked_envelope(smaller_cap: usize) -> Layout {
     let bits_cap = smaller_cap as u128 * 3 * u128::from(Word::BITS);
     let t_cap =

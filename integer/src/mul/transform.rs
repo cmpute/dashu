@@ -508,15 +508,15 @@ pub(crate) fn memory_requirement(plan: &TransformPlan, a: usize, b: usize) -> La
 /// shape with total length `<= total_cap` and smaller side `<=
 /// smaller_cap`.
 ///
-/// `include_chunked_fma = false` suppresses the chunked FMA arm: the
-/// chunked FMA envelope's own tail bound needs a chunk-free level, and
+/// `include_chunked = false` suppresses the chunked arms (FMA and IFMA):
+/// the chunked engines' own tail bounds need a chunk-free level, and
 /// every shape bounded by the integer NTT's nested chunk call sits below
 /// the 2:1 ratio where no chunked backend is reachable, so suppressing
 /// there is exact rather than approximate.
-pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma: bool) -> Layout {
-    // The flag only gates the FMA chunked arm; without the engine there
+pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked: bool) -> Layout {
+    // The flag only gates the chunked arms; without those engines there
     // is nothing to gate.
-    let _ = include_chunked_fma;
+    let _ = include_chunked;
     let cap = smaller_cap.min(total_cap / 2);
     let mut best = memory::zero_layout();
     // The integer NTT: shapes above the transform threshold, plus chunked
@@ -569,7 +569,7 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma
         // Chunked shapes are top-level-only and chain-budgeted, but
         // division and GCD recursions can reach them through envelopes
         // too.
-        if include_chunked_fma && cap >= threshold::fma_ntt_chunked() {
+        if include_chunked && cap >= threshold::fma_ntt_chunked() {
             best = memory::max_layout(best, fma_ntt::memory_requirement_chunked_envelope(cap));
         }
     }
@@ -588,10 +588,7 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma
         // chunked arm (runtime detection re-checked; the threshold is
         // the shared band threshold, which also gates the
         // chunked-territory arm).
-        if include_chunked_fma
-            && ifma_ntt::supported().is_some()
-            && cap >= threshold::ifma_ntt_mul()
-        {
+        if include_chunked && ifma_ntt::supported().is_some() && cap >= threshold::ifma_ntt_mul() {
             best = memory::max_layout(best, ifma_ntt::memory_requirement_chunked_envelope(cap));
         }
     }
@@ -1097,10 +1094,9 @@ mod fma_window_tests {
         }
         // The cliff shapes and the beyond-bound ratios: the IFMA-NTT
         // chunked pipeline on machines with the ISA, the chunked FMA-NTT
-        // otherwise (the M1-measured 4:1-5:1 hole shapes are untouched
-        // above — they are beyond the asym arm's 20:1... no: the hole is
-        // 4:1-5:1, claimed by the asym arm when in-window; the shapes
-        // here are 6:1 cliff / 50:1, chunked territory either way).
+        // otherwise (the M1-measured 4:1-6:1 hole shapes are untouched
+        // above — the shapes here are the 6:1 cliff and 50:1, chunked
+        // territory either way).
         for (la, lb) in [(6000usize, 1000usize), (100000usize, 2000usize)] {
             let routed = candidate(la, lb, Op::Mul);
             #[cfg(all(
