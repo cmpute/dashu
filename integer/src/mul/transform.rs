@@ -7,7 +7,7 @@
 //! the other engines do on the same shapes. Two engines compete today —
 //! the integer NTT (`u64` lanes, Montgomery reduction, two or three Proth
 //! primes) and the FMA-NTT (exact modular arithmetic on `f64` lanes over
-//! two primes, feature `fma-ntt`, 64-bit words only); a future
+//! two primes, feature `simd`, 64-bit words only); a future
 //! instruction-based engine (a handwritten AVX-512 kernel, SVE, ...)
 //! joins by adding a plan variant, a window predicate and execution /
 //! budget / envelope arms in this one module. Nothing outside changes.
@@ -30,7 +30,7 @@ use crate::{
 use alloc::alloc::Layout;
 
 #[cfg(all(
-    feature = "fma-ntt",
+    feature = "simd",
     any(
         target_feature = "fma",
         all(target_arch = "aarch64", target_feature = "neon")
@@ -45,7 +45,7 @@ use alloc::alloc::Layout;
 use super::fma_ntt;
 
 #[cfg(all(
-    feature = "ifma-ntt",
+    feature = "simd",
     target_arch = "x86_64",
     not(any(
         force_bits = "16",
@@ -81,7 +81,7 @@ pub(crate) enum TransformPlan {
     IntegerNtt,
     /// The FMA-NTT as a single convolution.
     #[cfg(all(
-        feature = "fma-ntt",
+        feature = "simd",
         any(
             target_feature = "fma",
             all(target_arch = "aarch64", target_feature = "neon")
@@ -96,7 +96,7 @@ pub(crate) enum TransformPlan {
     FmaBalanced(fma_ntt::Plan),
     /// The FMA-NTT chunked pipeline for heavily unbalanced shapes.
     #[cfg(all(
-        feature = "fma-ntt",
+        feature = "simd",
         any(
             target_feature = "fma",
             all(target_arch = "aarch64", target_feature = "neon")
@@ -115,7 +115,7 @@ pub(crate) enum TransformPlan {
     /// machine dependency the window predicates of the other engines
     /// have, only resolved at run time instead of compile time.
     #[cfg(all(
-        feature = "ifma-ntt",
+        feature = "simd",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -132,7 +132,7 @@ pub(crate) enum TransformPlan {
     /// (where the single-shot working set outgrows the cache). Same
     /// machine dependency as [`TransformPlan::IfmaNtt`].
     #[cfg(all(
-        feature = "ifma-ntt",
+        feature = "simd",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -159,7 +159,7 @@ pub(crate) enum TransformPlan {
 /// 1. the IFMA-NTT single-shot across the chunked territory (ratio >= 3
 ///    up to the measured 20:1 bound, from the band threshold up — see
 ///    `ifma_asym_candidate`), where it measured ahead of both chunked
-///    pipelines — multiplication only, `ifma-ntt` feature, x86-64;
+///    pipelines — multiplication only, `simd` feature (IFMA-NTT backend), x86-64;
 /// 2. the IFMA-NTT chunked pipeline for the ratio >= 3 shapes the
 ///    single-shot windows exclude (the transform-length cliffs and the
 ///    beyond-20:1 ratios — see `ifma_chunked_candidate`) —
@@ -185,7 +185,7 @@ pub(crate) enum TransformPlan {
 /// structurally reject them and only the balanced arms decide.
 pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
     #[cfg(all(
-        feature = "ifma-ntt",
+        feature = "simd",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -198,7 +198,7 @@ pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
         return Some(TransformPlan::IfmaNtt(plan));
     }
     #[cfg(all(
-        feature = "ifma-ntt",
+        feature = "simd",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -211,7 +211,7 @@ pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
         return Some(TransformPlan::IfmaChunked(plan));
     }
     #[cfg(all(
-        feature = "fma-ntt",
+        feature = "simd",
         any(
             target_feature = "fma",
             all(target_arch = "aarch64", target_feature = "neon")
@@ -233,7 +233,7 @@ pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
         return Some(TransformPlan::IntegerNtt);
     }
     #[cfg(all(
-        feature = "ifma-ntt",
+        feature = "simd",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -246,7 +246,7 @@ pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
         return Some(TransformPlan::IfmaNtt(plan));
     }
     #[cfg(all(
-        feature = "fma-ntt",
+        feature = "simd",
         any(
             target_feature = "fma",
             all(target_arch = "aarch64", target_feature = "neon")
@@ -295,7 +295,7 @@ pub(crate) fn execute(
             }
         }
         #[cfg(all(
-            feature = "fma-ntt",
+            feature = "simd",
             any(
                 target_feature = "fma",
                 all(target_arch = "aarch64", target_feature = "neon")
@@ -311,7 +311,7 @@ pub(crate) fn execute(
             fma_ntt::add_signed_product(c, sign, a, b, plan, memory)
         }
         #[cfg(all(
-            feature = "fma-ntt",
+            feature = "simd",
             any(
                 target_feature = "fma",
                 all(target_arch = "aarch64", target_feature = "neon")
@@ -327,7 +327,7 @@ pub(crate) fn execute(
             fma_ntt::add_signed_product_chunked(c, sign, a, b, plan, memory)
         }
         #[cfg(all(
-            feature = "ifma-ntt",
+            feature = "simd",
             target_arch = "x86_64",
             not(any(
                 force_bits = "16",
@@ -338,7 +338,7 @@ pub(crate) fn execute(
         ))]
         TransformPlan::IfmaNtt(plan) => ifma_ntt::add_signed_product(c, sign, a, b, plan, memory),
         #[cfg(all(
-            feature = "ifma-ntt",
+            feature = "simd",
             target_arch = "x86_64",
             not(any(
                 force_bits = "16",
@@ -370,7 +370,7 @@ pub(crate) fn execute_sqr(
             crate::sqr::ntt::add_signed_sqr_same_len(out, Sign::Positive, a, memory)
         }
         #[cfg(all(
-            feature = "fma-ntt",
+            feature = "simd",
             any(
                 target_feature = "fma",
                 all(target_arch = "aarch64", target_feature = "neon")
@@ -386,7 +386,7 @@ pub(crate) fn execute_sqr(
         // A square's ratio is 1: the chunked engine's window (ratio >= 3)
         // never claims one.
         #[cfg(all(
-            feature = "fma-ntt",
+            feature = "simd",
             any(
                 target_feature = "fma",
                 all(target_arch = "aarch64", target_feature = "neon")
@@ -402,7 +402,7 @@ pub(crate) fn execute_sqr(
             unreachable!("squares are never routed to the chunked engine")
         }
         #[cfg(all(
-            feature = "ifma-ntt",
+            feature = "simd",
             target_arch = "x86_64",
             not(any(
                 force_bits = "16",
@@ -414,7 +414,7 @@ pub(crate) fn execute_sqr(
         TransformPlan::IfmaNtt(plan) => ifma_ntt::square_into_zeroed(out, a, plan, memory),
         // A square's ratio is 1: the chunked arm structurally rejects it.
         #[cfg(all(
-            feature = "ifma-ntt",
+            feature = "simd",
             target_arch = "x86_64",
             not(any(
                 force_bits = "16",
@@ -452,7 +452,7 @@ pub(crate) fn memory_requirement(plan: &TransformPlan, a: usize, b: usize) -> La
             }
         }
         #[cfg(all(
-            feature = "fma-ntt",
+            feature = "simd",
             any(
                 target_feature = "fma",
                 all(target_arch = "aarch64", target_feature = "neon")
@@ -466,7 +466,7 @@ pub(crate) fn memory_requirement(plan: &TransformPlan, a: usize, b: usize) -> La
         ))]
         TransformPlan::FmaBalanced(plan) => fma_ntt::memory_requirement_plan(plan, a + b),
         #[cfg(all(
-            feature = "fma-ntt",
+            feature = "simd",
             any(
                 target_feature = "fma",
                 all(target_arch = "aarch64", target_feature = "neon")
@@ -480,7 +480,7 @@ pub(crate) fn memory_requirement(plan: &TransformPlan, a: usize, b: usize) -> La
         ))]
         TransformPlan::FmaChunked(plan) => fma_ntt::memory_requirement_chunked_plan(plan, a, b),
         #[cfg(all(
-            feature = "ifma-ntt",
+            feature = "simd",
             target_arch = "x86_64",
             not(any(
                 force_bits = "16",
@@ -491,7 +491,7 @@ pub(crate) fn memory_requirement(plan: &TransformPlan, a: usize, b: usize) -> La
         ))]
         TransformPlan::IfmaNtt(plan) => ifma_ntt::memory_requirement_plan(plan, a + b),
         #[cfg(all(
-            feature = "ifma-ntt",
+            feature = "simd",
             target_arch = "x86_64",
             not(any(
                 force_bits = "16",
@@ -538,7 +538,7 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked: bo
         best = memory::max_layout(best, transform);
     }
     #[cfg(all(
-        feature = "fma-ntt",
+        feature = "simd",
         any(
             target_feature = "fma",
             all(target_arch = "aarch64", target_feature = "neon")
@@ -574,7 +574,7 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked: bo
         }
     }
     #[cfg(all(
-        feature = "ifma-ntt",
+        feature = "simd",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -593,7 +593,7 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked: bo
         }
     }
     #[cfg(all(
-        feature = "ifma-ntt",
+        feature = "simd",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -641,7 +641,7 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked: bo
 /// windows reject measured slower than the default dispatch (down to 2.5x
 /// right after a transform-length doubling).
 #[cfg(all(
-    feature = "fma-ntt",
+    feature = "simd",
     any(
         target_feature = "fma",
         all(target_arch = "aarch64", target_feature = "neon")
@@ -723,7 +723,7 @@ fn fma_balanced_candidate(a: usize, b: usize, op: Op) -> Option<fma_ntt::Plan> {
 /// route when [`super::super::ifma_ntt::supported`] says the machine cannot
 /// run the engine at all.
 #[cfg(all(
-    feature = "ifma-ntt",
+    feature = "simd",
     target_arch = "x86_64",
     not(any(
         force_bits = "16",
@@ -769,7 +769,7 @@ fn ifma_asym_candidate(a: usize, b: usize, op: Op) -> Option<ifma_ntt::Plan> {
 /// IFMA-NTT chunked engine is measured on those shapes (the
 /// `crossover_ifma_ntt_asymmetric` bench covers them).
 #[cfg(all(
-    feature = "ifma-ntt",
+    feature = "simd",
     target_arch = "x86_64",
     not(any(
         force_bits = "16",
@@ -798,7 +798,7 @@ fn ifma_chunked_candidate(a: usize, b: usize) -> Option<ifma_ntt::ChunkedPlan> {
 /// under the current thresholds, mirroring [`fma_balanced_candidate`] for
 /// the heavily unbalanced shapes (ratio >= 3).
 #[cfg(all(
-    feature = "fma-ntt",
+    feature = "simd",
     any(
         target_feature = "fma",
         all(target_arch = "aarch64", target_feature = "neon")
@@ -847,7 +847,7 @@ fn fma_chunked_candidate(a: usize, b: usize) -> Option<fma_ntt::ChunkedPlan> {
 /// overrides move the windows per machine, and the forced-threshold tests
 /// exercise the whole engine.
 #[cfg(all(
-    feature = "ifma-ntt",
+    feature = "simd",
     target_arch = "x86_64",
     not(any(
         force_bits = "16",
@@ -893,7 +893,7 @@ fn ifma_balanced_candidate(a: usize, b: usize, op: Op) -> Option<ifma_ntt::Plan>
 
 #[cfg(all(
     test,
-    feature = "fma-ntt",
+    feature = "simd",
     any(
         target_feature = "fma",
         all(target_arch = "aarch64", target_feature = "neon")
@@ -915,7 +915,7 @@ mod fma_window_tests {
     /// FMA-NTT (mixed `3*2^k` length, higher utilization) and rejected by
     /// the IFMA-NTT, which then falls through to the FMA arm.
     #[cfg(all(
-        feature = "ifma-ntt",
+        feature = "simd",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -929,7 +929,7 @@ mod fma_window_tests {
     }
 
     #[cfg(not(all(
-        feature = "ifma-ntt",
+        feature = "simd",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -945,7 +945,7 @@ mod fma_window_tests {
     /// Whether the IFMA-NTT's chunked-territory arm claims this shape on
     /// this machine (runtime detection + measured window).
     #[cfg(all(
-        feature = "ifma-ntt",
+        feature = "simd",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -959,7 +959,7 @@ mod fma_window_tests {
     }
 
     #[cfg(not(all(
-        feature = "ifma-ntt",
+        feature = "simd",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -1101,7 +1101,7 @@ mod fma_window_tests {
         for (la, lb) in [(100000usize, 2000usize)] {
             let routed = candidate(la, lb, Op::Mul);
             #[cfg(all(
-                feature = "ifma-ntt",
+                feature = "simd",
                 target_arch = "x86_64",
                 not(any(
                     force_bits = "16",
@@ -1146,7 +1146,7 @@ mod fma_window_tests {
     /// length, but the plan exists. Plan-level facts hold on any machine.
     #[test]
     #[cfg(all(
-        feature = "ifma-ntt",
+        feature = "simd",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -1184,7 +1184,7 @@ mod fma_window_tests {
 
 #[cfg(all(
     test,
-    feature = "ifma-ntt",
+    feature = "simd",
     target_arch = "x86_64",
     not(any(
         force_bits = "16",

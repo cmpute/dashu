@@ -76,7 +76,7 @@ const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 1_340;
 /// admitted-shape measurement except the non-continuous 1340-word point,
 /// which stays out. Same provenance as the multiplication thresholds.
 // Defined on every target: the threshold is a plain constant, and it is
-// unused where the IFMA-NTT backend is compiled out (no `ifma-ntt` feature),
+// unused where the IFMA-NTT backend is compiled out (no `simd` feature),
 // which the threshold itself never minds.
 #[allow(dead_code)]
 const THRESHOLD_IFMA_NTT_SQR_DEFAULT: usize = 2_048;
@@ -86,8 +86,8 @@ const THRESHOLD_IFMA_NTT_SQR_DEFAULT: usize = 2_048;
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_SQR`,
 /// `DASHU_THRESHOLD_KARATSUBA_SQR`, `DASHU_THRESHOLD_TOOM4_SQR` or
 /// `DASHU_THRESHOLD_NTT_SQR` (plus `DASHU_THRESHOLD_FMA_NTT_SQR` with the
-/// `fma-ntt` feature on a fused-`mul_add` target, and
-/// `DASHU_THRESHOLD_IFMA_NTT_SQR` with the `ifma-ntt` feature on x86-64) to
+/// `simd` feature on a fused-`mul_add` target, and
+/// `DASHU_THRESHOLD_IFMA_NTT_SQR` with the `simd` feature on x86-64) to
 /// override the compile-time
 /// defaults. As for the multiplication thresholds, each value is clamped so that
 /// no kernel is entered below its minimum length, and the transform threshold is
@@ -171,7 +171,7 @@ pub(crate) mod threshold {
     /// IFMA-NTT backend dispatch threshold. Clamped like the
     /// multiplication thresholds (never below the Toom-3/Toom-4 recursion
     /// children, whose closed-form budgets do not model an IFMA child).
-    // unused where the IFMA-NTT backend is compiled out (no `ifma-ntt` feature)
+    // unused where the IFMA-NTT backend is compiled out (no `simd` feature)
     #[allow(dead_code)]
     #[inline]
     pub fn ifma_ntt_sqr() -> usize {
@@ -259,7 +259,7 @@ pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
         );
     }
     #[cfg(all(
-        feature = "fma-ntt",
+        feature = "simd",
         any(
             target_feature = "fma",
             all(target_arch = "aarch64", target_feature = "neon")
@@ -278,7 +278,7 @@ pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
         );
     }
     #[cfg(all(
-        feature = "ifma-ntt",
+        feature = "simd",
         target_arch = "x86_64",
         not(any(
             force_bits = "16",
@@ -480,7 +480,7 @@ mod threshold_tests {
     #[allow(clippy::let_underscore_must_use)]
     #[cfg(all(
         feature = "std",
-        feature = "fma-ntt",
+        feature = "simd",
         any(
             target_feature = "fma",
             all(target_arch = "aarch64", target_feature = "neon")

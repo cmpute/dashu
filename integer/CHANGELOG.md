@@ -6,7 +6,7 @@
 - `monty::Montgomery8x`: a batched Montgomery type holding eight independent residues of one
   ring (one per AVX-512 lane), driven by one operation per batch — `reduce8`/`one8` to enter the ring,
   `mul`/`sqr`/`pow` in place, `residues` to leave it. The backend behind the experimental
-  `ifma-monty` feature runs a column-wise Montgomery multiplication with the reduction fused into
+  `simd` feature runs a column-wise Montgomery multiplication with the reduction fused into
   the column sweep over radix-2^52 limb-major SoA lanes (zero cross-lane shuffles: the SIMD
   dimension runs across the eight independent values, never across the limbs of one value), plus
   a masked MSB ladder that shares one instruction stream across eight independent exponents. Each
@@ -19,7 +19,7 @@
   shapes (about 155..=2077-bit moduli) every batch transparently runs eight scalar lanes with
   identical results. Requires Rust >= 1.89 for the SIMD path; ISA runtime-detected (`avx512ifma` +
   `avx512f`), `no_std` builds only engage it with the target features enabled.
-- Experimental `fma-ntt` feature: a single-threaded multiplication/squaring backend for 64-bit
+- Experimental `simd` feature — FMA-NTT backend: a single-threaded multiplication/squaring backend for 64-bit
   words that runs two radix-2 NTTs over Proth primes near 2⁵⁰ with the modular arithmetic
   performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time via `wide::f64x8`).
   Digit packing and the coefficient write-back are shared with the existing integer
@@ -76,7 +76,7 @@
   recursions square at decreasing sizes; the modular loops trim leading zero words) consume
   the squaring budget through a monotone range bound
   (`sqr::memory_requirement_envelope`), so tuned thresholds cannot under-reserve their loops.
-- Experimental `ifma-ntt` feature: a single-threaded multiplication/squaring backend for x86-64
+- Experimental `simd` feature — IFMA-NTT backend: a single-threaded multiplication/squaring backend for x86-64
   64-bit words that runs two NTTs (radix-2, plus a radix-3 stage for the mixed `3 * 2^k`
   transform lengths) over the same two Proth primes near 2⁵⁰ as the
   `fma-ntt` backend, with the modular arithmetic performed on the `VPMADD52LUQ/HUQ` (AVX-IFMA)
@@ -198,6 +198,10 @@
   `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
+- The experimental SIMD backends (`fma-ntt`, `ifma-ntt`, and the `Montgomery8x` arithmetic)
+  are now enabled by a single `simd` feature instead of three separate ones; enabling it
+  raises the build's effective MSRV to Rust 1.89, and which engine (FMA vs IFMA, and which
+  ISA variant) runs is selected purely from CPU feature availability at runtime.
 - Large Montgomery rings (`MontgomeryRepr` with multi-word moduli) reduce with a mul_low-based REDC
   instead of the quadratic fused per-limb loop above a threshold of 640 words (tunable via
   `DASHU_THRESHOLD_REDC_MUL_LOW` under the `tuning` feature; below it the fused loop is unchanged).

@@ -1391,10 +1391,7 @@ mod tests {
             let smaller = la.min(lb);
             // the `mut` is only needed where the FMA-NTT budget joins the
             // candidates below
-            #[cfg_attr(
-                not(all(feature = "fma-ntt", target_feature = "fma")),
-                allow(unused_mut)
-            )]
+            #[cfg_attr(not(all(feature = "simd", target_feature = "fma")), allow(unused_mut))]
             let mut candidates = vec![
                 Some(memory_requirement_plan(
                     &plan_shape(la, lb, Op::Mul).expect("feasible"),
@@ -1403,7 +1400,7 @@ mod tests {
                 Some(crate::mul::ntt::memory_requirement_up_to(la + lb, smaller)),
                 Some(crate::mul::toom_4::memory_requirement_up_to(smaller)),
             ];
-            #[cfg(all(feature = "fma-ntt", target_feature = "fma"))]
+            #[cfg(all(feature = "simd", target_feature = "fma"))]
             candidates.push(Some(crate::mul::fma_ntt::memory_requirement_plan(
                 &crate::mul::fma_ntt::plan(la, lb, crate::mul::fma_ntt::Op::Mul).expect("fma plan"),
                 la + lb,
@@ -1456,7 +1453,7 @@ mod tests {
                 let mut c = vec![0 as Word; 2 * n];
                 let _ = crate::mul::ntt::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
             }));
-            #[cfg(all(feature = "fma-ntt", target_feature = "fma"))]
+            #[cfg(all(feature = "simd", target_feature = "fma"))]
             eng.push(Box::new(|| {
                 let fma_plan = crate::mul::fma_ntt::plan(n, n, crate::mul::fma_ntt::Op::Mul)
                     .expect("fma plan");
@@ -1515,7 +1512,7 @@ mod tests {
                 let mut c = vec![0 as Word; 2 * n];
                 let _ = crate::sqr::ntt::add_signed_sqr_same_len(&mut c, Positive, &a, &mut mem);
             }));
-            #[cfg(all(feature = "fma-ntt", target_feature = "fma"))]
+            #[cfg(all(feature = "simd", target_feature = "fma"))]
             eng.push(Box::new(|| {
                 let fma_plan = crate::mul::fma_ntt::plan(n, n, crate::mul::fma_ntt::Op::Sqr)
                     .expect("fma plan");
@@ -1586,7 +1583,7 @@ mod tests {
                 best =
                     crate::memory::max_layout(best, memory_requirement_chunked_plan(&plan, la, lb));
             }
-            #[cfg(all(feature = "fma-ntt", target_feature = "fma"))]
+            #[cfg(all(feature = "simd", target_feature = "fma"))]
             {
                 if let Some(plan) = crate::mul::fma_ntt::plan(la, lb, crate::mul::fma_ntt::Op::Mul)
                 {
@@ -1673,7 +1670,7 @@ mod tests {
 
             // declared before `eng`: the chunked closures borrow them,
             // and the borrows must outlive the interleaved runner
-            #[cfg(all(feature = "fma-ntt", target_feature = "fma"))]
+            #[cfg(all(feature = "simd", target_feature = "fma"))]
             let fma_chunked = crate::mul::fma_ntt::plan_chunked(la, lb);
             let chunked = plan_chunked(la, lb);
             let mut eng = Interleaved::new();
@@ -1694,7 +1691,7 @@ mod tests {
                 let mut c = vec![0 as Word; la + lb];
                 let _ = crate::mul::ntt::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
             }));
-            #[cfg(all(feature = "fma-ntt", target_feature = "fma"))]
+            #[cfg(all(feature = "simd", target_feature = "fma"))]
             eng.push(Box::new(|| {
                 let fma_plan = crate::mul::fma_ntt::plan(la, lb, crate::mul::fma_ntt::Op::Mul)
                     .expect("fma plan");
@@ -1705,7 +1702,7 @@ mod tests {
                     &mut c, Positive, &a, &b, &fma_plan, &mut mem,
                 );
             }));
-            #[cfg(all(feature = "fma-ntt", target_feature = "fma"))]
+            #[cfg(all(feature = "simd", target_feature = "fma"))]
             if fma_chunked.is_some() {
                 eng.push(Box::new(|| {
                     let fma_chunked = fma_chunked.as_ref().expect("feasibility checked above");
@@ -1758,14 +1755,14 @@ mod tests {
                 .flatten();
             let ntt = eng.get(idx);
             idx += 1;
-            let fma = if cfg!(all(feature = "fma-ntt", target_feature = "fma")) {
+            let fma = if cfg!(all(feature = "simd", target_feature = "fma")) {
                 let v = eng.get(idx);
                 idx += 1;
                 v
             } else {
                 None
             };
-            let fmack = if cfg!(all(feature = "fma-ntt", target_feature = "fma"))
+            let fmack = if cfg!(all(feature = "simd", target_feature = "fma"))
                 && plan_chunked(la, lb).is_some()
             {
                 let v = eng.get(idx);
