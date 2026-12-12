@@ -76,7 +76,7 @@ const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 1_340;
 /// admitted-shape measurement except the non-continuous 1340-word point,
 /// which stays out. Same provenance as the multiplication thresholds.
 // Defined on every target: the threshold is a plain constant, and it is
-// unused where the IFMA-NTT backend is compiled out (no `ifma` feature),
+// unused where the IFMA-NTT backend is compiled out (no `ifma-ntt` feature),
 // which the threshold itself never minds.
 #[allow(dead_code)]
 const THRESHOLD_IFMA_NTT_SQR_DEFAULT: usize = 2_048;
@@ -87,7 +87,7 @@ const THRESHOLD_IFMA_NTT_SQR_DEFAULT: usize = 2_048;
 /// `DASHU_THRESHOLD_KARATSUBA_SQR`, `DASHU_THRESHOLD_TOOM4_SQR` or
 /// `DASHU_THRESHOLD_NTT_SQR` (plus `DASHU_THRESHOLD_FMA_NTT_SQR` with the
 /// `fma-ntt` feature on a fused-`mul_add` target, and
-/// `DASHU_THRESHOLD_IFMA_NTT_SQR` with the `ifma` feature on x86-64) to
+/// `DASHU_THRESHOLD_IFMA_NTT_SQR` with the `ifma-ntt` feature on x86-64) to
 /// override the compile-time
 /// defaults. As for the multiplication thresholds, each value is clamped so that
 /// no kernel is entered below its minimum length, and the transform threshold is
@@ -171,21 +171,20 @@ pub(crate) mod threshold {
     /// IFMA-NTT backend dispatch threshold. Clamped like the
     /// multiplication thresholds (never below the Toom-3/Toom-4 recursion
     /// children, whose closed-form budgets do not model an IFMA child).
-    // unused where the IFMA-NTT backend is compiled out (no `ifma` feature)
+    // unused where the IFMA-NTT backend is compiled out (no `ifma-ntt` feature)
     #[allow(dead_code)]
     #[inline]
     pub fn ifma_ntt_sqr() -> usize {
+        let floor = ntt() / 3 + 2;
         #[cfg(feature = "tuning")]
         {
-            // A tuned value keeps the Toom-recursion floor; the inert
-            // `usize::MAX` default needs no clamp.
             if let Ok(s) = std::env::var("DASHU_THRESHOLD_IFMA_NTT_SQR") {
                 if let Ok(v) = s.parse::<usize>() {
-                    return v.max(ntt() / 3 + 2);
+                    return v.max(floor);
                 }
             }
         }
-        super::THRESHOLD_IFMA_NTT_SQR_DEFAULT
+        super::THRESHOLD_IFMA_NTT_SQR_DEFAULT.max(floor)
     }
 }
 
@@ -290,11 +289,10 @@ pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
     ))]
     {
         // Runtime-detected backend: without an IFMA path on this machine,
-        // or below the lowest window threshold (the dispatch ships inert
-        // until a measured win), no shape routes to it and the exact
-        // budgets never carry its term, so the envelope drops it too
-        // (tighter than the FMA arm, whose availability is a compile-time
-        // fact).
+        // or below the lowest window threshold, no shape routes to it and
+        // the exact budgets never carry its term, so the envelope drops it
+        // too (tighter than the FMA arm, whose availability is a
+        // compile-time fact).
         if crate::mul::ifma_ntt::supported().is_some()
             && max_len.saturating_mul(2)
                 >= crate::mul::threshold::ifma_ntt_mul()

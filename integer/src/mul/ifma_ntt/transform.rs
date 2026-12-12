@@ -360,6 +360,7 @@ macro_rules! drivers {
             /// SAFETY: the CPU must support this module's instruction set.
             #[target_feature(enable = $tf)]
             pub(crate) unsafe fn pointwise_mul(data: &mut [u64], other: &[u64], prime: Prime) {
+                debug_assert_eq!(other.len(), data.len(), "pointwise operands must match");
                 let len = data.len();
                 let p = l::splat(prime.p as i64);
                 let pinv = l::splat(prime.pinv as i64);
@@ -426,12 +427,6 @@ macro_rules! drivers {
 
 drivers!(vex256, vex256, "avx2,avxifma", "Transform drivers on the VEX.256 lane kernels.");
 drivers!(
-    evex256,
-    evex256,
-    "avx512ifma,avx512vl,avx2",
-    "Transform drivers on the EVEX.256 lane kernels."
-);
-drivers!(
     evex512,
     evex512,
     "avx512ifma,avx512f",
@@ -453,10 +448,6 @@ pub(crate) fn forward_pair(
             // SAFETY: `isa` came from the runtime detection.
             vex256::forward_pair(a, b, log_len, prime, tw)
         },
-        Isa::Evex256 => unsafe {
-            // SAFETY: `isa` came from the runtime detection.
-            evex256::forward_pair(a, b, log_len, prime, tw)
-        },
         Isa::Evex512 => unsafe {
             // SAFETY: `isa` came from the runtime detection.
             evex512::forward_pair(a, b, log_len, prime, tw)
@@ -471,10 +462,6 @@ pub(crate) fn forward(data: &mut [u64], log_len: u32, prime: Prime, isa: Isa, tw
         Isa::Vex256 => unsafe {
             // SAFETY: `isa` came from the runtime detection.
             vex256::forward(data, log_len, prime, tw)
-        },
-        Isa::Evex256 => unsafe {
-            // SAFETY: `isa` came from the runtime detection.
-            evex256::forward(data, log_len, prime, tw)
         },
         Isa::Evex512 => unsafe {
             // SAFETY: `isa` came from the runtime detection.
@@ -491,10 +478,6 @@ pub(crate) fn inverse_dit(data: &mut [u64], log_len: u32, prime: Prime, isa: Isa
             // SAFETY: `isa` came from the runtime detection.
             vex256::inverse_dit(data, log_len, prime, tw)
         },
-        Isa::Evex256 => unsafe {
-            // SAFETY: `isa` came from the runtime detection.
-            evex256::inverse_dit(data, log_len, prime, tw)
-        },
         Isa::Evex512 => unsafe {
             // SAFETY: `isa` came from the runtime detection.
             evex512::inverse_dit(data, log_len, prime, tw)
@@ -509,10 +492,6 @@ pub(crate) fn pointwise_mul(data: &mut [u64], other: &[u64], prime: Prime, isa: 
             // SAFETY: `isa` came from the runtime detection.
             vex256::pointwise_mul(data, other, prime)
         },
-        Isa::Evex256 => unsafe {
-            // SAFETY: `isa` came from the runtime detection.
-            evex256::pointwise_mul(data, other, prime)
-        },
         Isa::Evex512 => unsafe {
             // SAFETY: `isa` came from the runtime detection.
             evex512::pointwise_mul(data, other, prime)
@@ -526,10 +505,6 @@ pub(crate) fn pointwise_sqr(data: &mut [u64], prime: Prime, isa: Isa) {
         Isa::Vex256 => unsafe {
             // SAFETY: `isa` came from the runtime detection.
             vex256::pointwise_sqr(data, prime)
-        },
-        Isa::Evex256 => unsafe {
-            // SAFETY: `isa` came from the runtime detection.
-            evex256::pointwise_sqr(data, prime)
         },
         Isa::Evex512 => unsafe {
             // SAFETY: `isa` came from the runtime detection.
@@ -550,10 +525,6 @@ pub(crate) fn scale(data: &mut [u64], t: usize, c: u64, prime: Prime, isa: Isa) 
         Isa::Vex256 => unsafe {
             // SAFETY: `isa` came from the runtime detection.
             vex256::scale(data, t, c, prime)
-        },
-        Isa::Evex256 => unsafe {
-            // SAFETY: `isa` came from the runtime detection.
-            evex256::scale(data, t, c, prime)
         },
         Isa::Evex512 => unsafe {
             // SAFETY: `isa` came from the runtime detection.

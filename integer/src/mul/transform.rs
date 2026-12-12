@@ -142,13 +142,17 @@ pub(crate) enum TransformPlan {
 /// 1. the IFMA-NTT single-shot across the chunked territory (ratio >= 3
 ///    up to the measured 20:1 bound, from the band threshold up — see
 ///    `ifma_asym_candidate`), where it measured ahead of both chunked
-///    pipelines — multiplication only, `ifma` feature, x86-64;
+///    pipelines — multiplication only, `ifma-ntt` feature, x86-64;
 /// 2. the chunked FMA-NTT for the remaining ratio >= 3 shapes (beyond the
 ///    20:1 bound, under the threshold or off the utilization floor),
-///    except the measured 4:1-5:1 hole above the Toom-4x2 band (see
+///    except the measured 4:1-6:1 hole above the Toom-4x2 band (see
 ///    `fma_chunked_candidate`) — multiplication only;
 /// 3. the chunked integer NTT for ratio >= 3 shapes from the asymmetry
-///    floor (`THRESHOLD_NTT_ASYM_MIN_DEFAULT`) up — multiplication only;
+///    floor (`THRESHOLD_NTT_ASYM_MIN_DEFAULT`) up — multiplication only.
+///    This is the chunked territory's fallback arm: with an IFMA (or FMA)
+///    pipeline compiled in and supported it only runs for the shapes whose
+///    faster planner has no plan (beyond that engine's two-prime capacity,
+///    or every chunking off a measured window), not as a routine tier;
 /// 4. the balanced IFMA-NTT (see `ifma_balanced_candidate`; squares take
 ///    a dedicated utilization window measured in `sqr`'s tests);
 /// 5. the balanced FMA-NTT (see `fma_balanced_candidate`);
@@ -608,14 +612,14 @@ fn fma_balanced_candidate(a: usize, b: usize, op: Op) -> Option<fma_ntt::Plan> {
 /// is cheap enough that even the `O(len log len)` cost of one big
 /// convolution loses nothing to the chunked pipelines' per-chunk
 /// overhead. Two measured losses shape the window:
-/// * the transform-length cliffs (1000x6000 at 62% utilization: -5%) —
+/// * the transform-length cliffs (1000x6000 at 61% utilization: -5%) —
 ///   excluded by the same `ifma_ntt::Plan::utilized` floor every
 ///   balanced window carries (the cliff shapes belong to the chunked
 ///   engines, whose adaptive chunking exists precisely for them);
 /// * the extreme ratios (2000x100000 at 50:1: -26%; 100:1 worse) —
 ///   excluded by the `a <= 20 * b` bound, measured as a win at 20:1 and
 ///   a loss at 50:1 (the crossover in between is unmeasured; like the
-///   FMA-NTT's 4:1-5:1 hole this is a literal, machine-calibrated
+///   FMA-NTT's 4:1-6:1 hole this is a literal, machine-calibrated
 ///   condition). Beyond the bound the chunked engines keep serving, and
 ///   a chunked IFMA pipeline is the identified (niche) follow-up.
 ///
@@ -673,13 +677,18 @@ fn ifma_asym_candidate(a: usize, b: usize, op: Op) -> Option<ifma_ntt::Plan> {
 fn fma_chunked_candidate(a: usize, b: usize) -> Option<fma_ntt::ChunkedPlan> {
     if ntt::is_chunked(a, b)
         && b >= threshold::fma_ntt_chunked()
-        // Measured hole (Apple M1, NEON): 4:1-to-5:1 shapes with the short
+        // Measured hole (Apple M1, NEON): 4:1-to-6:1 shapes with the short
         // side above the Toom-4x2 band lose ~16% to the integer NTT — its
         // per-shape 48-bit packing fits the same length in fewer
         // coefficients than the two-prime 43-bit digits, and the aligned
         // chunk split there leaves a tail large enough to pay the
         // Toom-4x2 band again. Every other measured combination (short
         // side 1000-8000 words, ratios 3, 4, 6, 10, 20) wins end to end.
+        // On machines with an IFMA path the single-shot arm above claims
+        // most of this ratio range first (wherever its utilization floor
+        // admits a plan); the hole then matters mainly on non-IFMA
+        // machines and for the floor-rejected cliffs, whose IFMA routing
+        // is unmeasured.
         && !(b > threshold::ntt() && a >= 4 * b && a < 6 * b)
     {
         fma_ntt::plan_chunked(a, b)
@@ -697,11 +706,10 @@ fn fma_chunked_candidate(a: usize, b: usize) -> Option<fma_ntt::ChunkedPlan> {
 /// targets the same balanced and band shapes with the same utilization
 /// floors, and only its power-of-two-only transform lengths make some
 /// plans infeasible where the FMA-NTT (with mixed `3 * 2^k` lengths)
-/// still has one. The dispatch ships inert (`usize::MAX` defaults — the
-/// crossover bench has not measured a winning range for it yet; see the
-/// threshold constants), so at the defaults this predicate rejects every
-/// shape on every machine; the `tuning` overrides open the windows and
-/// the forced-threshold tests exercise the whole engine.
+/// still has one. The defaults are the crossover-bench-measured values
+/// (see the threshold constants and the CHANGELOG); the `tuning`
+/// overrides move the windows per machine, and the forced-threshold tests
+/// exercise the whole engine.
 #[cfg(all(
     feature = "ifma-ntt",
     target_arch = "x86_64",
@@ -905,7 +913,7 @@ mod fma_window_tests {
 
         // The chunked window: measured rows of the chunked benchmark
         // (adaptive plans, best of 5 vs the default dispatch) from the
-        // short-side threshold up, except the measured 4:1-5:1 hole above
+        // short-side threshold up, except the measured 4:1-6:1 hole above
         // the Toom-4x2 band (the integer NTT's 48-bit packing wins there).
         assert!(fma_chunked_candidate(3000, 1000).is_some()); // -29%
         assert!(fma_chunked_candidate(6000, 2000).is_some()); // -51%
@@ -924,7 +932,7 @@ mod fma_window_tests {
 
     /// The full tier routes each shape to the engine its windows claim:
     /// FMA where measured faster, the integer NTT for its retained
-    /// regimes (the measured 4:1-5:1 hole, and balanced shapes above the
+    /// regimes (the measured 4:1-6:1 hole, and balanced shapes above the
     /// transform threshold whose transforms fill too little of a length
     /// to win), and nothing below all windows (the ladder keeps those).
     /// Inside the shared balanced windows the routing is

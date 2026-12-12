@@ -19,7 +19,7 @@ use helpers::{operands, product, square, with_env, WORD_BITS};
 /// Montgomery reduction kernels.
 /// The FMA-NTT variables are only read with the `fma-ntt` feature; setting them
 /// is harmless (they go unread) when it is off. The IFMA-NTT variables are
-/// only read with the `ifma` feature on x86-64 64-bit-word machines **with
+/// only read with the `ifma-ntt` feature on x86-64 64-bit-word machines **with
 /// an IFMA path** (the backend is runtime-detected); elsewhere they go
 /// unread, which is equally harmless.
 const VARS: [&str; 22] = [
@@ -201,9 +201,9 @@ fn test_threshold_overrides_never_fail() {
         },
     );
 
-    // the IFMA-NTT backend entered at its Toom-recursion clamps (the
-    // balanced and squaring values clamp to `ntt()/3 + 2`: 1335 and 1340
-    // words; the band value is taken verbatim): balanced near-full-
+    // the IFMA-NTT backend entered at its Toom-recursion clamp (the
+    // balanced and squaring values clamp to `ntt()/3 + 2`: 1335 words;
+    // the band value is taken verbatim): balanced near-full-
     // transform products, products above the Toom-4x2 band, the
     // chunked-territory shapes inside the measured 3:1-20:1 window (the
     // band threshold gates them; the utilization floor keeps the

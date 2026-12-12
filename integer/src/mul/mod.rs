@@ -114,7 +114,7 @@ const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
 /// this machine's noise), re-measure on target hardware before tuning
 /// it lower.
 // Defined on every target: the thresholds are plain constants, and they
-// are unused where the IFMA-NTT backend is compiled out (no `ifma`
+// are unused where the IFMA-NTT backend is compiled out (no `ifma-ntt`
 // feature), which the thresholds themselves never mind.
 #[allow(dead_code)]
 const THRESHOLD_IFMA_NTT_MUL_DEFAULT: usize = 1_000;
@@ -133,7 +133,7 @@ const THRESHOLD_IFMA_NTT_MUL_DEFAULT: usize = 1_000;
 /// stretch. The 1340-word shape also measured ahead but is not a
 /// continuous window, so it stays out.
 // Defined on every target: the thresholds are plain constants, and they
-// are unused where the IFMA-NTT backend is compiled out (no `ifma`
+// are unused where the IFMA-NTT backend is compiled out (no `ifma-ntt`
 // feature), which the thresholds themselves never mind.
 #[allow(dead_code)]
 const THRESHOLD_IFMA_NTT_BALANCED_DEFAULT: usize = 2_048;
@@ -145,7 +145,7 @@ const THRESHOLD_IFMA_NTT_BALANCED_DEFAULT: usize = 2_048;
 /// `DASHU_THRESHOLD_TOOM4_MUL`, `DASHU_THRESHOLD_NTT_MUL`, with the
 /// `fma-ntt` feature `DASHU_THRESHOLD_FMA_NTT_MUL`,
 /// `DASHU_THRESHOLD_FMA_NTT_BALANCED` and `DASHU_THRESHOLD_FMA_NTT_CHUNKED`,
-/// and with the `ifma` feature `DASHU_THRESHOLD_IFMA_NTT_MUL` and
+/// and with the `ifma-ntt` feature `DASHU_THRESHOLD_IFMA_NTT_MUL` and
 /// `DASHU_THRESHOLD_IFMA_NTT_BALANCED` (the squaring thresholds live in
 /// `sqr::threshold`) to override the compile-time defaults.
 ///
@@ -320,7 +320,7 @@ pub(crate) mod threshold {
     /// band. Like [`fma_ntt_mul`] this carries no clamp: a plan rejection
     /// falls through to the next engine, so any value only skews the
     /// dispatch.
-    // unused where the IFMA-NTT backend is compiled out (no `ifma` feature)
+    // unused where the IFMA-NTT backend is compiled out (no `ifma-ntt` feature)
     #[allow(dead_code)]
     #[inline]
     pub fn ifma_ntt_mul() -> usize {
@@ -343,21 +343,20 @@ pub(crate) mod threshold {
     /// evaluate balanced children of up to `ntt()/3 + 1` words with
     /// closed-form scratch budgets that do not model an IFMA child, so
     /// the backend must never run there.
-    // unused where the IFMA-NTT backend is compiled out (no `ifma` feature)
+    // unused where the IFMA-NTT backend is compiled out (no `ifma-ntt` feature)
     #[allow(dead_code)]
     #[inline]
     pub fn ifma_ntt_balanced() -> usize {
+        let floor = ntt() / 3 + 2;
         #[cfg(feature = "tuning")]
         {
-            // A tuned value keeps the Toom-recursion floor; the inert
-            // `usize::MAX` default needs no clamp.
             if let Ok(s) = std::env::var("DASHU_THRESHOLD_IFMA_NTT_BALANCED") {
                 if let Ok(v) = s.parse::<usize>() {
-                    return v.max(ntt() / 3 + 2);
+                    return v.max(floor);
                 }
             }
         }
-        super::THRESHOLD_IFMA_NTT_BALANCED_DEFAULT
+        super::THRESHOLD_IFMA_NTT_BALANCED_DEFAULT.max(floor)
     }
 }
 
@@ -412,7 +411,7 @@ mod fma_ntt_dispatch_tests {
 pub(crate) mod fma_ntt;
 mod helpers;
 /// IFMA-NTT backend: the two-prime NTT over the `VPMADD52` lane kernels.
-/// Only built with the `ifma` feature on x86-64 64-bit-word targets; the
+/// Only built with the `ifma-ntt` feature on x86-64 64-bit-word targets; the
 /// ISA itself is detected at runtime (`std`) or fixed at compile time
 /// (`no_std`), so the compiled-in backend stays inert on machines without
 /// an IFMA path and dispatch falls through to the other engines.

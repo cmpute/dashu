@@ -226,7 +226,11 @@ pub(crate) fn memory_requirement_envelope(total_cap: usize) -> Layout {
         .unwrap_or(u64::MAX)
         .min(MAX_LEN_POINTS);
     let len_cap = t_cap.max(2).next_power_of_two().min(MAX_LEN_POINTS);
-    let total_words = total_cap + t_cap as usize + 2 * len_cap as usize + len_cap as usize / 2 + 64;
+    let total_words = total_cap
+        .saturating_add(t_cap as usize)
+        .saturating_add(2 * len_cap as usize)
+        .saturating_add(len_cap as usize / 2)
+        .saturating_add(64);
     memory::array_layout::<Word>(total_words)
 }
 

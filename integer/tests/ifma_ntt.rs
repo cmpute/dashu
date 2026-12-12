@@ -1,7 +1,8 @@
 //! End-to-end tests of the IFMA-NTT backend through the public API.
 //!
 //! The default dispatch windows only open from their initial thresholds
-//! (band 700, balanced 1300, squaring 1340 words) up, so these tests force
+//! (band/asymmetry 1000, balanced 2048, squaring 2048 words) up, so these
+//! tests force
 //! the backend on across the whole covered range through the `tuning`
 //! feature's environment overrides. Environment variables are
 //! process-global: this file must contain exactly one `#[test]` function.
@@ -21,9 +22,9 @@ use helpers::{operands, product, square, with_env, WORD_BITS};
 
 /// Force the IFMA-NTT thresholds low so the shape windows open across the
 /// whole covered range. The balanced and squaring values clamp to their
-/// Toom-recursion floors (`ntt()/3 + 2`: 1335 and 1340 words at the
-/// default transform threshold, so the Toom ladders never meet an IFMA
-/// child); the band threshold is taken verbatim (it also gates the
+/// Toom-recursion floor (`ntt()/3 + 2`: 1335 words at the default
+/// transform threshold, so the Toom ladders never meet an IFMA child);
+/// the band threshold is taken verbatim (it also gates the
 /// chunked-territory arm, which carries no clamp and no floor besides
 /// the plan utilization).
 fn forced_on() -> Vec<(&'static str, &'static str)> {
@@ -42,13 +43,13 @@ fn test_ifma_ntt_end_to_end() {
     // power-of-two-only planner or the utilization floors reject (the
     // mixed-radix lengths and the chunked pipeline stay with the other
     // engines), and shapes that stay on the ladder. The forced
-    // balanced/squaring values clamp to 1335/1340 words, the band value
-    // does not clamp.
+    // balanced/squaring values clamp to 1335 words, the band value does
+    // not clamp.
     let shapes = [
         (1000, 1000), // ladder: below the balanced clamp (1335)
         (1001, 999),  // ladder: same
         (999, 1001),  // ladder: same
-        (1400, 1400), // ifma balanced: at the clamp, 97%-full len-8192 transform
+        (1400, 1400), // ifma balanced: at the clamp, 97%-full len-4096 transform
         (2048, 2048), // ifma balanced: 71%-full len-8192 transform
         (2800, 2800), // ifma balanced: 97%-full len-8192 transform
         (1400, 4197), // ifma balanced: above the band, 97%-full len-8192
@@ -63,7 +64,7 @@ fn test_ifma_ntt_end_to_end() {
         (1000, 4000), // ifma asym: 4:1, measured +28% over the chunked
         // FMA-NTT engine
         (2000, 8000), // ifma asym: 4:1, measured +38-42%
-        (1000, 6000), // not ifma: 6:1 cliff, 62% of len 16384 is under
+        (1000, 6000), // not ifma: 6:1 cliff, 61% of len 16384 is under
         // the 5/8 floor — the chunked engines keep it
         (4000, 16000), // ifma asym: 4:1, measured +40%
     ];
@@ -73,7 +74,7 @@ fn test_ifma_ntt_end_to_end() {
             assert_eq!(&a * &b, product(p, q), "{p} x {q} words");
             assert_eq!(&b * &a, product(p, q), "{q} x {p} words");
         }
-        // Squares: 1000 words sits below the clamp (1340); 1448 (50% of
+        // Squares: 1000 words sits below the clamp (1335); 1448 (50% of
         // its pure len-8192) and 1900 (66%) stay under the 7/10
         // utilization floor, on the ladder; 1400 (99%-full len-4096) and
         // 2800 (97%-full len-8192) route to the backend.

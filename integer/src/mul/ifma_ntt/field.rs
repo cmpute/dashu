@@ -9,14 +9,14 @@
 //! kernels) or `T >> 52` (the `hi` kernels) to a full-width accumulator,
 //! all modulo `2^64`. There is no carry connection between the two halves.
 //!
-//! The whole transform pipeline runs in the Montgomery domain with ring
-//! base `R = 2^52`: a value `v` is represented as `v * R mod p`, and the
-//! [`lanes256::mont`]/[`lanes512::mont`] kernels multiply two such values
-//! back into the domain (`x * y / R mod p`). Twiddle factors live in the
-//! domain too, so butterflies multiply with the same kernel; the digits
-//! enter it through one vectorized `mont(d, R^2)` pass and the final
-//! coefficients leave it through one `mont(c, len^-1)` pass (see
-//! [`super::ntt::transform`]). Lazy reduction is forbidden by the operand
+//! The transform pipeline keeps the coefficient spectra in the plain
+//! domain and does all its modular work with these kernels: butterflies
+//! chain `addmod`/`submod`/`mont`, with the twiddle factors held in the
+//! Montgomery domain (`w * R mod p`) so they act on plain values through
+//! the same `mont` (`mont(x, w * R) = x * w`). The frequency-domain
+//! pointwise products each carry one factor `1/R`, which the pipeline
+//! cancels with a single final scaling pass `mont(x, R^2 * len^-1)` (see
+//! [`super::transform`]). Lazy reduction is forbidden by the operand
 //! contract: each kernel takes canonical inputs and returns a canonical
 //! result, so butterflies chain without intermediate renormalization
 //! beyond their own conditional correction.
@@ -26,7 +26,7 @@
 //! are duplicated here on purpose so the two backends stay independently
 //! feature-gated. The Montgomery inverses are specific to this module.
 
-// The `ifma` feature (and thus this whole module) requires Rust 1.89 for
+// The `ifma-ntt` feature (and thus this whole module) requires Rust 1.89 for
 // the stable IFMA intrinsics, so newer-API uses are fine here despite the
 // crate's 1.68 MSRV covering the default build.
 #![allow(clippy::incompatible_msrv)]
@@ -135,9 +135,8 @@ pub(crate) fn mont_scalar(p: u64, pinv: u64, x: u64, y: u64) -> u64 {
 
 /// One complete set of lane kernels per compiled IFMA path. The macro body
 /// is written once against `$lo`/`$hi` and the plain 64-bit integer
-/// intrinsics, which exist for both vector widths; the `lo`/`hi` pair is
-/// the only thing that differs between the VEX.256 and EVEX.256 encodings
-/// (same arithmetic, different CPUID flag and instruction encoding).
+/// intrinsics; each compiled path instantiates it with its own `lo`/`hi`
+/// intrinsics, register type and target-feature string.
 macro_rules! lanes256 {
     ($name:ident, $tf:literal, $w:literal, $lo:ident, $hi:ident, $doc:literal) => {
         #[doc = $doc]
@@ -316,14 +315,6 @@ lanes256!(
     _mm256_madd52hi_avx_epu64,
     "VEX.256-encoded lane kernels (`avxifma` + `avx2`)."
 );
-lanes256!(
-    evex256,
-    "avx512ifma,avx512vl,avx2",
-    4,
-    _mm256_madd52lo_epu64,
-    _mm256_madd52hi_epu64,
-    "EVEX.256-encoded lane kernels (`avx512ifma` + `avx512vl` + `avx2`)."
-);
 lanes512!(
     evex512,
     "avx512ifma,avx512f",
@@ -489,7 +480,6 @@ mod tests {
     }
 
     lane_check!(check_vex256, vex256);
-    lane_check!(check_evex256, evex256);
     lane_check!(check_evex512, evex512);
 
     #[test]
@@ -518,10 +508,6 @@ mod tests {
                 Isa::Vex256 => {
                     // SAFETY: the machine reported avxifma + avx2 support.
                     unsafe { check_vex256(p, prime.pinv, &xs, &ys) }
-                }
-                Isa::Evex256 => {
-                    // SAFETY: the machine reported avx512ifma + avx512vl.
-                    unsafe { check_evex256(p, prime.pinv, &xs, &ys) }
                 }
                 Isa::Evex512 => {
                     // SAFETY: the machine reported avx512ifma + avx512f.

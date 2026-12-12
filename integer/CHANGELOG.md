@@ -63,12 +63,14 @@
 - Experimental `ifma-ntt` feature: a single-threaded multiplication/squaring backend for x86-64
   64-bit words that runs two radix-2 NTTs over the same two Proth primes near 2⁵⁰ as the
   `fma-ntt` backend, with the modular arithmetic performed on the `VPMADD52LUQ/HUQ` (AVX-IFMA)
-  lane kernels: 52-bit operand truncation, twiddle factors multiplied through Shoup's
-  precomputed-quotient scheme and the pointwise stage through a subtraction-form Montgomery
-  reduction, all over the ring base 2⁵² with canonical residues throughout (no lazy
-  reduction). The kernels are compiled for all three instruction encodings — VEX.256
-  (`avxifma`), EVEX.256 (`avx512ifma+avx512vl`) and EVEX.512 (`avx512ifma`), four or eight
-  64-bit lanes per vector — and are selected at runtime under `std` (`is_x86_feature_detected!`
+  lane kernels: 52-bit operand truncation, twiddle factors held in the Montgomery domain so
+  they act on plain values through the same kernel, and the pointwise stage through a
+  subtraction-form Montgomery reduction, all over the ring base 2⁵² with canonical residues
+  throughout (no lazy reduction). The kernels are compiled for both instruction encodings —
+  VEX.256 (`avxifma`) and EVEX.512 (`avx512ifma`), four or eight 64-bit lanes per vector
+  (the ymm-width EVEX encoding is skipped on purpose: every `avx512ifma` processor also
+  implements `avx512f`, so the 512-bit path always wins the detection) — and are selected at
+  runtime under `std` (`is_x86_feature_detected!`
   with the full feature set of each encoding) or fixed at compile time under `no_std`; on
   machines without any IFMA path the backend stays inert and the dispatch falls through
   unchanged. Because the selection is a runtime property, the backend also engages in baseline
@@ -124,9 +126,7 @@
   via `DASHU_THRESHOLD_IFMA_NTT_MUL` / `DASHU_THRESHOLD_IFMA_NTT_BALANCED` /
   `DASHU_THRESHOLD_IFMA_NTT_SQR`, and `crossover_ifma_ntt_asymmetric` is the
   measurement bench for the asymmetric regimes (interleaved timing, like the balanced
-  bench). All three thresholds are re-tunable per
-  machine via `DASHU_THRESHOLD_IFMA_NTT_MUL` / `DASHU_THRESHOLD_IFMA_NTT_BALANCED` /
-  `DASHU_THRESHOLD_IFMA_NTT_SQR`. The exact per-plan scratch budget and the monotone envelope
+  bench). The exact per-plan scratch budget and the monotone envelope
   participate in the same dispatch/budget/envelope agreement the other engines are held to,
   with the ISA detection and the threshold floors gating the envelope terms so non-engaged
   configurations do not over-reserve. The scratch budgets (exact per plan and monotone envelope)
