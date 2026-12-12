@@ -702,16 +702,18 @@ fn fma_balanced_candidate(a: usize, b: usize, op: Op) -> Option<fma_ntt::Plan> {
 /// is cheap enough that even the `O(len log len)` cost of one big
 /// convolution loses nothing to the chunked pipelines' per-chunk
 /// overhead. Two measured losses shape the window:
-/// * the transform-length cliffs (1000x6000 at 61% utilization: -5%) —
-///   excluded by the same `ifma_ntt::Plan::utilized` floor every
-///   balanced window carries (the cliff shapes belong to the chunked
-///   engines, whose adaptive chunking exists precisely for them);
+/// * the transform-length cliffs — excluded by the same
+///   `ifma_ntt::Plan::utilized` floor every balanced window carries
+///   (1000x6000 measured -5% at the old pure-power-of-two 62% fill; the
+///   mixed-length planner now fills that shape to 83% of len-12288 and
+///   the floor admits it — unmeasured, re-bench on the reference
+///   hardware before trusting the routing);
 /// * the extreme ratios (2000x100000 at 50:1: -26%; 100:1 worse) —
 ///   excluded by the `a <= 20 * b` bound, measured as a win at 20:1 and
 ///   a loss at 50:1 (the crossover in between is unmeasured; like the
 ///   FMA-NTT's 4:1-6:1 hole this is a literal, machine-calibrated
-///   condition). Beyond the bound the chunked engines keep serving, and
-///   a chunked IFMA pipeline is the identified (niche) follow-up.
+///   condition). Beyond the bound the chunked engines keep serving
+///   (the chunked IFMA pipeline exists since the chunked PR).
 ///
 /// The threshold is the band threshold [`threshold::ifma_ntt_mul`]:
 /// above-band and chunked shapes share one measured short-side floor.
@@ -1092,12 +1094,11 @@ mod fma_window_tests {
         } else {
             assert!(matches!(candidate(32000, 8000, Op::Mul), Some(TransformPlan::IntegerNtt)));
         }
-        // The cliff shapes and the beyond-bound ratios: the IFMA-NTT
-        // chunked pipeline on machines with the ISA, the chunked FMA-NTT
-        // otherwise (the M1-measured 4:1-6:1 hole shapes are untouched
-        // above — the shapes here are the 6:1 cliff and 50:1, chunked
-        // territory either way).
-        for (la, lb) in [(6000usize, 1000usize), (100000usize, 2000usize)] {
+        // The beyond-bound ratios: the IFMA-NTT chunked pipeline on
+        // machines with the ISA, the chunked FMA-NTT otherwise (50:1 is
+        // beyond the asym arm's 20:1 bound — chunked territory either
+        // way; the 6:1 cliff shape is now claimed by the asym arm, above).
+        for (la, lb) in [(100000usize, 2000usize)] {
             let routed = candidate(la, lb, Op::Mul);
             #[cfg(all(
                 feature = "ifma-ntt",
@@ -1205,13 +1206,14 @@ mod ifma_window_tests {
         assert!(ifma_ntt::plan_shape(2, 2, ifma_ntt::Op::Mul).is_some());
         assert!(ifma_ntt::plan_shape(2896, 2896, ifma_ntt::Op::Mul).is_some());
         // Utilization floors of the plans themselves (hardware-independent):
-        // 2800 words fills 97% of the len-8192 transform (heavily filled),
-        // 1900 words of a square only 66% of len-8192 (the mixed length
-        // 6144 of the FMA planner is what lifts it over the floor there).
+        // 2800 words fills 97% of the len-8192 transform (heavily filled);
+        // 1900 words of a square now fills 88% of the mixed len-6144
+        // transform (the `{3 * 2^k}` family lifted it over the 7/10 floor
+        // — before the mixed lengths it sat at 66% of len-8192).
         let plan_2800 = ifma_ntt::plan_shape(2800, 2800, ifma_ntt::Op::Mul).unwrap();
         assert!(plan_2800.utilized() && plan_2800.heavily_utilized());
         let plan_1900_sqr = ifma_ntt::plan_shape(1900, 1900, ifma_ntt::Op::Sqr).unwrap();
-        assert!(!plan_1900_sqr.heavily_utilized());
+        assert!(plan_1900_sqr.heavily_utilized());
 
         // Routing at the default thresholds (balanced/squaring 2048,
         // band/asymmetry 1000 words — measured on the reference hardware,
@@ -1241,10 +1243,15 @@ mod ifma_window_tests {
         // Below the thresholds or under a utilization floor: never routed
         // on any machine (the rejection is a plan-level fact, independent
         // of the ISA).
+        // Sub-threshold shapes stay out regardless of utilization (the
+        // 1700-word product fills 80% of its mixed len-6144 transform and
+        // the 1900-word square 88% of it — the `{3 * 2^k}` family lifted
+        // both over the floors — but 1700/1900 sit below the 2048-word
+        // balanced/squaring thresholds).
         for (shape, op) in [
             ((1400usize, 1400usize), Op::Mul),
-            ((1700, 1700), Op::Mul), // 60% of len 8192: under the 5/8 floor
-            ((1900, 1900), Op::Sqr), // 66% of len 8192: under the 7/10 floor
+            ((1700, 1700), Op::Mul),
+            ((1900, 1900), Op::Sqr),
         ] {
             assert!(ifma_balanced_candidate(shape.0, shape.1, op).is_none());
             assert!(!matches!(candidate(shape.0, shape.1, op), Some(TransformPlan::IfmaNtt(_))));
@@ -1252,16 +1259,21 @@ mod ifma_window_tests {
 
         // The chunked-territory arm (multiplication only): measured wins
         // from 3:1 up to the 20:1 bound, from the 1000-word band threshold
-        // up; the 1000x6000 cliff and the beyond-bound ratios stay with
-        // the chunked engines on every machine.
+        // up; the beyond-bound ratios stay with the chunked engines on
+        // every machine. (The former 1000x6000 utilization cliff — 62% of
+        // len 16384 under the pure-power-of-two planner — is filled to 83%
+        // by the mixed len-12288 and now sits inside the window; that
+        // routing is unmeasured and needs a bench row on the reference
+        // hardware.)
         let asym_cases = [
             ((3001usize, 1000usize), true), // 3:1, measured +4-9%
             ((4000, 1000), true),           // 4:1, measured +28%
             ((16000, 4000), true),          // 4:1, measured +40%
             ((48000, 8000), true),          // 6:1, measured ~tied
             ((80000, 4000), true),          // 20:1, the measured bound
-            ((6000, 1000), false),          // 6:1 cliff, 62%: under the floor
-            ((100000, 2000), false),        // 50:1: beyond the measured bound
+            ((6000, 1000), true),           // 6:1, lifted over the floor by
+            // the mixed len-12288 (82.9% fill; unmeasured — re-bench)
+            ((100000, 2000), false), // 50:1: beyond the measured bound
         ];
         for ((la, lb), wins) in asym_cases {
             let routed = ifma_asym_candidate(la, lb, Op::Mul);

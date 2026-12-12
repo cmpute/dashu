@@ -95,7 +95,8 @@ pub(crate) struct Plan {
     pub(crate) n: usize,
     /// Significant convolution coefficients: `m + n - 1`.
     pub(crate) t: usize,
-    /// Transform length, a power of two `>= max(t, 2)`.
+    /// Transform length, `>= max(t, 2)` from the families `{2^j}` and
+    /// `{3 * 2^j}`.
     pub(crate) len: usize,
     pub(crate) op: Op,
 }
@@ -135,6 +136,37 @@ impl Plan {
 ///
 /// Unlike [`plan`], this is a pure function of the shape — the ISA
 /// detection is not consulted — so the budget tests run on any machine.
+/// Smallest transform length `>= t` from the two supported length
+/// families `{2^j}` and `{3 * 2^j}` — the same families the FMA-NTT's
+/// transform kernels support. The smaller candidate wins; ties go to the
+/// pure power of two, whose butterflies are cheaper. Mixed lengths start
+/// at `3 * 2` (`t <= 4` always lands on a pure length).
+fn transform_len(t: u64) -> u64 {
+    let p2 = t.max(2).checked_next_power_of_two().unwrap_or(u64::MAX);
+    let s = ((t + 2) / 3)
+        .max(2)
+        .checked_next_power_of_two()
+        .unwrap_or(u64::MAX);
+    let l3 = s.saturating_mul(3);
+    if l3 < p2 && l3 >= t {
+        l3
+    } else {
+        p2
+    }
+}
+
+/// Twiddle scratch (u64 slots) a single transform of `len` points needs:
+/// `len / 2` for a pure power-of-two length (the per-stage column), the
+/// two fractional regions plus the sub-stage column for a mixed one
+/// (`2 * len / 3 + (len / 3) / 2 <= len - 1`).
+fn tw_words(len: usize) -> usize {
+    if len % 3 == 0 {
+        len - 1
+    } else {
+        len / 2
+    }
+}
+
 pub(crate) fn plan_shape(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
     if la_words == 0 || lb_words == 0 {
         return None;
@@ -151,7 +183,7 @@ pub(crate) fn plan_shape(la_words: usize, lb_words: usize, op: Op) -> Option<Pla
         if t > MAX_LEN_POINTS {
             continue;
         }
-        let len = t.max(2).checked_next_power_of_two()?;
+        let len = transform_len(t);
         if len > MAX_LEN_POINTS {
             continue;
         }
@@ -197,11 +229,11 @@ pub(crate) fn garner_two(r0: u64, r1: u64) -> u128 {
 ///
 /// In `Word` units (64-bit words): the product (`la + lb`), the first
 /// prime's residues (`t`), the transform arrays (`len` each; one for a
-/// square), the single Montgomery-form stage twiddle column (`len / 2`),
-/// plus the same 64-word safety margin the other engines' budgets carry.
-/// The prime passes run sequentially in this space.
+/// square), the twiddle scratch ([`tw_words`]), plus the same 64-word
+/// safety margin the other engines' budgets carry. The prime passes run
+/// sequentially in this space.
 pub(crate) fn memory_requirement_plan(plan: &Plan, total_words: usize) -> Layout {
-    let mut total = total_words + plan.t + plan.len * 2 + plan.len / 2 + 64;
+    let mut total = total_words + plan.t + plan.len * 2 + tw_words(plan.len) + 64;
     if plan.op == Op::Sqr {
         // a square transforms one operand instead of two
         total -= plan.len;
@@ -213,12 +245,13 @@ pub(crate) fn memory_requirement_plan(plan: &Plan, total_words: usize) -> Layout
 /// operand length `<= total_cap` words (the product region included).
 ///
 /// At the narrowest digit width, `t <= ceil(64 * total_cap / 40)` because
-/// `ceil(x) + ceil(y) - 1 <= ceil(x + y)`; the transform length is taken
-/// as the next power of two above `t` (capped like any plan), which
-/// overestimates every actual plan's array needs. Sized for the
-/// multiplication layout, so it also bounds the smaller squaring one.
-/// Monotone in `total_cap`, so it also bounds the tail shapes that
-/// recursive chunked callers may re-dispatch into this backend.
+/// `ceil(x) + ceil(y) - 1 <= ceil(x + y)`; the transform length is the
+/// planner's length-family selection at that `t` (capped like any plan),
+/// and `transform_len` is monotone in `t`, so this overestimates every
+/// actual plan's array needs. Sized for the multiplication layout, so it
+/// also bounds the smaller squaring one. Monotone in `total_cap`, so it
+/// also bounds the tail shapes that recursive chunked callers may
+/// re-dispatch into this backend.
 pub(crate) fn memory_requirement_envelope(total_cap: usize) -> Layout {
     // u128 so that even a `usize::MAX` cap cannot overflow the bit count;
     // the saturating conversion happens before the clamp, never after it.
@@ -226,11 +259,11 @@ pub(crate) fn memory_requirement_envelope(total_cap: usize) -> Layout {
     let t_cap = u64::try_from((bits + u128::from(MIN_DIGIT_BITS) - 1) / u128::from(MIN_DIGIT_BITS))
         .unwrap_or(u64::MAX)
         .min(MAX_LEN_POINTS);
-    let len_cap = t_cap.max(2).next_power_of_two().min(MAX_LEN_POINTS);
+    let len_cap = transform_len(t_cap).min(MAX_LEN_POINTS) as usize;
     let total_words = total_cap
         .saturating_add(t_cap as usize)
-        .saturating_add(2 * len_cap as usize)
-        .saturating_add(len_cap as usize / 2)
+        .saturating_add(2 * len_cap)
+        .saturating_add(tw_words(len_cap))
         .saturating_add(64);
     memory::array_layout::<Word>(total_words)
 }
@@ -264,7 +297,8 @@ pub(crate) struct ChunkedPlan {
     pub(crate) n: usize,
     /// Significant convolution coefficients per chunk: `m + n - 1`.
     pub(crate) t: usize,
-    /// Transform length, a power of two `>= max(t, 2)`.
+    /// Transform length, `>= max(t, 2)` from the families `{2^j}` and
+    /// `{3 * 2^j}`.
     pub(crate) len: usize,
     /// Long-operand chunk size in words (`>= lb`, chosen jointly with
     /// `len` by the planner).
@@ -550,7 +584,7 @@ pub(crate) fn add_signed_product_chunked(
     let Some(isa) = supported() else {
         unreachable!("chunked plans are only routed when the ISA is supported")
     };
-    let log_len = plan.len.trailing_zeros();
+    let len = plan.len;
 
     let prod_words = plan.chunk_words + b.len();
     let (b_hat, mut mem) = memory.allocate_slice_fill::<u64>(2 * plan.len, 0);
@@ -579,7 +613,7 @@ pub(crate) fn add_signed_product_chunked(
         } else {
             (&mut fwd1[..], &mut inv1[..])
         };
-        transform::build_stage_tables(fwd, inv, log_len, prime, isa);
+        transform::build_stage_tables(fwd, inv, len, prime, isa);
     }
 
     // Transform the short operand once per prime; the spectra stay alive
@@ -592,7 +626,7 @@ pub(crate) fn add_signed_product_chunked(
         };
         crate::arch::pack::pack(b_hat_pi, b, plan.b, plan.len);
         let fwd = if pi == 0 { &fwd0[..] } else { &fwd1[..] };
-        transform::forward_with_table(b_hat_pi, log_len, prime, isa, fwd);
+        transform::forward_with_table(b_hat_pi, len, prime, isa, fwd);
     }
 
     // Each chunk's product is reconstructed into the fresh per-chunk
@@ -611,11 +645,11 @@ pub(crate) fn add_signed_product_chunked(
         for (pi, &prime) in PRIMES.iter().enumerate() {
             crate::arch::pack::pack(work_a, a_chunk, plan.b, plan.len);
             let fwd = if pi == 0 { &fwd0[..] } else { &fwd1[..] };
-            transform::forward_with_table(work_a, log_len, prime, isa, fwd);
+            transform::forward_with_table(work_a, len, prime, isa, fwd);
             let b_hat_pi = if pi == 0 { &b_hat0[..] } else { &b_hat1[..] };
             transform::pointwise_mul(work_a, b_hat_pi, prime, isa);
             let inv = if pi == 0 { &inv0[..] } else { &inv1[..] };
-            transform::inverse_with_table(work_a, log_len, prime, isa, inv);
+            transform::inverse_with_table(work_a, len, prime, isa, inv);
             transform::scale(work_a, plan.t, c_consts[pi], prime, isa);
             // Cyclic convolution of zero-padded digits: coefficients at
             // or past `t` are exactly zero.
@@ -672,7 +706,7 @@ unsafe fn run_prime_mul(
         work_b,
         tw,
     } = scratch;
-    let log_len = plan.len.trailing_zeros();
+    let len = plan.len;
     // The pipeline's scaling constant: the pointwise stage carries `R^-1`,
     // the unnormalized inverse DIT carries `len`, and the Montgomery
     // kernel divides by `R`, so `c = R^2 * len^-1` maps the scaled array
@@ -687,9 +721,9 @@ unsafe fn run_prime_mul(
     // consume the arrays, so each pass repacks from the source words.
     crate::arch::pack::pack(work_a, a, plan.b, plan.len);
     crate::arch::pack::pack(work_b, b, plan.b, plan.len);
-    transform::forward_pair(work_a, work_b, log_len, prime, isa, tw);
+    transform::forward_pair(work_a, work_b, len, prime, isa, tw);
     transform::pointwise_mul(work_a, work_b, prime, isa);
-    transform::inverse_dit(work_a, log_len, prime, isa, tw);
+    transform::inverse_dit(work_a, len, prime, isa, tw);
     transform::scale(work_a, plan.t, c, prime, isa);
     // Cyclic convolution of zero-padded digits: coefficients at or past
     // `t` are exactly zero (i + j <= t - 1 < len never wraps).
@@ -754,7 +788,7 @@ pub(crate) fn add_signed_product(
     let (residues, mut mem) = mem.allocate_slice_fill::<u64>(plan.t, 0);
     let (work_a, mut mem) = mem.allocate_slice_fill::<u64>(plan.len, 0);
     let (work_b, mut mem) = mem.allocate_slice_fill::<u64>(plan.len, 0);
-    let (tw, _mem) = mem.allocate_slice_fill::<u64>(plan.len / 2, 0);
+    let (tw, _mem) = mem.allocate_slice_fill::<u64>(tw_words(plan.len), 0);
 
     let mut scratch = Scratch {
         prod,
@@ -795,9 +829,9 @@ pub(crate) fn square_into_zeroed(
     let (prod, mut mem) = memory.allocate_slice_fill::<Word>(prod_len, 0);
     let (residues, mut mem) = mem.allocate_slice_fill::<u64>(plan.t, 0);
     let (work_a, mut mem) = mem.allocate_slice_fill::<u64>(plan.len, 0);
-    let (tw, _mem) = mem.allocate_slice_fill::<u64>(plan.len / 2, 0);
+    let (tw, _mem) = mem.allocate_slice_fill::<u64>(tw_words(plan.len), 0);
 
-    let log_len = plan.len.trailing_zeros();
+    let len = plan.len;
     for (pi, &prime) in PRIMES.iter().enumerate() {
         // The pipeline's scaling constant (see `run_prime_mul`).
         let linv = (plan.len as u64)
@@ -805,9 +839,9 @@ pub(crate) fn square_into_zeroed(
             .expect("len < p is invertible");
         let c = R.mulm(&R, &prime.p).mulm(&linv, &prime.p);
         crate::arch::pack::pack(work_a, a, plan.b, plan.len);
-        transform::forward(work_a, log_len, prime, isa, tw);
+        transform::forward(work_a, len, prime, isa, tw);
         transform::pointwise_sqr(work_a, prime, isa);
-        transform::inverse_dit(work_a, log_len, prime, isa, tw);
+        transform::inverse_dit(work_a, len, prime, isa, tw);
         transform::scale(work_a, plan.t, c, prime, isa);
         debug_assert!(work_a[plan.t..].iter().all(|&x| x == 0));
         if pi == 0 {
@@ -875,22 +909,22 @@ mod tests {
     fn run_mul_scalar_model(a: &[Word], b: &[Word], plan: &Plan) -> Vec<Word> {
         use field::mont_scalar;
         use transform::{forward_dif_model, inverse_dit_model, pointwise_mul_model};
-        let log_len = plan.len.trailing_zeros();
+        let len = plan.len;
         let mut prod = vec![0 as Word; a.len() + b.len()];
         let mut residues = vec![0u64; plan.t];
         let mut work_a = vec![0u64; plan.len];
         let mut work_b = vec![0u64; plan.len];
-        let mut tw = vec![0u64; plan.len / 2];
+        let mut tw = vec![0u64; tw_words(plan.len)];
         for (pi, &prime) in PRIMES.iter().enumerate() {
             // the pipeline's scaling constant (see `run_prime_mul`)
             let linv = (plan.len as u64).invm(&prime.p).expect("invertible");
             let c = R.mulm(&R, &prime.p).mulm(&linv, &prime.p);
             crate::arch::pack::pack(&mut work_a, a, plan.b, plan.len);
             crate::arch::pack::pack(&mut work_b, b, plan.b, plan.len);
-            forward_dif_model(&mut work_a, log_len, prime, &mut tw);
-            forward_dif_model(&mut work_b, log_len, prime, &mut tw);
+            forward_dif_model(&mut work_a, len, prime, &mut tw);
+            forward_dif_model(&mut work_b, len, prime, &mut tw);
             pointwise_mul_model(&mut work_a, &work_b, prime);
-            inverse_dit_model(&mut work_a, log_len, prime, &mut tw);
+            inverse_dit_model(&mut work_a, len, prime, &mut tw);
             for x in work_a[..plan.t].iter_mut() {
                 *x = mont_scalar(prime.p, prime.pinv, *x, c);
             }
@@ -914,19 +948,19 @@ mod tests {
     fn run_sqr_scalar_model(a: &[Word], plan: &Plan) -> Vec<Word> {
         use field::mont_scalar;
         use transform::{forward_dif_model, inverse_dit_model, pointwise_sqr_model};
-        let log_len = plan.len.trailing_zeros();
+        let len = plan.len;
         let mut prod = vec![0 as Word; 2 * a.len()];
         let mut residues = vec![0u64; plan.t];
         let mut work_a = vec![0u64; plan.len];
-        let mut tw = vec![0u64; plan.len / 2];
+        let mut tw = vec![0u64; tw_words(plan.len)];
         for (pi, &prime) in PRIMES.iter().enumerate() {
             // the pipeline's scaling constant (see `run_prime_mul`)
             let linv = (plan.len as u64).invm(&prime.p).expect("invertible");
             let c = R.mulm(&R, &prime.p).mulm(&linv, &prime.p);
             crate::arch::pack::pack(&mut work_a, a, plan.b, plan.len);
-            forward_dif_model(&mut work_a, log_len, prime, &mut tw);
+            forward_dif_model(&mut work_a, len, prime, &mut tw);
             pointwise_sqr_model(&mut work_a, prime);
-            inverse_dit_model(&mut work_a, log_len, prime, &mut tw);
+            inverse_dit_model(&mut work_a, len, prime, &mut tw);
             for x in work_a[..plan.t].iter_mut() {
                 *x = mont_scalar(prime.p, prime.pinv, *x, c);
             }
@@ -956,11 +990,12 @@ mod tests {
         // Square of one word.
         let plan = plan_shape(1, 1, Op::Sqr).expect("feasible");
         assert_eq!(plan.len, 4);
-        // Lengths are powers of two throughout the sweep.
+        // Lengths come from the `{2^j} U {3 * 2^j}` families throughout
+        // the sweep.
         for la in 1..=64usize {
             for lb in 1..=la {
                 let plan = plan_shape(la, lb, Op::Mul).expect("feasible in sweep");
-                assert!(plan.len.is_power_of_two());
+                assert!(plan.len.is_power_of_two() || plan.len % 3 == 0);
                 assert_eq!(plan.t, plan.m + plan.n - 1);
                 assert!(plan.len >= plan.t);
                 // Digit counts match the packing.
@@ -1011,8 +1046,8 @@ mod tests {
                     let total = if op == Op::Mul { la + lb } else { 2 * la };
                     let layout = memory_requirement_plan(&plan, total);
                     let expected_len = match op {
-                        Op::Mul => total + plan.t + 2 * plan.len + plan.len / 2 + 64,
-                        Op::Sqr => total + plan.t + plan.len + plan.len / 2 + 64,
+                        Op::Mul => total + plan.t + 2 * plan.len + tw_words(plan.len) + 64,
+                        Op::Sqr => total + plan.t + plan.len + tw_words(plan.len) + 64,
                     };
                     assert_eq!(layout.size(), expected_len * core::mem::size_of::<Word>());
                 }
