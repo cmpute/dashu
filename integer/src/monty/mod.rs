@@ -22,6 +22,11 @@
 //! larger moduli the mul_low-based REDC keeps the reduction subquadratic, so Montgomery stays ahead
 //! into the transform range instead of falling behind its own quadratic loop.
 //!
+//! For workloads that hold eight same-modulus problems in flight — primality
+//! testing with independent bases, batch signature verification, CRT shards —
+//! [`Montgomery8x`] processes all eight lanes with one SIMD operation per
+//! modular multiplication.
+//!
 //! **For inverse-heavy workloads, prefer [`modular::Reduced`].** Computing a Montgomery inverse
 //! requires exiting Montgomery form (a REDC), running the extended GCD, then re-entering (a
 //! multiplication plus another REDC); Barrett keeps values in plain form and inverts directly, so
@@ -46,6 +51,7 @@
 
 pub use convert::IntoMontgomeryRing;
 pub use repr::{Montgomery, MontgomeryRepr};
+pub use vec8::Montgomery8x;
 
 mod add;
 pub(crate) mod convert;
@@ -57,3 +63,4 @@ mod pow;
 mod reducer;
 pub(crate) mod repr;
 mod sqrt;
+mod vec8;

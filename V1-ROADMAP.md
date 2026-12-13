@@ -1,6 +1,6 @@
 # dashu Roadmap — v0.6 → v1.0
 
-Last updated: 2026-08-10
+Last updated: 2026-12-12
 
 **Release strategy.** v0.6 is the **breaking-changes testbed**: every planned breaking
 change ships there first, so downstream users can migrate and validate early, and v1.0
@@ -38,6 +38,48 @@ pull-forward above.
   the boundary is explicit and enforceable. As part of this, clarify the status of the
   `tests/*_prop.rs` property tests against the `AGENTS.md` "in-crate tests must use fixed,
   deterministic inputs" rule — fixed-seed / enum-driven, or moved to `fuzz/`.
+
+---
+
+## SIMD backends — v0.6 experimental cycle (closed)
+
+Three opt-in experimental backends shipped across the v0.6 cycle; the `ifma-monty`
+backend is the **last SIMD PR before v1.0**. All are x86-64, 64-bit words only, with
+runtime ISA detection under `std` (`no_std` builds engage a backend solely via
+compile-time `target_feature`), and are stripped from MSRV builds by the drop script.
+Measured numbers live in the per-crate CHANGELOGs.
+
+- **`fma-ntt`** — multiplication/squaring through a two-Proth-prime NTT (radix-2 plus a
+  radix-3 stage for the mixed `3 * 2^k` transform lengths) evaluated on `f64` fused
+  multiply-adds via the `wide` crate; adaptive chunked pipeline for heavily unbalanced
+  products. Requires a target with a native `fma`.
+- **`ifma-ntt`** — the same two-prime NTT on the AVX-512 IFMA lanes
+  (`VPMADD52LUQ`/`HUQ`, one big explicit register/scratch pipeline): mul, sqr, and the
+  chunked pipeline for heavily unbalanced products.
+- **`ifma-monty`** — `monty::Montgomery8x`: eight independent Montgomery residues of one
+  ring per batch (`reduce8`/`one8`/`mul`/`sqr`/`pow`/`residues`). Column-wise
+  Montgomery multiplication with the reduction fused into the column sweep over 52-bit
+  limb-major SoA lanes (the SIMD dimension runs across the eight independent values, so
+  the kernel needs no cross-lane shuffles), and a masked MSB ladder sharing one
+  instruction stream across eight independent exponents. Ring radix constants are
+  precomputed on `MontgomeryRepr` and shared read-only by every batch; scalar fallback
+  for non-IFMA machines, out-of-table limb shapes (≈155..=2077-bit moduli are covered),
+  and every other target. The type is always compiled — the feature only gates the
+  kernel.
+
+One experiment was evaluated and **deliberately dropped**: an IFMA sliding-window
+schoolbook for 20..=49-word balanced single products (prototyped and benchmarked,
+never merged). The register-resident kernel is fast in isolation (~2.5x per call over
+the scalar schoolbook at the largest shapes), but under the library's one-call
+contract every invocation pays radix repacking plus dispatch/wrapper costs that
+consume the entire kernel win — measured end-to-end parity (~1.0x) against the scalar
+ladder. That negative result directly shaped `ifma-monty`: SIMD pays in this library
+when the lanes are filled with independent work and values stay resident in the 52-bit
+domain, not for one-shot small products.
+
+The additive feature API freezes with v1.0. Follow-up work is deferred post-v1.0 (see
+the SIMD list under Post-v1).
+
 ## v1.0 — API freeze
 
 With the one breaking change on the 1.0 path (the signed-`isize` `RBig::pow`) shipped in
@@ -48,6 +90,23 @@ folded back into the v0.6 release cycle (or a v0.7) rather than deferred silentl
 ---
 
 ## Post-v1 — long-term goals
+
+### SIMD follow-ups (deferred from the v0.6 experimental cycle)
+
+- **AVX2 counterparts.** Every v0.6 SIMD backend is AVX-512 IFMA-only; machines without
+  `avx512ifma` run the scalar path. The post-v1 track adds per-lane AVX2 (and/or
+  AVX-512F-only FP-emulated 52-bit) variants of the same algorithms — the 52-bit limb
+  layout, the dispatch scaffolding and the scalar fallbacks are ISA-independent by
+  design, so this is kernel-shaped work, not architecture-shaped. Small-operand
+  one-shot kernels stay out of scope: the dropped sliding-window schoolbook experiment
+  showed the one-call contract cannot carry SIMD there.
+- **`Montgomery8x` breadth** — batched `add`/`sub`/`inv`/`sqrt`, a windowed ladder
+  (and per-batch shared-exponent precomputation, ECM-style), and a bench-driven review
+  of the limb-shape dispatch table.
+- **aarch64 NEON** — no SIMD backend exists for ARM; the `arch/` selection and the
+  runtime-detection pattern are expected to generalize.
+- **`no_std` runtime detection** — ISA probing is `std`-only today; `no_std` builds
+  engage a backend solely via compile-time `target_feature`.
 
 - **Full C `<tgmath.h>` type-generic math surface.** The complete C standard math library
   for *both* real and complex — trig & inverse; hyperbolic & inverse; the exp/log family
@@ -64,8 +123,6 @@ folded back into the v0.6 release cycle (or a v0.7) rather than deferred silentl
   needs care; no algorithm has been sketched yet.
 - **Vector ops** — `dot`/mean helpers. (`Sum` for `CBig` is already exact-accumulating,
   matching `FBig: Sum`; `Product` for `CBig` remains a fold, matching `FBig: Product`.)
-- **SIMD-optimized FFT multiplication.** Leverage the [`wide`](https://crates.io/crates/wide)
-  crate for SIMD FFT-based multiplication. Not considered until v1.0.
 - **High-bits (short-product) multiplication for `dashu-float` `mul`/`sqr`/`cubic`.** These
   currently round the *exact* full product/square/cube — always correctly rounded, but
   O(M(n)) in the operand size regardless of the target precision, which is wasteful when

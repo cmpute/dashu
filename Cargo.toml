@@ -62,6 +62,9 @@ fma-ntt = ["dashu-int/fma-ntt"]
 # SIMD-accelerated IFMA-NTT multiplication forwarding (requires Rust >= 1.89,
 # x86-64, 64-bit words)
 ifma-ntt = ["dashu-int/ifma-ntt"]
+# SIMD-accelerated 8-lane Montgomery arithmetic forwarding (requires Rust >= 1.89,
+# x86-64, 64-bit words)
+ifma-monty = ["dashu-int/ifma-monty"]
 
 # this feature enables all related features related to decimal crates.
 decimal-extras = ["dashu-float/postgres-types", "dashu-float/diesel"]

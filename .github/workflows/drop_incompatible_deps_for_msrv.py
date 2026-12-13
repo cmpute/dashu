@@ -103,6 +103,9 @@ for manifest in ['Cargo.toml', 'integer/Cargo.toml']:
     text = re.sub(
         r'^# SIMD-accelerated IFMA-NTT.*\n(?:^#.*\n)*^ifma-ntt = \[.*\n',
         '', text, flags=re.MULTILINE)
+    text = re.sub(
+        r'^# SIMD-accelerated 8-lane Montgomery.*\n(?:^#.*\n)*^ifma-monty = \[.*\n',
+        '', text, flags=re.MULTILINE)
     open(manifest, 'w').write(text)
 
 if not fma_only:
