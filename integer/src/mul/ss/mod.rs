@@ -629,11 +629,34 @@ fn unwrap_and_accumulate(spec: &mut [Word], p: &Params, prod: &mut [Word]) {
         let off = j * p.m;
         let carry = add::add_in_place(&mut prod[off..], r);
         debug_assert!(!carry, "the accumulator window absorbs every carry");
-        if (r[s] as i64) < 0 {
-            // sign extension: the negative coefficient continues with all
-            // ones above its `s+1` words
-            let borrow = add::sub_one_in_place(&mut prod[off + stride..]);
-            debug_assert!(!borrow, "the accumulator is large enough for the sign extension");
+        // the sign extension of a negative coefficient (−1 from its floor
+        // `off + s+1` upward) is deferred: the floors are recorded implicitly
+        // by the still-negative top words and applied after the loop, where
+        // the ripple costs are amortized over the whole accumulator instead
+        // of sweeping the (mostly zero) tail per coefficient.
+    }
+    // deferred sign extensions: subtract 1 at each negative coefficient's
+    // floor, highest floor first (each floor is distinct and the sum of the
+    // unit subtractions equals the total correction exactly)
+    for j in (0..p.k).rev() {
+        if (spec[j * stride + s] as i64) < 0 {
+            let floor = j * p.m + s + 1;
+            debug_assert!(floor < prod.len(), "the last floor lies inside the accumulator");
+            // subtract 1 at `floor`, rippling upward through zero words; the
+            // marks are visited highest-first so the ripples stay amortized
+            // over the accumulator instead of sweeping the zero tail per
+            // coefficient
+            let mut idx = floor;
+            loop {
+                let word = &mut prod[idx];
+                if *word == 0 {
+                    *word = !0;
+                    idx += 1;
+                } else {
+                    *word -= 1;
+                    break;
+                }
+            }
         }
     }
 }
@@ -1097,6 +1120,88 @@ mod tests {
             let got = r.unpack(&a_t[j * stride..(j + 1) * stride]);
             assert_eq!(got, acc, "negacyclic coefficient j={j}");
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_stage_breakdown() {
+        // 545k×545k-word operands: where does the time go?
+        let la = 545000usize;
+        let p = Params::select((la as u64) * 64, (la as u64) * 64);
+        let stride = p.s + 1;
+        let (k, m, s) = (p.k, p.m, p.s);
+        println!(
+            "params: k_log={} K={} m={} s={} stride={} butterflies/transform={}",
+            p.k_log,
+            k,
+            m,
+            s,
+            stride,
+            k * p.k_log / 2
+        );
+        let mut rng = TestRng(0x5EED);
+        let a = rng.words(la);
+        let mut a_t = vec![0 as Word; k * stride];
+        let mut u = vec![0 as Word; stride];
+        let mut rot = vec![0 as Word; 2 * s + 3];
+        let theta_bits = p.modulus_bits() / k as u64;
+
+        let t0 = std::time::Instant::now();
+        load_coefficients(&mut a_t, &a, m, stride);
+        let load = t0.elapsed().as_millis();
+
+        let t1 = std::time::Instant::now();
+        twist_inputs(&mut a_t, stride, theta_bits, &mut rot);
+        let twist = t1.elapsed().as_millis();
+
+        let t2 = std::time::Instant::now();
+        forward_transform(&mut a_t, &p, &mut u, &mut rot);
+        let fwd = t2.elapsed().as_millis();
+
+        let t3 = std::time::Instant::now();
+        forward_transform(&mut a_t, &p, &mut u, &mut rot);
+        let fwd2 = t3.elapsed().as_millis();
+
+        // isolate the rotation cost: time K·k_log/2 rotations directly
+        let mut probe = vec![0 as Word; stride];
+        probe[0] = 1;
+        let n_rot = k * p.k_log / 2;
+        let t4 = std::time::Instant::now();
+        for i in 0..n_rot {
+            rot_in_place(&mut probe, (i as u64 * theta_bits) % (2 * s as u64 * 64), &mut rot);
+        }
+        let rot_only = t4.elapsed().as_millis();
+
+        let pw_scratch =
+            mul::memory_requirement_exact(2 * s, s).size() / core::mem::size_of::<Word>();
+        let mut alloc =
+            crate::memory::MemoryAllocation::new(memory::array_layout::<Word>(pw_scratch + 16));
+        let mut pw_mem = alloc.memory();
+        let mut pw = vec![0 as Word; 2 * s + 2];
+        let mut b_t = vec![0 as Word; k * stride];
+        load_coefficients(&mut b_t, &b_of(&a), m, stride);
+        forward_transform(&mut b_t, &p, &mut u, &mut rot);
+
+        let t5 = std::time::Instant::now();
+        pointwise_mul(&mut a_t, Some(&b_t), &p, &mut pw, &mut pw_mem, false);
+        let pw_time = t5.elapsed().as_millis();
+
+        let t6 = std::time::Instant::now();
+        inverse_transform(&mut a_t, &p, &mut u, &mut rot);
+        let inv = t6.elapsed().as_millis();
+
+        let mut prod = vec![0 as Word; k * m + s + 8];
+        let t7 = std::time::Instant::now();
+        unwrap_and_accumulate(&mut a_t, &p, &mut prod);
+        let unw = t7.elapsed().as_millis();
+        let _ = (load, twist, fwd2, rot_only, pw_time, inv, unw, &mut prod);
+        println!(
+            "load={load}ms twist={twist}ms fwd={fwd}ms fwd2={fwd2}ms pointwise={pw_time}ms inv={inv}ms unwrap={unw}ms | rot-only {n_rot} rotations={rot_only}ms"
+        );
+    }
+
+    fn b_of(a: &[Word]) -> Vec<Word> {
+        a.to_vec()
     }
 
     #[test]
