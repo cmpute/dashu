@@ -58,6 +58,16 @@
   `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
+- Manually unroll the schoolbook sweep kernels (`add/sub_mul_dword_same_len_in_place`,
+  `add/sub_mul_word_same_len_in_place`) 8 words per iteration via `chunks_exact` with a
+  scalar remainder, shortening the plain one-word-per-iteration loops that LLVM leaves
+  unrolled in the shipped (baseline and runtime-BMI2) builds. Each kernel keeps a scalar
+  loop below its measured break-even (`add` dword: 12 words, `sub` dword: 8, single-word:
+  32) and all sweep variants share one `#[inline(always)]` word step so scalar, chunk and
+  tail loops stay arithmetically identical. In-process kernel sweeps measure 10–12% faster
+  per word from the break-even up (unchanged below it); end to end on x86-64 (default
+  build, runtime BMI2 dispatch): big × small products −10..−11%, balanced products −4..−6%
+  from 24 words up, division with 32-word divisors −13%.
 - Large Montgomery rings (`MontgomeryRepr` with multi-word moduli) reduce with a mul_low-based REDC
   instead of the quadratic fused per-limb loop above a threshold of 640 words (tunable via
   `DASHU_THRESHOLD_REDC_MUL_LOW` under the `tuning` feature; below it the fused loop is unchanged).
