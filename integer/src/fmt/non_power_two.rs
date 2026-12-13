@@ -26,6 +26,55 @@ use core::{
 /// Format in chunks of CHUNK_LEN * digits_per_word.
 const CHUNK_LEN: usize = 16;
 
+/// Decimal digit pairs packed as [tens, ones], indexed by a two-digit value.
+///
+/// Extracting two digits per division halves the serial division chain in the
+/// base-10 digit loops (the divisor 100 rides the same per-word reciprocal as
+/// the single digit 10, at the same cost per step).
+static DECIMAL_PAIRS: [(u8, u8); 100] = {
+    let mut table = [(0u8, 0u8); 100];
+    let mut i = 0;
+    while i < 100 {
+        table[i] = (((i / 10) as u8), ((i % 10) as u8));
+        i += 1;
+    }
+    table
+};
+
+/// Writes `word` in base 10 padded with zeros to exactly `width` digits.
+///
+/// `word` must fit in `width` digits.
+fn write_word_decimal_padded(dw: &mut DigitWriter, word: Word, width: usize) -> fmt::Result {
+    let mut buf = [0u8; 20];
+    let mut w = word;
+    let mut i = buf.len();
+    while w >= 100 {
+        let q = w / 100;
+        let (tens, ones) = DECIMAL_PAIRS[(w - q * 100) as usize];
+        buf[i - 1] = ones;
+        buf[i - 2] = tens;
+        i -= 2;
+        w = q;
+    }
+    if w >= 10 {
+        let (tens, ones) = DECIMAL_PAIRS[w as usize];
+        buf[i - 1] = ones;
+        buf[i - 2] = tens;
+        i -= 2;
+    } else {
+        i -= 1;
+        buf[i] = w as u8;
+    }
+    // zero-pad to the requested width
+    let digits = buf.len() - i;
+    debug_assert!(width >= digits, "word does not fit the requested width");
+    let pad = width - digits;
+    if pad > 0 {
+        dw.write(&[0u8; 20][..pad])?;
+    }
+    dw.write(&buf[i..])
+}
+
 impl InRadixWriter<'_> {
     pub fn fmt_non_power_two(&self, f: &mut Formatter) -> fmt::Result {
         debug_assert!(radix::is_radix_valid(self.radix) && !self.radix.is_power_of_two());
@@ -276,6 +325,14 @@ impl PreparedForFormatting for PreparedMedium {
 
         self.top_group.write(digit_writer)?;
 
+        if self.radix == 10 {
+            // fast path: two-digit table extraction, no per-digit division
+            for group_word in self.low_groups[..self.num_low_groups].iter().rev() {
+                write_word_decimal_padded(digit_writer, *group_word, radix_info.digits_per_word)?;
+            }
+            return Ok(());
+        }
+
         for group_word in self.low_groups[..self.num_low_groups].iter().rev() {
             let mut prepared =
                 PreparedWord::new(*group_word, self.radix, radix_info.digits_per_word);
@@ -391,6 +448,13 @@ impl PreparedLarge {
             }
         }
         assert_eq!(buffer_len, 0);
+
+        if self.radix == 10 {
+            for group in groups.iter().rev() {
+                write_word_decimal_padded(digit_writer, *group, radix_info.digits_per_word)?;
+            }
+            return Ok(());
+        }
 
         for group in groups.iter().rev() {
             let mut prepared = PreparedWord::new(*group, self.radix, radix_info.digits_per_word);

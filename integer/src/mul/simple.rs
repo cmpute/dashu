@@ -77,19 +77,16 @@ fn add_mul_word_step(x: &mut Word, y: Word, mult: Word, carry: &mut Word) {
 /// One word of the sweep `words[k] -= mult * rhs[k]` in the `carry_plus_max`
 /// representation (see [`sub_mul_word_same_len_in_place`]).
 #[inline(always)]
-fn sub_mul_word_step(x: &mut Word, y: Word, mult: Word, carry_plus_max: &mut Word) {
-    // Compute val = x - mult * y + carry_plus_max - MAX + (MAX << BITS)
-    // val >= 0 - MAX * MAX - MAX + MAX*(MAX+1) = 0
-    // val <= MAX - 0 + MAX - MAX + MAX*(MAX+1) = DoubleWord::MAX
-    // This fits exactly in DoubleWord!
-    // We have to be careful to calculate in the correct order to avoid overflow.
-    let v = extend_word(*x)
-        + extend_word(*carry_plus_max)
-        + (double_word(0, Word::MAX) - extend_word(Word::MAX))
-        - extend_word(mult) * extend_word(y);
-    let (v_lo, v_hi) = split_dword(v);
-    *x = v_lo;
-    *carry_plus_max = v_hi;
+fn sub_mul_word_step(x: &mut Word, y: Word, mult: Word, borrow: &mut Word) {
+    // x -= mult * y + borrow (mod 2^64); the borrow accumulates the high half
+    // of the product plus the subtraction underflows. The wrap-around form
+    // keeps the per-word dependency to two single-word subtractions instead
+    // of a double-word offset-carry chain.
+    let (plo, phi) = split_dword(extend_word(mult) * extend_word(y));
+    let (v, under1) = x.overflowing_sub(plo);
+    let (v, under2) = v.overflowing_sub(*borrow);
+    *x = v;
+    *borrow = phi + under1 as Word + under2 as Word;
 }
 
 /// words += mult * rhs
@@ -155,20 +152,22 @@ pub fn sub_mul_word_same_len_in_place(words: &mut [Word], mult: Word, rhs: &[Wor
         return 0;
     }
 
-    // carry is in -Word::MAX..0
-    // carry_plus_max = carry + Word::MAX
-    let mut carry_plus_max = Word::MAX;
+    // a[i] -= mult * b[i] + borrow (mod 2^64), with the borrow accumulating
+    // the high half of the product plus the subtraction underflows. The
+    // wrap-around subtraction keeps the per-word dependency to two
+    // single-word subtractions instead of a double-word offset-carry chain.
+    let mut borrow = 0;
     if words.len() < UNROLL_WORD_MIN_LEN {
         for (a, b) in words.iter_mut().zip(rhs.iter()) {
-            sub_mul_word_step(a, *b, mult, &mut carry_plus_max);
+            sub_mul_word_step(a, *b, mult, &mut borrow);
         }
-        return Word::MAX - carry_plus_max;
+        return borrow;
     }
     let mut w_chunks = words.chunks_exact_mut(8);
     let mut r_chunks = rhs.chunks_exact(8);
     for (wc, rc) in (&mut w_chunks).zip(&mut r_chunks) {
         for j in 0..8 {
-            sub_mul_word_step(&mut wc[j], rc[j], mult, &mut carry_plus_max);
+            sub_mul_word_step(&mut wc[j], rc[j], mult, &mut borrow);
         }
     }
     for (a, b) in w_chunks
@@ -176,9 +175,9 @@ pub fn sub_mul_word_same_len_in_place(words: &mut [Word], mult: Word, rhs: &[Wor
         .iter_mut()
         .zip(r_chunks.remainder().iter())
     {
-        sub_mul_word_step(a, *b, mult, &mut carry_plus_max);
+        sub_mul_word_step(a, *b, mult, &mut borrow);
     }
-    Word::MAX - carry_plus_max
+    borrow
 }
 
 /// c += sign * a * b

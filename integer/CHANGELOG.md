@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+- `to_string` in base 10 extracts two digits per division via a pair table in
+  the medium/large formatting paths (was one serial division per digit), and
+  the schoolbook division's multiply-subtract kernel uses a wrap-around
+  borrow chain instead of a double-word offset-carry chain.
+
 ### Add
 - Experimental `fma-ntt` feature: a single-threaded multiplication/squaring backend for 64-bit
   words that runs two radix-2 NTTs over Proth primes near 2⁵⁰ with the modular arithmetic

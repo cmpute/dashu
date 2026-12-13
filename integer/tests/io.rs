@@ -463,6 +463,37 @@ fn test_ibig_debug() {
 }
 
 #[test]
+fn test_decimal_roundtrip_multi_word() {
+    use std::str::FromStr;
+    // deterministic xorshift walk over multi-word numbers across the
+    // PreparedMedium/PreparedLarge boundaries (base 10 fast paths)
+    let mut x = 0x1234_5678_9abc_def0u64;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    for words in [
+        1usize, 2, 3, 5, 9, 15, 16, 17, 24, 31, 33, 63, 64, 65, 100, 300, 1000,
+    ] {
+        let mut words_vec = Vec::with_capacity(words);
+        for _ in 0..words {
+            // truncate to the platform word width; the value stays arbitrary
+            words_vec.push(next() as Word);
+        }
+        let a = UBig::from_words(&words_vec);
+        let s = a.to_string();
+        assert_eq!(UBig::from_str(&s).unwrap(), a, "decimal round trip at {words} words");
+        // the generic (non-fast-path) radix also must be unaffected
+        let s36 = a.in_radix(36).to_string();
+        assert_eq!(UBig::from_str_radix(&s36, 36).unwrap(), a);
+        let s16 = a.in_radix(16).to_string();
+        assert_eq!(UBig::from_str_radix(&s16, 16).unwrap(), a);
+    }
+}
+
+#[test]
 fn test_string_roundtrip() {
     use std::str::FromStr;
 
