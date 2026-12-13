@@ -56,6 +56,7 @@ use crate::memory::{self, Memory};
 use crate::{add, Sign};
 use alloc::alloc::Layout;
 
+use super::helpers;
 use field::{Prime, INV_P0_MOD_P1, P0, P1, PRIMES, R};
 use isa::Isa;
 use num_modular::{ModularCoreOps, ModularUnaryOps};
@@ -234,6 +235,408 @@ pub(crate) fn memory_requirement_envelope(total_cap: usize) -> Layout {
     memory::array_layout::<Word>(total_words)
 }
 
+// ---- chunked pipeline for heavily unbalanced products (ratio >= 3) ----
+//
+// The short operand's spectra are transformed once per prime and reused
+// across every chunk of the long operand; the per-stage twiddle tables
+// are built once per prime and reused too (persistent stage-major
+// tables, see `transform::build_stage_tables`). This mirrors the
+// FMA-NTT's chunked pipeline; it serves the shapes the single-shot
+// engine's windows exclude — the transform-length cliffs (whose
+// utilization the 5/8 floor rejects for one big convolution) and the
+// extreme ratios beyond the measured 20:1 bound (where the single-shot
+// working set outgrows the cache: at 50:1 the chunked FMA-NTT measured
+// 26% ahead of the single-shot IFMA engine).
+
+/// Transform parameters for one chunked (heavily unbalanced, ratio >= 3)
+/// multiplication.
+///
+/// The short operand is packed and transformed once per prime; the long
+/// operand is processed in chunks of `chunk_words` words, each chunk
+/// convolved against the cached spectra at the same transform length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChunkedPlan {
+    /// Digit width in bits.
+    pub(crate) b: u32,
+    /// Digit count of one long-operand chunk.
+    pub(crate) m: usize,
+    /// Digit count of the short operand.
+    pub(crate) n: usize,
+    /// Significant convolution coefficients per chunk: `m + n - 1`.
+    pub(crate) t: usize,
+    /// Transform length, a power of two `>= max(t, 2)`.
+    pub(crate) len: usize,
+    /// Long-operand chunk size in words (`>= lb`, chosen jointly with
+    /// `len` by the planner).
+    pub(crate) chunk_words: usize,
+}
+
+/// Select the transform parameters for a chunked multiplication with
+/// operands of `la >= 2 * lb >= lb` words, or `None` when no digit width
+/// fits the two-prime capacity.
+///
+/// The digit width is the widest feasible one: it minimizes the digit
+/// count (hence the pack/pointwise/CRT work) and maximizes the words any
+/// transform length can hold. The chunk length and transform length are
+/// then chosen jointly — inheriting the integer NTT's fixed `2 * lb`
+/// chunking can push the chunk convolution just past a length doubling.
+/// A chunk of `w` words at digit width `b` needs `ceil(64w/b) + n - 1`
+/// convolution points, so a length `len` holds at most
+/// `(len - n + 1) * b / 64` words per chunk; candidates are scored by
+/// [`chunk_transform_butterflies`] plus the calibrated
+/// [`tail_dispatch_cost`]. Unlike the FMA-NTT planner this version only
+/// produces pure power-of-two lengths (the IFMA drivers have no radix-3
+/// stage yet).
+pub(crate) fn plan_chunked(la: usize, lb: usize) -> Option<ChunkedPlan> {
+    if la == 0 || lb == 0 {
+        return None;
+    }
+    let lb_bits = lb as u64 * u64::from(Word::BITS);
+    let capacity: u128 = (P0 as u128) * (P1 as u128);
+
+    for b in (MIN_DIGIT_BITS..=MAX_DIGIT_BITS_TWO_PRIME).rev() {
+        let n = (lb_bits + u64::from(b) - 1) / u64::from(b);
+        let digit_max = (1u128 << b) - 1;
+        let coeff_bound = (capacity - 1) / (digit_max * digit_max);
+        if n as u128 > coeff_bound {
+            continue;
+        }
+        if let Some(plan) = best_chunked_shape(la, lb, b, n as usize) {
+            return Some(plan);
+        }
+        // No shape at this width fits under MAX_LEN_POINTS; a narrower
+        // width only produces more digits and a longer convolution, so
+        // there is nothing to try below.
+        return None;
+    }
+    None
+}
+
+/// Montgomery-multiply count of one transform of `len` points — the
+/// planner's cost unit: `(len / 2) * log2(len)` radix-2 butterflies for
+/// the power-of-two lengths this backend produces.
+fn transform_mulmods(len: usize) -> u64 {
+    debug_assert!(len.is_power_of_two());
+    (len as u64 / 2) * u64::from(len.trailing_zeros())
+}
+
+/// Butterfly count of one plan's chunk transforms: per prime, the short
+/// operand's forward transform once plus a forward/inverse pair per full
+/// chunk, two primes in total; a transform of `len` points costs
+/// `(len / 2) * log2(len)` radix-2 butterflies.
+fn chunk_transform_butterflies(la: usize, chunk_words: usize, len: usize) -> u64 {
+    let fulls = (la / chunk_words) as u64;
+    2u64.saturating_mul(1 + 2 * fulls)
+        .saturating_mul(transform_mulmods(len))
+}
+
+/// Relative cost of a plan's tail re-dispatch, on the butterfly scale of
+/// [`chunk_transform_butterflies`]. The tail `(ta, tb)` re-enters the
+/// dispatcher as a fresh multiply through the ladder; the estimate
+/// prices it as a transform-based multiply at the integer NTT's 48-bit
+/// packing over two primes, weighted by 5/2 for the per-butterfly work a
+/// one-shot multiply pays and the chunk loop amortizes (pack, pointwise,
+/// CRT, write-back). The 48-bit width and the 5/2 weight are the
+/// FMA-NTT's calibrated constants, which rank its measured plans
+/// correctly; they price this engine's identically-shaped tails.
+fn tail_dispatch_cost(ta: usize, tb: usize) -> u64 {
+    let (ta, tb) = if ta >= tb { (ta, tb) } else { (tb, ta) };
+    if ta == 0 {
+        return 0;
+    }
+    let word_bits = u64::from(Word::BITS);
+    let digits_a = (ta as u64 * word_bits + 47) / 48;
+    let digits_b = (tb as u64 * word_bits + 47) / 48;
+    let t = digits_a + digits_b - 1;
+    let len = t.max(2).next_power_of_two();
+    5u64.saturating_mul(len / 2)
+        .saturating_mul(u64::from(len.trailing_zeros()))
+}
+
+/// Best `(len, chunk_words)` pair at the given digit width, or `None`
+/// when no candidate fits under [`MAX_LEN_POINTS`].
+///
+/// For each candidate length, three chunkings are considered: the
+/// integer scheme's `2 * lb`, the length's full chunk capacity
+/// `(len - n + 1) * b / 64` words, and an aligned equal-chunk split of
+/// `la` (no tail). Scoring is by [`chunk_transform_butterflies`]; exact
+/// ties prefer the larger chunk (fewer fixed per-chunk costs).
+fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedPlan> {
+    let word_bits = u64::from(Word::BITS);
+    let bits = u64::from(b);
+    let (la64, lb64) = (la as u64, lb as u64);
+    // Longest useful transform: the shortest power-of-two length past
+    // the convolution of one 2*lb chunk (smaller chunks never need more
+    // points).
+    let m_base = (2 * lb64 * word_bits + bits - 1) / bits;
+    let t_base = m_base.checked_add(n as u64)?.checked_sub(1)?;
+    if t_base > MAX_LEN_POINTS {
+        return None;
+    }
+    let len_max = t_base.max(2).next_power_of_two();
+
+    let mut best: Option<(u64, ChunkedPlan)> = None;
+    let mut consider = |len: u64, chunk: u64| {
+        if chunk < lb64 || chunk > la64 {
+            return; // chunk-callback contract, and at least one full chunk
+        }
+        let m = (chunk * word_bits + bits - 1) / bits;
+        let t = m + n as u64 - 1;
+        if t > len {
+            return;
+        }
+        let mut score = chunk_transform_butterflies(la, chunk as usize, len as usize);
+        let tail = la64 % chunk;
+        if tail > 0 {
+            let (ta, tb) = if tail >= lb64 {
+                (tail, lb64)
+            } else {
+                (lb64, tail)
+            };
+            score = score.saturating_add(tail_dispatch_cost(ta as usize, tb as usize));
+        }
+        let plan = ChunkedPlan {
+            b,
+            m: m as usize,
+            n,
+            t: t as usize,
+            len: len as usize,
+            chunk_words: chunk as usize,
+        };
+        let better = match &best {
+            None => true,
+            Some((bs, bp)) => score < *bs || (score == *bs && plan.chunk_words > bp.chunk_words),
+        };
+        if better {
+            best = Some((score, plan));
+        }
+    };
+
+    let mut len = 2u64;
+    while len <= len_max {
+        if len + 1 >= n as u64 {
+            // Maximum words one chunk may hold at this length.
+            let cap = (len + 1 - n as u64) * bits / word_bits;
+            consider(len, 2 * lb64); // the integer scheme's chunking
+            consider(len, cap); // full capacity chunk
+                                // Aligned chunking: equal chunks that divide `la` (no tail).
+                                // cap == 0 means the length cannot hold a single word per
+                                // chunk; checked arithmetic simply skips it.
+            let fulls = cap
+                .checked_sub(1)
+                .and_then(|c| la64.checked_add(c))
+                .and_then(|v| v.checked_div(cap));
+            if let Some(fulls) = fulls {
+                let chunk = la64 / fulls;
+                if chunk * fulls == la64 {
+                    consider(len, chunk);
+                }
+            }
+        }
+        len *= 2;
+    }
+    best.map(|(_, plan)| plan)
+}
+
+/// Exact scratch budget of one [`add_signed_product_chunked`] call with
+/// this shape: the long-lived cached spectra and persistent stage
+/// twiddle tables (both primes' b-hat plus a forward/inverse table
+/// pair), the per-chunk residues, product, work array, plus the tail
+/// re-dispatch budget (the chunk loop's tail re-enters the ladder while
+/// the spectra stay alive, so it adds up).
+pub(crate) fn memory_requirement_chunked_plan(plan: &ChunkedPlan, la: usize, lb: usize) -> Layout {
+    // b-hat (2 * len) + stage tables (4 * (len - 1)) + work array (len),
+    // all one Word per element at 64-bit words; residues (2 * t) and the
+    // per-chunk product (chunk_words + lb), in Words.
+    let own_words =
+        (2 * plan.len + 4 * (plan.len - 1) + plan.len) + 2 * plan.t + plan.chunk_words + lb + 64;
+    let own = memory::array_layout::<Word>(own_words);
+    let tail = la % plan.chunk_words;
+    if tail == 0 {
+        return own;
+    }
+    // The tail re-dispatches through `add_signed_mul` exactly like the
+    // integer NTT's chunk loop (see `add_signed_mul_split_into_chunks`).
+    let (ta, tb) = if tail >= lb { (tail, lb) } else { (lb, tail) };
+    let tail_layout = super::memory_chain_budget(ta, tb);
+    memory::add_layout(own, tail_layout)
+}
+
+/// Monotone upper bound of [`memory_requirement_chunked_plan`] over every
+/// chunked shape with smaller operand `<= smaller_cap` words (the bound
+/// is independent of the total).
+///
+/// Every plan at this smaller side has `len <= len_cap` (the largest
+/// candidate length is the `2 * smaller` chunk's convolution at the
+/// narrowest digit width — the candidate lengths never exceed it) and
+/// `chunk_words <= cc`: a chunk of `w` words needs
+/// `ceil(64 w / b) + n - 1 <= len` points at digit width `b <= 45`, so
+/// `w <= (len_cap + 1) * 45 / 64`. Both bounds depend only on the
+/// smaller side, so the envelope is independent of (and monotone in) the
+/// total.
+///
+/// The tail `(ta, tb)` re-dispatches through the ladder with
+/// `ta < cc, tb <= smaller_cap`; its own sides can still sit at a ratio
+/// of 3 or more, so one nested chunked level is modeled explicitly.
+/// Deeper nesting is guarded empirically rather than by chunk geometry
+/// alone: an exhaustive sweep of the exact dispatch chain (a in
+/// `[3b, 5b)`, b in `[1000, 12500]`, ~22M shapes) never nested a chunked
+/// pipeline more than one level, and the envelope-dominance tests
+/// re-check the sampled shapes against this envelope on every build. The
+/// exact per-shape budgets recurse through the whole chain and are exact
+/// at any depth; only this closed-form envelope leans on the sweep. One
+/// nested plan's own budget plus the chunk-free envelope therefore
+/// dominates the swept shapes, and level 0's own budget is alive through
+/// both, giving `own + (own + plain)`.
+pub(crate) fn memory_requirement_chunked_envelope(smaller_cap: usize) -> Layout {
+    let bits_cap = smaller_cap as u128 * 3 * u128::from(Word::BITS);
+    let t_cap =
+        u64::try_from((bits_cap + u128::from(MIN_DIGIT_BITS) - 1) / u128::from(MIN_DIGIT_BITS))
+            .unwrap_or(u64::MAX)
+            .min(MAX_LEN_POINTS);
+    let len_cap = t_cap.max(2).next_power_of_two().min(MAX_LEN_POINTS);
+    let cc = u64::try_from(
+        u128::from(len_cap.saturating_add(1)) * u128::from(MAX_DIGIT_BITS_TWO_PRIME)
+            / u128::from(Word::BITS),
+    )
+    .unwrap_or(u64::MAX);
+    // b-hat (2*len) + stage tables (4*len) + work array (len); residues
+    // (2*t), the chunk product (chunk + smaller), slack.
+    let own_words = (2 * len_cap + 4 * len_cap + len_cap) as usize
+        + t_cap as usize * 2
+        + cc.saturating_add(smaller_cap as u64) as usize
+        + 64;
+    let own = memory::array_layout::<Word>(own_words);
+    let plain = super::memory_chain_budget_envelope_without_chunked(
+        usize::try_from(cc.saturating_add(smaller_cap as u64)).unwrap_or(usize::MAX),
+        smaller_cap,
+    );
+    memory::add_layout(own, memory::add_layout(own, plain))
+}
+
+/// `c += sign * a * b` under the given chunked plan (`a >= 2 * b` words
+/// as presented to [`plan_chunked`]).
+///
+/// The short operand's spectra are transformed once per prime and reused
+/// across all chunks of the long operand; the persistent per-prime
+/// stage twiddle tables are built once and reused by every transform.
+/// Each chunk convolution is reconstructed through the two-prime Garner
+/// and accumulated into its slice of `c` at the chunk's bit offset; the
+/// tail re-dispatches through the ladder. Returns the carry/borrow of
+/// the accumulation.
+#[must_use]
+pub(crate) fn add_signed_product_chunked(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    b: &[Word],
+    plan: &ChunkedPlan,
+    memory: &mut Memory<'_>,
+) -> SignedWord {
+    debug_assert!(c.len() == a.len() + b.len());
+    debug_assert!(a.len() >= b.len());
+    // The plan must describe exactly these operand lengths.
+    debug_assert_eq!(
+        crate::mul::ntt::coeff_count(plan.chunk_words as u64 * u64::from(Word::BITS), plan.b),
+        plan.m
+    );
+    debug_assert_eq!(
+        crate::mul::ntt::coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.b),
+        plan.n
+    );
+    if crate::mul::ntt::bit_len(a) == 0 || crate::mul::ntt::bit_len(b) == 0 {
+        return 0;
+    }
+    let Some(isa) = supported() else {
+        unreachable!("chunked plans are only routed when the ISA is supported")
+    };
+    let log_len = plan.len.trailing_zeros();
+
+    let prod_words = plan.chunk_words + b.len();
+    let (b_hat, mut mem) = memory.allocate_slice_fill::<u64>(2 * plan.len, 0);
+    // Persistent stage-major twiddle tables, one forward/inverse pair per
+    // prime: built once and reused by every chunk (and by the b-hat
+    // transforms).
+    let (tables, mut mem) = mem.allocate_slice_fill::<u64>(4 * (plan.len - 1), 0);
+    let (residues, mut mem) = mem.allocate_slice_fill::<u64>(2 * plan.t, 0);
+    let (prod, mut mem) = mem.allocate_slice_fill::<Word>(prod_words, 0);
+    let (work_a, mut mem) = mem.allocate_slice_fill::<u64>(plan.len, 0);
+    let (b_hat0, b_hat1) = b_hat.split_at_mut(plan.len);
+    let (fwd0, rest) = tables.split_at_mut(plan.len - 1);
+    let (inv0, rest) = rest.split_at_mut(plan.len - 1);
+    let (fwd1, inv1) = rest.split_at_mut(plan.len - 1);
+    debug_assert_eq!(inv1.len(), plan.len - 1);
+    // The pipeline's scaling constants (see the balanced pipeline): one
+    // per prime, reused across the whole chunk loop.
+    let mut c_consts = [0u64; 2];
+    for (pi, &prime) in PRIMES.iter().enumerate() {
+        let linv = (plan.len as u64)
+            .invm(&prime.p)
+            .expect("len < p is invertible");
+        c_consts[pi] = R.mulm(&R, &prime.p).mulm(&linv, &prime.p);
+        let (fwd, inv) = if pi == 0 {
+            (&mut fwd0[..], &mut inv0[..])
+        } else {
+            (&mut fwd1[..], &mut inv1[..])
+        };
+        transform::build_stage_tables(fwd, inv, log_len, prime, isa);
+    }
+
+    // Transform the short operand once per prime; the spectra stay alive
+    // (and are reused) across the whole chunk loop.
+    for (pi, &prime) in PRIMES.iter().enumerate() {
+        let b_hat_pi = if pi == 0 {
+            &mut b_hat0[..]
+        } else {
+            &mut b_hat1[..]
+        };
+        crate::arch::pack::pack(b_hat_pi, b, plan.b, plan.len);
+        let fwd = if pi == 0 { &fwd0[..] } else { &fwd1[..] };
+        transform::forward_with_table(b_hat_pi, log_len, prime, isa, fwd);
+    }
+
+    // Each chunk's product is reconstructed into the fresh per-chunk
+    // `prod` at local bit offsets and accumulated into the callback's
+    // `c_slice`, which the split helper already positions at the chunk's
+    // stride.
+    let mut chunk_loop = |c_slice: &mut [Word],
+                          sign: Sign,
+                          a_chunk: &[Word],
+                          _b: &[Word],
+                          _mem: &mut Memory|
+     -> SignedWord {
+        if crate::mul::ntt::bit_len(a_chunk) == 0 {
+            return 0;
+        }
+        for (pi, &prime) in PRIMES.iter().enumerate() {
+            crate::arch::pack::pack(work_a, a_chunk, plan.b, plan.len);
+            let fwd = if pi == 0 { &fwd0[..] } else { &fwd1[..] };
+            transform::forward_with_table(work_a, log_len, prime, isa, fwd);
+            let b_hat_pi = if pi == 0 { &b_hat0[..] } else { &b_hat1[..] };
+            transform::pointwise_mul(work_a, b_hat_pi, prime, isa);
+            let inv = if pi == 0 { &inv0[..] } else { &inv1[..] };
+            transform::inverse_with_table(work_a, log_len, prime, isa, inv);
+            transform::scale(work_a, plan.t, c_consts[pi], prime, isa);
+            // Cyclic convolution of zero-padded digits: coefficients at
+            // or past `t` are exactly zero.
+            debug_assert!(work_a[plan.t..].iter().all(|&x| x == 0));
+            residues[pi * plan.t..(pi + 1) * plan.t].copy_from_slice(&work_a[..plan.t]);
+        }
+        prod.fill(0);
+        write_garner(&residues[..plan.t], &residues[plan.t..], plan.t, plan.b, prod);
+        add::add_signed_in_place(c_slice, sign, prod)
+    };
+    helpers::add_signed_mul_split_into_chunks(
+        c,
+        sign,
+        a,
+        b,
+        plan.chunk_words,
+        &mut mem,
+        &mut chunk_loop,
+    )
+}
+
 /// One scratch block of a single call, carved from the bump allocator in
 /// exactly the order [`memory_requirement_plan`] reserves it for: the
 /// zeroed product, the first prime's residues, the transform arrays, and
@@ -294,14 +697,14 @@ unsafe fn run_prime_mul(
     if first {
         residues[..plan.t].copy_from_slice(&work_a[..plan.t]);
     } else {
-        write_garner(residues, work_a, plan, prod);
+        write_garner(residues, work_a, plan.t, plan.b, prod);
     }
 }
 
 /// The second prime's Garner combine: one reconstructed coefficient per
 /// digit offset, with carry ripple into `prod`.
-fn write_garner(r0s: &[u64], r1s: &[u64], plan: &Plan, prod: &mut [Word]) {
-    for (k, (&r0, &r1)) in r0s[..plan.t].iter().zip(&r1s[..plan.t]).enumerate() {
+fn write_garner(r0s: &[u64], r1s: &[u64], t: usize, b: u32, prod: &mut [Word]) {
+    for (k, (&r0, &r1)) in r0s[..t].iter().zip(&r1s[..t]).enumerate() {
         let ck = garner_two(r0, r1);
         debug_assert!(
             ck < (P0 as u128) * (P1 as u128),
@@ -310,7 +713,7 @@ fn write_garner(r0s: &[u64], r1s: &[u64], plan: &Plan, prod: &mut [Word]) {
         crate::arch::shift_add::add_shifted_bits(
             prod,
             &[ck as u64, (ck >> 64) as u64],
-            k as u64 * plan.b as u64,
+            k as u64 * b as u64,
         );
     }
 }
@@ -410,7 +813,7 @@ pub(crate) fn square_into_zeroed(
         if pi == 0 {
             residues[..plan.t].copy_from_slice(&work_a[..plan.t]);
         } else {
-            write_garner(residues, work_a, plan, prod);
+            write_garner(residues, work_a, plan.t, plan.b, prod);
         }
     }
 
@@ -827,6 +1230,104 @@ mod tests {
             .unwrap_or_else(|| "-".repeat(10))
     }
 
+    #[test]
+    fn test_chunked_plan_shapes() {
+        // The classic cliff shape: the single-shot engine lands on len
+        // 16384 at 62% utilization, the chunked planner picks a shorter
+        // well-utilized chunking instead.
+        let plan = plan_chunked(6000, 1000).expect("feasible");
+        assert_eq!(plan.n, (1000 * 64 + 43) / 44);
+        assert!(plan.len.is_power_of_two());
+        assert!(plan.t <= plan.len);
+        assert_eq!(plan.t, plan.m + plan.n - 1);
+        assert!(plan.chunk_words >= 1000);
+        // A beyond-bound ratio: the chunk stays at least the short side
+        // (the helper's contract) and at most the long side (at least one
+        // full chunk).
+        let plan = plan_chunked(100_000, 2_000).expect("feasible");
+        assert!(plan.chunk_words >= 2000 && plan.chunk_words <= 100_000);
+        // Every chunking candidate divides cleanly or leaves a handled tail.
+        assert_eq!(plan_chunked(0, 5), None);
+        assert_eq!(plan_chunked(5, 0), None);
+    }
+
+    #[test]
+    fn test_chunked_budget_is_exact() {
+        for (la, lb) in [(6000usize, 1000usize), (100000, 2000), (48000, 8000)] {
+            let plan = plan_chunked(la, lb).expect("feasible");
+            let layout = memory_requirement_chunked_plan(&plan, la, lb);
+            let expected = 2 * plan.len
+                + 4 * (plan.len - 1)
+                + plan.len
+                + 2 * plan.t
+                + plan.chunk_words
+                + lb
+                + 64
+                + if la % plan.chunk_words == 0 {
+                    0
+                } else {
+                    let tail = la % plan.chunk_words;
+                    let (ta, tb) = if tail >= lb { (tail, lb) } else { (lb, tail) };
+                    crate::mul::memory_chain_budget(ta, tb).size() / core::mem::size_of::<Word>()
+                };
+            assert_eq!(layout.size(), expected * core::mem::size_of::<Word>());
+        }
+        // The envelope dominates every shape at its smaller side.
+        for lb in [1000usize, 2000, 4000, 8000] {
+            for la in [lb * 3, lb * 4, lb * 6, lb * 20, lb * 50] {
+                let Some(plan) = plan_chunked(la, lb) else {
+                    continue;
+                };
+                let exact = memory_requirement_chunked_plan(&plan, la, lb);
+                let env = memory_requirement_chunked_envelope(lb);
+                assert!(
+                    env.size() >= exact.size(),
+                    "envelope {} < exact {} at {}x{}",
+                    env.size(),
+                    exact.size(),
+                    la,
+                    lb
+                );
+            }
+        }
+        // Monotone in the cap.
+        let mut prev = 0usize;
+        for cap in [500usize, 1000, 2000, 4000, 8000] {
+            let env = memory_requirement_chunked_envelope(cap).size();
+            assert!(env >= prev);
+            prev = env;
+        }
+    }
+
+    /// The chunked pipeline through the production entry against the
+    /// schoolbook oracle, covering the two regimes it serves: the cliff
+    /// shapes (single-shot utilization floor) and the beyond-20:1
+    /// ratios. Skipped on machines without an IFMA path.
+    #[test]
+    fn test_chunked_end_to_end_matches_schoolbook() {
+        let Some(_isa) = super::supported() else {
+            return;
+        };
+        let mut state = 0x5157_1a5e_d00d_beefu64;
+        for (long, short) in [
+            (6000usize, 1000usize),
+            (6000, 1000),
+            (100000, 2000),
+            (40000, 4000),
+        ] {
+            let a = random_words(long, &mut state);
+            let b = random_words(short, &mut state);
+            let plan = plan_chunked(long, short).expect("feasible");
+            let layout = memory_requirement_chunked_plan(&plan, long, short);
+            let mut allocation = crate::memory::MemoryAllocation::new(layout);
+            let mut memory = allocation.memory();
+            let mut c = vec![0 as Word; long + short];
+            let _carry =
+                add_signed_product_chunked(&mut c, Sign::Positive, &a, &b, &plan, &mut memory);
+            assert_eq!(c, schoolbook_mul(&a, &b), "{}x{} words", long, short);
+        }
+    }
+
     /// Threshold-setting benchmark, mirroring the FMA-NTT's `crossover`
     /// bench: geometric size sweep of balanced multiplications and squares
     /// against the FMA-NTT engine (when compiled in — build with
@@ -1046,6 +1547,10 @@ mod tests {
             if let Some(plan) = plan_shape(la, lb, Op::Mul) {
                 best = crate::memory::max_layout(best, memory_requirement_plan(&plan, la + lb));
             }
+            if let Some(plan) = plan_chunked(la, lb) {
+                best =
+                    crate::memory::max_layout(best, memory_requirement_chunked_plan(&plan, la, lb));
+            }
             #[cfg(all(feature = "fma-ntt", target_feature = "fma"))]
             {
                 if let Some(plan) = crate::mul::fma_ntt::plan(la, lb, crate::mul::fma_ntt::Op::Mul)
@@ -1112,7 +1617,7 @@ mod tests {
         // | 5 default
         println!("=== multiplication, asymmetric (short x long) ===");
         println!(
-            "{:>6} {:>6} {:>4} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}",
+            "{:>6} {:>6} {:>4} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}",
             "short",
             "long",
             "b",
@@ -1121,19 +1626,21 @@ mod tests {
             "fma(ms)",
             "fma-ck(ms)",
             "ifma(ms)",
+            "ifma-ck(ms)",
             "default(ms)"
         );
-        println!("{}", "-".repeat(90));
+        println!("{}", "-".repeat(101));
         for &(lb, la) in shapes {
             let a = words(la, 1);
             let b = words(lb, 2);
             let layout = combined_layout(la, lb);
             let plan = plan_shape(la, lb, Op::Mul).expect("feasible plan");
 
-            // declared before `eng`: the chunked closures borrow it, and
-            // the borrow must outlive the interleaved runner
+            // declared before `eng`: the chunked closures borrow them,
+            // and the borrows must outlive the interleaved runner
             #[cfg(all(feature = "fma-ntt", target_feature = "fma"))]
-            let chunked = crate::mul::fma_ntt::plan_chunked(la, lb);
+            let fma_chunked = crate::mul::fma_ntt::plan_chunked(la, lb);
+            let chunked = plan_chunked(la, lb);
             let mut eng = Interleaved::new();
             // the Toom-4x2 kernel asserts its band; only measurable there
             let in_band = crate::mul::toom_4_2::in_band(la, lb);
@@ -1164,14 +1671,19 @@ mod tests {
                 );
             }));
             #[cfg(all(feature = "fma-ntt", target_feature = "fma"))]
-            if chunked.is_some() {
+            if fma_chunked.is_some() {
                 eng.push(Box::new(|| {
-                    let chunked = chunked.as_ref().expect("feasibility checked above");
+                    let fma_chunked = fma_chunked.as_ref().expect("feasibility checked above");
                     let mut alloc = crate::memory::MemoryAllocation::new(layout);
                     let mut mem = alloc.memory();
                     let mut c = vec![0 as Word; la + lb];
                     let _ = crate::mul::fma_ntt::add_signed_product_chunked(
-                        &mut c, Positive, &a, &b, chunked, &mut mem,
+                        &mut c,
+                        Positive,
+                        &a,
+                        &b,
+                        fma_chunked,
+                        &mut mem,
                     );
                 }));
             }
@@ -1181,6 +1693,15 @@ mod tests {
                 let mut c = vec![0 as Word; la + lb];
                 let _ = add_signed_product(&mut c, Positive, &a, &b, &plan, &mut mem);
             }));
+            if chunked.is_some() {
+                eng.push(Box::new(|| {
+                    let chunked = chunked.as_ref().expect("feasibility checked above");
+                    let mut alloc = crate::memory::MemoryAllocation::new(layout);
+                    let mut mem = alloc.memory();
+                    let mut c = vec![0 as Word; la + lb];
+                    let _ = add_signed_product_chunked(&mut c, Positive, &a, &b, chunked, &mut mem);
+                }));
+            }
             eng.push(Box::new(|| {
                 let mut alloc = crate::memory::MemoryAllocation::new(layout);
                 let mut mem = alloc.memory();
@@ -1189,27 +1710,57 @@ mod tests {
             }));
             eng.run(5);
 
-            // columns shift by one while the band kernel is absent
-            let toom42 = in_band.then(|| eng.get(0)).flatten();
-            let ntt_i = if in_band { 1 } else { 0 };
-            let fma_i = ntt_i + 1;
-            let ifma_i = fma_i
-                + if cfg!(all(feature = "fma-ntt", target_feature = "fma")) {
-                    2
-                } else {
-                    1
-                };
+            // Columns: toom42(cond) | intntt | fma(cond) | fma-ck(cond)
+            // | ifma | ifma-ck(cond) | default. Re-derive each column's
+            // index from what was actually pushed.
+            let mut idx = 0usize;
+            let toom42 = in_band
+                .then(|| {
+                    let v = eng.get(idx);
+                    idx += 1;
+                    v
+                })
+                .flatten();
+            let ntt = eng.get(idx);
+            idx += 1;
+            let fma = if cfg!(all(feature = "fma-ntt", target_feature = "fma")) {
+                let v = eng.get(idx);
+                idx += 1;
+                v
+            } else {
+                None
+            };
+            let fmack = if cfg!(all(feature = "fma-ntt", target_feature = "fma"))
+                && plan_chunked(la, lb).is_some()
+            {
+                let v = eng.get(idx);
+                idx += 1;
+                v
+            } else {
+                None
+            };
+            let ifma = eng.get(idx);
+            idx += 1;
+            let ifmack = if plan_chunked(la, lb).is_some() {
+                let v = eng.get(idx);
+                idx += 1;
+                v
+            } else {
+                None
+            };
+            let default = eng.get(idx);
             println!(
-                "{:>6} {:>6} {:>4} {} {:>10.2} {} {} {:>10.2} {:>10.2}",
+                "{:>6} {:>6} {:>4} {} {:>10.2} {} {} {:>10.2} {} {:>10.2}",
                 lb,
                 la,
                 plan.b,
                 fmt_opt(toom42),
-                eng.get(ntt_i).unwrap_or_default(),
-                fmt_opt(eng.get(fma_i)),
-                fmt_opt(eng.get(fma_i + 1)),
-                eng.get(ifma_i).unwrap_or_default(),
-                eng.get(ifma_i + 1).unwrap_or_default()
+                ntt.unwrap_or_default(),
+                fmt_opt(fma),
+                fmt_opt(fmack),
+                ifma.unwrap_or_default(),
+                fmt_opt(ifmack),
+                default.unwrap_or_default()
             );
         }
     }

@@ -323,6 +323,96 @@ macro_rules! drivers {
                 }
             }
 
+            /// Build the persistent stage-major twiddle tables for a
+            /// transform of `log_len` points: `len - 1` entries per
+            /// direction, stage `m`'s `H = m/2` factors at offset
+            /// `len - m`. Built once and reused across every transform of
+            /// a chunked pipeline (the balanced path regenerates per call
+            /// instead — the tables cost nothing to rebuild, but the
+            /// chunk loop amortizes them anyway).
+            ///
+            /// SAFETY: the CPU must support this module's instruction set.
+            #[target_feature(enable = $tf)]
+            pub(crate) unsafe fn build_stage_tables(
+                fwd: &mut [u64],
+                inv: &mut [u64],
+                log_len: u32,
+                prime: Prime,
+            ) {
+                let len = 1usize << log_len;
+                let mut m = len;
+                while m >= 2 {
+                    let h = m >> 1;
+                    let off = len - m;
+                    debug_assert!(off + h <= fwd.len() && off + h <= inv.len());
+                    let f_seed = super::forward_stage_seed_mont(prime, m);
+                    build_stage_table(&mut fwd[off..off + h], h, f_seed, prime);
+                    let i_seed = super::inverse_stage_seed_mont(prime, m);
+                    build_stage_table(&mut inv[off..off + h], h, i_seed, prime);
+                    m >>= 1;
+                }
+            }
+
+            /// Forward transform from persistent stage-major tables (the
+            /// chunked pipeline's per-chunk sweeps): same butterflies as
+            /// [`forward`], tables pre-built by [`build_stage_tables`].
+            ///
+            /// SAFETY: the CPU must support this module's instruction set;
+            /// `fwd` must have been built for this `log_len` and prime.
+            #[target_feature(enable = $tf)]
+            pub(crate) unsafe fn forward_with_table(
+                data: &mut [u64],
+                log_len: u32,
+                prime: Prime,
+                fwd: &[u64],
+            ) {
+                let len = 1usize << log_len;
+                // SAFETY: `isa` comes from the runtime detection.
+                let regs = StageRegs::splat(prime);
+                let mut m = len;
+                while m >= 2 {
+                    let h = m >> 1;
+                    let off = len - m;
+                    if m >= 2 * l::W {
+                        // SAFETY: as above.
+                        sweep_dif(data, len, m, h, &fwd[off..off + h], &regs);
+                    } else {
+                        // SAFETY: as above.
+                        sweep_dif_scalar(data, len, m, h, &fwd[off..off + h], prime);
+                    }
+                    m >>= 1;
+                }
+            }
+
+            /// Inverse transform from persistent stage-major tables (the
+            /// chunked pipeline's per-chunk sweeps).
+            ///
+            /// SAFETY: as [`forward_with_table`], for the inverse tables.
+            #[target_feature(enable = $tf)]
+            pub(crate) unsafe fn inverse_with_table(
+                data: &mut [u64],
+                log_len: u32,
+                prime: Prime,
+                inv: &[u64],
+            ) {
+                let len = 1usize << log_len;
+                // SAFETY: `isa` comes from the runtime detection.
+                let regs = StageRegs::splat(prime);
+                let mut m = 2;
+                while m <= len {
+                    let h = m >> 1;
+                    let off = len - m;
+                    if m >= 2 * l::W {
+                        // SAFETY: as above.
+                        sweep_dit(data, len, m, h, &inv[off..off + h], &regs);
+                    } else {
+                        // SAFETY: as above.
+                        sweep_dit_scalar(data, len, m, h, &inv[off..off + h], prime);
+                    }
+                    m <<= 1;
+                }
+            }
+
             /// Inverse transform, Cooley-Tukey DIT: bit-reversed order in,
             /// natural order out (unnormalized: the result carries the
             /// factor `len`, and — like the pointwise stage — the pipeline
@@ -509,6 +599,67 @@ pub(crate) fn pointwise_sqr(data: &mut [u64], prime: Prime, isa: Isa) {
         Isa::Evex512 => unsafe {
             // SAFETY: `isa` came from the runtime detection.
             evex512::pointwise_sqr(data, prime)
+        },
+    }
+}
+
+/// Build the persistent stage-major twiddle tables for both directions
+/// (the chunked pipeline's per-prime pair).
+pub(crate) fn build_stage_tables(
+    fwd: &mut [u64],
+    inv: &mut [u64],
+    log_len: u32,
+    prime: Prime,
+    isa: Isa,
+) {
+    match isa {
+        Isa::Vex256 => unsafe {
+            // SAFETY: `isa` came from the runtime detection.
+            vex256::build_stage_tables(fwd, inv, log_len, prime)
+        },
+        Isa::Evex512 => unsafe {
+            // SAFETY: `isa` came from the runtime detection.
+            evex512::build_stage_tables(fwd, inv, log_len, prime)
+        },
+    }
+}
+
+/// Forward transform from persistent stage-major tables.
+pub(crate) fn forward_with_table(
+    data: &mut [u64],
+    log_len: u32,
+    prime: Prime,
+    isa: Isa,
+    fwd: &[u64],
+) {
+    match isa {
+        Isa::Vex256 => unsafe {
+            // SAFETY: `isa` came from the runtime detection.
+            vex256::forward_with_table(data, log_len, prime, fwd)
+        },
+        Isa::Evex512 => unsafe {
+            // SAFETY: `isa` came from the runtime detection.
+            evex512::forward_with_table(data, log_len, prime, fwd)
+        },
+    }
+}
+
+/// Inverse transform from persistent stage-major tables.
+pub(crate) fn inverse_with_table(
+    data: &mut [u64],
+    log_len: u32,
+    prime: Prime,
+    isa: Isa,
+    inv: &[u64],
+) {
+    match isa {
+        Isa::Vex256 => unsafe {
+            // SAFETY: `isa` came from the runtime detection.
+            vex256::inverse_with_table(data, log_len, prime, inv)
+        },
+        Isa::Evex512 => unsafe {
+            // SAFETY: `isa` came from the runtime detection.
+            evex512::inverse_with_table(data, log_len, prime, inv)
         },
     }
 }

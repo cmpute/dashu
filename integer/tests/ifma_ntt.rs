@@ -64,9 +64,13 @@ fn test_ifma_ntt_end_to_end() {
         (1000, 4000), // ifma asym: 4:1, measured +28% over the chunked
         // FMA-NTT engine
         (2000, 8000), // ifma asym: 4:1, measured +38-42%
-        (1000, 6000), // not ifma: 6:1 cliff, 61% of len 16384 is under
-        // the 5/8 floor — the chunked engines keep it
+        (1000, 6000), // ifma chunked: 6:1 cliff, 61% of len 16384 is
+        // under the 5/8 floor — the single-shot arm rejects it and the
+        // chunked pipeline (adaptive chunk size) takes over
         (4000, 16000), // ifma asym: 4:1, measured +40%
+        (2000, 100000), // ifma chunked: 50:1, beyond the single-shot
+                       // 20:1 bound (the chunked FMA-NTT measured +26% over the raw
+                       // single-shot engine here; the chunked IFMA is its counterpart)
     ];
     with_env(&forced_on(), || {
         for &(p, q) in &shapes {
