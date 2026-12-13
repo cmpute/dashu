@@ -110,6 +110,17 @@ mod threshold {
 }
 
 pub fn memory_requirement_exact(len: usize) -> Layout {
+    memory_requirement_dispatch(len, true)
+}
+
+/// Scratch for squaring when the dispatcher is barred from the integer-FFT
+/// backend, as it is for the backend's own pointwise squares
+/// ([`sqr_below_ss`]).
+pub(crate) fn memory_requirement_exact_below_ss(len: usize) -> Layout {
+    memory_requirement_dispatch(len, false)
+}
+
+fn memory_requirement_dispatch(len: usize, allow_ss: bool) -> Layout {
     if len <= threshold::simple() {
         memory::zero_layout()
     } else if len <= threshold::karatsuba() {
@@ -123,7 +134,7 @@ pub fn memory_requirement_exact(len: usize) -> Layout {
         {
             // Balanced shapes above the SS threshold square through the
             // Schönhage–Strassen FFT (one transform).
-            if len >= crate::mul::threshold::ss() {
+            if allow_ss && len >= crate::mul::threshold::ss() {
                 return crate::mul::ss::memory_requirement_exact(len, len);
             }
             if crate::mul::ntt::fits(len, len) {
@@ -135,7 +146,7 @@ pub fn memory_requirement_exact(len: usize) -> Layout {
         }
         #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
         {
-            let _ = len;
+            let _ = (len, allow_ss);
             unreachable!("NTT unavailable on 16/32-bit targets");
         }
     }
@@ -158,6 +169,16 @@ pub(crate) fn sqr_memory_requirement(n: usize) -> Layout {
 
 /// b = a * a. b must be filled with zeros. a.len() >= 2.
 pub fn sqr(b: &mut [Word], a: &[Word], memory: &mut Memory) {
+    square_dispatch(b, a, true, memory)
+}
+
+/// `sqr` without the integer-FFT backend, for the pointwise step of that
+/// backend (see [`crate::mul::add_signed_mul_below_ss`]).
+pub(crate) fn sqr_below_ss(b: &mut [Word], a: &[Word], memory: &mut Memory) {
+    square_dispatch(b, a, false, memory)
+}
+
+fn square_dispatch(b: &mut [Word], a: &[Word], allow_ss: bool, memory: &mut Memory) {
     debug_assert!(a.len() >= 2, "use native multiplication when a is small");
     debug_assert!(b.len() == a.len() * 2);
     debug_assert!(b.iter().all(|&v| v == 0));
@@ -175,7 +196,7 @@ pub fn sqr(b: &mut [Word], a: &[Word], memory: &mut Memory) {
         {
             // Schönhage–Strassen FFT for very large operands (one forward
             // transform, the pointwise product squares in place).
-            if a.len() >= crate::mul::threshold::ss() {
+            if allow_ss && a.len() >= crate::mul::threshold::ss() {
                 debug_assert_zero!(crate::mul::ss::add_signed_mul(b, Sign::Positive, a, a, memory));
             } else if crate::mul::ntt::fits(a.len(), a.len()) {
                 debug_assert_zero!(ntt::add_signed_sqr_same_len(b, Sign::Positive, a, memory));

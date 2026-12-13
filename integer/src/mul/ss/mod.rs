@@ -24,26 +24,54 @@
 //! `s`-word add/sub plus a tiny integer correction, and twiddle products are
 //! cyclic bit rotations.
 //!
+//! # Butterflies
+//!
+//! A butterfly combines two residues as `(u, v) ← (u + x, u − x)` with
+//! `x = v·2^t`. Writing the twiddle product as `lo + hi·2^N` (so that
+//! `x ≡ lo − hi`), both outputs are accumulated in a single pass over the
+//! words of `u` and `v`, with `lo` and `hi` produced on the fly as two shift
+//! streams of `v`. All modular reduction is deferred to the end of the pass,
+//! where the carries reduce to adding an integer in `[−1, 2]`. An exponent in
+//! `[N, 2N)` negates the twiddle; that negation is free — it merely swaps
+//! the two outputs.
+//!
 //! # Parameter constraints
 //!
 //! The transform needs `K | N` (so the root `θ = 2^(N/K)` has an integral
-//! bit exponent) and, when the padding is acceptable, `K | 2s` (so `ω`
-//! rotations are whole-word shifts); otherwise the butterflies rotate
-//! bit-granularly. See [`Params::select`].
+//! bit exponent). See [`Params::select`].
 
 use alloc::alloc::Layout;
 
 use crate::add;
+use crate::arch::add::{add_with_carry, sub_with_borrow};
 use crate::arch::word::{SignedWord, Word};
 use crate::memory::{self, Memory};
 use crate::mul::ntt::bit_len;
 use crate::mul::{self, threshold};
+use crate::sqr;
 use crate::Sign;
 
-/// Smallest transform length (log2); below this the Toom ladders win.
-const MIN_LOG_K: usize = 3;
+/// Smallest transform length (log2). The cost model never goes below this
+/// for operand sizes the backend is dispatched to; shorter transforms only
+/// inflate the shape-agnostic scratch envelope.
+const MIN_LOG_K: usize = 7;
 /// Largest transform length (log2); bounds butterfly overhead and scratch.
-const MAX_LOG_K: usize = 14;
+const MAX_LOG_K: usize = 16;
+
+/// Fixed cost of one pointwise step relative to its `s·√s` term in
+/// [`Params::estimate`] (zero-filling the product, the fold, the dispatch).
+const PRODUCT_OVERHEAD: u64 = 64;
+/// Cost of one butterfly word relative to the same unit, as a fraction.
+const BUTTERFLY_WORD_NUM: u64 = 2;
+const BUTTERFLY_WORD_DEN: u64 = 5;
+/// Blocks narrower than this (in words) let the per-product overhead
+/// dominate; such transform lengths are candidates only when nothing wider
+/// fits the product.
+const MIN_BLOCK_WORDS: u64 = 16;
+/// A residue at most this multiple of the narrowest one that covers the
+/// product: poorly aligned transform lengths are not candidates.
+const MAX_RESIDUE_SLACK: u64 = 2;
+
 /// Selected transform parameters for one multiplication.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Params {
@@ -59,44 +87,146 @@ pub(crate) struct Params {
 
 impl Params {
     /// Selects parameters for multiplying operands whose longer side has
-    /// `a_words` words / `a_bits` bits and whose shorter side has `b_bits`.
+    /// `a_bits` bits and whose shorter side has `b_bits`.
+    ///
+    /// The transform must represent the PRODUCT: with the negacyclic wrap the
+    /// result is AB mod (2^(mK·W) + 1), exact iff `m·K·W ≥ a_bits + b_bits + 1`
+    /// (AB < 2^(a_bits+b_bits+1)); `total` counts that many words. Every
+    /// transform length offers one narrowest candidate that covers `total`
+    /// ([`Params::candidate`]); the cheapest by [`Params::estimate`] wins.
     fn select(a_bits: u64, b_bits: u64) -> Params {
         let w = Word::BITS as usize;
         let a_padded = ((a_bits as usize) + w - 1) / w;
         let b_padded = ((b_bits as usize) + w - 1) / w;
-        // The transform must represent the PRODUCT: with the negacyclic
-        // wrap the result is AB mod (2^(mK·W) + 1), exact iff
-        // m·K·W ≥ a_bits + b_bits + 1 (AB < 2^(a_bits+b_bits+1)).
         let total = a_padded + b_padded + 1;
 
-        // Smallest transform covering `total` in blocks of at most
-        // `TARGET_M_WORDS` words.
-        let mut k_log = MIN_LOG_K;
-        while k_log < MAX_LOG_K && (total + (1usize << k_log) - 1) >> k_log > threshold::ss_pw() {
-            k_log += 1;
+        #[cfg(feature = "tuning")]
+        let (min_log, max_log) = match threshold::ss_force() {
+            Some((k_log, _)) => {
+                let k_log = k_log.clamp(MIN_LOG_K, MAX_LOG_K);
+                (k_log, k_log)
+            }
+            None => (MIN_LOG_K, MAX_LOG_K),
+        };
+        #[cfg(not(feature = "tuning"))]
+        let (min_log, max_log) = (MIN_LOG_K, MAX_LOG_K);
+
+        // well-fitting lengths first; tiny products, for which no block is
+        // wide enough, fall back to every length
+        let mut best = Params::cheapest(min_log, max_log, total, true);
+        if best.is_none() {
+            best = Params::cheapest(min_log, max_log, total, false);
         }
-        let k = 1usize << k_log;
-        let m = (total + k - 1) / k;
-
-        // Negacyclic coefficients are bounded by `(j+1)·(2^(mW) − 1)² ≤
-        // K·2^(2mW)`, so `s·W ≥ 2mW + k_log + 1` keeps every signed
-        // coefficient strictly inside `(−(2^N+1)/2, (2^N+1)/2)` and the
-        // residue→signed correction unambiguous.
-        let s0 = 2 * m + (k_log + 2 + w - 1) / w;
-
-        // Alignment: enforce only `K | sW` (so `θ` exists); `ω` rotations
-        // are bit-granular and handled by [`rot_in_place`].
-        let step = k / gcd(k, w);
-        let s = (s0 + step - 1) / step * step;
-        debug_assert_eq!((s * w) % k, 0, "K must divide N");
-        debug_assert!(s > 2 * m, "signed coefficients must fit the residue");
-        Params { k_log, k, m, s }
+        let (_, p) = best.expect("at least the shortest transform is a candidate");
+        debug_assert!(p.k * p.m >= total, "the blocks must cover the product");
+        p
     }
 
-    /// Bit step of one `ω` multiple: `ω^j = 2^(j·2N/K)` rotates by
-    /// `j·2N/K` bits (integral since `K | s·W`).
-    fn omega_step_bits(&self) -> u64 {
-        (2 * self.s as u64) * (Word::BITS as u64) / self.k as u64
+    /// The least expensive candidate in `min_log..=max_log`, optionally only
+    /// those with blocks of at least [`MIN_BLOCK_WORDS`] words.
+    fn cheapest(
+        min_log: usize,
+        max_log: usize,
+        total: usize,
+        wide_blocks: bool,
+    ) -> Option<(u64, Params)> {
+        let mut best: Option<(u64, Params)> = None;
+        for k_log in min_log..=max_log {
+            let p = match Params::candidate(k_log, total) {
+                Some(p) => p,
+                None => continue,
+            };
+            if wide_blocks && (p.m as u64) < MIN_BLOCK_WORDS {
+                continue;
+            }
+            let cost = p.estimate();
+            if best.map_or(true, |(c, _)| cost < c) {
+                best = Some((cost, p));
+            }
+        }
+        best
+    }
+
+    /// The narrowest parameters for transform length `2^k_log` that cover
+    /// `total` words, unless the length fits poorly: the alignment of the
+    /// residue width may at most double it ([`MAX_RESIDUE_SLACK`]).
+    ///
+    /// The root `θ = 2^(N/K)` needs `K | N`, so with `N = s·W` the residue
+    /// width `s` must be a multiple of `K / gcd(K, W)`. The operands are cut
+    /// into `K` blocks of `m = ceil(total / k)` words, and the residue must
+    /// keep the signed coefficients unambiguous: they are bounded by
+    /// `(j+1)·(2^(mW) − 1)² ≤ K·2^(2mW)`, hence `s·W ≥ 2·m·W + k_log + 1`.
+    fn candidate(k_log: usize, total: usize) -> Option<Params> {
+        let w = Word::BITS as u64;
+        let k = 1u64 << k_log;
+        let step = k / gcd(k, w);
+
+        // blocks of m = ceil(total / k) words cover the product; the residue
+        // must hold 2·m·W + k_log + 1 bits for the coefficient bound above
+        let m = (total as u64 + k - 1) / k;
+        let narrow = 2 * m + (k_log as u64 + w) / w;
+
+        // a forced multiple `j` of the transform length widens the residues
+        // (and lifts the fit requirement below: the user asked for it)
+        #[cfg(feature = "tuning")]
+        let forced: Option<u64> = match threshold::ss_force() {
+            Some((forced_log, j)) if forced_log == k_log => {
+                let j = j.max(1) as u64;
+                Some(narrow.max((j * k + w - 1) / w))
+            }
+            _ => None,
+        };
+        #[cfg(not(feature = "tuning"))]
+        let forced: Option<u64> = None;
+
+        // the alignment may round the narrowest width up to the next
+        // multiple of `step`
+        let s_min = (forced.unwrap_or(narrow) + step - 1) / step * step;
+
+        // poorly aligned: the rounded-up residue is far wider than needed
+        if forced.is_none() && s_min > MAX_RESIDUE_SLACK * (2 * m + 1) {
+            return None;
+        }
+        Some(Params {
+            k_log,
+            k: k as usize,
+            m: m as usize,
+            s: s_min as usize,
+        })
+    }
+
+    /// The narrowest covering parameters for transform length `2^k_log`,
+    /// regardless of fit (the calibration sweep wants every length).
+    #[cfg(test)]
+    fn covering(k_log: usize, total: usize) -> Params {
+        let w = Word::BITS as u64;
+        let k = 1u64 << k_log;
+        let step = k / gcd(k, w);
+        let m = (total as u64 + k - 1) / k;
+        let s_min = 2 * m + (k_log as u64 + w) / w;
+        Params {
+            k_log,
+            k: k as usize,
+            m: m as usize,
+            s: ((s_min + step - 1) / step * step) as usize,
+        }
+    }
+
+    /// Rough cost of one multiplication with these parameters, in units of
+    /// one `s·√s`: `K` pointwise products of `s` words (each about `s·√s`
+    /// for the Toom ladder, plus a fixed part) and `3·K/2·k_log` butterflies
+    /// over `s` words each, `2/5` of a unit per word.
+    ///
+    /// The constants were fitted against a forced-parameter sweep on one
+    /// machine (64-bit words, AVX2): a pointwise step cost about
+    /// `4.3 ns·s·√s + 0.3 µs`, a butterfly word about 2 ns at sizes where the
+    /// spectra no longer fit the caches. Neighbouring candidates usually
+    /// differ by far more than the fit error, so the ranking is robust.
+    fn estimate(&self) -> u64 {
+        let s = self.s as u64;
+        let product = PRODUCT_OVERHEAD + s * isqrt(s);
+        let butterflies = BUTTERFLY_WORD_NUM * self.k_log as u64 * s;
+        self.k as u64 * (BUTTERFLY_WORD_DEN * product + butterflies)
     }
 
     /// Bit length of the modulus: `N = s·W`.
@@ -105,7 +235,27 @@ impl Params {
     }
 }
 
-fn gcd(a: usize, b: usize) -> usize {
+/// Floor of the square root.
+fn isqrt(n: u64) -> u64 {
+    // digit-by-digit method, two bits of the radicand per step
+    let mut bit = 1u64 << 62; // greatest power of four below 2^64
+    while bit > n {
+        bit >>= 2;
+    }
+    let (mut root, mut rem) = (0, n);
+    while bit != 0 {
+        if rem >= root + bit {
+            rem -= root + bit;
+            root = (root >> 1) + bit;
+        } else {
+            root >>= 1;
+        }
+        bit >>= 2;
+    }
+    root
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 {
         a
     } else {
@@ -113,18 +263,28 @@ fn gcd(a: usize, b: usize) -> usize {
     }
 }
 
+/// Scratch for one pointwise step: the exact product of two `s`-word low
+/// parts (or the square of one), whichever needs more. Both run below this
+/// backend, and so must their budgets: with a lowered threshold the product
+/// `(2s, s)` is itself a shape the dispatcher would route here.
+fn pointwise_budget(s: usize) -> Layout {
+    memory::max_layout(
+        mul::memory_requirement_exact_below_ss(2 * s, s),
+        sqr::memory_requirement_exact_below_ss(s),
+    )
+}
+
 /// Scratch layout for one multiplication with these parameters (product
-/// accumulator `la + lb + 8` words, pointwise dispatch scratch recursive).
+/// accumulator `K·m + s + 8` words, pointwise dispatch scratch recursive).
 fn ss_scratch_words(p: &Params) -> Layout {
     let stride = p.s + 1;
     let spectra = p.k * stride * 2;
-    let temps = stride + 2 * p.s + 3; // butterfly u/w copies + rotation scratch
+    let temps = 4 * stride; // butterfly output, sentinel stand-in, scale buffer, spare
     let pw_product = 2 * p.s + 2;
-    let pw_scratch = mul::memory_requirement_exact(2 * p.s, p.s);
     let product = p.k * p.m + p.s + 8;
     memory::add_layout(
         memory::array_layout::<Word>(spectra + temps + pw_product + product + 8),
-        pw_scratch,
+        pointwise_budget(p.s),
     )
 }
 
@@ -138,26 +298,22 @@ pub(crate) fn memory_requirement_exact(a_len: usize, b_len: usize) -> Layout {
 /// Scratch covering every multiplication routed here with total `≤ total_cap`
 /// (both operands at least [`threshold::ss`] words); monotone in `total_cap`.
 ///
-/// For routed shapes the longer operand has at most `total − floor` words, so
-/// the padded coefficient length `l` is bounded by exactly that.
+/// The planner only sees `a + b + 1` (padded words), so the bound does not
+/// depend on how the total splits between the operands. The candidates of a
+/// smaller total are a subset of the candidates here (a longer total only
+/// widens blocks and residues, and a fit that was acceptable stays so), so
+/// the widest of them bounds every planner choice.
 pub(crate) fn memory_requirement_up_to(total_cap: usize) -> Layout {
-    let floor = threshold::ss();
-    if total_cap < 2 * floor {
+    if total_cap < 2 * threshold::ss() {
         return memory::zero_layout();
     }
-    // worst routed shape: smaller side exactly the floor, total == total_cap
-    // (plus the +1 slack word of the parameter selection)
-    let l = total_cap + 1 - floor;
-    let w = Word::BITS;
+    // +1: the slack word of the planner's `total`
+    let l = total_cap + 1;
     let mut best = memory::zero_layout();
     for k_log in MIN_LOG_K..=MAX_LOG_K {
-        let k = 1usize << k_log;
-        let m = (l + k - 1) / k;
-        let s0 = 2 * m + (k_log + 2 + w as usize - 1) / w as usize;
-        let theta_step = k / gcd(k, w as usize);
-        let s = (s0 + theta_step - 1) / theta_step * theta_step;
-        let p = Params { k_log, k, m, s };
-        best = memory::max_layout(best, ss_scratch_words(&p));
+        if let Some(p) = Params::candidate(k_log, l) {
+            best = memory::max_layout(best, ss_scratch_words(&p));
+        }
     }
     best
 }
@@ -182,81 +338,396 @@ pub(crate) fn add_signed_mul(
     }
 
     let same = core::ptr::eq(a, b);
-    let p = Params::select(la_bits, lb_bits);
+    mul_with(c, sign, a, b, &Params::select(la_bits, lb_bits), same, memory)
+}
+
+/// The pipeline proper, with the parameters already chosen.
+fn mul_with(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    b: &[Word],
+    p: &Params,
+    same: bool,
+    memory: &mut Memory,
+) -> SignedWord {
     let stride = p.s + 1;
-    let s = p.s;
 
     let spec_len = p.k * stride;
     let prod_len = p.k * p.m + p.s + 8;
     let buf_len = spec_len * if same { 1 } else { 2 }
-        + stride              // butterfly u copy
-        + 2 * s + 3           // rotation scratch
-        + 2 * s + 2           // pointwise product
+        + 4 * stride // butterfly output, sentinel stand-in, scale buffer, spare
+        + (2 * p.s + 2) // pointwise product
         + prod_len; // two's-complement product accumulator
     let (buf, mut mem) = memory.allocate_slice_fill::<Word>(buf_len, 0);
 
-    let (a_t, mut b_t, rest) = if same {
-        let (a_t, rest) = buf.split_at_mut(spec_len);
-        (a_t, None, rest)
-    } else {
-        let (a_t, rest) = buf.split_at_mut(spec_len);
-        let (b_t, rest) = rest.split_at_mut(spec_len);
-        (a_t, Some(b_t), rest)
+    let (a_t, rest) = buf.split_at_mut(spec_len);
+    let (mut b_t, rest) = match same {
+        true => (None, rest),
+        false => {
+            let (b_t, rest) = rest.split_at_mut(spec_len);
+            (Some(b_t), rest)
+        }
     };
-    let (u_tmp, rest) = rest.split_at_mut(stride);
-    let (rot_tmp, rest) = rest.split_at_mut(2 * s + 3);
-    let (pw, rest) = rest.split_at_mut(2 * s + 2);
+    let (tmp, rest) = rest.split_at_mut(stride);
+    let (unit, rest) = rest.split_at_mut(stride);
+    let (scaled, rest) = rest.split_at_mut(stride);
+    let (dummy, rest) = rest.split_at_mut(stride);
+    let (pw, rest) = rest.split_at_mut(2 * p.s + 2);
 
     // The pointwise products re-enter the regular dispatcher: the remainder
     // of the caller's allocation beyond this function's own buffers is
     // exactly the dispatcher's scratch budget for one (2s, s) product.
 
-    load_coefficients(a_t, a, p.m, stride);
+    load_twisted(a_t, a, p, unit, dummy);
     if let Some(b_t) = &mut b_t {
-        load_coefficients(b_t, b, p.m, stride);
-    }
-    // negacyclic input twist: a_j ← θ^j·a_j (θ^K ≡ −1 turns the wrapped
-    // convolution terms negative after the inverse transform's θ^(−j) undo)
-    let theta_step_bits = p.modulus_bits() / p.k as u64;
-    twist_inputs(a_t, stride, theta_step_bits, rot_tmp);
-    if let Some(b_t) = &mut b_t {
-        twist_inputs(b_t, stride, theta_step_bits, rot_tmp);
+        load_twisted(b_t, b, p, unit, dummy);
     }
 
-    forward_transform(a_t, &p, u_tmp, rot_tmp);
+    forward_transform(a_t, p, tmp, unit);
     if let Some(b_t) = &mut b_t {
-        forward_transform(b_t, &p, u_tmp, rot_tmp);
+        forward_transform(b_t, p, tmp, unit);
     }
-    pointwise_mul(a_t, b_t.as_deref(), &p, pw, &mut mem, same);
-    inverse_transform(a_t, &p, u_tmp, rot_tmp);
+    pointwise_mul(a_t, b_t.as_deref(), p, pw, &mut mem);
+    inverse_transform(a_t, p, tmp, unit);
 
     let (prod, _spare) = rest.split_at_mut(prod_len);
-    unwrap_and_accumulate(a_t, &p, prod);
+    unwrap_and_accumulate(a_t, p, prod, scaled, unit, dummy);
     add::add_signed_in_place(c, sign, &prod[..c.len()])
 }
 
-/// Copies the operand into `K` coefficient blocks of `m` words, each held as
-/// a zero-extended canonical residue (top word 0 ⇒ value `< 2^N`).
-/// Applies the SS input twist `block_j ← θ^j·block_j (mod 2^N+1)` so the
-/// wrapped convolution terms acquire the negacyclic sign (`θ^K ≡ −1`).
-fn twist_inputs(spec: &mut [Word], stride: usize, theta_step_bits: u64, rot_tmp: &mut [Word]) {
-    for (j, block) in spec.chunks_exact_mut(stride).enumerate() {
-        if j != 0 {
-            rot_in_place(block, (j as u64) * theta_step_bits, rot_tmp);
-        }
+/// Carries out of the two accumulations of one [`fused`] pass.
+#[derive(Clone, Copy, Default)]
+struct Carries {
+    /// carry out of `U + lo`
+    c1: Word,
+    /// borrow out of the `− hi` that follows it
+    b1: Word,
+    /// borrow out of `U − lo`
+    b2: Word,
+    /// carry out of the `+ hi` that follows it
+    c2: Word,
+}
+
+#[inline(always)]
+fn put<const A_IS_P: bool>(a: &mut Word, b: &mut Word, p: Word, q: Word) {
+    if A_IS_P {
+        *a = p;
+        *b = q;
+    } else {
+        *a = q;
+        *b = p;
     }
 }
 
-fn load_coefficients(spec: &mut [Word], x: &[Word], m: usize, stride: usize) {
-    for (j, block) in spec.chunks_exact_mut(stride).enumerate() {
-        let start = j * m;
-        if start >= x.len() {
-            // coefficients beyond the operand stay zero-filled
-            break;
+#[inline(always)]
+fn operand<const ZERO_U: bool>(a: &Word) -> Word {
+    if ZERO_U {
+        0
+    } else {
+        *a
+    }
+}
+
+/// `P = U − w` (borrow into `b1`), `Q = U + w` (carry into `c2`).
+#[inline(always)]
+fn step_diff_at<const A_IS_P: bool, const ZERO_U: bool>(
+    c: &mut Carries,
+    a: &mut Word,
+    b: &mut Word,
+    w: Word,
+) {
+    let ui = operand::<ZERO_U>(a);
+    let (p, borrow) = sub_with_borrow(ui, w, c.b1);
+    c.b1 = borrow;
+    let (q, carry) = add_with_carry(ui, w, c.c2);
+    c.c2 = carry;
+    put::<A_IS_P>(a, b, p, q);
+}
+
+/// `P = U + w` (carry into `c1`), `Q = U − w` (borrow into `b2`); the `hi`
+/// chains are idle here (their flags are frozen, see [`fused`]).
+#[inline(always)]
+fn step_sum_at<const A_IS_P: bool, const ZERO_U: bool>(
+    c: &mut Carries,
+    a: &mut Word,
+    b: &mut Word,
+    w: Word,
+) {
+    let ui = operand::<ZERO_U>(a);
+    let (p, carry) = add_with_carry(ui, w, c.c1);
+    c.c1 = carry;
+    let (q, borrow) = sub_with_borrow(ui, w, c.b2);
+    c.b2 = borrow;
+    put::<A_IS_P>(a, b, p, q);
+}
+
+/// `P = (U + lo) − hi`, `Q = (U − lo) + hi`.
+#[inline(always)]
+fn step_both_at<const A_IS_P: bool, const ZERO_U: bool>(
+    c: &mut Carries,
+    a: &mut Word,
+    b: &mut Word,
+    lo: Word,
+    hi: Word,
+) {
+    let ui = operand::<ZERO_U>(a);
+    let (x, carry) = add_with_carry(ui, lo, c.c1);
+    c.c1 = carry;
+    let (p, borrow) = sub_with_borrow(x, hi, c.b1);
+    c.b1 = borrow;
+    let (y, borrow) = sub_with_borrow(ui, lo, c.b2);
+    c.b2 = borrow;
+    let (q, carry) = add_with_carry(y, hi, c.c2);
+    c.c2 = carry;
+    put::<A_IS_P>(a, b, p, q);
+}
+
+/// One pass over `a` (holding the `s` low words of `U`) and the `l ≤ s+1`
+/// words of `v`, writing the low words of
+///
+/// * `P = U + lo − hi` and
+/// * `Q = U − lo + hi`,
+///
+/// where `lo` and `hi` are the low part and the wrapped high part of the
+/// twiddle product `v·2^(64·ds + bs)`: word `i` of `lo` pairs with word
+/// `s + i` of the product as `hi_i`, so that the product is `lo + hi·2^N`
+/// and `P`, `Q` are the two butterfly outputs for the twiddle `2^(64·ds+bs)`.
+///
+/// `P` lands in `a` (in place) and `Q` in `b`, or the other way round when
+/// `A_IS_P` is false — the twiddle product negated. With `ZERO_U` the operand
+/// `U` reads as zero (a plain rotation). The pass only tracks carries; the
+/// caller completes the reduction modulo `2^N+1` with [`finish_mod`].
+#[inline]
+fn fused<const A_IS_P: bool, const ZERO_U: bool, const BS0: bool>(
+    a: &mut [Word],
+    b: &mut [Word],
+    v: &[Word],
+    ds: usize,
+    bs: u32,
+) -> Carries {
+    let s = a.len() - 1;
+    debug_assert_eq!(b.len(), s + 1);
+    debug_assert!(v.len() <= s + 1 && ds < s && bs < Word::BITS);
+    let l = v.len();
+    let mut c = Carries::default();
+
+    if l == 0 || ds >= s {
+        // nothing to add (or a caller outside the contract): P = Q = U
+        for (x, y) in a[..s].iter_mut().zip(&mut b[..s]) {
+            let ui = operand::<ZERO_U>(x);
+            *x = ui;
+            *y = ui;
         }
-        let end = (start + m).min(x.len());
-        block[..end - start].copy_from_slice(&x[start..end]);
-        // Words above `m` are already zero-filled.
+        return c;
+    }
+
+    // `hi_i` can be nonzero only while word `s + i − ds` of `v` (plus, with a
+    // bit shift, its predecessor) exists; `lo_i` from `i = ds` on, up to the
+    // word past the end of `v` when a bit shift moves bits into it.
+    let shifted = usize::from(!BS0);
+    let hi_end = (l + ds + shifted).saturating_sub(s).min(s);
+    let lo_end = (ds + l + shifted).min(s);
+    let ra = ds.min(hi_end);
+    let inv = Word::BITS - bs;
+    let lo = |cur: Word, prev: Word| {
+        if BS0 {
+            cur
+        } else {
+            (cur << bs) | (prev >> inv)
+        }
+    };
+
+    // `hi` only
+    if ra > 0 {
+        if BS0 {
+            let (aa, bb) = (&mut a[..ra], &mut b[..ra]);
+            for ((x, y), &hi) in aa
+                .iter_mut()
+                .zip(bb.iter_mut())
+                .zip(&v[s - ds..s - ds + ra])
+            {
+                step_diff_at::<A_IS_P, ZERO_U>(&mut c, x, y, hi);
+            }
+        } else {
+            let j0 = s - ds; // first word of `v` contributing to `hi` (≥ 1)
+            let vh = &v[j0 - 1..(j0 + ra).min(l)];
+            let n = vh.len() - 1;
+            for ((x, y), w) in a[..n].iter_mut().zip(&mut b[..n]).zip(vh.windows(2)) {
+                step_diff_at::<A_IS_P, ZERO_U>(&mut c, x, y, lo(w[1], w[0]));
+            }
+            if n < ra {
+                // word `l` of `v` is past its end: only the bits shifted out of `v[l − 1]`
+                let hi = v[l - 1] >> inv;
+                step_diff_at::<A_IS_P, ZERO_U>(&mut c, &mut a[n], &mut b[n], hi);
+            }
+        }
+    }
+
+    // neither (short operands only)
+    for (x, y) in a[ra..ds].iter_mut().zip(&mut b[ra..ds]) {
+        step_both_at::<A_IS_P, ZERO_U>(&mut c, x, y, 0, 0);
+    }
+
+    // `lo` begins; `hi` may still be live
+    let top = if s < l { v[s] } else { 0 };
+    let hi = if ds < hi_end { lo(top, v[s - 1]) } else { 0 };
+    let first = if BS0 { v[0] } else { v[0] << bs };
+    step_both_at::<A_IS_P, ZERO_U>(&mut c, &mut a[ds], &mut b[ds], first, hi);
+
+    // `lo` only (two carry chains; the idle `hi` chains are frozen here and
+    // completed below)
+    let n = lo_end - (ds + 1);
+    if n > 0 {
+        let (aa, bb) = (&mut a[ds + 1..lo_end], &mut b[ds + 1..lo_end]);
+        if BS0 {
+            for ((x, y), &w) in aa.iter_mut().zip(bb.iter_mut()).zip(&v[1..1 + n]) {
+                step_sum_at::<A_IS_P, ZERO_U>(&mut c, x, y, w);
+            }
+        } else {
+            let vl = &v[..(1 + n).min(l)];
+            let mut done = 0;
+            for ((x, y), w) in aa.iter_mut().zip(bb.iter_mut()).zip(vl.windows(2)) {
+                step_sum_at::<A_IS_P, ZERO_U>(&mut c, x, y, lo(w[1], w[0]));
+                done += 1;
+            }
+            if done < n {
+                // word `l` of `v` is past its end: only the bits shifted out of `v[l − 1]`
+                let w = v[l - 1] >> inv;
+                step_sum_at::<A_IS_P, ZERO_U>(&mut c, &mut aa[done], &mut bb[done], w);
+            }
+        }
+    }
+
+    // A borrow out of the last live `− hi` (a carry out of the last live
+    // `+ hi`) continues into the following word of P (of Q). It is applied
+    // after the pass with an early-exit ripple, which stops at the first
+    // word that absorbs it; running past the `lo` words means the flag is
+    // still pending for what follows.
+    if c.b1 != 0 && ds + 1 < lo_end {
+        let p = if A_IS_P { &mut a[..] } else { &mut b[..] };
+        if !add::sub_one_in_place(&mut p[ds + 1..lo_end]) {
+            c.b1 = 0;
+        }
+    }
+    if c.c2 != 0 && ds + 1 < lo_end {
+        let q = if A_IS_P { &mut b[..] } else { &mut a[..] };
+        if !add::add_one_in_place(&mut q[ds + 1..lo_end]) {
+            c.c2 = 0;
+        }
+    }
+
+    // neither again (short operands only)
+    for (x, y) in a[lo_end..s].iter_mut().zip(&mut b[lo_end..s]) {
+        step_both_at::<A_IS_P, ZERO_U>(&mut c, x, y, 0, 0);
+    }
+    c
+}
+
+/// [`fused`] with the bit shift specialized: a whole-word twiddle needs no
+/// shift at all.
+#[inline]
+fn fused_exec<const A_IS_P: bool, const ZERO_U: bool>(
+    a: &mut [Word],
+    b: &mut [Word],
+    v: &[Word],
+    ds: usize,
+    bs: u32,
+) -> Carries {
+    if bs == 0 {
+        fused::<A_IS_P, ZERO_U, true>(a, b, v, ds, 0)
+    } else {
+        fused::<A_IS_P, ZERO_U, false>(a, b, v, ds, bs)
+    }
+}
+
+/// Reduces a twiddle exponent to `[0, N)`, reporting whether the twiddle is
+/// negated (`2^(t+N) = −2^t`).
+fn reduce_exp(t: u64, n: u64) -> (u64, bool) {
+    let t = t % (2 * n);
+    if t >= n {
+        (t - n, true)
+    } else {
+        (t, false)
+    }
+}
+
+/// `j` with its low `bits` bits reversed (`0 < bits < usize::BITS`).
+#[inline]
+fn bitrev(j: usize, bits: u32) -> usize {
+    debug_assert!(bits > 0);
+    j.reverse_bits() >> (usize::BITS - bits)
+}
+
+/// Fused butterfly `(u, v) ← (u + x, u − x)` with `x = v·2^t (mod 2^N+1)` for
+/// canonical `s+1`-word residues and any `t`. `tmp` and `unit` are `s+1`-word
+/// scratch buffers disjoint from `u` and `v`.
+fn butterfly(u: &mut [Word], v: &mut [Word], t: u64, tmp: &mut [Word], unit: &mut [Word]) {
+    let s = u.len() - 1;
+    debug_assert_eq!(v.len(), s + 1);
+    let (t, mut swap) = reduce_exp(t, (s as u64) * Word::BITS as u64);
+    let ds = (t / Word::BITS as u64) as usize;
+    let bs = (t % Word::BITS as u64) as u32;
+    let top_u = u[s];
+
+    let x: &[Word] = if v[s] == 1 {
+        // v ≡ −1: the twiddle product is −2^t·(−1)^swap, i.e. the butterfly
+        // against the plain value 1 with the sign flipped
+        debug_assert!(v[..s].iter().all(|&w| w == 0));
+        unit.fill(0);
+        unit[0] = 1;
+        swap = !swap;
+        &unit[..]
+    } else {
+        &v[..]
+    };
+
+    let c = if swap {
+        // u ← Q = U + hi − lo, tmp ← P = U − hi + lo  (i.e. u ∓ (lo − hi))
+        fused_exec::<false, false>(u, tmp, x, ds, bs)
+    } else {
+        fused_exec::<true, false>(u, tmp, x, ds, bs)
+    };
+    let (dp, dq) = (
+        top_u as i64 + c.c1 as i64 - c.b1 as i64,
+        top_u as i64 + c.c2 as i64 - c.b2 as i64,
+    );
+    if swap {
+        u[s] = finish_mod(&mut u[..s], dq);
+        tmp[s] = finish_mod(&mut tmp[..s], dp);
+    } else {
+        u[s] = finish_mod(&mut u[..s], dp);
+        tmp[s] = finish_mod(&mut tmp[..s], dq);
+    }
+    v.copy_from_slice(&tmp[..s + 1]);
+}
+
+/// `out ← v·2^t (mod 2^N+1)` (canonical) for a residue, or for a short
+/// operand block of at most `s+1` implicitly zero-extended words. `unit` and
+/// `dummy` are `s+1`-word scratch buffers disjoint from `out` and `v`.
+fn mul_pow2(out: &mut [Word], v: &[Word], t: u64, unit: &mut [Word], dummy: &mut [Word]) {
+    let s = out.len() - 1;
+    debug_assert!(v.len() <= s + 1 && unit.len() == s + 1 && dummy.len() == s + 1);
+    let (t, mut swap) = reduce_exp(t, (s as u64) * Word::BITS as u64);
+    let ds = (t / Word::BITS as u64) as usize;
+    let bs = (t % Word::BITS as u64) as u32;
+
+    let v = if v.len() == s + 1 && v[s] == 1 {
+        debug_assert!(v[..s].iter().all(|&x| x == 0));
+        unit.fill(0);
+        unit[0] = 1;
+        swap = !swap;
+        &unit[..]
+    } else {
+        v
+    };
+    // with U = 0: P = lo − hi (never carries, borrows into b1) and Q = −P
+    if swap {
+        let c = fused_exec::<false, true>(out, dummy, v, ds, bs);
+        out[s] = finish_mod(&mut out[..s], c.c2 as i64 - c.b2 as i64);
+    } else {
+        let c = fused_exec::<true, true>(out, dummy, v, ds, bs);
+        out[s] = finish_mod(&mut out[..s], c.c1 as i64 - c.b1 as i64);
     }
 }
 
@@ -287,7 +758,7 @@ fn finish_mod(low: &mut [Word], t: i64) -> Word {
         }
     } else {
         // result = low + |t|
-        let carry = add::add_word_in_place(low, (-(t)) as Word);
+        let carry = add::add_word_in_place(low, (-t) as Word);
         if carry {
             // overflowed `s` words: value ≡ low_new + 2^N ≡ low_new − 1
             if low.iter().all(|&v| v == 0) {
@@ -318,43 +789,6 @@ fn small_negative_into(low: &mut [Word], d: u64) {
     low[0] = Word::MAX.wrapping_sub((d - 1) as Word);
 }
 
-/// `out += b (mod 2^N+1)`; both canonical `s+1`-word residues, `out ≠ b`.
-fn add_mod_into(out: &mut [Word], b: &[Word]) {
-    let s = out.len() - 1;
-    let tb = b[s];
-    let carry = add::add_same_len_in_place(&mut out[..s], &b[..s]);
-    let t = (carry as i64) + (out[s] as i64) + (tb as i64);
-    out[s] = finish_mod(&mut out[..s], t);
-}
-
-/// `out −= y (mod 2^N+1)`; both canonical `s+1`-word residues, `out ≠ y`.
-fn sub_mod_into(out: &mut [Word], y: &[Word]) {
-    let s = out.len() - 1;
-    let ty = y[s];
-    let borrow = add::sub_same_len_in_place(&mut out[..s], &y[..s]);
-    let t = (out[s] as i64) - (ty as i64) - (borrow as i64); // ∈ [−2, 1]
-    out[s] = finish_mod(&mut out[..s], t);
-}
-
-/// `out ← y − out (mod 2^N+1)`; canonical residues, `out ≠ y`.
-fn sub_swapped_into(y: &[Word], out: &mut [Word]) {
-    let s = out.len() - 1;
-    let ty = y[s];
-    let to = out[s];
-    let borrow = add::sub_same_len_in_place(&mut out[..s], &y[..s]);
-    // y − out = −(out − y) = −(out_lo_new − borrow·2^N) ≡ −out_lo_new − borrow
-    //   (mod 2^N+1). The negated low pattern represents −out_lo_new only up
-    //   to a +2^N wrap (present iff out_lo_new ≠ 0), and −2^N ≡ +1, so the
-    //   correction carries a data-dependent −c with c = (low ≠ 0) = !wrap
-    //   (the +1 wraps exactly when out_lo_new is zero).
-    for w in &mut out[..s] {
-        *w = !*w;
-    }
-    let wrap = add::add_one_in_place(&mut out[..s]);
-    let t = (borrow as i64) + (ty as i64) - (to as i64) - 1 + (wrap as i64);
-    out[s] = finish_mod(&mut out[..s], t);
-}
-
 /// `x ← −x (mod 2^N+1)` for a canonical nonzero residue.
 fn negate_in_place(x: &mut [Word]) {
     let s = x.len() - 1;
@@ -378,214 +812,144 @@ fn negate_in_place(x: &mut [Word]) {
     x[s] = carry as Word;
 }
 
-/// `x ← x·2^t (mod 2^N+1)` for `0 ≤ t < 2N`, `x` canonical.
-/// Since `2^N ≡ −1`, exponents in `[N, 2N)` carry one negation.
-/// `tmp` (`2s+3` words) must be disjoint from `x`.
-fn rot_in_place(x: &mut [Word], t: u64, tmp: &mut [Word]) {
-    let s = x.len() - 1;
-    let w = Word::BITS as u64;
-    let n = (s as u64) * w;
-    let t = t % (2 * n);
-    let negate = t >= n;
-    let t = if negate { t - n } else { t };
-    if negate && !x.iter().all(|&v| v == 0) {
-        negate_in_place(x);
-    }
-    if t == 0 {
-        return;
-    }
-    let word_shift = (t / w) as usize;
-    let bit_shift = (t % w) as u32;
-    tmp[..2 * s + 2].fill(0);
-    if bit_shift == 0 {
-        tmp[word_shift..word_shift + s + 1].copy_from_slice(x);
-    } else {
-        let mut carry = 0;
-        for (i, &v) in x.iter().enumerate() {
-            let (hi, lo) = shift_pair(v, bit_shift);
-            tmp[word_shift + i] = lo | carry;
-            carry = hi;
-        }
-        tmp[word_shift + s + 1] = carry;
-    }
-    // x·2^t = low + high·2^N ≡ low − high (mod 2^N+1), with
-    // high ≤ 2^(N−1) (since t < N and x ≤ 2^N), so the difference lies in
-    // (−2^N, 2^N) and one conditional addition of the modulus canonicalizes.
-    x[..s].copy_from_slice(&tmp[..s]);
-    x[s] = 0;
-    debug_assert!(tmp[2 * s..2 * s + 2].iter().all(|&v| v == 0));
-    let borrow = add::sub_same_len_in_place(&mut x[..s], &tmp[s..2 * s]);
-    if borrow {
-        // true value = low_wrapped − 2^N; adding the modulus gives
-        // low_wrapped + 1 ∈ [1, 2^N], with the carry marking exactly 2^N
-        let carry = add::add_one_in_place(&mut x[..s]);
-        x[s] = carry as Word;
-    }
-}
-
-/// `(hi, lo) = x << sh` split at the word boundary (`0 < sh < W`).
-#[inline]
-fn shift_pair(x: Word, sh: u32) -> (Word, Word) {
-    (x.wrapping_shr(Word::BITS - sh), x.wrapping_shl(sh))
-}
-
-/// Forward transform, decimation in frequency: natural order in, bit-reversed
-/// order out. Butterfly: `(u, v) → (u + v, (u − v)·ω^(j·K/len))`.
-fn forward_transform(spec: &mut [Word], p: &Params, u_tmp: &mut [Word], rot_tmp: &mut [Word]) {
+/// Copies the operand into `K` coefficient blocks of `m` words, each held as
+/// a zero-extended canonical residue (top word 0 ⇒ value `< 2^N`), applying
+/// the SS input twist `block_j ← θ^j·block_j (mod 2^N+1)` so the wrapped
+/// convolution terms acquire the negacyclic sign (`θ^K ≡ −1`).
+fn load_twisted(spec: &mut [Word], x: &[Word], p: &Params, unit: &mut [Word], dummy: &mut [Word]) {
     let stride = p.s + 1;
-    let k = p.k;
-    let step = p.omega_step_bits();
-    let mut len = k;
-    while len > 1 {
-        let half = len / 2;
-        let j_step = step * (k as u64 / len as u64);
-        for block in 0..k / len {
-            let base = block * len * stride;
-            for j in 0..half {
-                let iu = base + j * stride;
-                let iv = base + (j + half) * stride;
-                u_tmp[..stride].copy_from_slice(&spec[iu..iu + stride]);
+    let theta_step = p.modulus_bits() / p.k as u64;
+    for (j, slot) in spec.chunks_exact_mut(stride).enumerate() {
+        let start = j * p.m;
+        if start >= x.len() {
+            // coefficients beyond the operand stay zero-filled
+            break;
+        }
+        let end = (start + p.m).min(x.len());
+        let block = &x[start..end];
+        if j == 0 {
+            slot.fill(0);
+            slot[..block.len()].copy_from_slice(block);
+        } else {
+            mul_pow2(slot, block, (j as u64) * theta_step, unit, dummy);
+        }
+    }
+}
+
+/// Forward transform: natural order in, bit-reversed order out. Level `ℓ`
+/// pairs residues `2^ℓ` apart; the pair indexed `j` within its sub-transform
+/// is combined as `(u, v) ← (u + v·ω^bitrev(j), u − v·ω^bitrev(j))`, so the
+/// first level (half of all butterflies) has unit twiddles.
+fn forward_transform(spec: &mut [Word], p: &Params, tmp: &mut [Word], unit: &mut [Word]) {
+    let stride = p.s + 1;
+    let two_n = 2 * p.modulus_bits();
+    let mut bits = 0; // bit width of the bit-reversed pair index
+    let mut len = 2;
+    while len <= p.k {
+        let dist = p.k / len; // distance between the two residues of a pair
+        let tw = two_n / len as u64;
+        for j in 0..len / 2 {
+            let t = if bits == 0 {
+                0
+            } else {
+                tw * bitrev(j, bits) as u64
+            };
+            for start in 0..dist {
+                let iu = (start + 2 * j * dist) * stride;
+                let iv = iu + dist * stride;
                 let (left, right) = spec.split_at_mut(iv);
-                // left holds `u` (a copy of it lives in `u_tmp`), right holds `v`
-                add_mod_into(&mut left[iu..iu + stride], &right[..stride]);
-                // right ← u − v
-                sub_swapped_into(&u_tmp[..stride], &mut right[..stride]);
-                let t = (j as u64) * j_step;
-                if t != 0 {
-                    rot_in_place(&mut right[..stride], t, rot_tmp);
-                }
+                butterfly(&mut left[iu..iu + stride], &mut right[..stride], t, tmp, unit);
             }
         }
-        len /= 2;
+        bits += 1;
+        len *= 2;
     }
 }
 
 /// Inverse transform, decimation in time: bit-reversed order in (matching the
 /// forward transform's output), natural order out. Butterfly:
-/// `(u, v) → (u + v·ω^(−j·K/len), u − v·ω^(−j·K/len))`.
+/// `(u, v) ← (u + v·ω^(−j·K/len), u − v·ω^(−j·K/len))`.
 /// The result carries a factor `K` and the `θ^j` negacyclic twist, both
-/// removed by [`scale_inverse_output`].
-fn inverse_transform(spec: &mut [Word], p: &Params, u_tmp: &mut [Word], rot_tmp: &mut [Word]) {
+/// removed while the coefficients are recovered (see
+/// [`unwrap_and_accumulate`]).
+fn inverse_transform(spec: &mut [Word], p: &Params, tmp: &mut [Word], unit: &mut [Word]) {
     let stride = p.s + 1;
-    let k = p.k;
-    let step = p.omega_step_bits();
-    let n = p.modulus_bits();
+    let two_n = 2 * p.modulus_bits();
     let mut len = 2;
-    while len <= k {
+    while len <= p.k {
         let half = len / 2;
-        let j_step = step * (k as u64 / len as u64);
-        for block in 0..k / len {
+        let j_step = two_n / len as u64;
+        for block in 0..p.k / len {
             let base = block * len * stride;
             for j in 0..half {
-                // inverse twiddle: ω^(−j·K/len) = 2^(−t_raw) = 2^(2N−t_raw)
-                let t = (2 * n - (j as u64) * j_step) % (2 * n);
+                // inverse twiddle: ω^(−j·K/len) = 2^(2N − j·2N/len)
+                let t = two_n - (j as u64) * j_step;
                 let iu = base + j * stride;
-                let iv = base + (j + half) * stride;
-                if t != 0 {
-                    rot_in_place(&mut spec[iv..iv + stride], t, rot_tmp);
-                }
-                u_tmp[..stride].copy_from_slice(&spec[iv..iv + stride]);
+                let iv = iu + half * stride;
                 let (left, right) = spec.split_at_mut(iv);
-                // right ← u − v ; left[iu] += v
-                right[..stride].copy_from_slice(&left[iu..iu + stride]);
-                sub_mod_into(&mut right[..stride], &u_tmp[..stride]);
-                add_mod_into(&mut left[iu..iu + stride], &u_tmp[..stride]);
+                butterfly(&mut left[iu..iu + stride], &mut right[..stride], t, tmp, unit);
             }
         }
         len *= 2;
-    }
-    scale_inverse_output(spec, p, rot_tmp);
-}
-
-/// Removes the inverse transform's `K` factor and `θ^j` twist:
-/// `coeff_j = e_j·θ^(−j)·K^(−1) = e_j·2^(−(j·N/K + k))`, a single rotation
-/// by `2N − (j·N/K + k)` (full-range; its implicit negation is handled by
-/// [`rot_in_place`]).
-fn scale_inverse_output(spec: &mut [Word], p: &Params, rot_tmp: &mut [Word]) {
-    let stride = p.s + 1;
-    let n = p.modulus_bits();
-    let two_n = 2 * n;
-    for j in 0..p.k {
-        let r = &mut spec[j * stride..(j + 1) * stride];
-        if r.iter().all(|&x| x == 0) {
-            continue;
-        }
-        let e = ((j as u64) * n) / (p.k as u64) + p.k_log as u64;
-        let t = (two_n - e) % two_n;
-        if t != 0 {
-            rot_in_place(r, t, rot_tmp);
-        }
     }
 }
 
 /// Pointwise products `c̃_j = ã_j·b̃_j (mod 2^N+1)`, in place over `a_t`.
 ///
-/// `b` is `None` when squaring (`b_t` aliases `a_t`). Sentinel residues
-/// (value `2^N`, i.e. −1) are special-cased; ordinary products compute the
-/// exact `2s`-word product through the regular dispatcher and fold
-/// `lo − high (mod 2^N+1)`.
+/// `b` is `None` when squaring (`b_t` aliases `a_t`): the square goes
+/// through the squaring dispatcher. Sentinel residues (value `2^N`, i.e. −1)
+/// are special-cased; ordinary products compute the exact `2s`-word product
+/// through the regular dispatcher and fold it modulo `2^N+1`.
 fn pointwise_mul(
     a_t: &mut [Word],
     b: Option<&[Word]>,
     p: &Params,
     pw: &mut [Word],
     pw_mem: &mut Memory,
-    _same: bool,
 ) {
     let stride = p.s + 1;
     let s = p.s;
     for j in 0..p.k {
-        // classify both residues (immutable reads only)
-        let (r_sentinel, r_zero) = classify(&a_t[j * stride..(j + 1) * stride], s);
+        let j0 = j * stride;
+        let (r_sentinel, r_zero) = classify(&a_t[j0..j0 + stride], s);
         let (o_sentinel, o_zero) = match b {
-            Some(bt) => classify(&bt[j * stride..(j + 1) * stride], s),
+            Some(bt) => classify(&bt[j0..j0 + stride], s),
             None => (r_sentinel, r_zero),
         };
 
+        let r = &mut a_t[j0..j0 + stride];
         if r_zero || o_zero {
-            a_t[j * stride..(j + 1) * stride].fill(0);
+            r.fill(0);
         } else if r_sentinel && o_sentinel {
             // (−1)·(−1) = 1
-            a_t[j * stride..(j + 1) * stride].fill(0);
-            a_t[j * stride] = 1;
-        } else if r_sentinel {
+            r.fill(0);
+            r[0] = 1;
+        } else if r_sentinel || o_sentinel {
             // (−1)·v = −v
-            let j0 = j * stride;
+            if r_sentinel {
+                if let Some(bt) = b {
+                    r.copy_from_slice(&bt[j0..j0 + stride]);
+                }
+            }
+            negate_in_place(r);
+        } else {
+            pw[..2 * s].fill(0);
+            // below the transform backends by construction: a product must
+            // not re-enter the transform that is producing it
             match b {
                 Some(bt) => {
-                    a_t[j0..j0 + stride].copy_from_slice(&bt[j0..j0 + stride]);
-                    negate_in_place(&mut a_t[j0..j0 + stride]);
+                    let carry = mul::add_signed_mul_below_ss(
+                        &mut pw[..2 * s],
+                        Sign::Positive,
+                        &r[..s],
+                        &bt[j0..j0 + s],
+                        pw_mem,
+                    );
+                    debug_assert_eq!(carry, 0, "the product fits the 2s-word buffer");
                 }
-                None => {
-                    negate_in_place(&mut a_t[j0..j0 + stride]);
-                }
+                None => sqr::sqr_below_ss(&mut pw[..2 * s], &r[..s], pw_mem),
             }
-        } else if o_sentinel {
-            // v·(−1) = −v
-            negate_in_place(&mut a_t[j * stride..(j + 1) * stride]);
-        } else {
-            // exact product of the two `s`-word low parts through the
-            // dispatcher, then fold: p = lo + high·2^N ≡ lo − high
-            pw[..2 * s].fill(0);
-            {
-                let r_lo: &[Word] = &a_t[j * stride..j * stride + s];
-                let o_lo: &[Word] = match b {
-                    Some(bt) => &bt[j * stride..j * stride + s],
-                    None => r_lo,
-                };
-                mul::multiply(&mut pw[..2 * s], r_lo, o_lo, pw_mem);
-            }
-            let (plo, phi) = pw[..2 * s].split_at(s);
-            let r = &mut a_t[j * stride..(j + 1) * stride];
-            r[..s].copy_from_slice(plo);
-            r[s] = 0;
-            let borrow = add::sub_same_len_in_place(&mut r[..s], phi);
-            if borrow {
-                // lo − hi ∈ (−2^N, 0): +modulus ⇒ lo_wrapped + 1, with the
-                // carry marking exactly 2^N
-                let carry = add::add_one_in_place(&mut r[..s]);
-                r[s] = carry as Word;
-            }
+            fold_product(r, &pw[..2 * s], s);
         }
     }
 }
@@ -596,56 +960,83 @@ fn classify(r: &[Word], s: usize) -> (bool, bool) {
     (r[s] == 1 && lo_zero, r[s] == 0 && lo_zero)
 }
 
+/// Folds the exact `2s`-word `product` into the canonical residue
+/// `product mod (2^N+1)`: `product = lo + hi·2^N ≡ lo − hi`.
+fn fold_product(r: &mut [Word], product: &[Word], s: usize) {
+    let (lo, hi) = product.split_at(s);
+    let mut borrow = 0;
+    for ((o, &l), &h) in r[..s].iter_mut().zip(lo).zip(hi) {
+        let (x, b) = sub_with_borrow(l, h, borrow);
+        borrow = b;
+        *o = x;
+    }
+    if borrow != 0 {
+        // lo − hi ∈ (−2^N, 0): adding the modulus leaves the wrapped low
+        // part plus one, the carry marking exactly 2^N
+        r[s] = add::add_one_in_place(&mut r[..s]) as Word;
+    } else {
+        r[s] = 0;
+    }
+}
+
 /// Recovers the signed negacyclic coefficients from the inverse-transformed
 /// residues and accumulates them into the two's-complement product.
 ///
-/// The true coefficient `v_j` (bounded by `(j+1)·2^(2mW)`) satisfies
-/// `v_j ≡ r_j (mod 2^N+1)`; the representative is `r_j` when the words at
-/// and above bit position `2mW` are `< j+1`, and `r_j − (2^N+1)` (negative,
-/// two's complement) otherwise.
-fn unwrap_and_accumulate(spec: &mut [Word], p: &Params, prod: &mut [Word]) {
+/// Each coefficient is `e_j·θ^(−j)/K = e_j·2^(−(j·N/K + k_log))`, i.e. one
+/// rotation by `2N − (j·N/K + k_log)`. The true coefficient `v_j` (bounded by
+/// `(j+1)·2^(2mW)`) satisfies `v_j ≡ r_j (mod 2^N+1)`; the representative is
+/// `r_j` when the words at and above bit position `2mW` are `< j+1`, and
+/// `r_j − (2^N+1)` (negative, two's complement) otherwise.
+fn unwrap_and_accumulate(
+    spec: &mut [Word],
+    p: &Params,
+    prod: &mut [Word],
+    scaled: &mut [Word],
+    unit: &mut [Word],
+    dummy: &mut [Word],
+) {
     let stride = p.s + 1;
     let s = p.s;
     let two_m = 2 * p.m;
+    let n = p.modulus_bits();
     debug_assert!(two_m <= s);
     for j in 0..p.k {
-        let need_sub = {
-            let r = &spec[j * stride..(j + 1) * stride];
-            hi_nonzero_ge(&r[two_m..s + 1], (j + 1) as u64)
-        };
-        let r = &mut spec[j * stride..(j + 1) * stride];
-        if need_sub {
-            // r ← r − (2^N+1), as an `s+1`-word two's-complement negative.
-            if r[..s].iter().all(|&x| x == 0) {
+        // coeff_j = e_j·2^(−(j·N/K + k_log)): a rotation by 2N − (j·N/K + k_log)
+        let e = ((j as u64) * n) / (p.k as u64) + p.k_log as u64;
+        mul_pow2(scaled, &spec[j * stride..(j + 1) * stride], 2 * n - e, unit, dummy);
+        let need_sub = hi_nonzero_ge(&scaled[two_m..s + 1], (j + 1) as u64);
+
+        let top: SignedWord = if need_sub {
+            // r ← r − (2^N+1), as an `s+1`-word two's-complement negative
+            if scaled[..s].iter().all(|&x| x == 0) {
                 // r == 2^N ⇒ −1
-                r[..s].fill(!0);
-                r[s] = r[s].wrapping_sub(2);
+                scaled[..s].fill(!0);
             } else {
-                let borrow = add::sub_one_in_place(&mut r[..s]);
+                let borrow = add::sub_one_in_place(&mut scaled[..s]);
                 debug_assert!(!borrow, "r_low ≠ 0 excludes an underflow");
-                r[s] = r[s].wrapping_sub(1);
             }
-        }
+            -1
+        } else {
+            0
+        };
+        scaled[s] = top as Word;
+        // the sign is remembered in the (now dead) spectrum slot for the
+        // deferred sign-extension pass below
+        spec[j * stride + s] = top as Word;
+
         let off = j * p.m;
-        let carry = add::add_in_place(&mut prod[off..], r);
+        let carry = add::add_in_place(&mut prod[off..], &scaled[..s + 1]);
         debug_assert!(!carry, "the accumulator window absorbs every carry");
-        // the sign extension of a negative coefficient (−1 from its floor
-        // `off + s+1` upward) is deferred: the floors are recorded implicitly
-        // by the still-negative top words and applied after the loop, where
-        // the ripple costs are amortized over the whole accumulator instead
-        // of sweeping the (mostly zero) tail per coefficient.
     }
-    // deferred sign extensions: subtract 1 at each negative coefficient's
-    // floor, highest floor first (each floor is distinct and the sum of the
-    // unit subtractions equals the total correction exactly)
+    // deferred sign extensions: the sign extension of a negative coefficient
+    // (−1 from its floor `j·m + s + 1` upward) is applied here instead of per
+    // coefficient. The floors are visited highest first, so every ripple
+    // terminates at the next mark or a nonzero accumulator word and the
+    // total work stays linear in the product.
     for j in (0..p.k).rev() {
-        if (spec[j * stride + s] as i64) < 0 {
+        if (spec[j * stride + s] as SignedWord) < 0 {
             let floor = j * p.m + s + 1;
             debug_assert!(floor < prod.len(), "the last floor lies inside the accumulator");
-            // subtract 1 at `floor`, rippling upward through zero words; the
-            // marks are visited highest-first so the ripples stay amortized
-            // over the accumulator instead of sweeping the zero tail per
-            // coefficient
             let mut idx = floor;
             loop {
                 let word = &mut prod[idx];
@@ -682,7 +1073,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::mul::{karatsuba, toom_3};
+    use crate::Sign::*;
     use crate::UBig;
 
     /// Reference arithmetic via `UBig` on the modulus `2^(s·64) + 1`.
@@ -727,550 +1118,335 @@ mod tests {
         }
     }
 
+    /// xorshift64* for deterministic test operands
+    struct TestRng(u64);
+    impl TestRng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.0 = x;
+            x.wrapping_mul(0x2545F4914F6CDD1D)
+        }
+        fn words(&mut self, n: usize) -> Vec<Word> {
+            (0..n).map(|_| self.next()).collect()
+        }
+        fn below(&mut self, bound: u64) -> u64 {
+            self.next() % bound
+        }
+    }
+
+    /// A canonical residue: mostly random, sometimes 0, ±1, ±2 or the
+    /// top-biased values that exercise the carry/borrow corrections.
+    fn random_residue(rng: &mut TestRng, r: &Ref) -> Vec<Word> {
+        let s = r.s;
+        let v = match rng.below(12) {
+            0 => UBig::from(0u8),
+            1 => UBig::from(1u8),
+            2 => &r.m - UBig::from(1u8),
+            3 => &r.m - UBig::from(2u8),
+            4 => UBig::from(2u8),
+            _ => {
+                let mut w = rng.words(s);
+                w[s - 1] %= 1 << 20;
+                if rng.below(4) == 0 {
+                    w[s - 1] = Word::MAX - rng.below(3);
+                }
+                UBig::from_words(&w)
+            }
+        };
+        let v = v % &r.m;
+        r.pack(&v)
+    }
+
+    /// Scratch pair (`tmp`, `unit`) for residues of `s + 1` words.
+    fn scratch(s: usize) -> (Vec<Word>, Vec<Word>) {
+        (vec![0 as Word; s + 1], vec![0 as Word; s + 1])
+    }
+
     #[test]
-    fn test_add_sub_neg_mod() {
-        let r = Ref::new(2);
-        let cases = [
-            UBig::from(0u8),
-            UBig::from(1u8),
-            UBig::from(2u8),
-            UBig::from(3u8),
-            UBig::ONE << 64,
-            (UBig::ONE << 127) | 1u8,
-            r.m.clone() - UBig::from(1u8),
-            r.m.clone() - UBig::from(2u8),
-        ];
-        for a in &cases {
-            for b in &cases {
-                let (va, vb) = (a % &r.m, b % &r.m);
+    fn test_negate_mod() {
+        for s in [2usize, 5] {
+            let r = Ref::new(s);
+            let mut rng = TestRng(0xA11CE);
+            let mut cases: Vec<UBig> = (0..200)
+                .map(|_| r.unpack(&random_residue(&mut rng, &r)))
+                .collect();
+            cases.push(UBig::from(0u8));
+            for a in &cases {
+                if a.is_zero() {
+                    continue;
+                }
+                let mut out = r.pack(a);
+                negate_in_place(&mut out);
+                assert_eq!(r.unpack(&out), &(&r.m - a) % &r.m, "neg {a} (s={s})");
+            }
+        }
+    }
 
-                let mut out = r.pack(&va);
-                add_mod_into(&mut out, &r.pack(&vb));
-                assert_eq!(r.unpack(&out), &(&va + &vb) % &r.m, "add {va} + {vb}");
+    #[test]
+    fn test_mul_pow2() {
+        for s in [2usize, 3, 5, 9] {
+            let r = Ref::new(s);
+            let n = (s as u64) * 64;
+            let mut rng = TestRng(0xB0B);
+            let exponents: Vec<u64> = [
+                0,
+                1,
+                2,
+                7,
+                63,
+                64,
+                65,
+                127,
+                128,
+                129,
+                n / 2,
+                n / 2 + 1,
+                n - 65,
+                n - 64,
+                n - 1,
+                n,
+                n + 1,
+                n + 63,
+                n + 64,
+                2 * n - 64,
+                2 * n - 1,
+                2 * n,
+                2 * n + 1,
+                3 * n + 17,
+            ]
+            .into_iter()
+            .chain((0..40).map(|_| rng.below(4 * n)))
+            .collect();
 
-                let mut out = r.pack(&va);
-                sub_mod_into(&mut out, &r.pack(&vb));
-                assert_eq!(r.unpack(&out), &(&va + &r.m - &vb) % &r.m, "sub {va} − {vb}");
+            // full residues
+            for _ in 0..60 {
+                let res = random_residue(&mut rng, &r);
+                let v = r.unpack(&res);
+                for &t in &exponents {
+                    let mut out = vec![0xCD as Word; s + 1];
+                    let (mut unit, mut dummy) = scratch(s);
+                    mul_pow2(&mut out, &res, t, &mut unit, &mut dummy);
+                    assert_eq!(r.unpack(&out), r.rot(&v, t), "mul_pow2 v={v} t={t} (s={s})");
+                }
+            }
 
-                if !va.is_zero() {
-                    let mut out = r.pack(&va);
-                    negate_in_place(&mut out);
-                    assert_eq!(r.unpack(&out), &(&r.m - &va) % &r.m, "neg {va}");
+            // short operand blocks (zero-extended)
+            for _ in 0..60 {
+                let l = 1 + rng.below(s as u64 - 1) as usize;
+                let w = rng.words(l);
+                let v = UBig::from_words(&w);
+                for &t in &exponents {
+                    let mut out = vec![0xCD as Word; s + 1];
+                    let (mut unit, mut dummy) = scratch(s);
+                    mul_pow2(&mut out, &w, t, &mut unit, &mut dummy);
+                    assert_eq!(r.unpack(&out), r.rot(&v, t), "mul_pow2 block v={v} t={t} (s={s})");
                 }
             }
         }
     }
 
     #[test]
-    fn test_rot() {
-        let r = Ref::new(2);
-        let vals = [
-            UBig::from(1u8),
-            UBig::from(2u8),
-            UBig::ONE << 64,
-            (UBig::ONE << 127) | 3u8,
-            r.m.clone() - UBig::from(2u8),
-        ];
-        for v in &vals {
-            for t in [0u64, 1, 63, 64, 65, 127, 129, 200, 255] {
-                let vv = v % &r.m;
-                let mut out = r.pack(&vv);
-                let mut tmp = vec![0 as Word; 2 * r.s + 3];
-                rot_in_place(&mut out, t, &mut tmp);
-                assert_eq!(r.unpack(&out), r.rot(&vv, t), "rot {v} << {t}");
+    fn test_butterfly() {
+        for s in [2usize, 3, 5, 9] {
+            let r = Ref::new(s);
+            let n = (s as u64) * 64;
+            let mut rng = TestRng(0xF00D);
+            let mut exponents: Vec<u64> = [
+                0,
+                1,
+                63,
+                64,
+                65,
+                n / 2,
+                n / 2 + 1,
+                n - 1,
+                n,
+                n + 1,
+                2 * n - 1,
+                2 * n,
+                2 * n + 1,
+                4 * n + 5,
+            ]
+            .to_vec();
+            exponents.extend((0..60).map(|_| rng.below(4 * n)));
+
+            for _ in 0..150 {
+                let mut u = random_residue(&mut rng, &r);
+                let mut v = random_residue(&mut rng, &r);
+                let (uv, vv) = (r.unpack(&u), r.unpack(&v));
+                for &t in &exponents {
+                    let (mut tmp, mut unit) = scratch(s);
+                    tmp.fill(0xAB);
+                    let (u0, v0) = (u.clone(), v.clone());
+                    butterfly(&mut u, &mut v, t, &mut tmp, &mut unit);
+                    let x = r.rot(&vv, t);
+                    let want_u = (&uv + &x) % &r.m;
+                    let want_v = (&uv + &r.m - &x) % &r.m;
+                    assert_eq!(r.unpack(&u), want_u, "u' u={uv} v={vv} t={t} (s={s})");
+                    assert_eq!(r.unpack(&v), want_v, "v' u={uv} v={vv} t={t} (s={s})");
+                    // the inputs are consumed: restore for the next exponent
+                    u = u0;
+                    v = v0;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_forward_matches_dft() {
+        // the spectrum is the naive DFT in bit-reversed order; covers whole-word
+        // and bit-granular twiddles, unit twiddles and negated ones
+        for (k_log, s) in [(1usize, 3usize), (2, 5), (3, 7), (4, 12), (5, 20)] {
+            let p = Params {
+                k_log,
+                k: 1 << k_log,
+                m: 4,
+                s,
+            };
+            let r = Ref::new(s);
+            let stride = s + 1;
+            let mut rng = TestRng(0x5EED_1234);
+            let x: Vec<UBig> = (0..p.k)
+                .map(|_| r.unpack(&random_residue(&mut rng, &r)))
+                .collect();
+            let mut spec: Vec<Word> = Vec::new();
+            for v in &x {
+                spec.extend_from_slice(&r.pack(v));
+            }
+            let (mut tmp, mut unit) = scratch(s);
+            forward_transform(&mut spec, &p, &mut tmp, &mut unit);
+
+            let w_bits = 2 * s as u64 * 64 / p.k as u64; // 2N/K
+            let bitrev = |mut v: usize| -> usize {
+                let mut out = 0;
+                for _ in 0..k_log {
+                    out = (out << 1) | (v & 1);
+                    v >>= 1;
+                }
+                out
+            };
+            for chunk in spec.chunks_exact(stride) {
+                assert!(chunk[s] <= 1, "canonical top word");
+            }
+            for j in 0..p.k {
+                let mut acc = UBig::from(0u8);
+                for (i, v) in x.iter().enumerate() {
+                    let e = (w_bits * i as u64 * j as u64) % (2 * s as u64 * 64);
+                    acc += (v << (e as usize)) % &r.m;
+                }
+                acc %= &r.m;
+                let got = r.unpack(&spec[bitrev(j) * stride..(bitrev(j) + 1) * stride]);
+                assert_eq!(got, acc, "DFT k_log={k_log} s={s} j={j}");
             }
         }
     }
 
     #[test]
     fn test_forward_inverse_roundtrip() {
-        // inverse ⚬ forward = K·identity on pseudo-random canonical residues
-        for k_log in 1..=5 {
+        // inverse ∘ forward = K·diag(θ^(−j)) on pseudo-random canonical residues
+        for (k_log, s) in [(1usize, 3usize), (2, 5), (3, 7), (4, 12), (5, 20), (6, 24)] {
             let p = Params {
                 k_log,
                 k: 1 << k_log,
                 m: 4,
-                s: 12,
+                s,
             };
-            let r = Ref::new(p.s);
-            let stride = p.s + 1;
-            let mut spec: Vec<Word> = (0..p.k * stride)
-                .map(|i| ((i as u64).wrapping_mul(0x9E3779B97F4A7C15) >> 17) as Word)
-                .collect();
-            for chunk in spec.chunks_exact_mut(stride) {
-                chunk[p.s] %= 2;
-                if chunk[p.s] == 1 {
-                    chunk[..p.s].fill(0);
-                }
+            let r = Ref::new(s);
+            let stride = s + 1;
+            let mut rng = TestRng(0x5EED_1234);
+            let mut spec: Vec<Word> = Vec::new();
+            let mut original: Vec<UBig> = Vec::new();
+            for _ in 0..p.k {
+                let res = random_residue(&mut rng, &r);
+                original.push(r.unpack(&res));
+                spec.extend_from_slice(&res);
             }
-            let original = spec.clone();
-            let mut u_tmp = vec![0 as Word; stride];
-            let mut rot_tmp = vec![0 as Word; 2 * p.s + 3];
-            forward_transform(&mut spec, &p, &mut u_tmp, &mut rot_tmp);
-            if k_log == 2 {
-                let k_log_scan = k_log;
-                // naive cyclic DFT reference, compared in bit-reversed order:
-                // spec[bitrev(j)] = Σ_i x_i·ω^(ij)
-                let w_bits = p.omega_step_bits() as usize; // 2N/K
-                let bitrev = |v: usize| -> usize {
-                    let mut v = v;
-                    let mut out = 0usize;
-                    for _ in 0..k_log_scan {
-                        out = (out << 1) | (v & 1);
-                        v >>= 1;
-                    }
-                    out
-                };
-                for j in 0..p.k {
-                    let mut acc = UBig::from(0u8);
-                    for (i, chunk) in original.chunks_exact(stride).enumerate() {
-                        let x = r.unpack(chunk);
-                        let e = (w_bits * i * j) % (2 * (p.s * 64));
-                        acc += (x << e) % &r.m;
-                    }
-                    acc %= &r.m;
-                    let got = r.unpack(&spec[bitrev(j) * stride..(bitrev(j) + 1) * stride]);
-                    println!("k_log=2 DFT j={j}: full-match={}", got == acc);
-                }
+            let (mut tmp, mut unit) = scratch(s);
+            forward_transform(&mut spec, &p, &mut tmp, &mut unit);
+            inverse_transform(&mut spec, &p, &mut tmp, &mut unit);
+            for (j, (got, want)) in spec.chunks_exact(stride).zip(original.iter()).enumerate() {
+                // the inverse transform is the unnormalized inverse DFT: K·x_j
+                let expected = (want * UBig::from(p.k as u64)) % &r.m;
+                assert_eq!(r.unpack(got), expected, "roundtrip k_log={k_log} s={s} at j={j}");
             }
-            // run DIT without the final scaling to see both stages
-            {
-                let stride2 = stride;
-                let k = p.k;
-                let step = p.omega_step_bits();
-                let n = p.modulus_bits();
-                let mut len = 2;
-                while len <= k {
-                    let half = len / 2;
-                    let j_step = step * (k as u64 / len as u64);
-                    for block in 0..k / len {
-                        let base = block * len * stride2;
-                        for j in 0..half {
-                            let t_raw = (j as u64) * j_step;
-                            let t = (2 * n - t_raw) % (2 * n);
-                            let iu = base + j * stride2;
-                            let iv = base + (j + half) * stride2;
-                            if t != 0 {
-                                rot_in_place(&mut spec[iv..iv + stride2], t, &mut rot_tmp);
-                            }
-                            u_tmp[..stride2].copy_from_slice(&spec[iv..iv + stride2]);
-                            let (left, right) = spec.split_at_mut(iv);
-                            right[..stride2].copy_from_slice(&left[iu..iu + stride2]);
-                            sub_mod_into(&mut right[..stride2], &u_tmp[..stride2]);
-                            add_mod_into(&mut left[iu..iu + stride2], &u_tmp[..stride2]);
-                        }
-                    }
-                    len *= 2;
-                }
-            }
-            scale_inverse_output(&mut spec, &p, &mut rot_tmp);
-            for (j, (got, want)) in spec
-                .chunks_exact(stride)
-                .zip(original.chunks_exact(stride))
-                .enumerate()
-            {
-                // composite = K·diag(θ^(−j)): expected = want·2^(k_log)·2^(2N − jN/K)
-                let want_v = r.unpack(want);
-                let n = p.modulus_bits();
-                let expected = (&want_v
-                    << (((2 * n - (j as u64) * n / (p.k as u64)) % (2 * n)) as usize))
-                    % &r.m;
-                assert_eq!(r.unpack(got), expected, "roundtrip k_log={k_log} at {j}");
-            }
-        }
-        let p = Params {
-            k_log: 3,
-            k: 8,
-            m: 4,
-            s: 12,
-        };
-        let r = Ref::new(p.s);
-        let stride = p.s + 1;
-        let mut spec: Vec<Word> = (0..p.k * stride)
-            .map(|i| ((i as u64).wrapping_mul(0x9E3779B97F4A7C15) >> 17) as Word)
-            .collect();
-        for chunk in spec.chunks_exact_mut(stride) {
-            chunk[p.s] %= 2;
-            if chunk[p.s] == 1 {
-                chunk[..p.s].fill(0); // canonical sentinel values allowed too
-            }
-        }
-        let original = spec.clone();
-        let mut u_tmp = vec![0 as Word; stride];
-        let mut rot_tmp = vec![0 as Word; 2 * p.s + 3];
-        forward_transform(&mut spec, &p, &mut u_tmp, &mut rot_tmp);
-        inverse_transform(&mut spec, &p, &mut u_tmp, &mut rot_tmp);
-        for (j, (got, want)) in spec
-            .chunks_exact(stride)
-            .zip(original.chunks_exact(stride))
-            .enumerate()
-        {
-            let want_v = r.unpack(want);
-            let n = p.modulus_bits();
-            let expected =
-                (&want_v << (((2 * n - (j as u64) * n / (p.k as u64)) % (2 * n)) as usize)) % &r.m;
-            assert_eq!(r.unpack(got), expected, "roundtrip at {j}");
         }
     }
 
     #[test]
     fn test_pointwise_matches_ref() {
-        // random canonical spectra; pointwise must equal ã·b̃ mod (2^N+1)
-        let p = Params {
-            k_log: 2,
-            k: 4,
-            m: 2,
-            s: 6,
-        };
-        let r = Ref::new(p.s);
-        let stride = p.s + 1;
-        let mut a_t: Vec<Word> = (0..p.k * stride)
-            .map(|i| ((i as u64).wrapping_mul(0x9E3779B97F4A7C15) >> 17) as Word)
-            .collect();
-        let b_t: Vec<Word> = (0..p.k * stride)
-            .map(|i| ((i as u64).wrapping_mul(0xD1B54A32D192ED03) >> 23) as Word)
-            .collect();
-        for chunk_idx in 0..p.k {
-            let c = &mut a_t[chunk_idx * stride..(chunk_idx + 1) * stride];
-            c[p.s] %= 2;
-            if c[p.s] == 1 {
-                c[..p.s].fill(0);
-            }
-        }
-        let a_orig = a_t.clone();
-        let mut pw = vec![0 as Word; 2 * p.s + 2];
-        let pw_scratch =
-            mul::memory_requirement_exact(2 * p.s, p.s).size() / core::mem::size_of::<Word>();
-        let mut alloc =
-            crate::memory::MemoryAllocation::new(memory::array_layout::<Word>(pw_scratch + 16));
-        let mut mem = alloc.memory();
-        pointwise_mul(&mut a_t, Some(&b_t), &p, &mut pw, &mut mem, false);
-        for j in 0..p.k {
-            let av = r.unpack(&a_orig[j * stride..(j + 1) * stride]);
-            let bv = r.unpack(&b_t[j * stride..(j + 1) * stride]);
-            let want = (&av * &bv) % &r.m;
-            let got = r.unpack(&a_t[j * stride..(j + 1) * stride]);
-            assert_eq!(got, want, "pointwise j={j} (a={av} b={bv})");
-        }
-    }
-
-    #[test]
-    fn test_pipeline_stage_by_stage() {
-        // The previously failing 40×40 shape, verified stage by stage against
-        // brute-force UBig arithmetic over the coefficient blocks.
-        let p = Params::select(40 * 64, 40 * 64);
-        let r = Ref::new(p.s);
-        let stride = p.s + 1;
-        let (k, m, s) = (p.k, p.m, p.s);
-        println!("pipeline params: k_log={} k={} m={} s={}", p.k_log, k, m, s);
-        let mut rng = TestRng(0x5EED_1234);
-        let mut a = rng.words(40);
-        let mut b = rng.words(40);
-        a[39] %= 1 << (Word::BITS - 7);
-        b[39] %= 1 << (Word::BITS - 7);
-        if a[39] == 0 {
-            a[39] = 1;
-        }
-        if b[39] == 0 {
-            b[39] = 1;
-        }
-
-        let mut a_t = vec![0 as Word; k * stride];
-        let mut b_t = vec![0 as Word; k * stride];
-        load_coefficients(&mut a_t, &a, m, stride);
-        load_coefficients(&mut b_t, &b, m, stride);
-        let mut u = vec![0 as Word; stride];
-        let mut rot = vec![0 as Word; 2 * s + 3];
-        let theta_bits = p.modulus_bits() / k as u64;
-        twist_inputs(a_t.as_mut_slice(), stride, theta_bits, &mut rot);
-        twist_inputs(b_t.as_mut_slice(), stride, theta_bits, &mut rot);
-        let canon = |label: &str, spec: &[Word]| {
-            for (j, c) in spec.chunks_exact(stride).enumerate() {
-                let top = c[s];
-                assert!(top <= 1, "{label} j={j} top={top}");
-                assert!(top == 0 || c[..s].iter().all(|&v| v == 0), "{label} j={j} top=1 low!=0");
-            }
-        };
-        canon("after-twist a", &a_t);
-        canon("after-twist b", &b_t);
-
-        // forward spectra vs the naive DFT of the twisted blocks
-        forward_transform(&mut a_t, &p, &mut u, &mut rot);
-        forward_transform(&mut b_t, &p, &mut u, &mut rot);
-        canon("after-fwd a", &a_t);
-        canon("after-fwd b", &b_t);
-        let a_t_spec = a_t.clone();
-        let w_bits = p.omega_step_bits() as usize;
-        let block = |x: &[Word], i: usize| -> UBig {
-            let start = i * m;
-            if start >= x.len() {
-                return UBig::from_words(&[] as &[Word]);
-            }
-            let end = (start + m).min(x.len());
-            let mut w = x[start..end].to_vec();
-            w.resize(m, 0);
-            UBig::from_words(&w)
-        };
-        let bitrev = |mut v: usize| -> usize {
-            let mut out = 0usize;
-            for _ in 0..p.k_log {
-                out = (out << 1) | (v & 1);
-                v >>= 1;
-            }
-            out
-        };
-        for j in 0..k {
-            let mut acc = UBig::from(0u8);
-            for i in 0..k {
-                let mut x = block(&a, i);
-                // input twist θ^i
-                x = (&x << ((theta_bits * i as u64) as usize)) % &r.m;
-                let e = (w_bits * i * j) % (2 * s * 64);
-                acc += (x << e) % &r.m;
-            }
-            acc %= &r.m;
-            let bj = bitrev(j);
-            let got = r.unpack(&a_t[bj * stride..(bj + 1) * stride]);
-            assert_eq!(got, acc, "forward spectrum j={j}");
-        }
-
-        let pw_scratch =
-            mul::memory_requirement_exact(2 * s, s).size() / core::mem::size_of::<Word>();
-        let mut pw = vec![0 as Word; 2 * s + 2];
-        let mut alloc =
-            crate::memory::MemoryAllocation::new(memory::array_layout::<Word>(pw_scratch + 16));
-        let mut pw_mem = alloc.memory();
-        pointwise_mul(&mut a_t, Some(&b_t), &p, &mut pw, &mut pw_mem, false);
-
-        canon("after-pw a", &a_t);
-        canon("after-pw a", &a_t);
-        // pointwise check: c̃_j = ã_j·b̃_j
-        for j in 0..k {
-            let av = r.unpack(&a_t_spec[j * stride..(j + 1) * stride]);
-            let bv = r.unpack(&b_t[j * stride..(j + 1) * stride]);
-            let want = (&av * &bv) % &r.m;
-            let got = r.unpack(&a_t[j * stride..(j + 1) * stride]);
-            assert_eq!(got, want, "pointwise-in-pipeline j={j}");
-        }
-        // DIT without the final scale: e_j = K·θ^j·d_j
-        {
-            let step = p.omega_step_bits();
-            let n2 = p.modulus_bits();
-            let mut len = 2;
-            while len <= k {
-                let half = len / 2;
-                let j_step = step * (k as u64 / len as u64);
-                for blk in 0..k / len {
-                    let base = blk * len * stride;
-                    for jj in 0..half {
-                        let t_raw = (jj as u64) * j_step;
-                        let t = (2 * n2 - t_raw) % (2 * n2);
-                        let iu = base + jj * stride;
-                        let iv = base + (jj + half) * stride;
-                        if t != 0 {
-                            let (xr, _) = a_t.split_at_mut(iv + stride);
-                            let (_, x) = xr.split_at_mut(iv);
-                            rot_in_place(x, t, &mut rot);
-                        }
-                        u[..stride].copy_from_slice(&a_t[iv..iv + stride]);
-                        let (left, right) = a_t.split_at_mut(iv);
-                        right[..stride].copy_from_slice(&left[iu..iu + stride]);
-                        sub_mod_into(&mut right[..stride], &u[..stride]);
-                        add_mod_into(&mut left[iu..iu + stride], &u[..stride]);
-                    }
-                }
-                len *= 2;
-            }
-            let big_k = UBig::from(k as u64);
-            for j in 0..k {
-                let mut d = UBig::from(0u8);
-                for i in 0..k {
-                    let t = (j + k - i) % k;
-                    let prod = block(&a, i) * block(&b, t);
-                    if i + t >= k {
-                        d += &r.m - (prod % &r.m);
-                    } else {
-                        d += prod % &r.m;
-                    }
-                }
-                d %= &r.m;
-                let tw = UBig::ONE << ((j as u64 * theta_bits) as usize);
-                let want = ((&d * &tw) * &big_k) % &r.m;
-                let got = r.unpack(&a_t[j * stride..(j + 1) * stride]);
-                assert_eq!(got, want, "DIT e_j j={j}");
-            }
-        }
-        scale_inverse_output(&mut a_t, &p, &mut rot);
-        // after the inverse+scale, r_j holds the negacyclic coefficient mod m
-        for j in 0..k {
-            let mut acc = UBig::from(0u8);
-            for i in 0..k {
-                // wrap index and negacyclic sign via θ^K ≡ −1
-                let (jj, wrapped) = {
-                    let t = (j + k - i) % k;
-                    (t, i + t >= k)
-                };
-                let prod = block(&a, i) * block(&b, jj);
-                if wrapped {
-                    acc += &r.m - (prod % &r.m);
+        // random canonical spectra; pointwise must equal ã·b̃ (and ã²) mod (2^N+1)
+        for square in [false, true] {
+            let p = Params {
+                k_log: 2,
+                k: 4,
+                m: 2,
+                s: 6,
+            };
+            let r = Ref::new(p.s);
+            let stride = p.s + 1;
+            let mut rng = TestRng(0xD1B5);
+            let mut a_t: Vec<Word> = Vec::new();
+            let mut b_t: Vec<Word> = Vec::new();
+            let mut av: Vec<UBig> = Vec::new();
+            let mut bv: Vec<UBig> = Vec::new();
+            // make sure sentinels and zeros take part too
+            let mut residues: Vec<Vec<Word>> =
+                (0..p.k).map(|_| random_residue(&mut rng, &r)).collect();
+            residues[1] = r.pack(&(&r.m - UBig::from(1u8)));
+            let mut residues_b: Vec<Vec<Word>> =
+                (0..p.k).map(|_| random_residue(&mut rng, &r)).collect();
+            residues_b[2] = r.pack(&UBig::from(0u8));
+            residues_b[3] = r.pack(&(&r.m - UBig::from(1u8)));
+            for j in 0..p.k {
+                av.push(r.unpack(&residues[j]));
+                bv.push(if square {
+                    av[j].clone()
                 } else {
-                    acc += prod % &r.m;
+                    r.unpack(&residues_b[j])
+                });
+                a_t.extend_from_slice(&residues[j]);
+                if square {
+                    b_t.extend_from_slice(&residues[j]);
+                } else {
+                    b_t.extend_from_slice(&residues_b[j]);
                 }
             }
-            acc %= &r.m;
-            let got = r.unpack(&a_t[j * stride..(j + 1) * stride]);
-            assert_eq!(got, acc, "negacyclic coefficient j={j}");
+            let mut pw = vec![0 as Word; 2 * p.s + 2];
+            let pw_scratch = pointwise_budget(p.s).size() / core::mem::size_of::<Word>();
+            let mut alloc =
+                crate::memory::MemoryAllocation::new(memory::array_layout::<Word>(pw_scratch + 16));
+            let mut pw_mem = alloc.memory();
+            let b_ref: Option<&[Word]> = if square { None } else { Some(&b_t) };
+            pointwise_mul(&mut a_t, b_ref, &p, &mut pw, &mut pw_mem);
+            for j in 0..p.k {
+                let want = (&av[j] * &bv[j]) % &r.m;
+                let got = r.unpack(&a_t[j * stride..(j + 1) * stride]);
+                assert_eq!(got, want, "pointwise j={j} (a={} b={}) square={square}", av[j], bv[j]);
+            }
         }
     }
 
     #[test]
-    #[ignore]
-    fn bench_pointwise_paths() {
-        // compare per-product cost: full dispatch vs direct kernel calls
-        let s = 576usize; // the m=267 params' residue width
-        let mut rng = TestRng(42);
-        let x = rng.words(s);
-        let y = rng.words(s);
-        let n_iter = 4096; // K in the 545k-word case
-
-        let budget_dispatch = mul::memory_requirement_exact(2 * s, s);
-        let mut alloc1 = crate::memory::MemoryAllocation::new(budget_dispatch);
-        let mut mem1 = alloc1.memory();
-        let mut c = vec![0 as Word; 2 * s];
-
-        let t0 = std::time::Instant::now();
-        for _ in 0..n_iter {
-            c[..2 * s].fill(0);
-            mul::multiply(&mut c[..2 * s], &x, &y, &mut mem1);
+    fn test_fold_product() {
+        // the lo − hi fold against the reference reduction
+        for s in [2usize, 5, 9] {
+            let r = Ref::new(s);
+            let mut rng = TestRng(0xF01D);
+            for _ in 0..300 {
+                let a = UBig::from_words(&rng.words(s));
+                let b = UBig::from_words(&rng.words(s));
+                let product = &a * &b;
+                let mut pw = vec![0 as Word; 2 * s];
+                let w = product.as_words();
+                pw[..w.len()].copy_from_slice(w); // leading zeros stay zero-filled
+                let mut out = vec![0xCD as Word; s + 1];
+                fold_product(&mut out, &pw, s);
+                assert_eq!(r.unpack(&out), &product % &r.m, "fold s={s}");
+            }
         }
-        let via_dispatch = t0.elapsed().as_millis();
-
-        // direct toom-3 (the arm the dispatch would pick at s=576)
-        let budget_toom3 = toom_3::memory_requirement_up_to(s);
-        let mut alloc2 = crate::memory::MemoryAllocation::new(budget_toom3);
-        let mut mem2 = alloc2.memory();
-        let t1 = std::time::Instant::now();
-        for _ in 0..n_iter {
-            c[..2 * s].fill(0);
-            let carry =
-                toom_3::add_signed_mul(&mut c[..2 * s], crate::Sign::Positive, &x, &y, &mut mem2);
-            debug_assert!(carry == 0, "fresh zeroed buffer absorbs the product");
-        }
-        let via_toom3 = t1.elapsed().as_millis();
-
-        // direct karatsuba for reference at a smaller size
-        let s2 = 80usize;
-        let x2 = rng.words(s2);
-        let y2 = rng.words(s2);
-        let budget_k = karatsuba::memory_requirement_up_to(s2);
-        let mut alloc3 = crate::memory::MemoryAllocation::new(budget_k);
-        let mut mem3 = alloc3.memory();
-        let mut c2 = vec![0 as Word; 2 * s2];
-        let t2 = std::time::Instant::now();
-        for _ in 0..n_iter {
-            c2[..2 * s2].fill(0);
-            let carry = karatsuba::add_signed_mul(
-                &mut c2[..2 * s2],
-                crate::Sign::Positive,
-                &x2,
-                &y2,
-                &mut mem3,
-            );
-            debug_assert!(carry == 0, "fresh zeroed buffer absorbs the product");
-        }
-        let via_kara = t2.elapsed().as_millis();
-        let t3 = std::time::Instant::now();
-        for _ in 0..n_iter {
-            c2[..2 * s2].fill(0);
-            mul::multiply(&mut c2[..2 * s2], &x2, &y2, &mut mem3);
-        }
-        let kara_dispatch = t3.elapsed().as_millis();
-
-        println!(
-            "s={s}: dispatch={via_dispatch}ms direct-toom3={via_toom3}ms | s={s2}: dispatch={kara_dispatch}ms direct-karatsuba={via_kara}ms"
-        );
-    }
-
-    #[test]
-    #[ignore]
-    fn bench_stage_breakdown() {
-        // 545k×545k-word operands: where does the time go?
-        let la = 545000usize;
-        let p = Params::select((la as u64) * 64, (la as u64) * 64);
-        let stride = p.s + 1;
-        let (k, m, s) = (p.k, p.m, p.s);
-        println!(
-            "params: k_log={} K={} m={} s={} stride={} butterflies/transform={}",
-            p.k_log,
-            k,
-            m,
-            s,
-            stride,
-            k * p.k_log / 2
-        );
-        let mut rng = TestRng(0x5EED);
-        let a = rng.words(la);
-        let mut a_t = vec![0 as Word; k * stride];
-        let mut u = vec![0 as Word; stride];
-        let mut rot = vec![0 as Word; 2 * s + 3];
-        let theta_bits = p.modulus_bits() / k as u64;
-
-        let t0 = std::time::Instant::now();
-        load_coefficients(&mut a_t, &a, m, stride);
-        let load = t0.elapsed().as_millis();
-
-        let t1 = std::time::Instant::now();
-        twist_inputs(&mut a_t, stride, theta_bits, &mut rot);
-        let twist = t1.elapsed().as_millis();
-
-        let t2 = std::time::Instant::now();
-        forward_transform(&mut a_t, &p, &mut u, &mut rot);
-        let fwd = t2.elapsed().as_millis();
-
-        let t3 = std::time::Instant::now();
-        forward_transform(&mut a_t, &p, &mut u, &mut rot);
-        let fwd2 = t3.elapsed().as_millis();
-
-        // isolate the rotation cost: time K·k_log/2 rotations directly
-        let mut probe = vec![0 as Word; stride];
-        probe[stride - 1] = 1;
-        let n_rot = k * p.k_log / 2;
-        let t4 = std::time::Instant::now();
-        for i in 0..n_rot {
-            rot_in_place(&mut probe, (i as u64 * theta_bits) % (2 * s as u64 * 64), &mut rot);
-        }
-        let rot_only = t4.elapsed().as_millis();
-
-        let pw_scratch =
-            mul::memory_requirement_exact(2 * s, s).size() / core::mem::size_of::<Word>();
-        let mut alloc =
-            crate::memory::MemoryAllocation::new(memory::array_layout::<Word>(pw_scratch + 16));
-        let mut pw_mem = alloc.memory();
-        let mut pw = vec![0 as Word; 2 * s + 2];
-        let mut b_t = vec![0 as Word; k * stride];
-        load_coefficients(&mut b_t, &b_of(&a), m, stride);
-        forward_transform(&mut b_t, &p, &mut u, &mut rot);
-
-        let t5 = std::time::Instant::now();
-        pointwise_mul(&mut a_t, Some(&b_t), &p, &mut pw, &mut pw_mem, false);
-        let pw_time = t5.elapsed().as_millis();
-
-        let t6 = std::time::Instant::now();
-        inverse_transform(&mut a_t, &p, &mut u, &mut rot);
-        let inv = t6.elapsed().as_millis();
-
-        let mut prod = vec![0 as Word; k * m + s + 8];
-        let t7 = std::time::Instant::now();
-        unwrap_and_accumulate(&mut a_t, &p, &mut prod);
-        let unw = t7.elapsed().as_millis();
-        let _ = (load, twist, fwd2, rot_only, pw_time, inv, unw, &mut prod);
-        println!(
-            "load={load}ms twist={twist}ms fwd={fwd}ms fwd2={fwd2}ms pointwise={pw_time}ms inv={inv}ms unwrap={unw}ms | rot-only {n_rot} rotations={rot_only}ms"
-        );
-    }
-
-    fn b_of(a: &[Word]) -> Vec<Word> {
-        a.to_vec()
     }
 
     #[test]
@@ -1296,19 +1472,150 @@ mod tests {
         }
     }
 
-    /// xorshift64* for deterministic test operands
-    struct TestRng(u64);
-    impl TestRng {
-        fn next(&mut self) -> u64 {
-            let mut x = self.0;
-            x ^= x >> 12;
-            x ^= x << 25;
-            x ^= x >> 27;
-            self.0 = x;
-            x.wrapping_mul(0x2545F4914F6CDD1D)
+    #[test]
+    fn test_isqrt() {
+        for n in [
+            0u64,
+            1,
+            2,
+            3,
+            4,
+            5,
+            8,
+            9,
+            15,
+            16,
+            24,
+            575,
+            576,
+            577,
+            1 << 40,
+            u64::MAX,
+        ] {
+            let r = isqrt(n);
+            let r = u128::from(r);
+            let n = u128::from(n);
+            assert!(r * r <= n && n < (r + 1) * (r + 1), "isqrt({n}) = {r}");
         }
-        fn words(&mut self, n: usize) -> Vec<Word> {
-            (0..n).map(|_| self.next()).collect()
+    }
+
+    #[test]
+    fn test_candidate_constraints() {
+        // every candidate must cover the product and keep the signed
+        // coefficients inside the residue; and the shortest transform is
+        // always available
+        for &total in &[81usize, 1000, 34001, 136001, 545001, 1 << 20, 1 << 24] {
+            let mut count = 0;
+            for k_log in MIN_LOG_K..=MAX_LOG_K {
+                let p = match Params::candidate(k_log, total) {
+                    Some(p) => p,
+                    None => continue,
+                };
+                count += 1;
+                assert_eq!((p.s * 64) % p.k, 0, "K | N (total={total}, k_log={k_log})");
+                assert!(p.k * p.m >= total, "coverage (total={total}, k_log={k_log})");
+                assert!(
+                    2 * p.m * 64 + k_log < p.s * 64,
+                    "coefficient bound (total={total}, k_log={k_log})"
+                );
+                assert!(
+                    p.s as u64 <= MAX_RESIDUE_SLACK * (2 * p.m as u64 + 1),
+                    "residue slack (total={total}, k_log={k_log})"
+                );
+                // narrowest: one alignment step less must break the bound
+                let step = p.k / gcd(p.k as u64, 64) as usize;
+                if p.s > step {
+                    assert!(
+                        2 * p.m * 64 + k_log + 1 > (p.s - step) * 64,
+                        "narrower would do (total={total}, k_log={k_log})"
+                    );
+                }
+            }
+            assert!(count >= 1, "candidates at total={total}");
+        }
+        // wide enough products only take blocks of at least MIN_BLOCK_WORDS
+        for &words in &[2_048usize, 34_000, 545_000] {
+            let p = Params::select((words as u64) * 64, (words as u64) * 64);
+            assert!(p.m as u64 >= MIN_BLOCK_WORDS, "block floor at {words}: m={}", p.m);
+        }
+        // the scratch bound covers the planner's choice, tightly
+        for &words in &[16_400usize, 68_000, 545_000] {
+            let p = Params::select((words as u64) * 64, (words as u64) * 64);
+            let bound = memory_requirement_up_to(2 * words + 1).size();
+            let need = ss_scratch_words(&p).size();
+            assert!(bound >= need, "bound {bound} < need {need} at {words}");
+            assert!(bound <= 4 * need, "bound {bound} is loose at {words} (need {need})");
+        }
+    }
+
+    #[test]
+    fn test_planner_choices() {
+        // the choices that a forced-parameter sweep measured fastest on the
+        // calibration machine (one point per sweep size); pin them so that a
+        // change to the model or the kernel ladder shows up as a diff
+        let pick = |words: usize| {
+            let p = Params::select((words as u64) * 64, (words as u64) * 64);
+            (p.k, p.s)
+        };
+        let expected: &[(usize, usize, usize)] = &[
+            (8_000, 512, 72),
+            (17_000, 1024, 80),
+            (34_000, 1024, 144),
+            (68_000, 2048, 160),
+            (136_000, 2048, 288),
+            (272_000, 4096, 320),
+            (545_000, 4096, 576),
+        ];
+        for &(words, k, s) in expected {
+            assert_eq!(pick(words), (k, s), "planner choice at {words} words");
+        }
+    }
+
+    #[test]
+    fn test_envelope_covers_exact() {
+        // the shape-agnostic envelope must dominate the exact budget of every
+        // routed shape it covers, whichever way the total splits
+        let shapes: Vec<(usize, usize)> = [
+            (20_000usize, 20_000usize),
+            (40_000, 20_000),
+            (32_769, 16_385),
+            (32_768, 16_384),
+            (17_000, 16_500),
+            (100_000, 50_000),
+            (70_000, 70_000),
+            (140_000, 47_000),
+            (16_400, 16_384),
+            (49_150, 16_384),
+            (300_000, 100_000),
+        ]
+        .into_iter()
+        .filter(|&(a, b)| a < crate::mul::ntt::CHUNKING_RATIO * b)
+        .collect();
+        for (a, b) in shapes {
+            // the backend's own share of the envelope, checked in isolation
+            let bound = memory_requirement_up_to(a + b).size();
+            let need = ss_scratch_words(&Params::select((a as u64) * 64, (b as u64) * 64)).size();
+            assert!(bound >= need, "({a}, {b}): bound {bound} < need {need}");
+            assert!(bound <= 2 * need, "({a}, {b}): bound {bound} is loose (need {need})");
+
+            let envelope = mul::memory_chain_budget_envelope(a + b, b).size();
+            let exact = memory_requirement_exact(a, b).size();
+            assert!(envelope >= exact, "({a}, {b}): envelope {envelope} < exact {exact}");
+        }
+    }
+
+    #[test]
+    fn test_pointwise_budget_below_backend() {
+        // Residues at or past the threshold make the pointwise product
+        // `(2s, s)` a shape the dispatcher would route back to the backend.
+        // Its budget must come from the kernels below: asking the dispatcher
+        // for it recursed without end.
+        let ss = threshold::ss();
+        for s in [ss - 1, ss, ss + 1, 2 * ss] {
+            let budget = pointwise_budget(s).size();
+            let product = mul::memory_requirement_exact_below_ss(2 * s, s).size();
+            let square = sqr::memory_requirement_exact_below_ss(s).size();
+            assert_eq!(budget, product.max(square), "residue of {s} words");
         }
     }
 
@@ -1365,7 +1672,8 @@ mod tests {
 
     #[test]
     fn test_ss_sqr_matches_scalar() {
-        // the squaring path (b aliases a): one forward transform
+        // the squaring path (b aliases a): one forward transform and a
+        // squaring kernel in every pointwise step
         let sizes = [40usize, 41, 333, 2561, 8000];
         let mut rng = TestRng(0xD00D);
         for &n in &sizes {
@@ -1406,5 +1714,137 @@ mod tests {
         let carry = add_signed_mul(&mut got, crate::Sign::Positive, &zero, &zero, &mut mem);
         assert_eq!(carry, 0);
         assert!(got.iter().all(|&v| v == 9));
+    }
+
+    /// Forced-parameter sweep for calibrating [`Params::estimate`]; run with
+    /// `--ignored --nocapture` (release profile). For every size each
+    /// transform length is timed with its narrowest covering residues.
+    #[test]
+    #[ignore]
+    fn bench_planner_sweep() {
+        let sizes: &[usize] = &[8_000, 17_000, 34_000, 68_000, 136_000, 272_000, 545_000];
+        let reps = 3;
+        // one operand set per size shared by all candidates
+        let mut rng = TestRng(0x5EED);
+        let operands: Vec<Vec<Word>> = sizes.iter().map(|&n| rng.words(n)).collect();
+        // the widest budget covers every candidate
+        let layout = sizes
+            .iter()
+            .map(|&n| {
+                let total = 2 * n + 1;
+                (MIN_LOG_K..=MAX_LOG_K)
+                    .map(|k_log| ss_scratch_words(&Params::covering(k_log, total)))
+                    .max_by_key(|l| l.size())
+                    .unwrap()
+            })
+            .max_by_key(|l| l.size())
+            .unwrap();
+        let mut alloc = crate::memory::MemoryAllocation::new(layout);
+        println!("sweep scratch: {} MiB", layout.size() >> 20);
+        for (a, &n) in operands.iter().zip(sizes) {
+            let total = 2 * n + 1;
+            // independent oracle: the modular NTT (the public dispatcher would
+            // route these sizes through the backend under test)
+            let want = {
+                let mut want = vec![0 as Word; 2 * n];
+                let mut alloc = crate::memory::MemoryAllocation::new(
+                    crate::mul::ntt::memory_requirement_up_to(2 * n, n),
+                );
+                let mut mem = alloc.memory();
+                assert_eq!(crate::mul::ntt::add_signed_mul(&mut want, Positive, a, a, &mut mem), 0);
+                want
+            };
+            let mut line = String::new();
+            for k_log in MIN_LOG_K..=13 {
+                let p = Params::covering(k_log, total);
+                let mut best = f64::MAX;
+                let mut ok = false;
+                for _ in 0..reps {
+                    let mut got = vec![0 as Word; 2 * n];
+                    let mut mem = alloc.memory();
+                    let t = std::time::Instant::now();
+                    let carry = mul_with(&mut got, Sign::Positive, a, a, &p, true, &mut mem);
+                    let us = t.elapsed().as_secs_f64() * 1e3;
+                    assert_eq!(carry, 0);
+                    ok = got == want;
+                    if us < best {
+                        best = us;
+                    }
+                }
+                assert!(ok, "sweep mismatch at n={n} k_log={k_log}");
+                line.push_str(&format!(
+                    "  K={}:s={}:m={}: {:.3}ms/est{:.3}",
+                    p.k,
+                    p.s,
+                    p.m,
+                    best,
+                    p.estimate() as f64 / 1e6
+                ));
+            }
+            println!("n={n}:{line}");
+        }
+    }
+
+    /// Stage timing of one multiplication; run with
+    /// `--ignored --nocapture` (release profile) to see where time goes.
+    #[test]
+    #[ignore]
+    fn bench_stage_breakdown() {
+        for la in [136_000usize, 545_000] {
+            let p = Params::select((la as u64) * 64, (la as u64) * 64);
+            let stride = p.s + 1;
+            let (k, m, s) = (p.k, p.m, p.s);
+            let mut rng = TestRng(0x5EED);
+            let a = rng.words(la);
+            let b = rng.words(la);
+
+            let mut a_t = vec![0 as Word; k * stride];
+            let mut b_t = vec![0 as Word; k * stride];
+            let (mut tmp, mut unit) = scratch(s);
+            let mut scaled = vec![0 as Word; stride];
+            let mut dummy = vec![0 as Word; stride];
+            let now = || std::time::Instant::now();
+            let ms = |t: std::time::Duration| t.as_secs_f64() * 1e3;
+
+            let t0 = now();
+            load_twisted(&mut a_t, &a, &p, &mut unit, &mut dummy);
+            load_twisted(&mut b_t, &b, &p, &mut unit, &mut dummy);
+            let load = ms(t0.elapsed());
+
+            let t1 = now();
+            forward_transform(&mut a_t, &p, &mut tmp, &mut unit);
+            forward_transform(&mut b_t, &p, &mut tmp, &mut unit);
+            let fwd = ms(t1.elapsed());
+
+            let mut pw = vec![0 as Word; 2 * s + 2];
+            let pw_scratch = pointwise_budget(s).size() / core::mem::size_of::<Word>();
+            let mut alloc =
+                crate::memory::MemoryAllocation::new(memory::array_layout::<Word>(pw_scratch + 16));
+            let mut pw_mem = alloc.memory();
+            let t2 = now();
+            pointwise_mul(&mut a_t, Some(&b_t), &p, &mut pw, &mut pw_mem);
+            let pw_time = ms(t2.elapsed());
+
+            let mut a_sq = vec![0 as Word; k * stride];
+            load_twisted(&mut a_sq, &a, &p, &mut unit, &mut dummy);
+            forward_transform(&mut a_sq, &p, &mut tmp, &mut unit);
+            let t3 = now();
+            pointwise_mul(&mut a_sq, None, &p, &mut pw, &mut pw_mem);
+            let pw_sqr = ms(t3.elapsed());
+
+            let t4 = now();
+            inverse_transform(&mut a_t, &p, &mut tmp, &mut unit);
+            let inv = ms(t4.elapsed());
+
+            let mut prod = vec![0 as Word; k * m + s + 8];
+            let t5 = now();
+            unwrap_and_accumulate(&mut a_t, &p, &mut prod, &mut scaled, &mut unit, &mut dummy);
+            let unw = ms(t5.elapsed());
+
+            println!(
+                "la={la} k_log={} K={k} m={m} s={s} | load+twist {load:.1}ms fwd×2 {fwd:.1}ms pointwise {pw_time:.1}ms (sqr {pw_sqr:.1}ms) inv {inv:.1}ms unwrap {unw:.1}ms",
+                p.k_log
+            );
+        }
     }
 }

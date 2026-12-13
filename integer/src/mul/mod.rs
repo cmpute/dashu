@@ -58,9 +58,6 @@ const_assert!(THRESHOLD_NTT_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
 /// Schönhage–Strassen integer FFT handles the product instead of the NTT.
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 const THRESHOLD_SS_NTT_DEFAULT: usize = 16_384;
-/// Pointwise-product target width (words) of the SS FFT planner.
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-const SS_PW_TARGET_DEFAULT: usize = 320;
 
 /// Environment-variable overrides for multiplication thresholds.
 ///
@@ -188,21 +185,19 @@ pub(crate) mod threshold {
         }
         super::THRESHOLD_SS_NTT_DEFAULT
     }
-    /// Target coefficient-block width (words) of the SS FFT: the pointwise
-    /// products end up around `4×` this size, inside the Toom-4 window of
-    /// the dispatcher. Tunable via `DASHU_THRESHOLD_SS_PW`.
-    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    /// Forced transform parameters for the SS FFT, as `(log2 K, j)` with the
+    /// residue width a multiple `j` of the transform length (in words per 64
+    /// bits): `DASHU_SS_FORCE=9,17` pins a 512-point transform over 136-word
+    /// residues regardless of what the planner would pick. Tuning aid only.
+    #[cfg(all(
+        feature = "tuning",
+        not(any(force_bits = "16", target_pointer_width = "16"))
+    ))]
     #[inline]
-    pub fn ss_pw() -> usize {
-        #[cfg(feature = "tuning")]
-        {
-            if let Ok(s) = std::env::var("DASHU_THRESHOLD_SS_PW") {
-                if let Ok(v) = s.parse::<usize>() {
-                    return v.max(16);
-                }
-            }
-        }
-        super::SS_PW_TARGET_DEFAULT
+    pub fn ss_force() -> Option<(usize, usize)> {
+        let s = std::env::var("DASHU_SS_FORCE").ok()?;
+        let (k_log, j) = s.split_once(',')?;
+        Some((k_log.parse().ok()?, j.parse().ok()?))
     }
 }
 
@@ -383,6 +378,14 @@ pub fn memory_requirement_up_to(total_len: usize, smaller_len: usize) -> Layout 
 /// own chunk loop, which is shorter than a chunk and so ends that loop), so
 /// the recursion terminates.
 fn memory_chain_budget(a: usize, b: usize) -> Layout {
+    memory_chain_budget_with(a, b, true)
+}
+
+/// [`memory_chain_budget`] with the integer-FFT backend barred from the
+/// top-level product, as in [`add_signed_mul_below_ss`]. Only that product
+/// is restricted: the backend asks for this budget of its own pointwise
+/// products, so letting them route back to it would ask for itself again.
+fn memory_chain_budget_with(a: usize, b: usize, allow_ss: bool) -> Layout {
     debug_assert!(a >= b);
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
     if b >= threshold::ntt_asym_min()
@@ -394,7 +397,7 @@ fn memory_chain_budget(a: usize, b: usize) -> Layout {
         return ntt::memory_requirement_up_to(a + b, b);
     }
     #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-    let _ = (a, b);
+    let _ = (a, b, allow_ss);
     if b >= threshold::toom42_min() && b <= threshold::ntt() && toom_4_2::in_band(a, b) {
         return toom_4_2::memory_chain_budget(a, b);
     }
@@ -420,7 +423,7 @@ fn memory_chain_budget(a: usize, b: usize) -> Layout {
         // the SS threshold pay the SS FFT budget instead.
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
         {
-            if b >= threshold::ss() && a < ntt::CHUNKING_RATIO * b {
+            if allow_ss && b >= threshold::ss() && a < ntt::CHUNKING_RATIO * b {
                 return ss::memory_requirement_exact(a, b);
             }
             if !ntt::fits(a, b) {
@@ -616,6 +619,12 @@ pub fn memory_requirement_exact(total_len: usize, smaller_len: usize) -> Layout 
     memory_requirement_up_to(total_len, smaller_len)
 }
 
+/// Temporary scratch space required for a multiplication that is barred from
+/// the integer-FFT backend ([`add_signed_mul_below_ss`]).
+pub(crate) fn memory_requirement_exact_below_ss(a_len: usize, b_len: usize) -> Layout {
+    memory_chain_budget_with(a_len.max(b_len), a_len.min(b_len), false)
+}
+
 /// c = a * b, c must be filled with zeros.
 #[inline]
 pub fn multiply<'a>(c: &mut [Word], a: &'a [Word], b: &'a [Word], memory: &mut Memory) {
@@ -630,8 +639,34 @@ pub fn multiply<'a>(c: &mut [Word], a: &'a [Word], b: &'a [Word], memory: &mut M
 pub fn add_signed_mul<'a>(
     c: &mut [Word],
     sign: Sign,
+    a: &'a [Word],
+    b: &'a [Word],
+    memory: &mut Memory,
+) -> SignedWord {
+    dispatch(c, sign, a, b, true, memory)
+}
+
+/// `c += sign * a * b` without the integer-FFT backend.
+///
+/// The pointwise step of that backend multiplies through the regular
+/// dispatcher; this entry keeps such a product on the ladder or the modular
+/// NTT instead of re-entering the transform that is calling it.
+pub(crate) fn add_signed_mul_below_ss<'a>(
+    c: &mut [Word],
+    sign: Sign,
+    a: &'a [Word],
+    b: &'a [Word],
+    memory: &mut Memory,
+) -> SignedWord {
+    dispatch(c, sign, a, b, false, memory)
+}
+
+fn dispatch<'a>(
+    c: &mut [Word],
+    sign: Sign,
     mut a: &'a [Word],
     mut b: &'a [Word],
+    allow_ss: bool,
     memory: &mut Memory,
 ) -> SignedWord {
     debug_assert!(c.len() == a.len() + b.len());
@@ -672,7 +707,8 @@ pub fn add_signed_mul<'a>(
             // threshold; the modular NTT keeps the heavily unbalanced ones
             // (its chunked pipeline amortizes the transform of `b`) and
             // everything below the SS threshold.
-            let ss_engaged = b.len() >= threshold::ss() && a.len() < ntt::CHUNKING_RATIO * b.len();
+            let ss_engaged =
+                allow_ss && b.len() >= threshold::ss() && a.len() < ntt::CHUNKING_RATIO * b.len();
             if ss_engaged {
                 ss::add_signed_mul(c, sign, a, b, memory)
             } else if ntt::fits(a.len(), b.len()) {

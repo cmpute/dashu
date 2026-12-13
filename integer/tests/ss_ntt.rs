@@ -2,24 +2,59 @@
 //! API: the backend is engaged by lowering its dispatch threshold via the
 //! tuning environment variables, and results are compared against the
 //! default (scalar Toom/NTT ladder) computed in the same process.
+//!
+//! The checks set process-wide environment variables, so this file must
+//! contain exactly one `#[test]` function.
 
 use std::env;
+use std::ops::RangeInclusive;
 use std::str::FromStr as _;
 
+use dashu_int::ops::{DivRem, Gcd};
 use dashu_int::UBig;
 use proptest::prelude::*;
 
 const SS_ENV: &str = "DASHU_THRESHOLD_SS_NTT";
-const SS_PW_ENV: &str = "DASHU_THRESHOLD_SS_PW";
+const FORCE_ENV: &str = "DASHU_SS_FORCE";
 
-/// `huge` disables the SS backend; a small value routes everything to it.
-fn set_ss(on: bool) {
-    if on {
-        env::set_var(SS_ENV, "16");
-        env::remove_var(SS_PW_ENV);
-    } else {
-        env::set_var(SS_ENV, "18446744073709551615");
+/// How the backend is dispatched.
+#[derive(Clone, Copy)]
+enum Dispatch {
+    /// Every product stays on the Toom/NTT ladder.
+    Off,
+    /// The crate default: only very large balanced products.
+    Default,
+    /// Every large enough product, whatever the planner thinks of its shape.
+    Always,
+}
+
+fn set_dispatch(d: Dispatch) {
+    env::remove_var(FORCE_ENV);
+    match d {
+        Dispatch::Off => {
+            env::set_var(SS_ENV, usize::MAX.to_string().as_str());
+        }
+        Dispatch::Default => {
+            env::remove_var(SS_ENV);
+        }
+        Dispatch::Always => {
+            env::set_var(SS_ENV, "16");
+        }
     }
+}
+
+/// Runs `f` under the given dispatch, restoring the environment afterwards
+/// (also on panic, so a failure cannot leak into the checks that follow).
+fn with_dispatch<T>(d: Dispatch, f: impl FnOnce() -> T) -> T {
+    set_dispatch(d);
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            set_dispatch(Dispatch::Off);
+        }
+    }
+    let _reset = Reset;
+    f()
 }
 
 fn rand_words(seed: u64, n: usize) -> UBig {
@@ -40,7 +75,18 @@ fn rand_words(seed: u64, n: usize) -> UBig {
 }
 
 #[test]
-fn ss_regression_fixed_cases() {
+fn ss_backend() {
+    regression_fixed_cases();
+    zero_and_small_unaffected();
+    matches_ladder_proptest();
+    default_threshold();
+    large_balanced();
+    #[cfg(feature = "tuning")]
+    forced_parameter_sweep();
+    envelope_budget_consumers();
+}
+
+fn regression_fixed_cases() {
     // decimal spot-check with an independently known product
     let a = UBig::from_str(
         "31415926535897932384626433832795028841971693993751058209749445923078164062862089986280",
@@ -51,75 +97,120 @@ fn ss_regression_fixed_cases() {
     )
     .unwrap();
     let expected = &a * &b; // trusted scalar ladder at these (small) sizes
+    let expected_sqr = a.sqr();
 
-    set_ss(true);
-    let got = &a * &b;
-    set_ss(false);
-    assert_eq!(got, expected, "regression product mismatch");
-
+    let got = with_dispatch(Dispatch::Always, || (&a * &b, a.sqr()));
+    assert_eq!(got.0, expected, "regression product mismatch");
     // squared: exercise the aliasing (single-transform) path
-    set_ss(true);
-    let got = a.sqr();
-    set_ss(false);
-    let expected = a.sqr();
-    assert_eq!(got, expected, "regression square mismatch");
+    assert_eq!(got.1, expected_sqr, "regression square mismatch");
 }
 
-#[test]
-fn ss_matches_ladder_proptest() {
-    // env flips happen inside the property (single-threaded state machine)
+fn zero_and_small_unaffected() {
+    // below the forced threshold the dispatch must stay on the ladder and
+    // the answers unchanged
+    let a = rand_words(5, 3);
+    let b = rand_words(9, 3);
+    let got = with_dispatch(Dispatch::Always, || &a * &b);
+    assert_eq!(got, &a * &b);
+}
+
+fn matches_ladder_proptest() {
     proptest!(|(seed in any::<u64>(), la in 4usize..300usize, lb in 4usize..300usize)| {
         let a = rand_words(seed, la);
         let b = rand_words(seed ^ 0xDEAD_BEEF, lb);
 
-        set_ss(false);
-        let want = &a * &b;
-        let want_sqr = a.sqr();
+        let want = with_dispatch(Dispatch::Off, || (&a * &b, a.sqr()));
+        let got = with_dispatch(Dispatch::Always, || (&a * &b, a.sqr()));
 
-        set_ss(true);
-        let got = &a * &b;
-        let got_sqr = a.sqr();
-
-        prop_assert_eq!(got, want, "mul mismatch");
-        prop_assert_eq!(got_sqr, want_sqr, "sqr mismatch");
+        prop_assert_eq!(got, want, "mismatch at ({}, {}) words", la, lb);
     });
-    set_ss(false);
 }
 
-#[test]
-fn ss_large_balanced_default_threshold() {
-    // at the default threshold the SS backend engages for balanced
-    // products; verify a couple of sizes against the forced-scalar ladder.
-    // Only run the heavy tail under release profiles.
+fn default_threshold() {
+    // with no override in the environment, operands just past the default
+    // threshold are served by the backend and operands below it are not;
+    // both must agree with the ladder
+    let small = rand_words(5, 8_000);
+    let large = rand_words(11, 17_000);
+    for a in [&small, &large] {
+        let got = with_dispatch(Dispatch::Default, || (a * a, a.sqr()));
+        let want = with_dispatch(Dispatch::Off, || (a * a, a.sqr()));
+        assert_eq!(got, want);
+    }
+}
+
+fn large_balanced() {
+    // sizes whose spectra leave every cache level; only run the heavy tail
+    // under release profiles
     let heavy = !cfg!(debug_assertions);
     let sizes: &[usize] = if heavy { &[20000, 32768] } else { &[17000] };
     for &n in sizes {
         let a = rand_words(11, n);
         let b = rand_words(23, n);
 
-        set_ss(false);
-        let want = &a * &b;
-        let want_sqr = a.sqr();
+        let want = with_dispatch(Dispatch::Off, || (&a * &b, a.sqr()));
+        let got = with_dispatch(Dispatch::Always, || (&a * &b, a.sqr()));
 
-        set_ss(true);
-        let got = &a * &b;
-        let got_sqr = a.sqr();
-
-        assert_eq!(got, want, "large mul {n}");
-        assert_eq!(got_sqr, want_sqr, "large sqr {n}");
+        assert_eq!(got, want, "large operands of {n} words");
     }
-    set_ss(false);
 }
 
-#[test]
-fn ss_zero_and_small_unaffected() {
-    // below the forced threshold the dispatch must stay on the ladder and
-    // the answers unchanged
-    set_ss(true);
-    let a = rand_words(5, 3);
-    let b = rand_words(9, 3);
-    let got = &a * &b;
-    set_ss(false);
-    let want = &a * &b;
-    assert_eq!(got, want);
+/// Every transform length must give exact results, including those the
+/// planner never picks for operands this small; a forced residue width
+/// exercises the widening path of the planner.
+#[cfg(feature = "tuning")]
+fn forced_parameter_sweep() {
+    // (operand words, transform lengths, forced width multiples). The
+    // residue width is a multiple of K/64 words, so the longest transforms
+    // need large operands to keep the scratch in proportion; those cases
+    // only run under release profiles.
+    let mut cases: Vec<(usize, RangeInclusive<usize>, &[usize])> = vec![(1500, 7..=11, &[0, 9])];
+    if !cfg!(debug_assertions) {
+        cases[0].1 = 7..=13;
+        cases.push((20_000, 14..=15, &[0]));
+        // residues past the modular NTT threshold: the pointwise products
+        // leave the Toom ladder, and the product `(2s, s)` becomes a shape
+        // the dispatcher would route back to this backend
+        cases.push((1500, 7..=7, &[2001]));
+    }
+    for (n, lengths, widths) in cases {
+        let a = rand_words(11, n);
+        let b = rand_words(23, n);
+        let want = with_dispatch(Dispatch::Off, || (&a * &b, a.sqr()));
+
+        with_dispatch(Dispatch::Always, || {
+            for k_log in lengths {
+                for &j in widths {
+                    env::set_var(FORCE_ENV, format!("{k_log},{j}"));
+                    assert_eq!(&a * &b, want.0, "mul with 2^{k_log} points, width multiple {j}");
+                    assert_eq!(a.sqr(), want.1, "sqr with 2^{k_log} points, width multiple {j}");
+                }
+            }
+        });
+    }
+}
+
+fn envelope_budget_consumers() {
+    // The division and GCD recursions size their scratch through the
+    // shape-agnostic envelope rather than the exact product shape. Their
+    // recursive halves must exceed the threshold for the internal products
+    // to go through the backend, so this needs big operands and only runs
+    // under release profiles (division is verified by its defining
+    // identity, the GCD through a planted common factor).
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let (la, lb) = (140_000usize, 70_000);
+    let a = rand_words(11, la);
+    let b = rand_words(23, lb);
+    let g = rand_words(5, lb);
+    let x = rand_words(7, 97);
+    let y = &x + UBig::from(1u8); // consecutive integers are coprime
+    let (u, v) = (&g * &x, &g * &y);
+
+    let got = with_dispatch(Dispatch::Always, || ((&a).div_rem(&b), u.gcd(&v)));
+    let ((q, r), gcd) = got;
+    assert!(r < b, "remainder bound");
+    assert_eq!(&q * &b + r, a, "division identity");
+    assert_eq!(gcd, g, "planted common factor");
 }

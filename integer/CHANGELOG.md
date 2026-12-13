@@ -8,9 +8,12 @@
   perform no multiplications (shifts, additions, subtractions only). Balanced
   products above `THRESHOLD_SS_NTT` (default 16384 words, tunable via
   `DASHU_THRESHOLD_SS_NTT` under the `tuning` feature) route to it instead of
-  the modular NTT; the pointwise products re-enter the regular dispatcher
-  (Toom-4 band by default, target width tunable via `DASHU_THRESHOLD_SS_PW`).
-  Squarings reuse the forward transform (the pointwise squares in place).
+  the modular NTT. The transform length and the residue width are chosen per
+  product shape by a fitted cost model (`DASHU_SS_FORCE=k_log,j` pins them
+  under the `tuning` feature, for calibration sweeps). Each butterfly is a
+  single pass over its two residues; the pointwise products stay below the
+  FFT range and run on the Toom ladder (squares on the squaring ladder), and
+  squarings reuse one forward transform.
 - `MontgomeryRepr::new_with_spectra(m)`: like `new`, but a multi-word ring additionally
   packs the forward spectra of the mul_low-based REDC's two fixed multipliers at
   construction (about `O(m)` words of memory), so each reduction transforms only the
