@@ -682,6 +682,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
+    use crate::mul::{karatsuba, toom_3};
     use crate::UBig;
 
     /// Reference arithmetic via `UBig` on the modulus `2^(s·64) + 1`.
@@ -1124,6 +1125,74 @@ mod tests {
 
     #[test]
     #[ignore]
+    fn bench_pointwise_paths() {
+        // compare per-product cost: full dispatch vs direct kernel calls
+        let s = 576usize; // the m=267 params' residue width
+        let mut rng = TestRng(42);
+        let x = rng.words(s);
+        let y = rng.words(s);
+        let n_iter = 4096; // K in the 545k-word case
+
+        let budget_dispatch = mul::memory_requirement_exact(2 * s, s);
+        let mut alloc1 = crate::memory::MemoryAllocation::new(budget_dispatch);
+        let mut mem1 = alloc1.memory();
+        let mut c = vec![0 as Word; 2 * s];
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..n_iter {
+            c[..2 * s].fill(0);
+            mul::multiply(&mut c[..2 * s], &x, &y, &mut mem1);
+        }
+        let via_dispatch = t0.elapsed().as_millis();
+
+        // direct toom-3 (the arm the dispatch would pick at s=576)
+        let budget_toom3 = toom_3::memory_requirement_up_to(s);
+        let mut alloc2 = crate::memory::MemoryAllocation::new(budget_toom3);
+        let mut mem2 = alloc2.memory();
+        let t1 = std::time::Instant::now();
+        for _ in 0..n_iter {
+            c[..2 * s].fill(0);
+            let carry =
+                toom_3::add_signed_mul(&mut c[..2 * s], crate::Sign::Positive, &x, &y, &mut mem2);
+            debug_assert!(carry == 0, "fresh zeroed buffer absorbs the product");
+        }
+        let via_toom3 = t1.elapsed().as_millis();
+
+        // direct karatsuba for reference at a smaller size
+        let s2 = 80usize;
+        let x2 = rng.words(s2);
+        let y2 = rng.words(s2);
+        let budget_k = karatsuba::memory_requirement_up_to(s2);
+        let mut alloc3 = crate::memory::MemoryAllocation::new(budget_k);
+        let mut mem3 = alloc3.memory();
+        let mut c2 = vec![0 as Word; 2 * s2];
+        let t2 = std::time::Instant::now();
+        for _ in 0..n_iter {
+            c2[..2 * s2].fill(0);
+            let carry = karatsuba::add_signed_mul(
+                &mut c2[..2 * s2],
+                crate::Sign::Positive,
+                &x2,
+                &y2,
+                &mut mem3,
+            );
+            debug_assert!(carry == 0, "fresh zeroed buffer absorbs the product");
+        }
+        let via_kara = t2.elapsed().as_millis();
+        let t3 = std::time::Instant::now();
+        for _ in 0..n_iter {
+            c2[..2 * s2].fill(0);
+            mul::multiply(&mut c2[..2 * s2], &x2, &y2, &mut mem3);
+        }
+        let kara_dispatch = t3.elapsed().as_millis();
+
+        println!(
+            "s={s}: dispatch={via_dispatch}ms direct-toom3={via_toom3}ms | s={s2}: dispatch={kara_dispatch}ms direct-karatsuba={via_kara}ms"
+        );
+    }
+
+    #[test]
+    #[ignore]
     fn bench_stage_breakdown() {
         // 545k×545k-word operands: where does the time go?
         let la = 545000usize;
@@ -1164,7 +1233,7 @@ mod tests {
 
         // isolate the rotation cost: time K·k_log/2 rotations directly
         let mut probe = vec![0 as Word; stride];
-        probe[0] = 1;
+        probe[stride - 1] = 1;
         let n_rot = k * p.k_log / 2;
         let t4 = std::time::Instant::now();
         for i in 0..n_rot {
