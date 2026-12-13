@@ -30,10 +30,12 @@
 //! `x = v·2^t`. Writing the twiddle product as `lo + hi·2^N` (so that
 //! `x ≡ lo − hi`), both outputs are accumulated in a single pass over the
 //! words of `u` and `v`, with `lo` and `hi` produced on the fly as two shift
-//! streams of `v`. All modular reduction is deferred to the end of the pass,
-//! where the carries reduce to adding an integer in `[−1, 2]`. An exponent in
-//! `[N, 2N)` negates the twiddle; that negation is free — it merely swaps
-//! the two outputs.
+//! streams of `v`. The pass steps a block of words at a time and runs the
+//! carry chains of a block one after another, so that each carry stays in
+//! the carry flag for a whole block. All modular reduction is deferred to
+//! the end of the pass, where the carries reduce to adding an integer in
+//! `[−1, 2]`. An exponent in `[N, 2N)` negates the twiddle; that negation is
+//! free — it merely swaps the two outputs.
 //!
 //! # Memory traffic
 //!
@@ -434,24 +436,10 @@ fn put<const A_IS_P: bool>(a: &mut Word, b: &mut Word, p: Word, q: Word) {
     }
 }
 
-#[inline(always)]
-fn operand<const ZERO_U: bool>(a: &Word) -> Word {
-    if ZERO_U {
-        0
-    } else {
-        *a
-    }
-}
-
 /// `P = U − w` (borrow into `b1`), `Q = U + w` (carry into `c2`).
 #[inline(always)]
-fn step_diff_at<const A_IS_P: bool, const ZERO_U: bool>(
-    c: &mut Carries,
-    a: &mut Word,
-    b: &mut Word,
-    w: Word,
-) {
-    let ui = operand::<ZERO_U>(a);
+fn step_diff_at<const A_IS_P: bool>(c: &mut Carries, a: &mut Word, b: &mut Word, w: Word) {
+    let ui = *a;
     let (p, borrow) = sub_with_borrow(ui, w, c.b1);
     c.b1 = borrow;
     let (q, carry) = add_with_carry(ui, w, c.c2);
@@ -462,13 +450,8 @@ fn step_diff_at<const A_IS_P: bool, const ZERO_U: bool>(
 /// `P = U + w` (carry into `c1`), `Q = U − w` (borrow into `b2`); the `hi`
 /// chains are idle here (their flags are frozen, see [`fused`]).
 #[inline(always)]
-fn step_sum_at<const A_IS_P: bool, const ZERO_U: bool>(
-    c: &mut Carries,
-    a: &mut Word,
-    b: &mut Word,
-    w: Word,
-) {
-    let ui = operand::<ZERO_U>(a);
+fn step_sum_at<const A_IS_P: bool>(c: &mut Carries, a: &mut Word, b: &mut Word, w: Word) {
+    let ui = *a;
     let (p, carry) = add_with_carry(ui, w, c.c1);
     c.c1 = carry;
     let (q, borrow) = sub_with_borrow(ui, w, c.b2);
@@ -478,14 +461,14 @@ fn step_sum_at<const A_IS_P: bool, const ZERO_U: bool>(
 
 /// `P = (U + lo) − hi`, `Q = (U − lo) + hi`.
 #[inline(always)]
-fn step_both_at<const A_IS_P: bool, const ZERO_U: bool>(
+fn step_both_at<const A_IS_P: bool>(
     c: &mut Carries,
     a: &mut Word,
     b: &mut Word,
     lo: Word,
     hi: Word,
 ) {
-    let ui = operand::<ZERO_U>(a);
+    let ui = *a;
     let (x, carry) = add_with_carry(ui, lo, c.c1);
     c.c1 = carry;
     let (p, borrow) = sub_with_borrow(x, hi, c.b1);
@@ -495,6 +478,162 @@ fn step_both_at<const A_IS_P: bool, const ZERO_U: bool>(
     let (q, carry) = add_with_carry(y, hi, c.c2);
     c.c2 = carry;
     put::<A_IS_P>(a, b, p, q);
+}
+
+/// Words per block of [`fused`]. The two carry chains of a block run one
+/// after another, so a target with a carry flag can keep each carry there
+/// for the whole block instead of saving and reloading it around every
+/// single word.
+const BLOCK: usize = 4;
+
+/// The first [`BLOCK`] words of `xs` as an array.
+#[inline(always)]
+fn block_mut(xs: &mut [Word]) -> &mut [Word; BLOCK] {
+    xs.try_into().unwrap()
+}
+
+/// The stream words of a block from its `BLOCK + 1` window of `v`: each word
+/// shifted up over its predecessor, or alone for a whole-word twiddle.
+#[inline(always)]
+fn stream_block<const BS0: bool>(w: &[Word], bs: u32, inv: u32) -> [Word; BLOCK] {
+    let mut st = [0 as Word; BLOCK];
+    if BS0 {
+        st.copy_from_slice(&w[1..BLOCK + 1]);
+    } else {
+        for j in 0..BLOCK {
+            st[j] = w[j + 1] << bs;
+        }
+        for j in 0..BLOCK {
+            st[j] |= w[j] >> inv;
+        }
+    }
+    st
+}
+
+/// [`step_diff_at`] over a block with stream words `hi`: `Q = U + hi` with
+/// carry `c2` and `P = U − hi` with borrow `b1`. The chain landing in `b`
+/// runs first (it reads `U` from `a`), then the one updating `a`.
+#[inline(always)]
+fn block_diff_at<const A_IS_P: bool>(
+    mut c2: Word,
+    mut b1: Word,
+    a: &mut [Word; BLOCK],
+    b: &mut [Word; BLOCK],
+    hi: &[Word; BLOCK],
+) -> (Word, Word) {
+    if A_IS_P {
+        for j in 0..BLOCK {
+            let (q, carry) = add_with_carry(a[j], hi[j], c2);
+            c2 = carry;
+            b[j] = q;
+        }
+        for j in 0..BLOCK {
+            let (p, borrow) = sub_with_borrow(a[j], hi[j], b1);
+            b1 = borrow;
+            a[j] = p;
+        }
+    } else {
+        for j in 0..BLOCK {
+            let (p, borrow) = sub_with_borrow(a[j], hi[j], b1);
+            b1 = borrow;
+            b[j] = p;
+        }
+        for j in 0..BLOCK {
+            let (q, carry) = add_with_carry(a[j], hi[j], c2);
+            c2 = carry;
+            a[j] = q;
+        }
+    }
+    (c2, b1)
+}
+
+/// [`step_sum_at`] over a block with stream words `lo`: `Q = U − lo` with
+/// borrow `b2` and `P = U + lo` with carry `c1`; same order as
+/// [`block_diff_at`].
+#[inline(always)]
+fn block_sum_at<const A_IS_P: bool>(
+    mut c1: Word,
+    mut b2: Word,
+    a: &mut [Word; BLOCK],
+    b: &mut [Word; BLOCK],
+    lo: &[Word; BLOCK],
+) -> (Word, Word) {
+    if A_IS_P {
+        for j in 0..BLOCK {
+            let (q, borrow) = sub_with_borrow(a[j], lo[j], b2);
+            b2 = borrow;
+            b[j] = q;
+        }
+        for j in 0..BLOCK {
+            let (p, carry) = add_with_carry(a[j], lo[j], c1);
+            c1 = carry;
+            a[j] = p;
+        }
+    } else {
+        for j in 0..BLOCK {
+            let (p, carry) = add_with_carry(a[j], lo[j], c1);
+            c1 = carry;
+            b[j] = p;
+        }
+        for j in 0..BLOCK {
+            let (q, borrow) = sub_with_borrow(a[j], lo[j], b2);
+            b2 = borrow;
+            a[j] = q;
+        }
+    }
+    (c1, b2)
+}
+
+/// The whole blocks of a region: [`block_diff_at`] with the stream read from
+/// successive `BLOCK + 1` windows of `v`. Kept out of line so that the loop
+/// owns the registers; the carries go in and out by value for the same
+/// reason.
+#[inline(never)]
+fn diff_blocks<const A_IS_P: bool, const BS0: bool>(
+    mut c2: Word,
+    mut b1: Word,
+    a: &mut [Word],
+    b: &mut [Word],
+    v: &[Word],
+    bs: u32,
+) -> (Word, Word) {
+    let inv = Word::BITS - bs;
+    for ((x, y), w) in a
+        .chunks_exact_mut(BLOCK)
+        .zip(b.chunks_exact_mut(BLOCK))
+        .zip(v.windows(BLOCK + 1).step_by(BLOCK))
+    {
+        let st = stream_block::<BS0>(w, bs, inv);
+        let (c, d) = block_diff_at::<A_IS_P>(c2, b1, block_mut(x), block_mut(y), &st);
+        c2 = c;
+        b1 = d;
+    }
+    (c2, b1)
+}
+
+/// The whole blocks of a region: [`block_sum_at`] with the stream read from
+/// successive `BLOCK + 1` windows of `v`; see [`diff_blocks`].
+#[inline(never)]
+fn sum_blocks<const A_IS_P: bool, const BS0: bool>(
+    mut c1: Word,
+    mut b2: Word,
+    a: &mut [Word],
+    b: &mut [Word],
+    v: &[Word],
+    bs: u32,
+) -> (Word, Word) {
+    let inv = Word::BITS - bs;
+    for ((x, y), w) in a
+        .chunks_exact_mut(BLOCK)
+        .zip(b.chunks_exact_mut(BLOCK))
+        .zip(v.windows(BLOCK + 1).step_by(BLOCK))
+    {
+        let st = stream_block::<BS0>(w, bs, inv);
+        let (c, d) = block_sum_at::<A_IS_P>(c1, b2, block_mut(x), block_mut(y), &st);
+        c1 = c;
+        b2 = d;
+    }
+    (c1, b2)
 }
 
 /// One pass over `a` (holding the `s` low words of `U`) and the `l ≤ s+1`
@@ -509,11 +648,11 @@ fn step_both_at<const A_IS_P: bool, const ZERO_U: bool>(
 /// and `P`, `Q` are the two butterfly outputs for the twiddle `2^(64·ds+bs)`.
 ///
 /// `P` lands in `a` (in place) and `Q` in `b`, or the other way round when
-/// `A_IS_P` is false — the twiddle product negated. With `ZERO_U` the operand
-/// `U` reads as zero (a plain rotation). The pass only tracks carries; the
-/// caller completes the reduction modulo `2^N+1` with [`finish_mod`].
+/// `A_IS_P` is false — the twiddle product negated. The pass only tracks
+/// carries, a block of [`BLOCK`] words at a time; the caller completes the
+/// reduction modulo `2^N+1` with [`finish_mod`].
 #[inline]
-fn fused<const A_IS_P: bool, const ZERO_U: bool, const BS0: bool>(
+fn fused<const A_IS_P: bool, const BS0: bool>(
     a: &mut [Word],
     b: &mut [Word],
     v: &[Word],
@@ -529,9 +668,7 @@ fn fused<const A_IS_P: bool, const ZERO_U: bool, const BS0: bool>(
     if l == 0 || ds >= s {
         // nothing to add (or a caller outside the contract): P = Q = U
         for (x, y) in a[..s].iter_mut().zip(&mut b[..s]) {
-            let ui = operand::<ZERO_U>(x);
-            *x = ui;
-            *y = ui;
+            *y = *x;
         }
         return c;
     }
@@ -552,64 +689,63 @@ fn fused<const A_IS_P: bool, const ZERO_U: bool, const BS0: bool>(
         }
     };
 
-    // `hi` only
+    // Word `k` of `v` beyond its end reads as zero.
+    let at = |k: usize| if k < l { v[k] } else { 0 };
+
+    // `hi` only. `hi_i` pairs `v[s + i − ds]` with its predecessor; whole
+    // blocks cover the words whose pair lies inside `v`.
     if ra > 0 {
-        if BS0 {
-            let (aa, bb) = (&mut a[..ra], &mut b[..ra]);
-            for ((x, y), &hi) in aa
-                .iter_mut()
-                .zip(bb.iter_mut())
-                .zip(&v[s - ds..s - ds + ra])
-            {
-                step_diff_at::<A_IS_P, ZERO_U>(&mut c, x, y, hi);
-            }
-        } else {
-            let j0 = s - ds; // first word of `v` contributing to `hi` (≥ 1)
-            let vh = &v[j0 - 1..(j0 + ra).min(l)];
-            let n = vh.len() - 1;
-            for ((x, y), w) in a[..n].iter_mut().zip(&mut b[..n]).zip(vh.windows(2)) {
-                step_diff_at::<A_IS_P, ZERO_U>(&mut c, x, y, lo(w[1], w[0]));
-            }
-            if n < ra {
-                // word `l` of `v` is past its end: only the bits shifted out of `v[l − 1]`
-                let hi = v[l - 1] >> inv;
-                step_diff_at::<A_IS_P, ZERO_U>(&mut c, &mut a[n], &mut b[n], hi);
-            }
+        let n = ra.min(l.saturating_sub(s - ds)) / BLOCK * BLOCK;
+        let k = s - ds; // `hi_i` reads `v[k + i]` and its predecessor
+        if n > 0 {
+            let (c2, b1) = diff_blocks::<A_IS_P, BS0>(
+                c.c2,
+                c.b1,
+                &mut a[..n],
+                &mut b[..n],
+                &v[k - 1..k + n],
+                bs,
+            );
+            c.c2 = c2;
+            c.b1 = b1;
+        }
+        for i in n..ra {
+            step_diff_at::<A_IS_P>(&mut c, &mut a[i], &mut b[i], lo(at(k + i), at(k + i - 1)));
         }
     }
 
     // neither (short operands only)
     for (x, y) in a[ra..ds].iter_mut().zip(&mut b[ra..ds]) {
-        step_both_at::<A_IS_P, ZERO_U>(&mut c, x, y, 0, 0);
+        step_both_at::<A_IS_P>(&mut c, x, y, 0, 0);
     }
 
     // `lo` begins; `hi` may still be live
     let top = if s < l { v[s] } else { 0 };
     let hi = if ds < hi_end { lo(top, v[s - 1]) } else { 0 };
     let first = if BS0 { v[0] } else { v[0] << bs };
-    step_both_at::<A_IS_P, ZERO_U>(&mut c, &mut a[ds], &mut b[ds], first, hi);
+    step_both_at::<A_IS_P>(&mut c, &mut a[ds], &mut b[ds], first, hi);
 
     // `lo` only (two carry chains; the idle `hi` chains are frozen here and
-    // completed below)
+    // completed below). `lo_i` pairs `v[i − ds]` with its predecessor; block
+    // `m` reads `v[m·BLOCK + 1 .. m·BLOCK + BLOCK + 1]` and its left
+    // neighbour.
     let n = lo_end - (ds + 1);
     if n > 0 {
-        let (aa, bb) = (&mut a[ds + 1..lo_end], &mut b[ds + 1..lo_end]);
-        if BS0 {
-            for ((x, y), &w) in aa.iter_mut().zip(bb.iter_mut()).zip(&v[1..1 + n]) {
-                step_sum_at::<A_IS_P, ZERO_U>(&mut c, x, y, w);
-            }
-        } else {
-            let vl = &v[..(1 + n).min(l)];
-            let mut done = 0;
-            for ((x, y), w) in aa.iter_mut().zip(bb.iter_mut()).zip(vl.windows(2)) {
-                step_sum_at::<A_IS_P, ZERO_U>(&mut c, x, y, lo(w[1], w[0]));
-                done += 1;
-            }
-            if done < n {
-                // word `l` of `v` is past its end: only the bits shifted out of `v[l − 1]`
-                let w = v[l - 1] >> inv;
-                step_sum_at::<A_IS_P, ZERO_U>(&mut c, &mut aa[done], &mut bb[done], w);
-            }
+        let full = n.min(l - 1) / BLOCK * BLOCK;
+        if full > 0 {
+            let (c1, b2) = sum_blocks::<A_IS_P, BS0>(
+                c.c1,
+                c.b2,
+                &mut a[ds + 1..ds + 1 + full],
+                &mut b[ds + 1..ds + 1 + full],
+                &v[..full + 1],
+                bs,
+            );
+            c.c1 = c1;
+            c.b2 = b2;
+        }
+        for i in ds + 1 + full..lo_end {
+            step_sum_at::<A_IS_P>(&mut c, &mut a[i], &mut b[i], lo(at(i - ds), at(i - ds - 1)));
         }
     }
 
@@ -633,7 +769,7 @@ fn fused<const A_IS_P: bool, const ZERO_U: bool, const BS0: bool>(
 
     // neither again (short operands only)
     for (x, y) in a[lo_end..s].iter_mut().zip(&mut b[lo_end..s]) {
-        step_both_at::<A_IS_P, ZERO_U>(&mut c, x, y, 0, 0);
+        step_both_at::<A_IS_P>(&mut c, x, y, 0, 0);
     }
     c
 }
@@ -641,7 +777,7 @@ fn fused<const A_IS_P: bool, const ZERO_U: bool, const BS0: bool>(
 /// [`fused`] with the bit shift specialized: a whole-word twiddle needs no
 /// shift at all.
 #[inline]
-fn fused_exec<const A_IS_P: bool, const ZERO_U: bool>(
+fn fused_exec<const A_IS_P: bool>(
     a: &mut [Word],
     b: &mut [Word],
     v: &[Word],
@@ -649,9 +785,9 @@ fn fused_exec<const A_IS_P: bool, const ZERO_U: bool>(
     bs: u32,
 ) -> Carries {
     if bs == 0 {
-        fused::<A_IS_P, ZERO_U, true>(a, b, v, ds, 0)
+        fused::<A_IS_P, true>(a, b, v, ds, 0)
     } else {
-        fused::<A_IS_P, ZERO_U, false>(a, b, v, ds, bs)
+        fused::<A_IS_P, false>(a, b, v, ds, bs)
     }
 }
 
@@ -698,9 +834,9 @@ fn butterfly(u: &mut [Word], v: &mut [Word], t: u64, tmp: &mut [Word], unit: &mu
 
     let c = if swap {
         // u ← Q = U + hi − lo, tmp ← P = U − hi + lo  (i.e. u ∓ (lo − hi))
-        fused_exec::<false, false>(u, tmp, x, ds, bs)
+        fused_exec::<false>(u, tmp, x, ds, bs)
     } else {
-        fused_exec::<true, false>(u, tmp, x, ds, bs)
+        fused_exec::<true>(u, tmp, x, ds, bs)
     };
     let (dp, dq) = (
         top_u as i64 + c.c1 as i64 - c.b1 as i64,
@@ -1550,6 +1686,42 @@ mod tests {
                     // the inputs are consumed: restore for the next exponent
                     u = u0;
                     v = v0;
+                }
+            }
+        }
+    }
+
+    /// Every exponent at widths straddling [`BLOCK`]: the shape of the pass
+    /// follows `t mod W` (word shift and bit shift), and `s` decides where
+    /// the block loops end and the word-at-a-time tails begin.
+    #[test]
+    fn test_butterfly_exponent_sweep() {
+        for s in [3usize, 4, 5, 8, 9, 12] {
+            let r = Ref::new(s);
+            let n = (s as u64) * W;
+            let mut rng = TestRng(0xB10C);
+            let one = UBig::from(1u8);
+            let operands = [
+                UBig::from(0u8),
+                one.clone(),
+                &r.m - &one,
+                // top-biased: the additions carry out of the low words
+                (&r.m >> 1) + one.clone(),
+                r.unpack(&random_residue(&mut rng, &r)),
+            ];
+            for b in &operands {
+                let v = r.pack(b);
+                for t in 0..2 * n {
+                    let x = r.rot(b, t);
+                    for a in &operands {
+                        let (mut u, mut v) = (r.pack(a), v.clone());
+                        let (mut tmp, mut unit) = scratch(s);
+                        butterfly(&mut u, &mut v, t, &mut tmp, &mut unit);
+                        let want_u = (a + &x) % &r.m;
+                        let want_v = (a + &r.m - &x) % &r.m;
+                        assert_eq!(r.unpack(&u), want_u, "u' a={a} b={b} t={t} (s={s})");
+                        assert_eq!(r.unpack(&v), want_v, "v' a={a} b={b} t={t} (s={s})");
+                    }
                 }
             }
         }

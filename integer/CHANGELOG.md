@@ -11,7 +11,9 @@
   the modular NTT. The transform length and the residue width are chosen per
   product shape by a fitted cost model (`DASHU_SS_FORCE=k_log,j` pins them
   under the `tuning` feature, for calibration sweeps). Each butterfly is a
-  single pass over its two residues, the input twist and the inverse rescale
+  single pass over its two residues that steps four words at a time and runs
+  the carry chains of a block one after another, so that each carry stays in
+  the carry flag for the whole block; the input twist and the inverse rescale
   are single-output rotation kernels (one borrow chain per word), and the
   transform levels run in a cache-blocked order (transform cost no longer
   grows once the spectra leave the caches); the pointwise products stay below
