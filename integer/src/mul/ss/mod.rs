@@ -256,8 +256,8 @@ impl Params {
 /// `(2s, s)` is itself a shape the dispatcher would route here.
 fn pointwise_budget(s: usize) -> Layout {
     memory::max_layout(
-        mul::memory_requirement_exact_below_ss(2 * s, s),
-        sqr::memory_requirement_exact_below_ss(s),
+        mul::memory_requirement_exact_below_fft(2 * s, s),
+        sqr::memory_requirement_exact_below_fft(s),
     )
 }
 
@@ -672,7 +672,7 @@ fn pointwise_mul(
             // not re-enter the transform that is producing it
             match b {
                 Some(bt) => {
-                    let carry = mul::add_signed_mul_below_ss(
+                    let carry = mul::add_signed_mul_below_fft(
                         &mut pw[..2 * s],
                         Sign::Positive,
                         &r[..s],
@@ -681,7 +681,7 @@ fn pointwise_mul(
                     );
                     debug_assert_eq!(carry, 0, "the product fits the 2s-word buffer");
                 }
-                None => sqr::sqr_below_ss(&mut pw[..2 * s], &r[..s], pw_mem),
+                None => sqr::sqr_below_fft(&mut pw[..2 * s], &r[..s], pw_mem),
             }
             fold_product(r, &pw[..2 * s], s);
         }
@@ -975,8 +975,8 @@ mod tests {
         let ss = threshold::ss();
         for s in [ss - 1, ss, ss + 1, 2 * ss] {
             let budget = pointwise_budget(s).size();
-            let product = mul::memory_requirement_exact_below_ss(2 * s, s).size();
-            let square = sqr::memory_requirement_exact_below_ss(s).size();
+            let product = mul::memory_requirement_exact_below_fft(2 * s, s).size();
+            let square = sqr::memory_requirement_exact_below_fft(s).size();
             assert_eq!(budget, product.max(square), "residue of {s} words");
         }
     }

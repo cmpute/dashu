@@ -334,14 +334,14 @@ fn memory_chain_budget(a: usize, b: usize) -> Layout {
 
 /// [`memory_chain_budget`] with the integer-FFT backend barred from the
 /// top-level product and from everything it is split into, as in
-/// [`add_signed_mul_below_ss`]. The backend asks for this budget of its own
+/// [`add_signed_mul_below_fft`]. The backend asks for this budget of its own
 /// pointwise products: left unrestricted, a residue past the thresholds
 /// makes their product a shape that routes back to the backend, which then
 /// asks for the same budget again, without end.
-fn memory_chain_budget_with(a: usize, b: usize, allow_ss: bool) -> Layout {
+fn memory_chain_budget_with(a: usize, b: usize, allow_fft: bool) -> Layout {
     debug_assert!(a >= b);
     #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-    let _ = allow_ss;
+    let _ = allow_fft;
     if b >= threshold::toom42_min() && b <= threshold::ss() && toom_4_2::in_band(a, b) {
         return toom_4_2::memory_chain_budget(a, b);
     }
@@ -370,7 +370,7 @@ fn memory_chain_budget_with(a: usize, b: usize, allow_ss: bool) -> Layout {
         // the shorter operand.
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
         {
-            if allow_ss {
+            if allow_fft {
                 if a < CHUNKING_RATIO * b {
                     return ss::memory_requirement_exact(a, b);
                 }
@@ -513,9 +513,9 @@ pub fn memory_requirement_exact(total_len: usize, smaller_len: usize) -> Layout 
 }
 
 /// Temporary scratch space required for a multiplication that is barred from
-/// the integer-FFT backend ([`add_signed_mul_below_ss`]).
+/// the integer-FFT backend ([`add_signed_mul_below_fft`]).
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-pub(crate) fn memory_requirement_exact_below_ss(a_len: usize, b_len: usize) -> Layout {
+pub(crate) fn memory_requirement_exact_below_fft(a_len: usize, b_len: usize) -> Layout {
     memory_chain_budget_with(a_len.max(b_len), a_len.min(b_len), false)
 }
 
@@ -547,7 +547,7 @@ pub fn add_signed_mul<'a>(
 /// split into) on the ladder instead of re-entering the
 /// transform that is calling it.
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-pub(crate) fn add_signed_mul_below_ss<'a>(
+pub(crate) fn add_signed_mul_below_fft<'a>(
     c: &mut [Word],
     sign: Sign,
     a: &'a [Word],
@@ -562,7 +562,7 @@ fn dispatch<'a>(
     sign: Sign,
     mut a: &'a [Word],
     mut b: &'a [Word],
-    allow_ss: bool,
+    allow_fft: bool,
     memory: &mut Memory,
 ) -> SignedWord {
     debug_assert!(c.len() == a.len() + b.len());
@@ -595,7 +595,7 @@ fn dispatch<'a>(
         // decomposes on the Toom-4 ladder.
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
         {
-            if !allow_ss {
+            if !allow_fft {
                 return toom_4::add_signed_mul(c, sign, a, b, memory);
             }
             if a.len() < CHUNKING_RATIO * b.len() {
@@ -606,7 +606,7 @@ fn dispatch<'a>(
         }
         #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
         {
-            let _ = (c, sign, a, b, allow_ss, memory);
+            let _ = (c, sign, a, b, allow_fft, memory);
             unreachable!("the FFT backend is unavailable on 16-bit targets");
         }
     }
@@ -626,7 +626,7 @@ pub fn add_signed_mul_same_len(
     add_signed_mul_same_len_dispatch(c, sign, a, b, true, memory)
 }
 
-/// [`add_signed_mul_same_len`] with the SS FFT subject to `allow_ss`, like
+/// [`add_signed_mul_same_len`] with the SS FFT subject to `allow_fft`, like
 /// [`dispatch`]: the budget of [`memory_chain_budget`] models this path for
 /// every balanced shape, so the two must route alike.
 pub(crate) fn add_signed_mul_same_len_dispatch(
@@ -634,7 +634,7 @@ pub(crate) fn add_signed_mul_same_len_dispatch(
     sign: Sign,
     a: &[Word],
     b: &[Word],
-    allow_ss: bool,
+    allow_fft: bool,
     memory: &mut Memory,
 ) -> SignedWord {
     let n = a.len();
@@ -654,7 +654,7 @@ pub(crate) fn add_signed_mul_same_len_dispatch(
             // A same-length product this long is always balanced: the FFT
             // takes it, or the Toom-4 ladder when the FFT is barred (its
             // kernel handles any length by splitting).
-            if allow_ss {
+            if allow_fft {
                 ss::add_signed_mul(c, sign, a, b, memory)
             } else {
                 toom_4::add_signed_mul_same_len(c, sign, a, b, memory)
@@ -662,7 +662,7 @@ pub(crate) fn add_signed_mul_same_len_dispatch(
         }
         #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
         {
-            let _ = (c, sign, a, b, allow_ss, memory);
+            let _ = (c, sign, a, b, allow_fft, memory);
             unreachable!("the FFT backend is unavailable on 16-bit targets");
         }
     }

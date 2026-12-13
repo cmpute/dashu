@@ -118,13 +118,13 @@ pub fn memory_requirement_up_to(len: usize) -> Layout {
 
 /// Scratch for squaring when the dispatcher is barred from the integer-FFT
 /// backend, as it is for the backend's own pointwise squares
-/// ([`sqr_below_ss`]).
+/// ([`sqr_below_fft`]).
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-pub(crate) fn memory_requirement_exact_below_ss(len: usize) -> Layout {
+pub(crate) fn memory_requirement_exact_below_fft(len: usize) -> Layout {
     memory_requirement_dispatch(len, false)
 }
 
-fn memory_requirement_dispatch(len: usize, allow_ss: bool) -> Layout {
+fn memory_requirement_dispatch(len: usize, allow_fft: bool) -> Layout {
     if len <= threshold::simple() {
         memory::zero_layout()
     } else if len <= threshold::karatsuba() {
@@ -139,14 +139,14 @@ fn memory_requirement_dispatch(len: usize, allow_ss: bool) -> Layout {
             // Above the SS threshold the square runs on the Schönhage–Strassen
             // FFT (one transform); barred from it, it decomposes through the
             // same-length product on the Toom-4 ladder.
-            if allow_ss {
+            if allow_fft {
                 return crate::mul::ss::memory_requirement_exact(len, len);
             }
             toom_4::memory_requirement_up_to(len)
         }
         #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
         {
-            let _ = (len, allow_ss);
+            let _ = (len, allow_fft);
             unreachable!("the FFT backend is unavailable on 16-bit targets");
         }
     }
@@ -173,13 +173,13 @@ pub fn sqr(b: &mut [Word], a: &[Word], memory: &mut Memory) {
 }
 
 /// `sqr` without the integer-FFT backend, for the pointwise step of that
-/// backend (see [`crate::mul::add_signed_mul_below_ss`]).
+/// backend (see [`crate::mul::add_signed_mul_below_fft`]).
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-pub(crate) fn sqr_below_ss(b: &mut [Word], a: &[Word], memory: &mut Memory) {
+pub(crate) fn sqr_below_fft(b: &mut [Word], a: &[Word], memory: &mut Memory) {
     square_dispatch(b, a, false, memory)
 }
 
-fn square_dispatch(b: &mut [Word], a: &[Word], allow_ss: bool, memory: &mut Memory) {
+fn square_dispatch(b: &mut [Word], a: &[Word], allow_fft: bool, memory: &mut Memory) {
     debug_assert!(a.len() >= 2, "use native multiplication when a is small");
     debug_assert!(b.len() == a.len() * 2);
     debug_assert!(b.iter().all(|&v| v == 0));
@@ -198,7 +198,7 @@ fn square_dispatch(b: &mut [Word], a: &[Word], allow_ss: bool, memory: &mut Memo
             // Above the SS threshold: one forward transform, the pointwise
             // products square in place. Barred from the FFT, the square
             // decomposes through the same-length product on the Toom-4 ladder.
-            if allow_ss {
+            if allow_fft {
                 debug_assert_zero!(crate::mul::ss::add_signed_mul(b, Sign::Positive, a, a, memory));
             } else {
                 debug_assert_zero!(crate::mul::add_signed_mul_same_len_dispatch(
@@ -206,14 +206,14 @@ fn square_dispatch(b: &mut [Word], a: &[Word], allow_ss: bool, memory: &mut Memo
                     Sign::Positive,
                     a,
                     a,
-                    allow_ss,
+                    allow_fft,
                     memory
                 ));
             }
         }
         #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
         {
-            let _ = (b, a, allow_ss, memory);
+            let _ = (b, a, allow_fft, memory);
             unreachable!("the FFT backend is unavailable on 16-bit targets");
         }
     }
