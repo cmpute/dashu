@@ -54,6 +54,14 @@ const THRESHOLD_NTT_DEFAULT: usize = usize::MAX;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 const_assert!(THRESHOLD_NTT_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
 
+/// If smaller operand length > this (and the shape is balanced), the
+/// Schönhage–Strassen integer FFT handles the product instead of the NTT.
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+const THRESHOLD_SS_NTT_DEFAULT: usize = 16_384;
+/// Pointwise-product target width (words) of the SS FFT planner.
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+const SS_PW_TARGET_DEFAULT: usize = 320;
+
 /// Environment-variable overrides for multiplication thresholds.
 ///
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_MUL`,
@@ -161,12 +169,52 @@ pub(crate) mod threshold {
         }
         super::THRESHOLD_NTT_DEFAULT
     }
+    /// Smaller operand length at or above which balanced products (ratio
+    /// below the chunking ratio) go to the Schönhage–Strassen FFT instead of
+    /// the modular NTT. Tunable via `DASHU_THRESHOLD_SS_NTT`; the value only
+    /// selects between kernels, and the SS backend accepts every operand it
+    /// is handed, so no clamping is needed beyond a floor for degenerate
+    /// sizes.
+    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    #[inline]
+    pub fn ss() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_SS_NTT") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v.max(16);
+                }
+            }
+        }
+        super::THRESHOLD_SS_NTT_DEFAULT
+    }
+    /// Target coefficient-block width (words) of the SS FFT: the pointwise
+    /// products end up around `4×` this size, inside the Toom-4 window of
+    /// the dispatcher. Tunable via `DASHU_THRESHOLD_SS_PW`.
+    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    #[inline]
+    pub fn ss_pw() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_SS_PW") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v.max(16);
+                }
+            }
+        }
+        super::SS_PW_TARGET_DEFAULT
+    }
 }
 
 mod helpers;
 mod karatsuba;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) mod ntt;
+/// Schönhage–Strassen integer-FFT backend for very large balanced products:
+/// the transform butterflies are shift/add/sub only (no multiplications),
+/// and the pointwise products re-enter this dispatcher.
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+pub(crate) mod ss;
 
 /// Stub for 16-bit-word targets, where the NTT is unavailable: the prepared
 /// operand is never constructed (the transform threshold is `usize::MAX`, so
@@ -368,9 +416,13 @@ fn memory_chain_budget(a: usize, b: usize) -> Layout {
         toom_4::memory_requirement_up_to(b)
     } else {
         // NTT path — only available on 64-bit word targets; its budget
-        // covers the chunk pipelines and their tails.
+        // covers the chunk pipelines and their tails. Balanced shapes above
+        // the SS threshold pay the SS FFT budget instead.
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
         {
+            if b >= threshold::ss() && a < ntt::CHUNKING_RATIO * b {
+                return ss::memory_requirement_exact(a, b);
+            }
             if !ntt::fits(a, b) {
                 return pieces_budget(a, b, ntt::MAX_OPERAND_LEN);
             }
@@ -512,6 +564,11 @@ pub(crate) fn memory_chain_budget_envelope(total_cap: usize, smaller_cap: usize)
             }
             best = memory::max_layout(best, transform);
         }
+        // Balanced shapes with both sides at least the SS threshold route to
+        // the Schönhage–Strassen FFT; its budget is monotone in the total.
+        if cap >= threshold::ss() {
+            best = memory::max_layout(best, ss::memory_requirement_up_to(total_cap));
+        }
     }
     best
 }
@@ -611,7 +668,14 @@ pub fn add_signed_mul<'a>(
     } else {
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
         {
-            if ntt::fits(a.len(), b.len()) {
+            // Schönhage–Strassen FFT for balanced shapes above its
+            // threshold; the modular NTT keeps the heavily unbalanced ones
+            // (its chunked pipeline amortizes the transform of `b`) and
+            // everything below the SS threshold.
+            let ss_engaged = b.len() >= threshold::ss() && a.len() < ntt::CHUNKING_RATIO * b.len();
+            if ss_engaged {
+                ss::add_signed_mul(c, sign, a, b, memory)
+            } else if ntt::fits(a.len(), b.len()) {
                 ntt::add_signed_mul(c, sign, a, b, memory)
             } else {
                 add_signed_mul_in_pieces(c, sign, a, b, ntt::MAX_OPERAND_LEN, memory)

@@ -121,6 +121,11 @@ pub fn memory_requirement_exact(len: usize) -> Layout {
     } else {
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
         {
+            // Balanced shapes above the SS threshold square through the
+            // Schönhage–Strassen FFT (one transform).
+            if len >= crate::mul::threshold::ss() {
+                return crate::mul::ss::memory_requirement_exact(len, len);
+            }
             if crate::mul::ntt::fits(len, len) {
                 crate::mul::ntt::memory_requirement_up_to(2 * len, len)
             } else {
@@ -168,7 +173,11 @@ pub fn sqr(b: &mut [Word], a: &[Word], memory: &mut Memory) {
     } else {
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
         {
-            if crate::mul::ntt::fits(a.len(), a.len()) {
+            // Schönhage–Strassen FFT for very large operands (one forward
+            // transform, the pointwise product squares in place).
+            if a.len() >= crate::mul::threshold::ss() {
+                debug_assert_zero!(crate::mul::ss::add_signed_mul(b, Sign::Positive, a, a, memory));
+            } else if crate::mul::ntt::fits(a.len(), a.len()) {
                 debug_assert_zero!(ntt::add_signed_sqr_same_len(b, Sign::Positive, a, memory));
             } else {
                 // beyond the largest transform: multiplied piecewise

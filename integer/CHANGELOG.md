@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Add
+- Schönhage–Strassen integer-FFT multiplication backend (`mul::ss`): exact
+  products via a negacyclic convolution over `Z/(2^N+1)` whose butterflies
+  perform no multiplications (shifts, additions, subtractions only). Balanced
+  products above `THRESHOLD_SS_NTT` (default 16384 words, tunable via
+  `DASHU_THRESHOLD_SS_NTT` under the `tuning` feature) route to it instead of
+  the modular NTT; the pointwise products re-enter the regular dispatcher
+  (Toom-4 band by default, target width tunable via `DASHU_THRESHOLD_SS_PW`).
+  Squarings reuse the forward transform (the pointwise squares in place).
 - `MontgomeryRepr::new_with_spectra(m)`: like `new`, but a multi-word ring additionally
   packs the forward spectra of the mul_low-based REDC's two fixed multipliers at
   construction (about `O(m)` words of memory), so each reduction transforms only the
