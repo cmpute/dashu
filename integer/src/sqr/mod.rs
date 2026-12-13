@@ -13,6 +13,8 @@ use crate::{helper_macros::debug_assert_zero, Sign};
 
 mod karatsuba;
 mod simple;
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+mod ss;
 pub(crate) mod toom_3;
 mod toom_4;
 
@@ -100,15 +102,11 @@ pub fn memory_requirement_exact(len: usize) -> Layout {
 pub fn memory_requirement_up_to(len: usize) -> Layout {
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
     {
-        let ss = crate::mul::threshold::ss();
-        if len >= ss {
+        if len >= crate::mul::threshold::ss() {
             // every window past the FFT threshold, whatever its length; the
             // shorter ones stay on the ladder, whose budgets are monotone
             // already
-            return memory::max_layout(
-                crate::mul::ss::memory_requirement_up_to(2 * len),
-                memory_requirement_dispatch(ss - 1, true),
-            );
+            return ss::memory_requirement_up_to(len);
         }
     }
     #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
@@ -140,7 +138,7 @@ fn memory_requirement_dispatch(len: usize, allow_fft: bool) -> Layout {
             // FFT (one transform); barred from it, it decomposes through the
             // same-length product on the Toom-4 ladder.
             if allow_fft {
-                return crate::mul::ss::memory_requirement_exact(len, len);
+                return ss::memory_requirement(len);
             }
             toom_4::memory_requirement_up_to(len)
         }
@@ -199,7 +197,7 @@ fn square_dispatch(b: &mut [Word], a: &[Word], allow_fft: bool, memory: &mut Mem
             // products square in place. Barred from the FFT, the square
             // decomposes through the same-length product on the Toom-4 ladder.
             if allow_fft {
-                debug_assert_zero!(crate::mul::ss::add_signed_mul(b, Sign::Positive, a, a, memory));
+                debug_assert_zero!(ss::add_signed_sqr_same_len(b, Sign::Positive, a, memory));
             } else {
                 debug_assert_zero!(crate::mul::add_signed_mul_same_len_dispatch(
                     b,
@@ -223,6 +221,16 @@ fn square_dispatch(b: &mut [Word], a: &[Word], allow_fft: bool, memory: &mut Mem
 mod threshold_tests {
     use super::*;
     use crate::arch::word::Word;
+    #[cfg(all(
+        feature = "std",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))]
+    use crate::Sign::Positive;
 
     /// Compare toom-3 vs toom-4 squaring to find [`THRESHOLD_TOOM4_SQR`].
     /// Run with:
@@ -324,7 +332,7 @@ mod threshold_tests {
             let mut c_ss = vec![0u64; 2 * n];
 
             let layout_toom = toom_4::memory_requirement_up_to(n);
-            let layout_ss = crate::mul::ss::memory_requirement_exact(n, n);
+            let layout_ss = ss::memory_requirement(n);
             let layout = if layout_toom.size() > layout_ss.size() {
                 layout_toom
             } else {
@@ -359,7 +367,7 @@ mod threshold_tests {
             });
             let t_ss = time(&mut |mem| {
                 c_ss.fill(0);
-                let _ = crate::mul::ss::add_signed_mul(&mut c_ss, Sign::Positive, &a, &a, mem);
+                let _ = ss::add_signed_sqr_same_len(&mut c_ss, Positive, &a, mem);
             });
 
             assert_eq!(&c_ss[..], &c_toom[..], "mismatch at n={n}");
