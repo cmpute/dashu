@@ -80,6 +80,7 @@ fn ss_backend() {
     matches_ladder_proptest();
     default_threshold();
     large_balanced();
+    power_windows();
     high_product_consumers();
     #[cfg(feature = "tuning")]
     forced_parameter_sweep();
@@ -155,6 +156,30 @@ fn large_balanced() {
 
         assert_eq!(got, want, "large operands of {n} words");
     }
+}
+
+/// `UBig::pow` squares fixed-size windows of its result buffer, and the top
+/// words of those windows are mostly zero: the windows of `10^n` are over
+/// one percent longer than the value they hold. The backend must size its
+/// product by the window, as the caller sizes the scratch, not by the
+/// significant bits.
+fn power_windows() {
+    // Exponents whose windows pass the default threshold and whose
+    // significant bits fall between two transform lengths (most exponents
+    // round up to the window anyway, which hides a planner that goes by the
+    // significant bits).
+    let n = if cfg!(debug_assertions) {
+        2_000_000
+    } else {
+        10_000_000
+    };
+    let base = UBig::from(10u32);
+    // The half stays on the ladder, so its square is an independent
+    // reference for the power.
+    let half = with_dispatch(Dispatch::Off, || base.pow(n / 2));
+    let want = with_dispatch(Dispatch::Off, || half.sqr() * base.pow(n % 2));
+    let got = with_dispatch(Dispatch::Default, || base.pow(n));
+    assert_eq!(got, want, "10^{n}");
 }
 
 /// Every transform length must give exact results, including those the

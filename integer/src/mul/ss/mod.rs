@@ -100,19 +100,21 @@ pub(crate) struct Params {
 }
 
 impl Params {
-    /// Selects parameters for multiplying operands whose longer side has
-    /// `a_bits` bits and whose shorter side has `b_bits`.
+    /// Selects parameters for multiplying operands of `a_words` and
+    /// `b_words` words.
+    ///
+    /// The lengths are the full ones, leading zero words included: the
+    /// operands are not always normalized (exponentiation squares fixed-size
+    /// windows), and the scratch budgets are sized from the same numbers, so
+    /// the product must cover every word of the result buffer.
     ///
     /// The transform must represent the PRODUCT: with the negacyclic wrap the
     /// result is AB mod (2^(mK·W) + 1), exact iff `m·K·W ≥ a_bits + b_bits + 1`
     /// (AB < 2^(a_bits+b_bits+1)); `total` counts that many words. Every
     /// transform length offers one narrowest candidate that covers `total`
     /// ([`Params::candidate`]); the cheapest by [`Params::estimate`] wins.
-    fn select(a_bits: u64, b_bits: u64) -> Params {
-        let w = Word::BITS as usize;
-        let a_padded = ((a_bits as usize) + w - 1) / w;
-        let b_padded = ((b_bits as usize) + w - 1) / w;
-        let total = a_padded + b_padded + 1;
+    fn select(a_words: usize, b_words: usize) -> Params {
+        let total = a_words + b_words + 1;
 
         #[cfg(feature = "tuning")]
         let (min_log, max_log) = match threshold::ss_force() {
@@ -305,21 +307,20 @@ fn ss_scratch_words(p: &Params) -> Layout {
     )
 }
 
-/// Scratch required for the exact operands (`a_len ≥ b_len`).
+/// Scratch required for the exact operands (`a_len ≥ b_len`): the budget of
+/// the very parameters [`add_signed_mul`] runs with.
 pub(crate) fn memory_requirement_exact(a_len: usize, b_len: usize) -> Layout {
-    let w = Word::BITS as u64;
-    let p = Params::select((a_len as u64) * w, (b_len as u64) * w);
-    ss_scratch_words(&p)
+    ss_scratch_words(&Params::select(a_len, b_len))
 }
 
 /// Scratch covering every multiplication routed here with total `≤ total_cap`
 /// (both operands at least [`threshold::ss`] words); monotone in `total_cap`.
 ///
-/// The planner only sees `a + b + 1` (padded words), so the bound does not
-/// depend on how the total splits between the operands. The candidates of a
+/// The planner only sees `a + b + 1` words, so the bound does not depend
+/// on how the total splits between the operands. The candidates of a
 /// smaller total are a subset of the candidates here (a longer total only
-/// widens blocks and residues, and a fit that was acceptable stays so), so
-/// the widest of them bounds every planner choice.
+/// widens blocks and residues, and a fit that was acceptable stays so),
+/// so the widest of them bounds every planner choice.
 pub(crate) fn memory_requirement_up_to(total_cap: usize) -> Layout {
     if total_cap < 2 * threshold::ss() {
         return memory::zero_layout();
@@ -347,15 +348,15 @@ pub(crate) fn add_signed_mul(
     memory: &mut Memory,
 ) -> SignedWord {
     debug_assert!(a.len() >= b.len() && c.len() == a.len() + b.len());
-    let la_bits = bit_len(a);
-    let lb_bits = bit_len(b);
-    if la_bits == 0 || lb_bits == 0 {
+    if bit_len(a) == 0 || bit_len(b) == 0 {
         // Either operand is zero: the product contributes nothing.
         return 0;
     }
 
     let same = core::ptr::eq(a, b);
-    mul_with(c, sign, a, b, &Params::select(la_bits, lb_bits), same, memory)
+    // By word lengths, as the caller's scratch budget was: the parameters of
+    // the significant bits could need more scratch than was allocated.
+    mul_with(c, sign, a, b, &Params::select(a.len(), b.len()), same, memory)
 }
 
 /// The pipeline proper, with the parameters already chosen.
@@ -408,6 +409,8 @@ fn mul_with(
     inverse_transform(a_t, p, tmp, unit);
 
     let (prod, _spare) = rest.split_at_mut(prod_len);
+    // the blocks cover `a` and `b` word for word, product buffer and all
+    debug_assert!(prod_len >= c.len());
     unwrap_and_accumulate(a_t, p, prod, scaled, unit);
     add::add_signed_in_place(c, sign, &prod[..c.len()])
 }
@@ -1915,8 +1918,7 @@ mod tests {
             (1 << 20) + 123,
             1 << 21,
         ] {
-            let bits = l * W;
-            let p = Params::select(bits, bits);
+            let p = Params::select(l as usize, l as usize);
             let w = WORD_BITS;
             assert_eq!((p.s * w) % p.k, 0usize, "K | N for l={l}");
             assert!(p.s > 2 * p.m, "s bound for l={l}");
@@ -2021,12 +2023,12 @@ mod tests {
         }
         // wide enough products only take blocks of at least MIN_BLOCK_WORDS
         for &words in &[2_048usize, 34_000, 545_000] {
-            let p = Params::select((words as u64) * W, (words as u64) * W);
+            let p = Params::select(words, words);
             assert!(p.m as u64 >= MIN_BLOCK_WORDS, "block floor at {words}: m={}", p.m);
         }
         // the scratch bound covers the planner's choice, tightly
         for &words in &[16_400usize, 68_000, 545_000] {
-            let p = Params::select((words as u64) * W, (words as u64) * W);
+            let p = Params::select(words, words);
             let bound = memory_requirement_up_to(2 * words + 1).size();
             let need = ss_scratch_words(&p).size();
             assert!(bound >= need, "bound {bound} < need {need} at {words}");
@@ -2045,7 +2047,7 @@ mod tests {
         // them so that a change to the model or the kernel ladder shows up
         // as a diff
         let pick = |words: usize| {
-            let p = Params::select((words as u64) * W, (words as u64) * W);
+            let p = Params::select(words, words);
             (p.k, p.s)
         };
         let expected: &[(usize, usize, usize)] = &[
@@ -2085,7 +2087,7 @@ mod tests {
         for (a, b) in shapes {
             // the backend's own share of the envelope, checked in isolation
             let bound = memory_requirement_up_to(a + b).size();
-            let need = ss_scratch_words(&Params::select((a as u64) * W, (b as u64) * W)).size();
+            let need = ss_scratch_words(&Params::select(a, b)).size();
             assert!(bound >= need, "({a}, {b}): bound {bound} < need {need}");
             assert!(bound <= 2 * need, "({a}, {b}): bound {bound} is loose (need {need})");
 
@@ -2207,6 +2209,59 @@ mod tests {
         assert!(got.iter().all(|&v| v == 9));
     }
 
+    #[test]
+    fn test_ss_leading_zero_words() {
+        // Operands are not always normalized: exponentiation squares
+        // fixed-size windows of a result buffer whose top words are zero.
+        // The parameters follow the word lengths, as the scratch budgets do,
+        // so the product covers the result buffer even when the significant
+        // bits would fit fewer blocks.
+        let cases: &[(usize, usize, usize)] = &[
+            // (words of a, words of b, leading zero words of each)
+            (1000, 1000, 1),
+            (5000, 4000, 7),
+            (12001, 12000, 300),
+        ];
+        let mut rng = TestRng(0x1EAD_0000);
+        for &(la, lb, zeros) in cases {
+            let mut a = rng.words(la);
+            let mut b = rng.words(lb);
+            a[la - zeros..].fill(0);
+            b[lb - zeros..].fill(0);
+
+            // the dispatcher is the oracle: these sizes stay below the
+            // default SS threshold
+            let mut want = vec![0 as Word; la + lb];
+            {
+                let mut alloc = crate::memory::MemoryAllocation::new(
+                    mul::memory_requirement_exact(la + lb, lb),
+                );
+                let mut mem = alloc.memory();
+                mul::multiply(&mut want, &a, &b, &mut mem);
+            }
+            let mut want_sqr = vec![0 as Word; 2 * la];
+            {
+                let mut alloc =
+                    crate::memory::MemoryAllocation::new(mul::memory_requirement_exact(2 * la, la));
+                let mut mem = alloc.memory();
+                mul::multiply(&mut want_sqr, &a, &a, &mut mem);
+            }
+
+            // the scratch exactly as a caller sizes it, from the word lengths
+            let mut alloc = crate::memory::MemoryAllocation::new(memory_requirement_exact(la, lb));
+            let mut mem = alloc.memory();
+            let mut got = vec![0 as Word; la + lb];
+            let carry = add_signed_mul(&mut got, crate::Sign::Positive, &a, &b, &mut mem);
+            assert_eq!((carry, got), (0, want), "ss mul {la}×{lb} with {zeros} leading zero words");
+
+            let mut alloc = crate::memory::MemoryAllocation::new(memory_requirement_exact(la, la));
+            let mut mem = alloc.memory();
+            let mut got = vec![0 as Word; 2 * la];
+            let carry = add_signed_mul(&mut got, crate::Sign::Positive, &a, &a, &mut mem);
+            assert_eq!((carry, got), (0, want_sqr), "ss sqr {la} with {zeros} leading zero words");
+        }
+    }
+
     /// Clock rate estimated from a squaring dependency chain: one multiply
     /// of three cycles latency per link on the common x86-64 and AArch64
     /// cores, and (unlike a product by a constant) no closed form the
@@ -2310,7 +2365,7 @@ mod tests {
     #[cfg(feature = "std")]
     fn bench_stage_breakdown() {
         for la in [136_000usize, 545_000] {
-            let p = Params::select((la as u64) * 64, (la as u64) * 64);
+            let p = Params::select(la, la);
             let stride = p.s + 1;
             let (k, m, s) = (p.k, p.m, p.s);
             let mut rng = TestRng(0x5EED);
@@ -2377,7 +2432,7 @@ mod tests {
         let ms = |t: std::time::Duration| t.as_secs_f64() * 1e3;
         println!("estimated clock: {:.2} GHz", clock_hz() / 1e9);
         for la in [17_000usize, 34_000, 68_000, 136_000, 272_000, 545_000] {
-            let p = Params::select((la as u64) * W, (la as u64) * W);
+            let p = Params::select(la, la);
             let r = Ref::new(p.s);
             let mut rng = TestRng(0x5EED);
             let mut spec: Vec<Word> = Vec::new();
