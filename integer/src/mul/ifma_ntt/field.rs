@@ -46,9 +46,14 @@ pub(crate) const OMEGA0: u64 = 786_008_014_450_235;
 /// A root of unity of order `2^32` modulo [`P1`].
 pub(crate) const OMEGA1: u64 = 147_641_925_747_491;
 
+/// A root of unity of order 3 modulo [`P0`] (the mixed-radix `3 * 2^k`
+/// transform lengths need the factor-3 root beside the order-`2^32` one).
+pub(crate) const OMEGA3_0: u64 = 704_078_952_852_554;
 /// The inverse of [`OMEGA0`] modulo [`P0`].
 pub(crate) const OMEGA_INV0: u64 = 269_241_624_782_017;
 /// The inverse of [`OMEGA1`] modulo [`P1`].
+/// A root of unity of order 3 modulo [`P1`].
+pub(crate) const OMEGA3_1: u64 = 708_130_568_342_567;
 pub(crate) const OMEGA_INV1: u64 = 1_058_844_205_417_056;
 
 /// `inv(p0 mod p1) mod p1`, for the two-prime Garner reconstruction.
@@ -70,6 +75,8 @@ pub(crate) struct Prime {
     pub(crate) omega: u64,
     /// The inverse of [`Prime::omega`].
     pub(crate) omega_inv: u64,
+    /// A root of unity of order 3 (for the mixed `3 * 2^k` lengths).
+    pub(crate) omega3: u64,
 }
 
 /// The two primes of the two-prime capacity (`P0 * P1 ~ 2^100`), low
@@ -80,12 +87,14 @@ pub(crate) const PRIMES: [Prime; 2] = [
         pinv: MONT_PINV0,
         omega: OMEGA0,
         omega_inv: OMEGA_INV0,
+        omega3: OMEGA3_0,
     },
     Prime {
         p: P1,
         pinv: MONT_PINV1,
         omega: OMEGA1,
         omega_inv: OMEGA_INV1,
+        omega3: OMEGA3_1,
     },
 ];
 
@@ -381,6 +390,10 @@ mod tests {
                 u128::from(R.invm(&prime.p).expect("invertible")),
                 "mont must divide by R"
             );
+            // The order-3 root: a nontrivial cube root of unity (the mixed
+            // `3 * 2^k` transform lengths split on it).
+            assert_eq!(prime.omega3.powm(3u64, &prime.p), 1);
+            assert_ne!(prime.omega3, 1);
         }
     }
 
