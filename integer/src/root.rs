@@ -237,8 +237,8 @@ pub fn memory_requirement_nth_root(bits: usize, root_bits: usize, n: usize) -> L
             2 * capacities.buf_cap + capacities.cap + capacities.lhs_cap + capacities.sum_cap,
         ),
         mul::max_layout3(
-            // the largest squaring
-            sqr::memory_requirement_exact(capacities.pow_cap / 2 + 1),
+            // the largest squaring, whatever length the power turns out to have
+            sqr::memory_requirement_up_to(capacities.pow_cap / 2 + 1),
             // the products by the odd part of the estimate
             mul::memory_chain_budget_envelope(capacities.buf_cap, capacities.cap),
             // the division, whatever the length of the power turns out to be

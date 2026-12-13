@@ -2098,6 +2098,26 @@ mod tests {
     }
 
     #[test]
+    fn test_squaring_budget_covers_shorter_operands() {
+        // One allocation sized by `sqr::memory_requirement_up_to(len)` serves
+        // every operand of at most `len` words, as exponentiation needs it.
+        // The exact budget cannot stand in: this backend's planner is not
+        // monotone in the length — some lengths pick a transform whose
+        // scratch is wider than a longer operand's.
+        let ss = threshold::ss();
+        let mut lens: Vec<usize> = (ss..ss + 6_000).collect();
+        lens.extend((ss + 6_000..ss + 60_000).step_by(13));
+        let mut widest = 0;
+        for len in lens {
+            let need = memory_requirement_exact(len, len).size();
+            widest = widest.max(need);
+            let up_to = sqr::memory_requirement_up_to(len).size();
+            assert!(up_to >= need, "squaring {len} words");
+            assert!(up_to >= widest, "a shorter operand than {len} words");
+        }
+    }
+
+    #[test]
     fn test_pointwise_budget_below_backend() {
         // Residues at or past the threshold make the pointwise product
         // `(2s, s)` a shape the dispatcher would route back to the backend.

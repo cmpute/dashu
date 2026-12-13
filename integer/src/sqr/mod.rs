@@ -109,7 +109,35 @@ mod threshold {
     }
 }
 
+/// Temporary scratch space required to square an operand of exactly `len`
+/// words.
+///
+/// The budget is not monotone in `len` above the integer-FFT threshold: the
+/// planner may switch to a transform length whose scratch is wider. An
+/// allocation shared by operands of several lengths must be sized with
+/// [`memory_requirement_up_to`] instead.
 pub fn memory_requirement_exact(len: usize) -> Layout {
+    memory_requirement_dispatch(len, true)
+}
+
+/// Temporary scratch space sufficient for squaring any operand of at most
+/// `len` words: an allocation sized by it serves every shorter operand too.
+pub fn memory_requirement_up_to(len: usize) -> Layout {
+    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    {
+        let ss = crate::mul::threshold::ss();
+        if len >= ss {
+            // every window past the integer-FFT threshold, whatever its
+            // length; the shorter ones stay on the ladder or the modular
+            // transform, whose budgets are monotone already
+            return memory::max_layout(
+                crate::mul::ss::memory_requirement_up_to(2 * len),
+                memory_requirement_dispatch(ss - 1, true),
+            );
+        }
+    }
+    #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+    let _ = len;
     memory_requirement_dispatch(len, true)
 }
 
