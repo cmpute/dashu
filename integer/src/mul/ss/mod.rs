@@ -294,7 +294,7 @@ fn pointwise_budget(s: usize) -> Layout {
 fn ss_scratch_words(p: &Params) -> Layout {
     let stride = p.s + 1;
     let spectra = p.k * stride * 2;
-    let temps = 4 * stride; // butterfly output, sentinel stand-in, scale buffer, spare
+    let temps = 3 * stride; // butterfly output, sentinel stand-in, scale buffer
     let pw_product = 2 * p.s + 2;
     let product = p.k * p.m + p.s + 8;
     memory::add_layout(
@@ -371,7 +371,7 @@ fn mul_with(
     let spec_len = p.k * stride;
     let prod_len = p.k * p.m + p.s + 8;
     let buf_len = spec_len * if same { 1 } else { 2 }
-        + 4 * stride // butterfly output, sentinel stand-in, scale buffer, spare
+        + 3 * stride // butterfly output, sentinel stand-in, scale buffer
         + (2 * p.s + 2) // pointwise product
         + prod_len; // two's-complement product accumulator
     let (buf, mut mem) = memory.allocate_slice_fill::<Word>(buf_len, 0);
@@ -387,16 +387,15 @@ fn mul_with(
     let (tmp, rest) = rest.split_at_mut(stride);
     let (unit, rest) = rest.split_at_mut(stride);
     let (scaled, rest) = rest.split_at_mut(stride);
-    let (dummy, rest) = rest.split_at_mut(stride);
     let (pw, rest) = rest.split_at_mut(2 * p.s + 2);
 
     // The pointwise products re-enter the regular dispatcher: the remainder
     // of the caller's allocation beyond this function's own buffers is
     // exactly the dispatcher's scratch budget for one (2s, s) product.
 
-    load_twisted(a_t, a, p, unit, dummy);
+    load_twisted(a_t, a, p, unit);
     if let Some(b_t) = &mut b_t {
-        load_twisted(b_t, b, p, unit, dummy);
+        load_twisted(b_t, b, p, unit);
     }
 
     forward_transform(a_t, p, tmp, unit);
@@ -407,7 +406,7 @@ fn mul_with(
     inverse_transform(a_t, p, tmp, unit);
 
     let (prod, _spare) = rest.split_at_mut(prod_len);
-    unwrap_and_accumulate(a_t, p, prod, scaled, unit, dummy);
+    unwrap_and_accumulate(a_t, p, prod, scaled, unit);
     add::add_signed_in_place(c, sign, &prod[..c.len()])
 }
 
@@ -732,33 +731,150 @@ fn butterfly_at(
     butterfly(&mut left[iu..iu + stride], &mut right[..stride], t, tmp, unit);
 }
 
-/// `out ← v·2^t (mod 2^N+1)` (canonical) for a residue, or for a short
-/// operand block of at most `s+1` implicitly zero-extended words. `unit` and
-/// `dummy` are `s+1`-word scratch buffers disjoint from `out` and `v`.
-fn mul_pow2(out: &mut [Word], v: &[Word], t: u64, unit: &mut [Word], dummy: &mut [Word]) {
+/// One [`rotate`] word: `out ← A − B − borrow` for `(A, B) = (lo, hi)`, or
+/// `(hi, lo)` with `SWAP`.
+#[inline(always)]
+fn step_rotate<const SWAP: bool>(out: &mut Word, borrow: &mut Word, lo: Word, hi: Word) {
+    let (a, b) = if SWAP { (hi, lo) } else { (lo, hi) };
+    let (x, b) = sub_with_borrow(a, b, *borrow);
+    *out = x;
+    *borrow = b;
+}
+
+/// The rotation kernel: one pass writing the `s` low words of `lo − hi` (or
+/// `hi − lo` with `SWAP`, the negated rotation) and returning the borrow out
+/// of the last word. `lo`, `hi`, `ds`, `bs` and the regions of the pass are
+/// those of [`fused`].
+///
+/// A rotation has one output where a butterfly has two, so a single borrow
+/// chain runs through the whole pass where [`fused`] juggles four: a word
+/// costs about one carry flag move instead of four.
+fn rotate<const SWAP: bool, const BS0: bool>(
+    out: &mut [Word],
+    v: &[Word],
+    ds: usize,
+    bs: u32,
+) -> Word {
     let s = out.len() - 1;
-    debug_assert!(v.len() <= s + 1 && unit.len() == s + 1 && dummy.len() == s + 1);
-    let (t, mut swap) = reduce_exp(t, (s as u64) * Word::BITS as u64);
+    debug_assert!(v.len() <= s + 1 && ds < s && bs < Word::BITS);
+    let l = v.len();
+    let mut borrow = 0 as Word;
+    if l == 0 || ds >= s {
+        // nothing to rotate (or a caller outside the contract)
+        out[..s].fill(0);
+        return borrow;
+    }
+
+    let shifted = usize::from(!BS0);
+    let hi_end = (l + ds + shifted).saturating_sub(s).min(s);
+    let lo_end = (ds + l + shifted).min(s);
+    let ra = ds.min(hi_end);
+    let inv = Word::BITS - bs;
+    let lo = |cur: Word, prev: Word| {
+        if BS0 {
+            cur
+        } else {
+            (cur << bs) | (prev >> inv)
+        }
+    };
+
+    // `hi` only
+    if ra > 0 {
+        if BS0 {
+            for (o, &hi) in out[..ra].iter_mut().zip(&v[s - ds..s - ds + ra]) {
+                step_rotate::<SWAP>(o, &mut borrow, 0, hi);
+            }
+        } else {
+            let j0 = s - ds; // first word of `v` contributing to `hi` (≥ 1)
+            let vh = &v[j0 - 1..(j0 + ra).min(l)];
+            let n = vh.len() - 1;
+            for (o, w) in out[..n].iter_mut().zip(vh.windows(2)) {
+                step_rotate::<SWAP>(o, &mut borrow, 0, lo(w[1], w[0]));
+            }
+            if n < ra {
+                // word `l` of `v` is past its end: only the bits shifted out of `v[l − 1]`
+                let hi = v[l - 1] >> inv;
+                step_rotate::<SWAP>(&mut out[n], &mut borrow, 0, hi);
+            }
+        }
+    }
+
+    // neither (short operands only): the borrow ripples through
+    for o in &mut out[ra..ds] {
+        step_rotate::<SWAP>(o, &mut borrow, 0, 0);
+    }
+
+    // `lo` begins; `hi` may still be live
+    let top = if s < l { v[s] } else { 0 };
+    let hi = if ds < hi_end { lo(top, v[s - 1]) } else { 0 };
+    let first = if BS0 { v[0] } else { v[0] << bs };
+    step_rotate::<SWAP>(&mut out[ds], &mut borrow, first, hi);
+
+    // `lo` only
+    let n = lo_end - (ds + 1);
+    if n > 0 {
+        let oo = &mut out[ds + 1..lo_end];
+        if BS0 {
+            for (o, &w) in oo.iter_mut().zip(&v[1..1 + n]) {
+                step_rotate::<SWAP>(o, &mut borrow, w, 0);
+            }
+        } else {
+            let vl = &v[..(1 + n).min(l)];
+            let mut done = 0;
+            for (o, w) in oo.iter_mut().zip(vl.windows(2)) {
+                step_rotate::<SWAP>(o, &mut borrow, lo(w[1], w[0]), 0);
+                done += 1;
+            }
+            if done < n {
+                // word `l` of `v` is past its end: only the bits shifted out of `v[l − 1]`
+                let w = v[l - 1] >> inv;
+                step_rotate::<SWAP>(&mut oo[done], &mut borrow, w, 0);
+            }
+        }
+    }
+
+    // neither again (short operands only)
+    for o in &mut out[lo_end..s] {
+        step_rotate::<SWAP>(o, &mut borrow, 0, 0);
+    }
+    borrow
+}
+
+/// `out ← v·2^t (mod 2^N+1)` (canonical) for a residue, or for a short
+/// operand block of at most `s+1` implicitly zero-extended words. `unit` is
+/// an `s+1`-word scratch buffer disjoint from `out` and `v`.
+///
+/// With `v·2^t = lo + hi·2^N`, the value is `lo − hi`: a negative difference
+/// leaves the borrow out of [`rotate`], and `−2^N ≡ +1` turns it into an
+/// increment (which yields the sentinel `2^N` for `2^N − 1 + 1`).
+fn mul_pow2(out: &mut [Word], v: &[Word], t: u64, unit: &mut [Word]) {
+    let s = out.len() - 1;
+    debug_assert!(v.len() <= s + 1 && unit.len() == s + 1);
+    let (t, swap) = reduce_exp(t, (s as u64) * Word::BITS as u64);
     let ds = (t / Word::BITS as u64) as usize;
     let bs = (t % Word::BITS as u64) as u32;
 
-    let v = if v.len() == s + 1 && v[s] == 1 {
+    let (v, swap) = if v.len() == s + 1 && v[s] == 1 {
+        // v ≡ −1: the product is the plain rotation of 1, negated
         debug_assert!(v[..s].iter().all(|&x| x == 0));
         unit.fill(0);
         unit[0] = 1;
-        swap = !swap;
-        &unit[..]
+        (&unit[..], !swap)
     } else {
-        v
+        (v, swap)
     };
-    // with U = 0: P = lo − hi (never carries, borrows into b1) and Q = −P
-    if swap {
-        let c = fused_exec::<false, true>(out, dummy, v, ds, bs);
-        out[s] = finish_mod(&mut out[..s], c.c2 as i64 - c.b2 as i64);
+
+    let borrow = match (swap, bs == 0) {
+        (false, true) => rotate::<false, true>(out, v, ds, 0),
+        (false, false) => rotate::<false, false>(out, v, ds, bs),
+        (true, true) => rotate::<true, true>(out, v, ds, 0),
+        (true, false) => rotate::<true, false>(out, v, ds, bs),
+    };
+    out[s] = if borrow != 0 {
+        add::add_one_in_place(&mut out[..s]) as Word
     } else {
-        let c = fused_exec::<true, true>(out, dummy, v, ds, bs);
-        out[s] = finish_mod(&mut out[..s], c.c1 as i64 - c.b1 as i64);
-    }
+        0
+    };
 }
 
 /// Canonical top word for `value ≡ low − t (mod 2^N+1)` where `low` is the
@@ -846,7 +962,7 @@ fn negate_in_place(x: &mut [Word]) {
 /// a zero-extended canonical residue (top word 0 ⇒ value `< 2^N`), applying
 /// the SS input twist `block_j ← θ^j·block_j (mod 2^N+1)` so the wrapped
 /// convolution terms acquire the negacyclic sign (`θ^K ≡ −1`).
-fn load_twisted(spec: &mut [Word], x: &[Word], p: &Params, unit: &mut [Word], dummy: &mut [Word]) {
+fn load_twisted(spec: &mut [Word], x: &[Word], p: &Params, unit: &mut [Word]) {
     let stride = p.s + 1;
     let theta_step = p.modulus_bits() / p.k as u64;
     for (j, slot) in spec.chunks_exact_mut(stride).enumerate() {
@@ -861,7 +977,7 @@ fn load_twisted(spec: &mut [Word], x: &[Word], p: &Params, unit: &mut [Word], du
             slot.fill(0);
             slot[..block.len()].copy_from_slice(block);
         } else {
-            mul_pow2(slot, block, (j as u64) * theta_step, unit, dummy);
+            mul_pow2(slot, block, (j as u64) * theta_step, unit);
         }
     }
 }
@@ -1133,7 +1249,6 @@ fn unwrap_and_accumulate(
     prod: &mut [Word],
     scaled: &mut [Word],
     unit: &mut [Word],
-    dummy: &mut [Word],
 ) {
     let stride = p.s + 1;
     let s = p.s;
@@ -1143,7 +1258,7 @@ fn unwrap_and_accumulate(
     for j in 0..p.k {
         // coeff_j = e_j·2^(−(j·N/K + k_log)): a rotation by 2N − (j·N/K + k_log)
         let e = ((j as u64) * n) / (p.k as u64) + p.k_log as u64;
-        mul_pow2(scaled, &spec[j * stride..(j + 1) * stride], 2 * n - e, unit, dummy);
+        mul_pow2(scaled, &spec[j * stride..(j + 1) * stride], 2 * n - e, unit);
         let need_sub = hi_nonzero_ge(&scaled[two_m..s + 1], (j + 1) as Word);
 
         let top: SignedWord = if need_sub {
@@ -1372,8 +1487,8 @@ mod tests {
                 let v = r.unpack(&res);
                 for &t in &exponents {
                     let mut out = vec![0xCD as Word; s + 1];
-                    let (mut unit, mut dummy) = scratch(s);
-                    mul_pow2(&mut out, &res, t, &mut unit, &mut dummy);
+                    let (mut unit, _) = scratch(s);
+                    mul_pow2(&mut out, &res, t, &mut unit);
                     assert_eq!(r.unpack(&out), r.rot(&v, t), "mul_pow2 v={v} t={t} (s={s})");
                 }
             }
@@ -1385,8 +1500,8 @@ mod tests {
                 let v = UBig::from_words(&w);
                 for &t in &exponents {
                     let mut out = vec![0xCD as Word; s + 1];
-                    let (mut unit, mut dummy) = scratch(s);
-                    mul_pow2(&mut out, &w, t, &mut unit, &mut dummy);
+                    let (mut unit, _) = scratch(s);
+                    mul_pow2(&mut out, &w, t, &mut unit);
                     assert_eq!(r.unpack(&out), r.rot(&v, t), "mul_pow2 block v={v} t={t} (s={s})");
                 }
             }
@@ -2034,13 +2149,12 @@ mod tests {
             let mut b_t = vec![0 as Word; k * stride];
             let (mut tmp, mut unit) = scratch(s);
             let mut scaled = vec![0 as Word; stride];
-            let mut dummy = vec![0 as Word; stride];
             let now = || std::time::Instant::now();
             let ms = |t: std::time::Duration| t.as_secs_f64() * 1e3;
 
             let t0 = now();
-            load_twisted(&mut a_t, &a, &p, &mut unit, &mut dummy);
-            load_twisted(&mut b_t, &b, &p, &mut unit, &mut dummy);
+            load_twisted(&mut a_t, &a, &p, &mut unit);
+            load_twisted(&mut b_t, &b, &p, &mut unit);
             let load = ms(t0.elapsed());
 
             let t1 = now();
@@ -2058,7 +2172,7 @@ mod tests {
             let pw_time = ms(t2.elapsed());
 
             let mut a_sq = vec![0 as Word; k * stride];
-            load_twisted(&mut a_sq, &a, &p, &mut unit, &mut dummy);
+            load_twisted(&mut a_sq, &a, &p, &mut unit);
             forward_transform(&mut a_sq, &p, &mut tmp, &mut unit);
             let t3 = now();
             pointwise_mul(&mut a_sq, None, &p, &mut pw, &mut pw_mem);
@@ -2070,7 +2184,7 @@ mod tests {
 
             let mut prod = vec![0 as Word; k * m + s + 8];
             let t5 = now();
-            unwrap_and_accumulate(&mut a_t, &p, &mut prod, &mut scaled, &mut unit, &mut dummy);
+            unwrap_and_accumulate(&mut a_t, &p, &mut prod, &mut scaled, &mut unit);
             let unw = ms(t5.elapsed());
 
             println!(

@@ -11,11 +11,12 @@
   the modular NTT. The transform length and the residue width are chosen per
   product shape by a fitted cost model (`DASHU_SS_FORCE=k_log,j` pins them
   under the `tuning` feature, for calibration sweeps). Each butterfly is a
-  single pass over its two residues, and the transform levels run in a
-  cache-blocked order (transform cost no longer grows once the spectra leave
-  the caches); the pointwise products stay below the FFT range and run on the
-  Toom ladder (squares on the squaring ladder), and squarings reuse one
-  forward transform.
+  single pass over its two residues, the input twist and the inverse rescale
+  are single-output rotation kernels (one borrow chain per word), and the
+  transform levels run in a cache-blocked order (transform cost no longer
+  grows once the spectra leave the caches); the pointwise products stay below
+  the FFT range and run on the Toom ladder (squares on the squaring ladder),
+  and squarings reuse one forward transform.
 - `MontgomeryRepr::new_with_spectra(m)`: like `new`, but a multi-word ring additionally
   packs the forward spectra of the mul_low-based REDC's two fixed multipliers at
   construction (about `O(m)` words of memory), so each reduction transforms only the
