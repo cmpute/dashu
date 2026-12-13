@@ -1920,6 +1920,24 @@ mod tests {
         assert!(got.iter().all(|&v| v == 9));
     }
 
+    /// Clock rate estimated from a squaring dependency chain: one multiply
+    /// of three cycles latency per link on the common x86-64 and AArch64
+    /// cores, and (unlike a product by a constant) no closed form the
+    /// compiler could replace the loop by. Powersave governors scale the
+    /// rate with the load, so the calibration benches compare cycles rather
+    /// than time.
+    #[cfg(feature = "std")]
+    fn clock_hz() -> f64 {
+        let links = 20_000_000;
+        let mut x = 3u64; // odd, so the squares never vanish
+        let t = std::time::Instant::now();
+        for _ in 0..links {
+            x = x.wrapping_mul(x);
+        }
+        assert_ne!(x, 0);
+        3.0 * links as f64 / t.elapsed().as_secs_f64()
+    }
+
     /// Forced-parameter sweep for calibrating [`Params::estimate`]; run with
     /// `--ignored --nocapture` (release profile). For every size each
     /// transform length is timed with its narrowest covering residues.
@@ -1959,30 +1977,38 @@ mod tests {
                 assert_eq!(crate::mul::ntt::add_signed_mul(&mut want, Positive, a, a, &mut mem), 0);
                 want
             };
-            let mut line = String::new();
-            for k_log in MIN_LOG_K..=13 {
-                let p = Params::covering(k_log, total);
-                let mut best = f64::MAX;
-                let mut ok = false;
-                for _ in 0..reps {
+            // every candidate once per round, the best round in cycles, so
+            // that a drifting clock rate weighs on all of them alike
+            let mut best = [f64::MAX; MAX_LOG_K + 1];
+            let mut best_ms = [f64::MAX; MAX_LOG_K + 1];
+            for _ in 0..reps {
+                for k_log in MIN_LOG_K..=13 {
+                    let p = Params::covering(k_log, total);
                     let mut got = vec![0 as Word; 2 * n];
                     let mut mem = alloc.memory();
                     let t = std::time::Instant::now();
                     let carry = mul_with(&mut got, Sign::Positive, a, a, &p, true, &mut mem);
-                    let us = t.elapsed().as_secs_f64() * 1e3;
+                    let ms = t.elapsed().as_secs_f64() * 1e3;
+                    let cycles = ms * 1e-3 * clock_hz(); // in Mcycles at run time
+
                     assert_eq!(carry, 0);
-                    ok = got == want;
-                    if us < best {
-                        best = us;
+                    assert_eq!(got, want, "sweep mismatch at n={n} k_log={k_log}");
+                    if cycles < best[k_log] {
+                        best[k_log] = cycles;
+                        best_ms[k_log] = ms;
                     }
                 }
-                assert!(ok, "sweep mismatch at n={n} k_log={k_log}");
+            }
+            let mut line = String::new();
+            for k_log in MIN_LOG_K..=13 {
+                let p = Params::covering(k_log, total);
                 line.push_str(&format!(
-                    "  K={}:s={}:m={}: {:.3}ms/est{:.3}",
+                    "  K={}:s={}:m={}: {:.1}Mcyc ({:.3}ms)/est{:.1}",
                     p.k,
                     p.s,
                     p.m,
-                    best,
+                    best[k_log] / 1e6,
+                    best_ms[k_log],
                     p.estimate() as f64 / 1e6
                 ));
             }
@@ -2054,16 +2080,18 @@ mod tests {
         }
     }
 
-    /// Transform timing per split of the levels; run with
-    /// `--ignored --nocapture` (release profile). Best of several runs.
+    /// Transform timing per split of the levels, in cycles per residue
+    /// word; run with `--ignored --nocapture` (release profile). Best of
+    /// several runs.
     #[test]
     #[ignore]
     #[cfg(feature = "std")]
     fn bench_transform_split() {
         let now = || std::time::Instant::now();
         let ms = |t: std::time::Duration| t.as_secs_f64() * 1e3;
-        for la in [136_000usize, 272_000, 545_000] {
-            let p = Params::select((la as u64) * 64, (la as u64) * 64);
+        println!("estimated clock: {:.2} GHz", clock_hz() / 1e9);
+        for la in [17_000usize, 34_000, 68_000, 136_000, 272_000, 545_000] {
+            let p = Params::select((la as u64) * W, (la as u64) * W);
             let r = Ref::new(p.s);
             let mut rng = TestRng(0x5EED);
             let mut spec: Vec<Word> = Vec::new();
@@ -2079,22 +2107,40 @@ mod tests {
                 fuse_levels(&p) + 2,
             ];
             for fuse in splits {
-                let mut best = (f64::MAX, f64::MAX);
+                // (cycles, time) of the best run of each transform
+                let mut best = ((f64::MAX, f64::MAX), (f64::MAX, f64::MAX));
                 for _ in 0..5 {
                     work.copy_from_slice(&spec);
                     let t0 = now();
                     forward_transform_with(&mut work, &p, &mut tmp, &mut unit, fuse);
                     let fwd = ms(t0.elapsed());
+                    // the clock rate right after the run
+                    let scale = clock_hz() / 1e9;
                     work.copy_from_slice(&spec);
                     let t1 = now();
                     inverse_transform_with(&mut work, &p, &mut tmp, &mut unit, fuse);
                     let inv = ms(t1.elapsed());
-                    best = (best.0.min(fwd), best.1.min(inv));
+                    best.0 = if fwd * scale < best.0 .0 {
+                        (fwd * scale, fwd)
+                    } else {
+                        best.0
+                    };
+                    best.1 = if inv * scale < best.1 .0 {
+                        (inv * scale, inv)
+                    } else {
+                        best.1
+                    };
                 }
                 let words = (p.k / 2 * p.k_log * p.s) as f64;
+                let ((fwd_cycles, fwd), (inv_cycles, inv)) = best;
                 println!(
-                    "la={la} K={} s={} fuse={fuse} | fwd {:.2}ms ({:.2} ns/word) inv {:.2}ms ({:.2} ns/word)",
-                    p.k, p.s, best.0, best.0 * 1e6 / words, best.1, best.1 * 1e6 / words
+                    "la={la} K={} s={} fuse={fuse} | fwd {:.2}ms ({:.2} cyc/word) inv {:.2}ms ({:.2} cyc/word)",
+                    p.k,
+                    p.s,
+                    fwd,
+                    fwd_cycles * 1e6 / words,
+                    inv,
+                    inv_cycles * 1e6 / words
                 );
             }
         }
