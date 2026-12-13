@@ -16,7 +16,7 @@ use crate::{
     helper_macros::debug_assert_zero,
     math::{shl_dword, FastDivideNormalized2},
     memory::MemoryAllocation,
-    mul::{self, ntt},
+    mul,
     primitive::{double_word, extend_word, shrink_dword, split_dword},
     repr::Repr,
     repr::TypedRepr,
@@ -46,8 +46,8 @@ pub(crate) struct ConstLargeDivisor {
     /// `Some` once the per-block products dispatch to the transform kernels; each
     /// reduction then constructs a per-call view instead of re-transforming them.
     /// `None` below that band, where they would never be read.
-    pub(crate) prepared_d: Option<ntt::PackedOperand>,
-    pub(crate) prepared_dinv: Option<ntt::PackedOperand>,
+    pub(crate) prepared_d: Option<mul::ss::PackedOperand>,
+    pub(crate) prepared_dinv: Option<mul::ss::PackedOperand>,
 }
 
 impl PartialEq for ConstLargeDivisor {
@@ -210,22 +210,21 @@ impl ConstLargeDivisor {
     fn pack_multipliers(
         divisor: &[Word],
         preinverse: &[Word],
-    ) -> (Option<ntt::PackedOperand>, Option<ntt::PackedOperand>) {
+    ) -> (Option<mul::ss::PackedOperand>, Option<mul::ss::PackedOperand>) {
         let n = divisor.len();
         // Pack only where the per-block products dispatch to the transform
         // kernels themselves — the dispatcher's own cut is strict (`>`), and
         // packing at the boundary would force transform scratch the dispatched
-        // budget does not reserve. The transform must also fit at all (huge
-        // divisors on narrow words take the chunked dispatcher instead).
-        if n <= mul::threshold::ntt() || !ntt::fits(n + 1, n) {
+        // budget does not reserve.
+        if n <= mul::threshold::ss() {
             return (None, None);
         }
         let l = n / 4;
         let k = n - l;
-        let prepared_d = Some(ntt::PackedOperand::pack(n + 1, divisor));
-        let prepared_dinv = (k > mul::threshold::ntt() && ntt::fits(k, k))
+        let prepared_d = Some(mul::ss::PackedOperand::pack(n + 1, divisor));
+        let prepared_dinv = (k > mul::threshold::ss())
             // The exact block multiplies the reciprocal's TOP k words.
-            .then(|| ntt::PackedOperand::pack(k, &preinverse[l..]));
+            .then(|| mul::ss::PackedOperand::pack(k, &preinverse[l..]));
         (prepared_d, prepared_dinv)
     }
 
@@ -929,9 +928,10 @@ mod tests {
     fn test_prepared_spectra_engagement() {
         use crate::primitive::WORD_BITS_USIZE;
 
-        let ntt_threshold = mul::threshold::ntt();
+        let fft_threshold = mul::threshold::ss();
         // `5332`/`5333` straddle the reciprocal's own gate (`k = n - n/4` hits the
-        // threshold exactly at `n = 5333`, where the strict gate does not pack).
+        // default threshold exactly at `n = 5333`, where the strict gate does not
+        // pack).
         for words in [3usize, 40, 400, 4200, 5332, 5333, 5334, 6000] {
             let m = (UBig::ONE << (words * WORD_BITS_USIZE)) - UBig::from(9u8);
             let plain = ConstDivisor::new(m.clone());
@@ -944,12 +944,12 @@ mod tests {
                     );
                     assert_eq!(
                         full.prepared_d.is_some(),
-                        words > ntt_threshold,
+                        words > fft_threshold,
                         "{words}-word divisor"
                     );
                     assert_eq!(
                         full.prepared_dinv.is_some(),
-                        words - words / 4 > ntt_threshold,
+                        words - words / 4 > fft_threshold,
                         "{words}-word divisor"
                     );
                 }
@@ -966,14 +966,14 @@ mod tests {
     fn test_full_preinv_at_transform_threshold() {
         use crate::primitive::WORD_BITS_USIZE;
 
-        let ntt = mul::threshold::ntt();
-        if ntt >= 100_000 {
+        let fft = mul::threshold::ss();
+        if fft >= 100_000 {
             // no transform kernels on this word width
             return;
         }
-        let m = (UBig::ONE << (ntt * WORD_BITS_USIZE)) - UBig::from(9u8);
+        let m = (UBig::ONE << (fft * WORD_BITS_USIZE)) - UBig::from(9u8);
         let divisor = ConstDivisor::new_with_full_preinv(m.clone());
-        let x = (UBig::ONE << (2 * ntt * WORD_BITS_USIZE)) - UBig::from(12345u32);
+        let x = (UBig::ONE << (2 * fft * WORD_BITS_USIZE)) - UBig::from(12345u32);
         assert_eq!(&x % &divisor, &x % &m);
     }
 

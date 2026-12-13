@@ -7,6 +7,20 @@ use crate::{
     mul, Sign,
 };
 
+/// Bit length of the operand (excludes leading zero words; zero for an empty
+/// or all-zero operand).
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+pub(crate) fn bit_len(words: &[Word]) -> u64 {
+    let leading_zeros = words.iter().rev().take_while(|&&w| w == 0).count();
+    let used = words.len() - leading_zeros;
+    if used == 0 {
+        return 0;
+    }
+    let hi_word = words[used - 1];
+    let hi_bits = Word::BITS - hi_word.leading_zeros();
+    (used as u64 - 1) * Word::BITS as u64 + hi_bits as u64
+}
+
 /// c += sign * a * b
 ///
 /// Splits a into chunks of chunk_len, using regular multiplication for the remainder if any.

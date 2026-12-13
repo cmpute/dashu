@@ -5,10 +5,12 @@
 ### Add
 - Schönhage–Strassen integer-FFT multiplication backend (`mul::ss`): exact
   products via a negacyclic convolution over `Z/(2^N+1)` whose butterflies
-  perform no multiplications (shifts, additions, subtractions only). Balanced
-  products above `THRESHOLD_SS_NTT` (default 16384 words, tunable via
-  `DASHU_THRESHOLD_SS_NTT` under the `tuning` feature) route to it instead of
-  the modular NTT. The transform length and the residue width are chosen per
+  perform no multiplications (shifts, additions, subtractions only). Products
+  whose smaller operand is above `THRESHOLD_SS_NTT` (default 4000 words,
+  tunable via `DASHU_THRESHOLD_SS_NTT` under the `tuning` feature) route to
+  it: balanced shapes in a single transform, heavily unbalanced ones chunked
+  against the short operand's prepared spectrum. The transform length and the
+  residue width are chosen per
   product shape by a fitted cost model (`DASHU_SS_FORCE=k_log,j` pins them
   under the `tuning` feature, for calibration sweeps). Each butterfly is a
   single pass over its two residues that steps four words at a time and runs
@@ -19,6 +21,13 @@
   grows once the spectra leave the caches); the pointwise products stay below
   the FFT range and run on the Toom ladder (squares on the squaring ladder),
   and squarings reuse one forward transform.
+- Heavily unbalanced products (long operand ≥ 3× the short one, short side above the
+  transform threshold) multiply by chunking the long operand into pieces of twice the short
+  side's length, each against the short operand's prepared transform spectrum — the transform
+  work over the long operand is linear in its length.
+- Prepared operands: the fixed multipliers of the transform band (a constant divisor's block
+  reduction, a Montgomery ring's REDC constants, prepared high/low products) hold the
+  operand's twisted forward spectrum, transforming only the varying side of each product.
 - `MontgomeryRepr::new_with_spectra(m)`: like `new`, but a multi-word ring additionally
   packs the forward spectra of the mul_low-based REDC's two fixed multipliers at
   construction (about `O(m)` words of memory), so each reduction transforms only the
@@ -99,6 +108,17 @@
 - Specialize `Rem`, `DivRem`, and `DivRemAssign` with primitive divisors on `UBig` and `IBig` to
   dispatch directly to word/double-word kernels without constructing intermediate `UBig`/`IBig`
   values or `TryFrom` checks, and add a single-word fast path for inline dividends.
+
+### Remove
+- The modular multi-prime transform backend (three Proth-prime NTTs with CRT
+  reconstruction, the former `mul::ntt`) and its squaring counterpart: the
+  Schönhage–Strassen FFT took over its whole dispatch band — the balanced
+  transform range it measured 1.6–2.4× faster in, and the chunked unbalanced
+  range it estimated 1.2–2.3× faster in — and serves the fixed-multiplier
+  spectra the modular pipeline used to prepare. The environment knobs
+  `DASHU_THRESHOLD_NTT_MUL`, `DASHU_THRESHOLD_NTT_SQR`, `DASHU_THRESHOLD_NTT_ASYM_MIN` and
+  `DASHU_THRESHOLD_NTT_ASYM_RATIO` are gone with it; the transform band now follows
+  `DASHU_THRESHOLD_SS_NTT` alone.
 
 ### Fix
 - `UBig::checked_legendre` now returns `None` for `n <= 1` and even composites `n >= 4` (avoiding

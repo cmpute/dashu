@@ -7,7 +7,7 @@
 //!
 //! Unlike [`mul_low`](crate::high::mul_low()) there is no windowed sweep band:
 //! squaring already exploits its symmetric triangle recursively at every
-//! level (Karatsuba/Toom/NTT square cheaper than the equivalent multiply),
+//! level (Karatsuba/Toom/FFT square cheaper than the equivalent multiply),
 //! and a quarter-square windowed sweep measured break-even at best against
 //! the dispatching [`sqr`](sqr::sqr) — the per-pair accumulation cost eats
 //! exactly the term savings that give `mul_low` its sweep win. The kernel

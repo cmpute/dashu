@@ -1,7 +1,7 @@
 //! End-to-end tests for the Schönhage–Strassen backend through the public
 //! API: the backend is engaged by lowering its dispatch threshold via the
 //! tuning environment variables, and results are compared against the
-//! default (scalar Toom/NTT ladder) computed in the same process.
+//! default (Toom ladder) computed in the same process.
 //!
 //! The checks set process-wide environment variables, so this file must
 //! contain exactly one `#[test]` function.
@@ -19,7 +19,7 @@ const FORCE_ENV: &str = "DASHU_SS_FORCE";
 /// How the backend is dispatched.
 #[derive(Clone, Copy)]
 enum Dispatch {
-    /// Every product stays on the Toom/NTT ladder.
+    /// Every product stays on the Toom ladder.
     Off,
     /// The crate default: only very large balanced products.
     Default,
@@ -196,9 +196,9 @@ fn forced_parameter_sweep() {
     if !cfg!(debug_assertions) {
         cases[0].1 = 7..=13;
         cases.push((20_000, 14..=15, &[0]));
-        // residues past the modular NTT threshold: the pointwise products
-        // leave the Toom ladder, and the product `(2s, s)` becomes a shape
-        // the dispatcher would route back to this backend
+        // residues past the ladder threshold: the pointwise products leave
+        // the Toom ladder, and the product `(2s, s)` becomes a shape the
+        // dispatcher would route back to this backend
         cases.push((1500, 7..=7, &[2001]));
     }
     for (n, lengths, widths) in cases {

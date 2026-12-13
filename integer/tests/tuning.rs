@@ -16,18 +16,15 @@ const WORD_BITS: usize = Word::BITS as usize;
 
 /// Every threshold variable read by the multiplication, squaring, short product and
 /// Montgomery reduction kernels.
-const VARS: [&str; 15] = [
+const VARS: [&str; 12] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
     "DASHU_THRESHOLD_TOOM4_MUL",
-    "DASHU_THRESHOLD_NTT_MUL",
-    "DASHU_THRESHOLD_NTT_ASYM_MIN",
-    "DASHU_THRESHOLD_NTT_ASYM_RATIO",
+    "DASHU_THRESHOLD_SS_NTT",
     "DASHU_THRESHOLD_SIMPLE_SQR",
     "DASHU_THRESHOLD_KARATSUBA_SQR",
     "DASHU_THRESHOLD_TOOM4_SQR",
-    "DASHU_THRESHOLD_NTT_SQR",
     "DASHU_THRESHOLD_MULHIGH_SIMPLE",
     "DASHU_THRESHOLD_SQRHIGH_SIMPLE",
     "DASHU_THRESHOLD_MUL_LOW_SIMPLE",
@@ -190,11 +187,8 @@ fn test_threshold_overrides_never_fail() {
         check_products(&[(1924, 500), (1100, 1100), (1500, 300)])
     });
     // the transform kernel below the Toom-4 threshold
-    with_env(&[("DASHU_THRESHOLD_NTT_MUL", "100")], || {
+    with_env(&[("DASHU_THRESHOLD_SS_NTT", "100")], || {
         check_products(&[(300, 200), (150, 150)])
-    });
-    with_env(&[("DASHU_THRESHOLD_NTT_ASYM_RATIO", "18446744073709551615")], || {
-        check_products(&[(2600, 2600)])
     });
 
     // the short products split windows that are too short

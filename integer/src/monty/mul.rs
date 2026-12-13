@@ -310,7 +310,7 @@ pub(crate) fn redc_mul_low_in_place(
             Some(prepared) => {
                 debug_assert_eq!(q.len(), prepared.a_len());
                 let carry =
-                    mul::ntt::add_signed_mul_with_prepared(p, Positive, q, &prepared, &mut sub);
+                    mul::ss::add_signed_mul_with_prepared(p, Positive, q, &prepared, &mut sub);
                 debug_assert!(carry == 0);
             }
             None => mul::multiply(p, q, modulus, &mut sub),
@@ -724,7 +724,7 @@ mod tests {
             }
         }
 
-        // One shape in the transform band (the products dispatch to the NTT and
+        // One shape in the transform band (the products dispatch to the FFT and
         // the ring carries cached spectra): mul_low against fused, and mul_low with
         // the ring's cached spectra against mul_low without them (per-call
         // transforms) — both fixed sides take both routes.
@@ -760,12 +760,12 @@ mod tests {
     /// products dispatch to the transform kernels; plain rings never carry them.
     #[test]
     fn test_prepared_spectra_engagement() {
-        let ntt_threshold = crate::mul::threshold::ntt();
+        let fft_threshold = crate::mul::threshold::ss();
         let mut words_list = alloc::vec![3usize, 40, 400, 4200];
         // The pack gate is strict (the dispatcher's cut): the boundary itself must
         // not pack, one word above it must.
-        if ntt_threshold < 100_000 {
-            words_list.extend([ntt_threshold - 1, ntt_threshold, ntt_threshold + 1]);
+        if fft_threshold < 100_000 {
+            words_list.extend([fft_threshold - 1, fft_threshold, fft_threshold + 1]);
         }
         for words in words_list {
             let m = odd_modulus(words);
@@ -777,7 +777,7 @@ mod tests {
                         r.prepared_neg_mod_inv.is_some() && r.prepared_modulus.is_some()
                     };
                     assert!(!packed(plain), "{words}-word ring without the request");
-                    assert_eq!(packed(requested), words > ntt_threshold, "{words}-word ring");
+                    assert_eq!(packed(requested), words > fft_threshold, "{words}-word ring");
                 }
                 _ => unreachable!("a multi-word modulus must select the large representation"),
             }

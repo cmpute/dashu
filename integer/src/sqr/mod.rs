@@ -12,8 +12,6 @@ use crate::{
 use crate::{helper_macros::debug_assert_zero, Sign};
 
 mod karatsuba;
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-mod ntt;
 mod simple;
 pub(crate) mod toom_3;
 mod toom_4;
@@ -37,23 +35,16 @@ const THRESHOLD_TOOM4_SQR_DEFAULT: usize = 1000;
 const_assert!(THRESHOLD_TOOM4_SQR_DEFAULT + 1 >= toom_4::MIN_LEN);
 const_assert!(THRESHOLD_TOOM4_SQR_DEFAULT > THRESHOLD_KARATSUBA_SQR_DEFAULT);
 
-/// If operand length > this, NTT squaring will be used (64-bit targets only).
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-const THRESHOLD_NTT_SQR_DEFAULT: usize = crate::mul::ntt::THRESHOLD_NTT;
-#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-const THRESHOLD_NTT_SQR_DEFAULT: usize = usize::MAX;
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-const_assert!(THRESHOLD_NTT_SQR_DEFAULT > THRESHOLD_TOOM4_SQR_DEFAULT);
-
 /// Environment-variable overrides for squaring thresholds.
 ///
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_SQR`,
-/// `DASHU_THRESHOLD_KARATSUBA_SQR`, `DASHU_THRESHOLD_TOOM4_SQR` or
-/// `DASHU_THRESHOLD_NTT_SQR` to override the compile-time defaults. As for the
-/// multiplication thresholds, each value is clamped so that no kernel is entered
-/// below its minimum length, and the transform threshold is not below the Toom-4 one.
-/// Unlike the multiplication's schoolbook kernel, the squaring one has no length
-/// limit, so the base-case threshold carries no upper bound.
+/// `DASHU_THRESHOLD_KARATSUBA_SQR` or `DASHU_THRESHOLD_TOOM4_SQR` to override the
+/// compile-time defaults. As for the multiplication thresholds, each value is
+/// clamped so that no kernel is entered below its minimum length. Unlike the
+/// multiplication's schoolbook kernel, the squaring one has no length limit, so
+/// the base-case threshold carries no upper bound. Above the Toom-4 threshold the
+/// transform entry follows the multiplication's SS threshold
+/// (`DASHU_THRESHOLD_SS_NTT`), so there is no squaring-specific knob for it.
 mod threshold {
     #[inline]
     pub fn simple() -> usize {
@@ -91,22 +82,6 @@ mod threshold {
         }
         super::THRESHOLD_TOOM4_SQR_DEFAULT
     }
-    #[inline]
-    pub fn ntt() -> usize {
-        // There is no transform kernel with 16-bit words, hence nothing to tune.
-        #[cfg(all(
-            feature = "tuning",
-            not(any(force_bits = "16", target_pointer_width = "16"))
-        ))]
-        {
-            if let Ok(s) = std::env::var("DASHU_THRESHOLD_NTT_SQR") {
-                if let Ok(v) = s.parse::<usize>() {
-                    return v.max(toom4());
-                }
-            }
-        }
-        super::THRESHOLD_NTT_SQR_DEFAULT
-    }
 }
 
 /// Temporary scratch space required to square an operand of exactly `len`
@@ -127,9 +102,9 @@ pub fn memory_requirement_up_to(len: usize) -> Layout {
     {
         let ss = crate::mul::threshold::ss();
         if len >= ss {
-            // every window past the integer-FFT threshold, whatever its
-            // length; the shorter ones stay on the ladder or the modular
-            // transform, whose budgets are monotone already
+            // every window past the FFT threshold, whatever its length; the
+            // shorter ones stay on the ladder, whose budgets are monotone
+            // already
             return memory::max_layout(
                 crate::mul::ss::memory_requirement_up_to(2 * len),
                 memory_requirement_dispatch(ss - 1, true),
@@ -156,28 +131,23 @@ fn memory_requirement_dispatch(len: usize, allow_ss: bool) -> Layout {
         karatsuba::memory_requirement_up_to(len)
     } else if len <= threshold::toom4() {
         toom_3::memory_requirement_up_to(len)
-    } else if len <= threshold::ntt() {
+    } else if len <= crate::mul::threshold::ss() {
         toom_4::memory_requirement_up_to(len)
     } else {
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
         {
-            // Balanced shapes above the SS threshold square through the
-            // Schönhage–Strassen FFT (one transform).
-            if allow_ss && len >= crate::mul::threshold::ss() {
+            // Above the SS threshold the square runs on the Schönhage–Strassen
+            // FFT (one transform); barred from it, it decomposes through the
+            // same-length product on the Toom-4 ladder.
+            if allow_ss {
                 return crate::mul::ss::memory_requirement_exact(len, len);
             }
-            if crate::mul::ntt::fits(len, len) {
-                crate::mul::ntt::memory_requirement_up_to(2 * len, len)
-            } else {
-                // beyond the largest transform: multiplied piecewise, like
-                // the same-length product it delegates to
-                crate::mul::pieces_budget_same_len(len, allow_ss)
-            }
+            toom_4::memory_requirement_up_to(len)
         }
         #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
         {
             let _ = (len, allow_ss);
-            unreachable!("NTT unavailable on 16/32-bit targets");
+            unreachable!("the FFT backend is unavailable on 16-bit targets");
         }
     }
 }
@@ -220,19 +190,17 @@ fn square_dispatch(b: &mut [Word], a: &[Word], allow_ss: bool, memory: &mut Memo
         karatsuba::square(b, a, memory);
     } else if a.len() <= threshold::toom4() {
         toom_3::square(b, a, memory);
-    } else if a.len() <= threshold::ntt() {
+    } else if a.len() <= crate::mul::threshold::ss() {
         toom_4::square(b, a, memory);
     } else {
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
         {
-            // Schönhage–Strassen FFT for very large operands (one forward
-            // transform, the pointwise product squares in place).
-            if allow_ss && a.len() >= crate::mul::threshold::ss() {
+            // Above the SS threshold: one forward transform, the pointwise
+            // products square in place. Barred from the FFT, the square
+            // decomposes through the same-length product on the Toom-4 ladder.
+            if allow_ss {
                 debug_assert_zero!(crate::mul::ss::add_signed_mul(b, Sign::Positive, a, a, memory));
-            } else if crate::mul::ntt::fits(a.len(), a.len()) {
-                debug_assert_zero!(ntt::add_signed_sqr_same_len(b, Sign::Positive, a, memory));
             } else {
-                // beyond the largest transform: multiplied piecewise
                 debug_assert_zero!(crate::mul::add_signed_mul_same_len_dispatch(
                     b,
                     Sign::Positive,
@@ -246,7 +214,7 @@ fn square_dispatch(b: &mut [Word], a: &[Word], allow_ss: bool, memory: &mut Memo
         #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
         {
             let _ = (b, a, allow_ss, memory);
-            unreachable!("NTT unavailable on 16/32-bit targets");
+            unreachable!("the FFT backend is unavailable on 16-bit targets");
         }
     }
 }

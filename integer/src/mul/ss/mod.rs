@@ -30,15 +30,16 @@ mod testing;
 mod transform;
 
 use alloc::alloc::Layout;
+use alloc::boxed::Box;
 use dashu_base::math::SquareRoot as _;
 use dashu_base::ring::Gcd as _;
 
 use crate::add;
 use crate::arch::add::sub_with_borrow;
 use crate::arch::word::{SignedWord, Word};
-use crate::memory::{self, Memory};
-use crate::mul::ntt::bit_len;
-use crate::mul::{self, threshold};
+use crate::memory::{self, Memory, MemoryAllocation};
+use crate::mul::helpers::{self, bit_len};
+use crate::mul::{self, threshold, CHUNKING_RATIO};
 use crate::sqr;
 use crate::Sign;
 
@@ -194,7 +195,7 @@ impl Params {
 
     /// The narrowest covering parameters for transform length `2^k_log`,
     /// regardless of fit (the calibration sweep wants every length).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     fn covering(k_log: usize, total: usize) -> Params {
         let w = Word::BITS as u64;
         let k = 1u64 << k_log;
@@ -229,6 +230,23 @@ impl Params {
     /// Bit length of the modulus: `N = s·W`.
     fn modulus_bits(&self) -> u64 {
         (self.s as u64) * (Word::BITS as u64)
+    }
+
+    /// The planner's choice for these operand lengths, as `(K, residue words)`,
+    /// for the threshold calibration benches.
+    #[cfg(all(
+        test,
+        feature = "std",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))]
+    pub(crate) fn selected_params(a_words: usize, b_words: usize) -> (usize, usize) {
+        let p = Params::select(a_words, b_words);
+        (p.k, p.s)
     }
 }
 
@@ -272,11 +290,13 @@ pub(crate) fn memory_requirement_exact(a_len: usize, b_len: usize) -> Layout {
 /// widens blocks and residues, and a fit that was acceptable stays so),
 /// so the widest of them bounds every planner choice.
 pub(crate) fn memory_requirement_up_to(total_cap: usize) -> Layout {
-    if total_cap < 2 * threshold::ss() {
+    // The threshold can read `usize::MAX` (16-bit words, or a tuned gate that
+    // turns the backend off entirely), so the doubling saturates.
+    if total_cap < threshold::ss().saturating_mul(2) {
         return memory::zero_layout();
     }
     // +1: the slack word of the planner's `total`
-    let l = total_cap + 1;
+    let l = total_cap.saturating_add(1);
     let mut best = memory::zero_layout();
     for k_log in MIN_LOG_K..=MAX_LOG_K {
         if let Some(p) = Params::candidate(k_log, l) {
@@ -363,6 +383,225 @@ fn mul_with(
     debug_assert!(prod_len >= c.len());
     unwrap_and_accumulate(a_t, p, prod, scaled, unit);
     add::add_signed_in_place(c, sign, &prod[..c.len()])
+}
+
+/// The pipeline for one product of `a` against an **already transformed**
+/// spectrum `b_t`, under the parameters `p` both spectra were built with.
+///
+/// Serves the prepared ([`add_signed_mul_with_prepared`]) and the chunked
+/// ([`add_signed_mul_chunked`]) entries, whose fixed side arrives
+/// transformed. [`mul_with`] keeps its own body instead of delegating here:
+/// a squaring runs the pointwise products as squares through the `None`
+/// path, which this function cannot express.
+fn mul_with_spectrum(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    b_t: &[Word],
+    p: &Params,
+    memory: &mut Memory,
+) -> SignedWord {
+    if bit_len(a) == 0 {
+        return 0;
+    }
+    let stride = p.s + 1;
+    let spec_len = p.k * stride;
+    let prod_len = p.k * p.m + p.s + 8;
+    let buf_len = spec_len
+        + 3 * stride // butterfly output, sentinel stand-in, scale buffer
+        + (2 * p.s + 2) // pointwise product
+        + prod_len; // two's-complement product accumulator
+    let (buf, mut mem) = memory.allocate_slice_fill::<Word>(buf_len, 0);
+
+    let (a_t, rest) = buf.split_at_mut(spec_len);
+    let (tmp, rest) = rest.split_at_mut(stride);
+    let (unit, rest) = rest.split_at_mut(stride);
+    let (scaled, rest) = rest.split_at_mut(stride);
+    let (pw, rest) = rest.split_at_mut(2 * p.s + 2);
+
+    // The pointwise products re-enter the regular dispatcher: the remainder
+    // of the caller's allocation beyond this function's own buffers is
+    // exactly the dispatcher's scratch budget for one (2s, s) product.
+
+    load_twisted(a_t, a, p, unit);
+    transform::forward_transform(a_t, p, tmp, unit);
+    pointwise_mul(a_t, Some(b_t), p, pw, &mut mem);
+    transform::inverse_transform(a_t, p, tmp, unit);
+
+    let (prod, _spare) = rest.split_at_mut(prod_len);
+    debug_assert!(prod_len >= c.len(), "the blocks cover the result buffer");
+    unwrap_and_accumulate(a_t, p, prod, scaled, unit);
+    add::add_signed_in_place(c, sign, &prod[..c.len()])
+}
+
+/// Chunks the long operand into pieces of twice the short one's length and
+/// multiplies every piece against the short operand's transform spectrum,
+/// which is prepared once and shared by all chunks: the transform work over
+/// the long operand is linear in its length instead of `a·log b`.
+///
+/// Returns the carry into a hypothetical word above `c`.
+pub(crate) fn add_signed_mul_chunked(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    b: &[Word],
+    memory: &mut Memory,
+) -> SignedWord {
+    debug_assert!(a.len() >= b.len() && c.len() == a.len() + b.len());
+    debug_assert!(a.len() >= CHUNKING_RATIO * b.len());
+
+    let chunk_len = 2 * b.len();
+    let p = Params::select(chunk_len, b.len());
+
+    // The short operand's spectrum, prepared once and shared by all chunks.
+    let stride = p.s + 1;
+    let (b_t, mut mem) = memory.allocate_slice_fill::<Word>(p.k * stride, 0);
+    {
+        // twist and forward scratch (butterfly output and unit stand-in)
+        let (scratch, _) = mem.allocate_slice_fill::<Word>(2 * stride, 0);
+        let (tmp, unit) = scratch.split_at_mut(stride);
+        load_twisted(b_t, b, &p, unit);
+        transform::forward_transform(b_t, &p, tmp, unit);
+    }
+
+    // Every chunk runs its own pipeline over the same scratch (the
+    // allocator's region restarts between sibling calls), so the budget is
+    // the spectrum above plus one pipeline plus the tail (see
+    // [`memory_requirement_chunked`]). The helper's tail re-dispatches
+    // through the regular dispatcher.
+    let b_t = &*b_t;
+    helpers::add_signed_mul_split_into_chunks(
+        c,
+        sign,
+        a,
+        b,
+        chunk_len,
+        &mut mem,
+        |c_slice, sign, a_chunk, _b, mem| mul_with_spectrum(c_slice, sign, a_chunk, b_t, &p, mem),
+    )
+}
+
+/// Scratch for one chunked multiplication of the exact operands (`a_len ≥
+/// b_len ≥ the SS threshold`): the short operand's spectrum stays prepared
+/// while every chunk pipeline — and the final tail re-dispatch, which runs
+/// through the regular dispatcher — consumes the remaining scratch.
+pub(crate) fn memory_requirement_chunked(a_len: usize, b_len: usize) -> Layout {
+    debug_assert!(a_len >= b_len);
+    let chunk_len = 2 * b_len;
+    let own = ss_scratch_words(&Params::select(chunk_len, b_len));
+    let tail = a_len % chunk_len;
+    if tail == 0 {
+        return own;
+    }
+    memory::add_layout(own, mul::memory_chain_budget(b_len.max(tail), b_len.min(tail)))
+}
+
+/// An operand pre-transformed for repeated products against varying sides of
+/// one length: the twisted forward spectrum (see [`load_twisted`] and
+/// [`transform::forward_transform`]) in owned storage, with the parameters it
+/// was prepared under.
+///
+/// This is what a fixed multiplier of many products becomes instead of a
+/// per-call transform: a constant divisor's block reduction, a modular
+/// ring's reduction constants, the fixed side of prepared high products.
+#[derive(Clone, Debug)]
+pub(crate) struct PackedOperand {
+    spectrum: Box<[Word]>,
+    p: Params,
+    /// Word length of the prepared operand.
+    b_len: usize,
+    /// Word length of the varying side the parameters were selected for.
+    a_len: usize,
+}
+
+impl PackedOperand {
+    /// Prepare `b` for repeated products against varying sides of exactly
+    /// `a_len` words, in owned storage.
+    pub(crate) fn pack(a_len: usize, b: &[Word]) -> Self {
+        let p = Params::select(a_len, b.len());
+        let stride = p.s + 1;
+        let mut spectrum = alloc::vec![0 as Word; p.k * stride].into_boxed_slice();
+        // twist and forward scratch (butterfly output and unit stand-in)
+        let mut allocation = MemoryAllocation::new(memory::array_layout::<Word>(2 * stride));
+        let mut mem = allocation.memory();
+        let (scratch, _) = mem.allocate_slice_fill::<Word>(2 * stride, 0);
+        let (tmp, unit) = scratch.split_at_mut(stride);
+        load_twisted(&mut spectrum, b, &p, unit);
+        transform::forward_transform(&mut spectrum, &p, tmp, unit);
+        Self {
+            spectrum,
+            p,
+            b_len: b.len(),
+            a_len,
+        }
+    }
+
+    /// A per-call view over the prepared spectrum (the pipeline only reads
+    /// it; preparation is the sole writer).
+    pub(crate) fn prepared(&self) -> PreparedOperand<'_> {
+        PreparedOperand {
+            spectrum: &self.spectrum,
+            p: self.p,
+            b_len: self.b_len,
+            a_len: self.a_len,
+        }
+    }
+}
+
+/// Borrowed view over a [`PackedOperand`] for one call.
+pub(crate) struct PreparedOperand<'a> {
+    spectrum: &'a [Word],
+    p: Params,
+    /// Word length of the prepared operand.
+    b_len: usize,
+    /// Word length of the varying side the parameters were selected for.
+    a_len: usize,
+}
+
+impl PreparedOperand<'_> {
+    /// Word length of the prepared operand.
+    pub(crate) fn b_len(&self) -> usize {
+        self.b_len
+    }
+
+    /// Word length of the varying side the parameters were selected for; a
+    /// prepared operand may only be paired with a varying side of exactly
+    /// this length.
+    pub(crate) fn a_len(&self) -> usize {
+        self.a_len
+    }
+}
+
+/// `c += sign·a·prepared` for a varying side `a` of exactly the length the
+/// operand was prepared for.
+///
+/// Returns the carry into a hypothetical word above `c`.
+#[must_use]
+pub(crate) fn add_signed_mul_with_prepared(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    prepared: &PreparedOperand<'_>,
+    memory: &mut Memory,
+) -> SignedWord {
+    debug_assert_eq!(a.len(), prepared.a_len, "varying side must match the prepared geometry");
+    mul_with_spectrum(c, sign, a, prepared.spectrum, &prepared.p, memory)
+}
+
+/// [`super::add_signed_mul_same_len`] with a prepared operand.
+///
+/// Returns carry.
+#[must_use]
+pub(crate) fn add_signed_mul_same_len_with_prepared(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    prepared: &PreparedOperand<'_>,
+    memory: &mut Memory,
+) -> SignedWord {
+    let n = a.len();
+    debug_assert!(prepared.b_len == n && c.len() == 2 * n);
+    add_signed_mul_with_prepared(c, sign, a, prepared, memory)
 }
 
 /// Copies the operand into `K` coefficient blocks of `m` words, each held as
@@ -567,12 +806,13 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::Sign::*;
     use crate::UBig;
 
     #[cfg(feature = "std")]
-    use crate::mul::ss::testing::clock_hz;
-    use crate::mul::ss::testing::{random_residue, scratch, Ref, TestRng, W, WORD_BITS};
+    use crate::mul::ss::testing::{clock_hz, scratch};
+    use crate::mul::ss::testing::{random_residue, Ref, TestRng, W, WORD_BITS};
+    #[cfg(feature = "std")]
+    use crate::Sign::*;
 
     #[test]
     fn test_params_constraints() {
@@ -691,7 +931,7 @@ mod tests {
             (300_000, 100_000),
         ]
         .into_iter()
-        .filter(|&(a, b)| a < crate::mul::ntt::CHUNKING_RATIO * b)
+        .filter(|&(a, b)| a < CHUNKING_RATIO * b)
         .collect();
         for (a, b) in shapes {
             // the backend's own share of the envelope, checked in isolation
@@ -993,15 +1233,20 @@ mod tests {
         println!("sweep scratch: {} MiB", layout.size() >> 20);
         for (a, &n) in operands.iter().zip(sizes) {
             let total = 2 * n + 1;
-            // independent oracle: the modular NTT (the public dispatcher would
-            // route these sizes through the backend under test)
+            // independent oracle: the Toom-4 ladder (the public dispatcher
+            // would route these sizes through the backend under test)
             let want = {
                 let mut want = vec![0 as Word; 2 * n];
                 let mut alloc = crate::memory::MemoryAllocation::new(
-                    crate::mul::ntt::memory_requirement_up_to(2 * n, n),
+                    crate::mul::toom_4::memory_requirement_up_to(n),
                 );
                 let mut mem = alloc.memory();
-                assert_eq!(crate::mul::ntt::add_signed_mul(&mut want, Positive, a, a, &mut mem), 0);
+                assert_eq!(
+                    crate::mul::toom_4::add_signed_mul_same_len(
+                        &mut want, Positive, a, a, &mut mem
+                    ),
+                    0
+                );
                 want
             };
             // every candidate once per round, the best round in cycles, so

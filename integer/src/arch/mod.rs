@@ -7,8 +7,6 @@ pub(crate) use arch_impl::digits;
 pub(crate) use arch_impl::word;
 
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-pub(crate) use arch_impl::ntt;
-
 #[cfg(test)]
 mod tests;
 

@@ -10,7 +10,7 @@ use crate::{
     math,
     memory::{self, Memory, MemoryAllocation},
     mul,
-    mul::ntt::PreparedOperand,
+    mul::ss::PreparedOperand,
     primitive::{double_word, locate_top_word_plus_one, split_dword},
     repr::{
         Repr,
@@ -198,7 +198,7 @@ pub(crate) fn mul_high_into(
             // (the top level of a block reduction): its transform replaces
             // the per-call transform of `ap[l..]`.
             Some(p) if p.b_len() == k && p.a_len() == k => {
-                let carry = mul::ntt::add_signed_mul_same_len_with_prepared(
+                let carry = mul::ss::add_signed_mul_same_len_with_prepared(
                     block,
                     Positive,
                     &bp[l..],

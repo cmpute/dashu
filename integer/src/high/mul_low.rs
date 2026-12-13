@@ -16,7 +16,7 @@ use crate::{
     math,
     memory::{self, Memory, MemoryAllocation},
     mul,
-    mul::ntt::PreparedOperand,
+    mul::ss::PreparedOperand,
     primitive::{locate_top_word_plus_one, split_dword},
     repr::{
         Repr,
@@ -185,7 +185,7 @@ pub(crate) fn mul_low_into(
     match prepared {
         Some(p) if p.b_len() == nb && p.a_len() == na => {
             debug_assert!(t.iter().all(|&w| w == 0));
-            let carry = mul::ntt::add_signed_mul_with_prepared(c, Positive, ap, p, &mut sub);
+            let carry = mul::ss::add_signed_mul_with_prepared(c, Positive, ap, p, &mut sub);
             debug_assert!(carry == 0);
         }
         _ => mul::multiply(c, ap, bp, &mut sub),

@@ -27,7 +27,7 @@ use crate::{
     },
     math::FastDivideNormalized2,
     memory::{self, Memory, MemoryAllocation},
-    mul::ntt,
+    mul::ss,
     shift,
 };
 use alloc::{alloc::Layout, boxed::Box};
@@ -47,8 +47,8 @@ pub(crate) fn is_applicable(lhs_len: usize, rhs_len: usize) -> bool {
 /// transforms; both `None` runs the per-block products with their own
 /// transforms.
 pub(crate) struct PreparedMultipliers<'a> {
-    pub(crate) d: Option<ntt::PreparedOperand<'a>>,
-    pub(crate) dinv: Option<ntt::PreparedOperand<'a>>,
+    pub(crate) d: Option<ss::PreparedOperand<'a>>,
+    pub(crate) dinv: Option<ss::PreparedOperand<'a>>,
 }
 
 /// Compute the low `n` words of `floor(B² / (divisor + 1))`, where `B = 2^(WORD_BITS·n)`
@@ -414,7 +414,7 @@ mod tests {
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
     fn test_block_division_with_packed_spectra() {
         let n = 5336usize; // k = n - n/4 = 4002 reaches the transform threshold
-        assert!(n >= crate::mul::threshold::ntt());
+        assert!(n >= crate::mul::threshold::ss());
         for d in divisor_cases(n).into_iter().take(2) {
             let l = n / 4;
             let k = n - l;
@@ -423,8 +423,8 @@ mod tests {
                 let mut d_buf = Buffer::from(&d[..]);
                 div::normalize(&mut d_buf)
             };
-            let prepared_d = ntt::PackedOperand::pack(n + 1, &d);
-            let prepared_dinv = ntt::PackedOperand::pack(k, &preinv[l..]);
+            let prepared_d = ss::PackedOperand::pack(n + 1, &d);
+            let prepared_dinv = ss::PackedOperand::pack(k, &preinv[l..]);
 
             for x in dividend_cases(2 * n, &d).into_iter().take(2) {
                 // packed

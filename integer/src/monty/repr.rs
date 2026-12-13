@@ -6,7 +6,7 @@ use crate::{
     cmp,
     error::panic_different_rings,
     math::inv_mod_pow2,
-    mul::{self, ntt},
+    mul::{self, ss},
     primitive::{double_word, shrink_dword, split_dword, DWORD_BITS, WORD_BITS_USIZE},
     repr::TypedReprRef,
     ubig::UBig,
@@ -68,11 +68,11 @@ pub(crate) struct MontgomeryLargeRepr {
     /// Cached forward spectra of the mul_low-based REDC's two fixed multipliers — the
     /// full-width constant and the modulus itself — packed by
     /// [`MontgomeryRepr::new_with_spectra`] (and only when the products dispatch to the
-    /// transform kernels, i.e. the modulus is at or above `mul::threshold::ntt`; otherwise,
+    /// transform kernels, i.e. the modulus is at or above `mul::threshold::ss`; otherwise,
     /// and for rings built with [`MontgomeryRepr::new`], both are `None`). Each reduction
     /// of a ring that carries them transforms only the varying sides.
-    pub(crate) prepared_neg_mod_inv: Option<ntt::PackedOperand>,
-    pub(crate) prepared_modulus: Option<ntt::PackedOperand>,
+    pub(crate) prepared_neg_mod_inv: Option<ss::PackedOperand>,
+    pub(crate) prepared_modulus: Option<ss::PackedOperand>,
     /// `R^2 mod m` (where `R = 2^(WORD_BITS * s)`) — used to convert plain values into
     /// Montgomery form. The Montgomery form of 1 (`R mod m`) is derived from this on demand.
     pub(crate) r2_mod_m: Box<[Word]>,
@@ -128,7 +128,7 @@ impl MontgomeryRepr {
     ///
     /// The spectra are prepared only when the products of the mul_low REDC dispatch to
     /// the transform kernels, i.e. the modulus is at or above the transform threshold
-    /// (`mul::threshold::ntt`); below that band the request is a no-op, since the packed
+    /// (`mul::threshold::ss`); below that band the request is a no-op, since the packed
     /// data would never be read. On a ring that carries them, each reduction transforms
     /// only the varying sides.
     ///
@@ -210,13 +210,12 @@ impl MontgomeryLargeRepr {
         // dispatcher's cut is strict (`>`), and packing at the boundary would force
         // transform scratch the dispatched budget does not reserve.
         let (prepared_neg_mod_inv, prepared_modulus) = if with_spectra
-            && s > mul::threshold::ntt()
+            && s > mul::threshold::ss()
             && s >= super::mul::threshold::redc_mul_low()
-            && ntt::fits(s, s)
         {
             (
-                Some(ntt::PackedOperand::pack(s, &neg_mod_inv)),
-                Some(ntt::PackedOperand::pack(s, &modulus)),
+                Some(ss::PackedOperand::pack(s, &neg_mod_inv)),
+                Some(ss::PackedOperand::pack(s, &modulus)),
             )
         } else {
             (None, None)
