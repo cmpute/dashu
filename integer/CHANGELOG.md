@@ -6,7 +6,7 @@
 - Schönhage–Strassen integer-FFT multiplication backend (`mul::ss`): exact
   products via a negacyclic convolution over `Z/(2^N+1)` whose butterflies
   perform no multiplications (shifts, additions, subtractions only). Products
-  whose smaller operand is above `THRESHOLD_SS_NTT` (default 4000 words,
+  whose smaller operand is above `THRESHOLD_SS_NTT` (default 2500 words,
   tunable via `DASHU_THRESHOLD_SS_NTT` under the `tuning` feature) route to
   it: balanced shapes in a single transform, heavily unbalanced ones chunked
   against the short operand's prepared spectrum. The transform length and the

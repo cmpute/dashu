@@ -283,4 +283,97 @@ mod threshold_tests {
             println!("{:>8} {:>14.1} {:>14.1} {:>9.2}x", n, t3, t4, t4 / t3);
         }
     }
+
+    /// Compare the Toom-4 ladder against the SS FFT at balanced word counts
+    /// around the transform threshold, to tune the squaring side of the FFT
+    /// threshold (it follows [`crate::mul::threshold::ss`]). Run with:
+    /// ```sh
+    /// cargo test -p dashu-int --release \
+    ///   -- sqr::threshold_tests::crossover_ss_sqr --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore]
+    #[allow(clippy::let_underscore_must_use)]
+    #[cfg(all(
+        feature = "std",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))]
+    fn crossover_ss_sqr() {
+        use std::time::Instant;
+
+        let sizes: &[usize] = &[
+            1_000, 1_500, 2_000, 2_500, 3_000, 4_000, 5_000, 6_000, 8_000, 12_000, 16_000, 24_000,
+        ];
+
+        println!(
+            "{:>10} {:>4} {:>8} {:>14} {:>12} {:>10}",
+            "words", "K", "s", "toom-4(µs)", "ss(µs)", "ratio"
+        );
+        println!("{}", "-".repeat(64));
+
+        for &n in sizes {
+            let a: Vec<Word> = (0..n)
+                .map(|i| (i as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15))
+                .collect();
+            let mut c_toom = vec![0u64; 2 * n];
+            let mut c_ss = vec![0u64; 2 * n];
+
+            let layout_toom = toom_4::memory_requirement_up_to(n);
+            let layout_ss = crate::mul::ss::memory_requirement_exact(n, n);
+            let layout = if layout_toom.size() > layout_ss.size() {
+                layout_toom
+            } else {
+                layout_ss
+            };
+            let warmup = 2;
+            let iters = 5;
+
+            let time = |f: &mut dyn FnMut(&mut Memory)| {
+                let mut best = f64::MAX;
+                for _ in 0..warmup {
+                    let mut alloc = crate::memory::MemoryAllocation::new(layout);
+                    let mut mem = alloc.memory();
+                    f(&mut mem);
+                }
+                for _ in 0..iters {
+                    let mut alloc = crate::memory::MemoryAllocation::new(layout);
+                    let mut mem = alloc.memory();
+                    let start = Instant::now();
+                    f(&mut mem);
+                    let elapsed = start.elapsed().as_secs_f64() * 1_000_000.0;
+                    if elapsed < best {
+                        best = elapsed;
+                    }
+                }
+                best
+            };
+
+            let t_toom = time(&mut |mem| {
+                c_toom.fill(0);
+                toom_4::square(&mut c_toom, &a, mem);
+            });
+            let t_ss = time(&mut |mem| {
+                c_ss.fill(0);
+                let _ = crate::mul::ss::add_signed_mul(&mut c_ss, Sign::Positive, &a, &a, mem);
+            });
+
+            assert_eq!(&c_ss[..], &c_toom[..], "mismatch at n={n}");
+
+            let (k, s) = crate::mul::ss::Params::selected_params(n, n);
+            println!(
+                "{:>10} {:>4} {:>8} {:>14.1} {:>12.1} {:>9.2}x",
+                n,
+                k,
+                s,
+                t_toom,
+                t_ss,
+                t_toom / t_ss
+            );
+        }
+    }
 }

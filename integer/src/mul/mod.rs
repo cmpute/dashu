@@ -41,7 +41,7 @@ const_assert!(THRESHOLD_TOOM4_MUL_DEFAULT > THRESHOLD_KARATSUBA_DEFAULT);
 /// SS FFT took over its whole band (it measures faster than the ladder from
 /// the crossover up, and it replaced the chunked unbalanced path as well).
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-const THRESHOLD_SS_NTT_DEFAULT: usize = 4_000;
+const THRESHOLD_SS_NTT_DEFAULT: usize = 2_500;
 /// The FFT backend is compiled out on 16-bit word targets — use `usize::MAX`
 /// so no gate ever engages it.
 #[cfg(any(force_bits = "16", target_pointer_width = "16"))]

@@ -929,10 +929,10 @@ mod tests {
         use crate::primitive::WORD_BITS_USIZE;
 
         let fft_threshold = mul::threshold::ss();
-        // `5332`/`5333` straddle the reciprocal's own gate (`k = n - n/4` hits the
-        // default threshold exactly at `n = 5333`, where the strict gate does not
+        // `3332`/`3333` straddle the reciprocal's own gate (`k = n - n/4` hits the
+        // default threshold exactly at `n = 3333`, where the strict gate does not
         // pack).
-        for words in [3usize, 40, 400, 4200, 5332, 5333, 5334, 6000] {
+        for words in [3usize, 40, 400, 2600, 3332, 3333, 3334, 6000] {
             let m = (UBig::ONE << (words * WORD_BITS_USIZE)) - UBig::from(9u8);
             let plain = ConstDivisor::new(m.clone());
             let full = ConstDivisor::new_with_full_preinv(m);
