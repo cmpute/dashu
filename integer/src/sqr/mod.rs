@@ -63,12 +63,32 @@ const_assert!(THRESHOLD_NTT_SQR_DEFAULT > THRESHOLD_TOOM4_SQR_DEFAULT);
 #[allow(dead_code)]
 const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 1_340;
 
+/// Operand length at or above which squaring goes to the IFMA-NTT backend
+/// instead of the Toom-4/NTT tiers (within the utilization window of
+/// `crate::mul::ifma_ntt::Plan::heavily_utilized`).
+///
+/// Measured end to end on the reference IFMA hardware (Xeon 6462C,
+/// EVEX.512, best of 5 after warmup, via `crossover_ifma_ntt`): from
+/// 2048 words the backend beats its ladder replacement continuously
+/// (2048 words: 36% over the Toom-4 tier; 2500-32000 words: 42-51%),
+/// with the 7/10 utilization floor keeping the losing just-below-cliff
+/// shapes (1448-1700 words) out; below 2048 the ladder wins every
+/// admitted-shape measurement except the non-continuous 1340-word point,
+/// which stays out. Same provenance as the multiplication thresholds.
+// Defined on every target: the threshold is a plain constant, and it is
+// unused where the IFMA-NTT backend is compiled out (no `ifma-ntt` feature),
+// which the threshold itself never minds.
+#[allow(dead_code)]
+const THRESHOLD_IFMA_NTT_SQR_DEFAULT: usize = 2_048;
+
 /// Environment-variable overrides for squaring thresholds.
 ///
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_SQR`,
 /// `DASHU_THRESHOLD_KARATSUBA_SQR`, `DASHU_THRESHOLD_TOOM4_SQR` or
 /// `DASHU_THRESHOLD_NTT_SQR` (plus `DASHU_THRESHOLD_FMA_NTT_SQR` with the
-/// `fma-ntt` feature on a fused-`mul_add` target) to override the compile-time
+/// `fma-ntt` feature on a fused-`mul_add` target, and
+/// `DASHU_THRESHOLD_IFMA_NTT_SQR` with the `ifma-ntt` feature on x86-64) to
+/// override the compile-time
 /// defaults. As for the multiplication thresholds, each value is clamped so that
 /// no kernel is entered below its minimum length, and the transform threshold is
 /// not below the Toom-4 one. `DASHU_THRESHOLD_NTT_SQR` also gates the transform
@@ -147,6 +167,24 @@ pub(crate) mod threshold {
             }
         }
         super::THRESHOLD_FMA_NTT_SQR_DEFAULT.max(floor)
+    }
+    /// IFMA-NTT backend dispatch threshold. Clamped like the
+    /// multiplication thresholds (never below the Toom-3/Toom-4 recursion
+    /// children, whose closed-form budgets do not model an IFMA child).
+    // unused where the IFMA-NTT backend is compiled out (no `ifma-ntt` feature)
+    #[allow(dead_code)]
+    #[inline]
+    pub fn ifma_ntt_sqr() -> usize {
+        let floor = ntt() / 3 + 2;
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_IFMA_NTT_SQR") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v.max(floor);
+                }
+            }
+        }
+        super::THRESHOLD_IFMA_NTT_SQR_DEFAULT.max(floor)
     }
 }
 
@@ -238,6 +276,34 @@ pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
             best,
             crate::mul::fma_ntt::memory_requirement_envelope(max_len.saturating_mul(2)),
         );
+    }
+    #[cfg(all(
+        feature = "ifma-ntt",
+        target_arch = "x86_64",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))]
+    {
+        // Runtime-detected backend: without an IFMA path on this machine,
+        // or below the lowest window threshold, no shape routes to it and
+        // the exact budgets never carry its term, so the envelope drops it
+        // too (tighter than the FMA arm, whose availability is a
+        // compile-time fact).
+        if crate::mul::ifma_ntt::supported().is_some()
+            && max_len.saturating_mul(2)
+                >= crate::mul::threshold::ifma_ntt_mul()
+                    .min(crate::mul::threshold::ifma_ntt_balanced())
+                    .min(threshold::ifma_ntt_sqr())
+        {
+            best = memory::max_layout(
+                best,
+                crate::mul::ifma_ntt::memory_requirement_envelope(max_len.saturating_mul(2)),
+            );
+        }
     }
     best
 }

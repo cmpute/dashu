@@ -91,6 +91,20 @@ for manifest in ['Cargo.toml', 'integer/Cargo.toml']:
     text = re.sub(r'^wide = \{ optional = true,.*\n', '', text, flags=re.MULTILINE)
     open(manifest, 'w').write(text)
 
+# Strip the `ifma-ntt` feature: it has no dependencies, but its backend uses
+# IFMA intrinsics that only stabilized in Rust 1.89, so the `--all-features`
+# job of the 1.85 toolchain cannot compile it (the 1.68 job checks an
+# explicit feature list without `ifma-ntt`; the strip below covers it
+# anyway). Like `fma-ntt`, the feature stays disabled by default and the
+# whole backend is cfg-gated on it; the feature build is covered by the
+# stable jobs.
+for manifest in ['Cargo.toml', 'integer/Cargo.toml']:
+    text = open(manifest).read()
+    text = re.sub(
+        r'^# SIMD-accelerated IFMA-NTT.*\n(?:^#.*\n)*^ifma-ntt = \[.*\n',
+        '', text, flags=re.MULTILINE)
+    open(manifest, 'w').write(text)
+
 if not fma_only:
     # Drop the postgres submodule (its cfg-gated children reference
     # the features we just removed).

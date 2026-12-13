@@ -58,7 +58,10 @@ jobs:
           toolchain: stable
       # The FMA-NTT engine compiles only where the target has a fused
       # f64 fma (see `mul::transform`); this job keeps its x86 fused path
-      # tested — the plain x86_64 job compiles it out.
+      # tested — the plain x86_64 job compiles it out. The IFMA-NTT is
+      # runtime-detected and compiles everywhere already (its kernels
+      # cannot take compile-time target features here: the pinned `wide`
+      # 1.7.1 fails to build with `+avx512ifma`/`+avx512vl` enabled).
       - run: cargo test --profile release-fast --all-features --workspace --exclude dashu-python --no-fail-fast
 
   test-x86:
@@ -145,7 +148,10 @@ jobs:
       - name: Clippy (default / 64-bit Word)
         run: cargo clippy --all-features --all-targets --workspace --exclude dashu-python -- -D warnings
       # x86_64 has no fused fma by default, so the FMA-NTT backend is
-      # compiled out of the runs above; this one compiles it in.
+      # compiled out of the runs above; this one compiles it in. The
+      # IFMA-NTT backend is runtime-detected and already compiles into
+      # every run above (compile-time AVX-512 features are off limits:
+      # the pinned `wide` 1.7.1 does not build with them).
       - name: Clippy (x86_64 +fma, compiles the FMA-NTT backend)
         env:
           RUSTFLAGS: -C target-feature=+fma
