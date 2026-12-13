@@ -116,6 +116,7 @@ pub fn memory_requirement_exact(len: usize) -> Layout {
 /// Scratch for squaring when the dispatcher is barred from the integer-FFT
 /// backend, as it is for the backend's own pointwise squares
 /// ([`sqr_below_ss`]).
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) fn memory_requirement_exact_below_ss(len: usize) -> Layout {
     memory_requirement_dispatch(len, false)
 }
@@ -140,8 +141,9 @@ fn memory_requirement_dispatch(len: usize, allow_ss: bool) -> Layout {
             if crate::mul::ntt::fits(len, len) {
                 crate::mul::ntt::memory_requirement_up_to(2 * len, len)
             } else {
-                // beyond the largest transform: multiplied piecewise
-                crate::mul::memory_requirement_exact(2 * len, len)
+                // beyond the largest transform: multiplied piecewise, like
+                // the same-length product it delegates to
+                crate::mul::pieces_budget_same_len(len, allow_ss)
             }
         }
         #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
@@ -174,6 +176,7 @@ pub fn sqr(b: &mut [Word], a: &[Word], memory: &mut Memory) {
 
 /// `sqr` without the integer-FFT backend, for the pointwise step of that
 /// backend (see [`crate::mul::add_signed_mul_below_ss`]).
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) fn sqr_below_ss(b: &mut [Word], a: &[Word], memory: &mut Memory) {
     square_dispatch(b, a, false, memory)
 }
@@ -202,18 +205,19 @@ fn square_dispatch(b: &mut [Word], a: &[Word], allow_ss: bool, memory: &mut Memo
                 debug_assert_zero!(ntt::add_signed_sqr_same_len(b, Sign::Positive, a, memory));
             } else {
                 // beyond the largest transform: multiplied piecewise
-                debug_assert_zero!(crate::mul::add_signed_mul_same_len(
+                debug_assert_zero!(crate::mul::add_signed_mul_same_len_dispatch(
                     b,
                     Sign::Positive,
                     a,
                     a,
+                    allow_ss,
                     memory
                 ));
             }
         }
         #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
         {
-            let _ = (b, a, memory);
+            let _ = (b, a, allow_ss, memory);
             unreachable!("NTT unavailable on 16/32-bit targets");
         }
     }

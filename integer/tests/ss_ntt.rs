@@ -7,11 +7,10 @@
 //! contain exactly one `#[test]` function.
 
 use std::env;
-use std::ops::RangeInclusive;
 use std::str::FromStr as _;
 
 use dashu_int::ops::{DivRem, Gcd};
-use dashu_int::UBig;
+use dashu_int::{UBig, Word};
 use proptest::prelude::*;
 
 const SS_ENV: &str = "DASHU_THRESHOLD_SS_NTT";
@@ -81,6 +80,7 @@ fn ss_backend() {
     matches_ladder_proptest();
     default_threshold();
     large_balanced();
+    high_product_consumers();
     #[cfg(feature = "tuning")]
     forced_parameter_sweep();
     envelope_budget_consumers();
@@ -129,13 +129,15 @@ fn matches_ladder_proptest() {
 fn default_threshold() {
     // with no override in the environment, operands just past the default
     // threshold are served by the backend and operands below it are not;
-    // both must agree with the ladder
-    let small = rand_words(5, 8_000);
-    let large = rand_words(11, 17_000);
-    for a in [&small, &large] {
-        let got = with_dispatch(Dispatch::Default, || (a * a, a.sqr()));
-        let want = with_dispatch(Dispatch::Off, || (a * a, a.sqr()));
-        assert_eq!(got, want);
+    // both must agree with the ladder (equal lengths, so the product takes
+    // the multiplication dispatcher rather than the squaring one)
+    let cases = [(8_000, 5, 7), (17_000, 11, 23)];
+    for (n, seed_a, seed_b) in cases {
+        let a = rand_words(seed_a, n);
+        let b = rand_words(seed_b, n);
+        let got = with_dispatch(Dispatch::Default, || (&a * &b, a.sqr()));
+        let want = with_dispatch(Dispatch::Off, || (&a * &b, a.sqr()));
+        assert_eq!(got, want, "default threshold at {n} words");
     }
 }
 
@@ -164,7 +166,8 @@ fn forced_parameter_sweep() {
     // residue width is a multiple of K/64 words, so the longest transforms
     // need large operands to keep the scratch in proportion; those cases
     // only run under release profiles.
-    let mut cases: Vec<(usize, RangeInclusive<usize>, &[usize])> = vec![(1500, 7..=11, &[0, 9])];
+    let mut cases: Vec<(usize, std::ops::RangeInclusive<usize>, &[usize])> =
+        vec![(1500, 7..=11, &[0, 9])];
     if !cfg!(debug_assertions) {
         cases[0].1 = 7..=13;
         cases.push((20_000, 14..=15, &[0]));
@@ -188,6 +191,40 @@ fn forced_parameter_sweep() {
             }
         });
     }
+}
+
+fn high_product_consumers() {
+    // `mul_high` and `sqr_high` multiply their top block through the
+    // same-length entry, whose scratch comes from the same budget chain as
+    // the dispatcher: with the backend engaged both must route alike, or the
+    // kernel runs on scratch sized for another algorithm. The results are
+    // checked against the certified bound of the high-product contract:
+    // with the window clamped to `n` words,
+    // `v <= (x * y) >> s < v + n + 2` for `s = W·(words(x) + words(y) - n)`.
+    let n = if cfg!(debug_assertions) { 300 } else { 17_000 };
+    let a = rand_words(11, n);
+    let b = rand_words(23, n);
+    let (full, square) = with_dispatch(Dispatch::Off, || (&a * &b, a.sqr()));
+
+    // a window two words past the operands (of `n` 64-bit words each)
+    let out_words = n * (64 / Word::BITS as usize) + 2;
+    let got = with_dispatch(Dispatch::Always, || {
+        (
+            dashu_int::high::mul_high(&a, &b, out_words).0,
+            dashu_int::high::sqr_high(&a, out_words).0,
+        )
+    });
+    let bounded = |v: &UBig, full: &UBig, wx: usize, wy: usize, what: &str| {
+        let window = out_words.min(wx.min(wy) + 2);
+        let s = Word::BITS as usize * (wx + wy - window);
+        let top = full >> s;
+        assert!(v <= &top, "{what} over-estimates");
+        assert!(&top - v < UBig::from(window + 2), "{what} exceeds its error bound");
+    };
+    let wa = a.as_words().len();
+    let wb = b.as_words().len();
+    bounded(&got.0, &full, wa, wb, "high product");
+    bounded(&got.1, &square, wa, wa, "high square");
 }
 
 fn envelope_budget_consumers() {

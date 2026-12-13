@@ -207,7 +207,7 @@ mod karatsuba;
 pub(crate) mod ntt;
 /// Schönhage–Strassen integer-FFT backend for very large balanced products:
 /// the transform butterflies are shift/add/sub only (no multiplications),
-/// and the pointwise products re-enter this dispatcher.
+/// and its pointwise products run on the kernels below it.
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) mod ss;
 
@@ -382,9 +382,11 @@ fn memory_chain_budget(a: usize, b: usize) -> Layout {
 }
 
 /// [`memory_chain_budget`] with the integer-FFT backend barred from the
-/// top-level product, as in [`add_signed_mul_below_ss`]. Only that product
-/// is restricted: the backend asks for this budget of its own pointwise
-/// products, so letting them route back to it would ask for itself again.
+/// top-level product and from everything it is split into, as in
+/// [`add_signed_mul_below_ss`]. The backend asks for this budget of its own
+/// pointwise products: left unrestricted, a residue past the thresholds
+/// makes their product a shape that routes back to the backend, which then
+/// asks for the same budget again, without end.
 fn memory_chain_budget_with(a: usize, b: usize, allow_ss: bool) -> Layout {
     debug_assert!(a >= b);
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
@@ -427,7 +429,7 @@ fn memory_chain_budget_with(a: usize, b: usize, allow_ss: bool) -> Layout {
                 return ss::memory_requirement_exact(a, b);
             }
             if !ntt::fits(a, b) {
-                return pieces_budget(a, b, ntt::MAX_OPERAND_LEN);
+                return pieces_budget(a, b, ntt::MAX_OPERAND_LEN, allow_ss);
             }
             ntt::memory_requirement_up_to(a + b, b)
         }
@@ -449,14 +451,15 @@ fn memory_chain_budget_with(a: usize, b: usize, allow_ss: bool) -> Layout {
 }
 
 /// Budget of [`add_signed_mul_in_pieces`] for operands of `a >= b` words: the piece
-/// products run sequentially over the same scratch.
+/// products run sequentially over the same scratch, with the same access to the
+/// SS FFT as the product they belong to.
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-fn pieces_budget(a: usize, b: usize, piece_len: usize) -> Layout {
+fn pieces_budget(a: usize, b: usize, piece_len: usize, allow_ss: bool) -> Layout {
     debug_assert!(a >= b && piece_len > 0);
     if b <= piece_len {
         // chunks of `piece_len` words of the long operand, then the tail, against `b`
         let chunk = if a >= piece_len {
-            memory_chain_budget(piece_len, b)
+            memory_chain_budget_with(piece_len, b, allow_ss)
         } else {
             memory::zero_layout()
         };
@@ -464,15 +467,23 @@ fn pieces_budget(a: usize, b: usize, piece_len: usize) -> Layout {
         let tail = if tail == 0 {
             memory::zero_layout()
         } else {
-            memory_chain_budget(tail.max(b), tail.min(b))
+            memory_chain_budget_with(tail.max(b), tail.min(b), allow_ss)
         };
         memory::max_layout(chunk, tail)
     } else {
         memory::max_layout(
-            pieces_budget(a, piece_len, piece_len),
-            memory_chain_budget(a, b - piece_len),
+            pieces_budget(a, piece_len, piece_len, allow_ss),
+            memory_chain_budget_with(a, b - piece_len, allow_ss),
         )
     }
+}
+
+/// Budget of the piecewise same-length product that
+/// [`add_signed_mul_same_len_dispatch`] falls back to beyond the largest
+/// transform.
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+pub(crate) fn pieces_budget_same_len(len: usize, allow_ss: bool) -> Layout {
+    pieces_budget(len, len, ntt::MAX_OPERAND_LEN, allow_ss)
 }
 
 /// Maximum of three layouts (word counts).
@@ -621,6 +632,7 @@ pub fn memory_requirement_exact(total_len: usize, smaller_len: usize) -> Layout 
 
 /// Temporary scratch space required for a multiplication that is barred from
 /// the integer-FFT backend ([`add_signed_mul_below_ss`]).
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) fn memory_requirement_exact_below_ss(a_len: usize, b_len: usize) -> Layout {
     memory_chain_budget_with(a_len.max(b_len), a_len.min(b_len), false)
 }
@@ -649,8 +661,10 @@ pub fn add_signed_mul<'a>(
 /// `c += sign * a * b` without the integer-FFT backend.
 ///
 /// The pointwise step of that backend multiplies through the regular
-/// dispatcher; this entry keeps such a product on the ladder or the modular
-/// NTT instead of re-entering the transform that is calling it.
+/// dispatcher; this entry keeps such a product (and the pieces it may be
+/// split into) on the ladder or the modular NTT instead of re-entering the
+/// transform that is calling it.
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) fn add_signed_mul_below_ss<'a>(
     c: &mut [Word],
     sign: Sign,
@@ -714,12 +728,12 @@ fn dispatch<'a>(
             } else if ntt::fits(a.len(), b.len()) {
                 ntt::add_signed_mul(c, sign, a, b, memory)
             } else {
-                add_signed_mul_in_pieces(c, sign, a, b, ntt::MAX_OPERAND_LEN, memory)
+                add_signed_mul_in_pieces(c, sign, a, b, ntt::MAX_OPERAND_LEN, allow_ss, memory)
             }
         }
         #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
         {
-            let _ = (c, sign, a, b, memory);
+            let _ = (c, sign, a, b, allow_ss, memory);
             unreachable!("NTT unavailable on 16-bit targets");
         }
     }
@@ -730,8 +744,9 @@ fn dispatch<'a>(
 ///
 /// This is how operands beyond the largest transform ([`ntt::MAX_OPERAND_LEN`]) are
 /// multiplied: the long operand is cut into chunks of `piece_len` words, and so is the
-/// short one when it is longer than that. Every piece product goes back through
-/// [`add_signed_mul`]. The scratch space is given by [`pieces_budget`].
+/// short one when it is longer than that. Every piece product goes back through the
+/// dispatcher, with the same access to the SS FFT as the product it belongs to. The
+/// scratch space is given by [`pieces_budget`].
 ///
 /// Returns carry.
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
@@ -742,6 +757,7 @@ fn add_signed_mul_in_pieces(
     a: &[Word],
     b: &[Word],
     piece_len: usize,
+    allow_ss: bool,
     memory: &mut Memory,
 ) -> SignedWord {
     debug_assert!(a.len() >= b.len() && c.len() == a.len() + b.len() && piece_len > 0);
@@ -756,16 +772,17 @@ fn add_signed_mul_in_pieces(
             b,
             piece_len,
             memory,
-            |c, sign, a, b, memory| add_signed_mul(c, sign, a, b, memory),
+            |c, sign, a, b, memory| dispatch(c, sign, a, b, allow_ss, memory),
         );
     }
 
     // c += a * b_lo, then c += a * b_hi * Word^piece_len
     let (b_lo, b_hi) = b.split_at(piece_len);
     let mid = a.len() + piece_len;
-    let carry = add_signed_mul_in_pieces(&mut c[..mid], sign, a, b_lo, piece_len, memory);
+    let carry = add_signed_mul_in_pieces(&mut c[..mid], sign, a, b_lo, piece_len, allow_ss, memory);
     let carry = crate::add::add_signed_word_in_place(&mut c[mid..], carry);
-    carry + add_signed_mul(&mut c[piece_len..], sign, a, b_hi, memory)
+    carry
+        + add_signed_mul_in_pieces(&mut c[piece_len..], sign, a, b_hi, piece_len, allow_ss, memory)
 }
 
 /// c += sign * a * b with len(a) == len(b)
@@ -777,6 +794,20 @@ pub fn add_signed_mul_same_len(
     sign: Sign,
     a: &[Word],
     b: &[Word],
+    memory: &mut Memory,
+) -> SignedWord {
+    add_signed_mul_same_len_dispatch(c, sign, a, b, true, memory)
+}
+
+/// [`add_signed_mul_same_len`] with the SS FFT subject to `allow_ss`, like
+/// [`dispatch`]: the budget of [`memory_chain_budget`] models this path for
+/// every balanced shape, so the two must route alike.
+pub(crate) fn add_signed_mul_same_len_dispatch(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    b: &[Word],
+    allow_ss: bool,
     memory: &mut Memory,
 ) -> SignedWord {
     let n = a.len();
@@ -793,15 +824,17 @@ pub fn add_signed_mul_same_len(
     } else {
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
         {
-            if ntt::fits(n, n) {
+            if allow_ss && n >= threshold::ss() {
+                ss::add_signed_mul(c, sign, a, b, memory)
+            } else if ntt::fits(n, n) {
                 ntt::add_signed_mul_same_len(c, sign, a, b, memory)
             } else {
-                add_signed_mul_in_pieces(c, sign, a, b, ntt::MAX_OPERAND_LEN, memory)
+                add_signed_mul_in_pieces(c, sign, a, b, ntt::MAX_OPERAND_LEN, allow_ss, memory)
             }
         }
         #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
         {
-            let _ = (c, sign, a, b, memory);
+            let _ = (c, sign, a, b, allow_ss, memory);
             unreachable!("NTT unavailable on 16-bit targets");
         }
     }
@@ -1376,14 +1409,16 @@ mod threshold_tests {
                         let expected_carry =
                             add_signed_mul(&mut expected, sign, &a, &b, &mut allocation.memory());
 
-                        let mut allocation =
-                            crate::memory::MemoryAllocation::new(pieces_budget(la, lb, piece_len));
+                        let mut allocation = crate::memory::MemoryAllocation::new(pieces_budget(
+                            la, lb, piece_len, true,
+                        ));
                         let carry = add_signed_mul_in_pieces(
                             &mut c,
                             sign,
                             &a,
                             &b,
                             piece_len,
+                            true,
                             &mut allocation.memory(),
                         );
                         assert_eq!(
@@ -1423,7 +1458,7 @@ mod threshold_tests {
             // is only addressable with 32-bit words on a 64-bit host)
             assert_eq!(
                 memory_chain_budget(max + 1, max + 1).size(),
-                pieces_budget(max + 1, max + 1, max).size()
+                pieces_budget(max + 1, max + 1, max, true).size()
             );
         }
     }

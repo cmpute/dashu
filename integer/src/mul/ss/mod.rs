@@ -35,6 +35,14 @@
 //! `[N, 2N)` negates the twiddle; that negation is free — it merely swaps
 //! the two outputs.
 //!
+//! # Memory traffic
+//!
+//! A level of a transform streams the whole spectrum, so once the spectra
+//! outgrow the caches every level would cost a pass through main memory. The
+//! levels are therefore visited in a cache-blocked order ([`fuse_levels`]):
+//! those pairing residues from all over the spectrum run on groups that stay
+//! cached, the others on blocks of neighbours.
+//!
 //! # Parameter constraints
 //!
 //! The transform needs `K | N` (so the root `θ = 2^(N/K)` has an integral
@@ -68,6 +76,10 @@ const BUTTERFLY_WORD_DEN: u64 = 5;
 /// dominate; such transform lengths are candidates only when nothing wider
 /// fits the product.
 const MIN_BLOCK_WORDS: u64 = 16;
+/// Words per block of consecutive residues (and per group of strided ones)
+/// of the transforms at most; see [`fuse_levels`]. About half of a 1 MiB L2
+/// cache with 64-bit words.
+const BLOCK_WORDS: usize = 1 << 16;
 /// A residue at most this multiple of the narrowest one that covers the
 /// product: poorly aligned transform lengths are not candidates.
 const MAX_RESIDUE_SLACK: u64 = 2;
@@ -169,22 +181,20 @@ impl Params {
         // a forced multiple `j` of the transform length widens the residues
         // (and lifts the fit requirement below: the user asked for it)
         #[cfg(feature = "tuning")]
-        let forced: Option<u64> = match threshold::ss_force() {
+        let (s_min, forced) = match threshold::ss_force() {
             Some((forced_log, j)) if forced_log == k_log => {
                 let j = j.max(1) as u64;
-                Some(narrow.max((j * k + w - 1) / w))
+                (round_up(narrow.max((j * k + w - 1) / w), step), true)
             }
-            _ => None,
+            _ => (round_up(narrow, step), false),
         };
-        #[cfg(not(feature = "tuning"))]
-        let forced: Option<u64> = None;
-
         // the alignment may round the narrowest width up to the next
         // multiple of `step`
-        let s_min = (forced.unwrap_or(narrow) + step - 1) / step * step;
+        #[cfg(not(feature = "tuning"))]
+        let (s_min, forced) = (round_up(narrow, step), false);
 
         // poorly aligned: the rounded-up residue is far wider than needed
-        if forced.is_none() && s_min > MAX_RESIDUE_SLACK * (2 * m + 1) {
+        if !forced && s_min > MAX_RESIDUE_SLACK * (2 * m + 1) {
             return None;
         }
         Some(Params {
@@ -208,7 +218,7 @@ impl Params {
             k_log,
             k: k as usize,
             m: m as usize,
-            s: ((s_min + step - 1) / step * step) as usize,
+            s: round_up(s_min, step) as usize,
         }
     }
 
@@ -219,8 +229,8 @@ impl Params {
     ///
     /// The constants were fitted against a forced-parameter sweep on one
     /// machine (64-bit words, AVX2): a pointwise step cost about
-    /// `4.3 ns·s·√s + 0.3 µs`, a butterfly word about 2 ns at sizes where the
-    /// spectra no longer fit the caches. Neighbouring candidates usually
+    /// `4.3 ns·s·√s + 0.3 µs`, a butterfly word 1.1 ns with the spectra in
+    /// the caches and about 1.4 ns beyond. Neighbouring candidates usually
     /// differ by far more than the fit error, so the ranking is robust.
     fn estimate(&self) -> u64 {
         let s = self.s as u64;
@@ -233,6 +243,11 @@ impl Params {
     fn modulus_bits(&self) -> u64 {
         (self.s as u64) * (Word::BITS as u64)
     }
+}
+
+/// `n` rounded up to the next multiple of `step`.
+fn round_up(n: u64, step: u64) -> u64 {
+    (n + step - 1) / step * step
 }
 
 /// Floor of the square root.
@@ -702,6 +717,21 @@ fn butterfly(u: &mut [Word], v: &mut [Word], t: u64, tmp: &mut [Word], unit: &mu
     v.copy_from_slice(&tmp[..s + 1]);
 }
 
+/// [`butterfly`] on the residues at the word offsets `iu < iv`.
+#[inline]
+fn butterfly_at(
+    spec: &mut [Word],
+    stride: usize,
+    iu: usize,
+    iv: usize,
+    t: u64,
+    tmp: &mut [Word],
+    unit: &mut [Word],
+) {
+    let (left, right) = spec.split_at_mut(iv);
+    butterfly(&mut left[iu..iu + stride], &mut right[..stride], t, tmp, unit);
+}
+
 /// `out ← v·2^t (mod 2^N+1)` (canonical) for a residue, or for a short
 /// operand block of at most `s+1` implicitly zero-extended words. `unit` and
 /// `dummy` are `s+1`-word scratch buffers disjoint from `out` and `v`.
@@ -837,32 +867,75 @@ fn load_twisted(spec: &mut [Word], x: &[Word], p: &Params, unit: &mut [Word], du
 }
 
 /// Forward transform: natural order in, bit-reversed order out. Level `ℓ`
-/// pairs residues `2^ℓ` apart; the pair indexed `j` within its sub-transform
+/// pairs residues `K/2^ℓ` apart; the pair indexed `j` within its sub-transform
 /// is combined as `(u, v) ← (u + v·ω^bitrev(j), u − v·ω^bitrev(j))`, so the
 /// first level (half of all butterflies) has unit twiddles.
+///
+/// The levels run in two passes over the spectrum ([`fuse_levels`]): the
+/// strided ones visit groups of residues spread over the whole spectrum,
+/// the others blocks of neighbours.
 fn forward_transform(spec: &mut [Word], p: &Params, tmp: &mut [Word], unit: &mut [Word]) {
+    forward_transform_with(spec, p, tmp, unit, fuse_levels(p));
+}
+
+/// [`forward_transform`] with an explicit number of strided levels.
+fn forward_transform_with(
+    spec: &mut [Word],
+    p: &Params,
+    tmp: &mut [Word],
+    unit: &mut [Word],
+    fuse: usize,
+) {
     let stride = p.s + 1;
     let two_n = 2 * p.modulus_bits();
-    let mut bits = 0; // bit width of the bit-reversed pair index
-    let mut len = 2;
-    while len <= p.k {
-        let dist = p.k / len; // distance between the two residues of a pair
-        let tw = two_n / len as u64;
-        for j in 0..len / 2 {
-            let t = if bits == 0 {
-                0
-            } else {
-                tw * bitrev(j, bits) as u64
-            };
-            for start in 0..dist {
-                let iu = (start + 2 * j * dist) * stride;
-                let iv = iu + dist * stride;
-                let (left, right) = spec.split_at_mut(iv);
-                butterfly(&mut left[iu..iu + stride], &mut right[..stride], t, tmp, unit);
+    debug_assert!(fuse <= p.k_log);
+    let groups = p.k >> fuse; // number of groups, and residues per block
+
+    // strided levels first: group `start` holds the residues
+    // `start + j·groups`. The pairs of level `ℓ` open at `i ≡ start` with
+    // `i mod 2·dist < dist`, i.e. at `start + (q·2·dist + r·groups)` for
+    // `r < dist/groups`, and their index within the sub-transform is `q`.
+    for start in 0..groups {
+        for level in 1..=fuse {
+            let dist = p.k >> level;
+            let sub = 2 * dist; // sub-transform length
+            for q in 0..p.k / sub {
+                let t = forward_twiddle(two_n, level, q);
+                for r in 0..dist / groups {
+                    let iu = (start + q * sub + r * groups) * stride;
+                    butterfly_at(spec, stride, iu, iu + dist * stride, t, tmp, unit);
+                }
             }
         }
-        bits += 1;
-        len *= 2;
+    }
+
+    // The remaining levels pair residues less than `groups` apart, which
+    // puts every pair inside one block `[b·groups, (b+1)·groups)` of
+    // consecutive residues.
+    for b in 0..(1 << fuse) {
+        let lo = b * groups;
+        for level in fuse + 1..=p.k_log {
+            let dist = p.k >> level;
+            let sub = 2 * dist; // sub-transform length
+            for x in 0..groups / sub {
+                let t = forward_twiddle(two_n, level, lo / sub + x);
+                for start in 0..dist {
+                    let iu = (lo + x * sub + start) * stride;
+                    butterfly_at(spec, stride, iu, iu + dist * stride, t, tmp, unit);
+                }
+            }
+        }
+    }
+}
+
+/// Twiddle exponent of pair `j` at forward level `level`: `bitrev(j)` steps
+/// of `2N/2^level`. The first level has unit twiddles.
+#[inline]
+fn forward_twiddle(two_n: u64, level: usize, j: usize) -> u64 {
+    if level == 1 {
+        0
+    } else {
+        (two_n >> level) * bitrev(j, (level - 1) as u32) as u64
     }
 }
 
@@ -872,26 +945,93 @@ fn forward_transform(spec: &mut [Word], p: &Params, tmp: &mut [Word], unit: &mut
 /// The result carries a factor `K` and the `θ^j` negacyclic twist, both
 /// removed while the coefficients are recovered (see
 /// [`unwrap_and_accumulate`]).
+///
+/// Mirrors the forward transform: levels whose sub-transforms fit a block of
+/// consecutive residues come first, the strided ones last
+/// ([`fuse_levels`]).
 fn inverse_transform(spec: &mut [Word], p: &Params, tmp: &mut [Word], unit: &mut [Word]) {
+    inverse_transform_with(spec, p, tmp, unit, fuse_levels(p));
+}
+
+/// [`inverse_transform`] with an explicit number of strided levels.
+fn inverse_transform_with(
+    spec: &mut [Word],
+    p: &Params,
+    tmp: &mut [Word],
+    unit: &mut [Word],
+    fuse: usize,
+) {
     let stride = p.s + 1;
     let two_n = 2 * p.modulus_bits();
-    let mut len = 2;
-    while len <= p.k {
-        let half = len / 2;
-        let j_step = two_n / len as u64;
-        for block in 0..p.k / len {
-            let base = block * len * stride;
-            for j in 0..half {
-                // inverse twiddle: ω^(−j·K/len) = 2^(2N − j·2N/len)
-                let t = two_n - (j as u64) * j_step;
-                let iu = base + j * stride;
-                let iv = iu + half * stride;
-                let (left, right) = spec.split_at_mut(iv);
-                butterfly(&mut left[iu..iu + stride], &mut right[..stride], t, tmp, unit);
+    debug_assert!(fuse <= p.k_log);
+    let groups = p.k >> fuse;
+    let nested = p.k_log - fuse; // levels whose sub-transforms fit a block
+
+    for b in 0..(1 << fuse) {
+        for level in 1..=nested {
+            let len = 1 << level;
+            let half = len / 2;
+            let j_step = two_n >> level;
+            for y in 0..groups / len {
+                let base = (b * groups + y * len) * stride;
+                for j in 0..half {
+                    // inverse twiddle: ω^(−j·K/len) = 2^(2N − j·2N/len)
+                    let iu = base + j * stride;
+                    butterfly_at(
+                        spec,
+                        stride,
+                        iu,
+                        iu + half * stride,
+                        two_n - (j as u64) * j_step,
+                        tmp,
+                        unit,
+                    );
+                }
             }
         }
-        len *= 2;
     }
+
+    // strided levels last: group `start` holds the residues `start + j·groups`.
+    // The pairs of a level with sub-transforms of `len` residues open at
+    // `start + (q·len + r·groups)` for `r < len/2/groups`, and their index
+    // within the sub-transform is `start + r·groups`.
+    for start in 0..groups {
+        for level in nested + 1..=p.k_log {
+            let len = 1 << level;
+            let half = len / 2;
+            let j_step = two_n >> level;
+            for r in 0..half / groups {
+                // inverse twiddle: ω^(−j·K/len) = 2^(2N − j·2N/len)
+                let j = start + r * groups;
+                let t = two_n - (j as u64) * j_step;
+                for q in 0..p.k / len {
+                    let iu = (start + q * len + r * groups) * stride;
+                    butterfly_at(spec, stride, iu, iu + half * stride, t, tmp, unit);
+                }
+            }
+        }
+    }
+}
+
+/// Levels of the transforms processed per group of residues spread over the
+/// whole spectrum, so that a pass over the spectrum — which streams it from
+/// main memory once it outgrows the caches — wraps work that stays cached:
+///
+/// * the forward transform starts with them, the inverse ends with them;
+/// * a group holds `2^fuse` residues `K/2^fuse` apart and is closed under
+///   those levels, so it is read and written once;
+/// * every pair of the other levels is `K/2^(fuse+1)` apart at most, hence
+///   inside one block of `K/2^fuse` consecutive residues, and the levels run
+///   per block.
+///
+/// `fuse` is the smallest count that fits a block into [`BLOCK_WORDS`].
+fn fuse_levels(p: &Params) -> usize {
+    let stride = p.s + 1;
+    let mut fuse = 0;
+    while fuse < p.k_log && (p.k >> fuse) * stride > BLOCK_WORDS {
+        fuse += 1;
+    }
+    fuse
 }
 
 /// Pointwise products `c̃_j = ã_j·b̃_j (mod 2^N+1)`, in place over `a_t`.
@@ -1004,7 +1144,7 @@ fn unwrap_and_accumulate(
         // coeff_j = e_j·2^(−(j·N/K + k_log)): a rotation by 2N − (j·N/K + k_log)
         let e = ((j as u64) * n) / (p.k as u64) + p.k_log as u64;
         mul_pow2(scaled, &spec[j * stride..(j + 1) * stride], 2 * n - e, unit, dummy);
-        let need_sub = hi_nonzero_ge(&scaled[two_m..s + 1], (j + 1) as u64);
+        let need_sub = hi_nonzero_ge(&scaled[two_m..s + 1], (j + 1) as Word);
 
         let top: SignedWord = if need_sub {
             // r ← r − (2^N+1), as an `s+1`-word two's-complement negative
@@ -1053,8 +1193,8 @@ fn unwrap_and_accumulate(
 }
 
 /// Whether the integer formed by `hi` (little-endian) is ≥ `bound`
-/// (`1 ≤ bound ≤ 2^W`).
-fn hi_nonzero_ge(hi: &[Word], bound: u64) -> bool {
+/// (`1 ≤ bound < 2^W`).
+fn hi_nonzero_ge(hi: &[Word], bound: Word) -> bool {
     for (i, &word) in hi.iter().enumerate().rev() {
         if word != 0 {
             if i > 0 {
@@ -1076,7 +1216,12 @@ mod tests {
     use crate::Sign::*;
     use crate::UBig;
 
-    /// Reference arithmetic via `UBig` on the modulus `2^(s·64) + 1`.
+    /// Bits per word, as `usize` and as `u64` (the tests run with every
+    /// word width).
+    const WORD_BITS: usize = Word::BITS as usize;
+    const W: u64 = Word::BITS as u64;
+
+    /// Reference arithmetic via `UBig` on the modulus `2^(s·W) + 1`.
     struct Ref {
         s: usize,
         m: UBig,
@@ -1086,7 +1231,7 @@ mod tests {
         fn new(s: usize) -> Self {
             Ref {
                 s,
-                m: (UBig::ONE << (s * 64)) + UBig::from(1u8),
+                m: (UBig::ONE << (s * WORD_BITS)) + UBig::from(1u8),
             }
         }
         fn pack(&self, v: &UBig) -> Vec<Word> {
@@ -1109,7 +1254,7 @@ mod tests {
         fn unpack(&self, x: &[Word]) -> UBig {
             let mut v = UBig::from_words(&x[..self.s]);
             if x[self.s] == 1 {
-                v += UBig::ONE << (self.s * 64);
+                v += UBig::ONE << (self.s * WORD_BITS);
             }
             v
         }
@@ -1130,7 +1275,7 @@ mod tests {
             x.wrapping_mul(0x2545F4914F6CDD1D)
         }
         fn words(&mut self, n: usize) -> Vec<Word> {
-            (0..n).map(|_| self.next()).collect()
+            (0..n).map(|_| self.next() as Word).collect()
         }
         fn below(&mut self, bound: u64) -> u64 {
             self.next() % bound
@@ -1151,7 +1296,7 @@ mod tests {
                 let mut w = rng.words(s);
                 w[s - 1] %= 1 << 20;
                 if rng.below(4) == 0 {
-                    w[s - 1] = Word::MAX - rng.below(3);
+                    w[s - 1] = Word::MAX - rng.below(3) as Word;
                 }
                 UBig::from_words(&w)
             }
@@ -1189,29 +1334,29 @@ mod tests {
     fn test_mul_pow2() {
         for s in [2usize, 3, 5, 9] {
             let r = Ref::new(s);
-            let n = (s as u64) * 64;
+            let n = (s as u64) * W;
             let mut rng = TestRng(0xB0B);
             let exponents: Vec<u64> = [
                 0,
                 1,
                 2,
                 7,
-                63,
-                64,
-                65,
-                127,
-                128,
-                129,
+                W - 1,
+                W,
+                W + 1,
+                2 * W - 1,
+                2 * W,
+                2 * W + 1,
                 n / 2,
                 n / 2 + 1,
-                n - 65,
-                n - 64,
+                n - W - 1,
+                n - W,
                 n - 1,
                 n,
                 n + 1,
-                n + 63,
-                n + 64,
-                2 * n - 64,
+                n + W - 1,
+                n + W,
+                2 * n - W,
                 2 * n - 1,
                 2 * n,
                 2 * n + 1,
@@ -1252,13 +1397,13 @@ mod tests {
     fn test_butterfly() {
         for s in [2usize, 3, 5, 9] {
             let r = Ref::new(s);
-            let n = (s as u64) * 64;
+            let n = (s as u64) * W;
             let mut rng = TestRng(0xF00D);
             let mut exponents: Vec<u64> = [
                 0,
                 1,
                 63,
-                64,
+                W,
                 65,
                 n / 2,
                 n / 2 + 1,
@@ -1316,10 +1461,7 @@ mod tests {
             for v in &x {
                 spec.extend_from_slice(&r.pack(v));
             }
-            let (mut tmp, mut unit) = scratch(s);
-            forward_transform(&mut spec, &p, &mut tmp, &mut unit);
-
-            let w_bits = 2 * s as u64 * 64 / p.k as u64; // 2N/K
+            let w_bits = 2 * s as u64 * W / p.k as u64; // 2N/K
             let bitrev = |mut v: usize| -> usize {
                 let mut out = 0;
                 for _ in 0..k_log {
@@ -1328,18 +1470,29 @@ mod tests {
                 }
                 out
             };
-            for chunk in spec.chunks_exact(stride) {
-                assert!(chunk[s] <= 1, "canonical top word");
-            }
-            for j in 0..p.k {
-                let mut acc = UBig::from(0u8);
-                for (i, v) in x.iter().enumerate() {
-                    let e = (w_bits * i as u64 * j as u64) % (2 * s as u64 * 64);
-                    acc += (v << (e as usize)) % &r.m;
+            let expected: Vec<UBig> = (0..p.k)
+                .map(|j| {
+                    let mut acc = UBig::from(0u8);
+                    for (i, v) in x.iter().enumerate() {
+                        let e = (w_bits * i as u64 * j as u64) % (2 * s as u64 * W);
+                        acc += (v << (e as usize)) % &r.m;
+                    }
+                    acc % &r.m
+                })
+                .collect();
+            let (mut tmp, mut unit) = scratch(s);
+            let input = spec.clone();
+            // every split of the levels into strided and blocked ones
+            for fuse in 0..=k_log {
+                spec.copy_from_slice(&input);
+                forward_transform_with(&mut spec, &p, &mut tmp, &mut unit, fuse);
+                for chunk in spec.chunks_exact(stride) {
+                    assert!(chunk[s] <= 1, "canonical top word");
                 }
-                acc %= &r.m;
-                let got = r.unpack(&spec[bitrev(j) * stride..(bitrev(j) + 1) * stride]);
-                assert_eq!(got, acc, "DFT k_log={k_log} s={s} j={j}");
+                for (j, want) in expected.iter().enumerate() {
+                    let got = r.unpack(&spec[bitrev(j) * stride..(bitrev(j) + 1) * stride]);
+                    assert_eq!(got, *want, "DFT k_log={k_log} s={s} fuse={fuse} j={j}");
+                }
             }
         }
     }
@@ -1365,12 +1518,25 @@ mod tests {
                 spec.extend_from_slice(&res);
             }
             let (mut tmp, mut unit) = scratch(s);
-            forward_transform(&mut spec, &p, &mut tmp, &mut unit);
-            inverse_transform(&mut spec, &p, &mut tmp, &mut unit);
-            for (j, (got, want)) in spec.chunks_exact(stride).zip(original.iter()).enumerate() {
-                // the inverse transform is the unnormalized inverse DFT: K·x_j
-                let expected = (want * UBig::from(p.k as u64)) % &r.m;
-                assert_eq!(r.unpack(got), expected, "roundtrip k_log={k_log} s={s} at j={j}");
+            let input = spec.clone();
+            // the two transforms choose their split independently
+            for fuse_fwd in 0..=k_log {
+                for fuse_inv in 0..=k_log {
+                    spec.copy_from_slice(&input);
+                    forward_transform_with(&mut spec, &p, &mut tmp, &mut unit, fuse_fwd);
+                    inverse_transform_with(&mut spec, &p, &mut tmp, &mut unit, fuse_inv);
+                    for (j, (got, want)) in
+                        spec.chunks_exact(stride).zip(original.iter()).enumerate()
+                    {
+                        // the inverse transform is the unnormalized inverse DFT: K·x_j
+                        let expected = (want * UBig::from(p.k as u64)) % &r.m;
+                        assert_eq!(
+                            r.unpack(got),
+                            expected,
+                            "roundtrip k_log={k_log} s={s} fuse=({fuse_fwd}, {fuse_inv}) at j={j}"
+                        );
+                    }
+                }
             }
         }
     }
@@ -1462,13 +1628,46 @@ mod tests {
             (1 << 20) + 123,
             1 << 21,
         ] {
-            let bits = l * 64;
+            let bits = l * W;
             let p = Params::select(bits, bits);
-            let w = 64usize;
+            let w = WORD_BITS;
             assert_eq!((p.s * w) % p.k, 0usize, "K | N for l={l}");
             assert!(p.s > 2 * p.m, "s bound for l={l}");
             assert!(p.k * p.m >= l as usize, "covers l for l={l}");
             assert!(p.k_log >= MIN_LOG_K && p.k_log <= MAX_LOG_K);
+        }
+    }
+
+    #[test]
+    fn test_fuse_levels() {
+        // the split is the smallest that fits a block, and never needs more
+        // levels than the transform has
+        for (k_log, s) in [
+            (7usize, 12usize),
+            (9, 136),
+            (10, 160),
+            (11, 320),
+            (12, 576),
+            (13, 640),
+            (16, 1024),
+        ] {
+            let p = Params {
+                k_log,
+                k: 1 << k_log,
+                m: 16,
+                s,
+            };
+            let fuse = fuse_levels(&p);
+            let block = |fuse: usize| (p.k >> fuse) * (p.s + 1);
+            assert!(
+                fuse == p.k_log || block(fuse) <= BLOCK_WORDS,
+                "k_log={k_log} s={s}: block of {} words",
+                block(fuse)
+            );
+            assert!(
+                fuse == 0 || block(fuse - 1) > BLOCK_WORDS,
+                "k_log={k_log} s={s}: {fuse} strided levels are not the fewest"
+            );
         }
     }
 
@@ -1512,10 +1711,10 @@ mod tests {
                     None => continue,
                 };
                 count += 1;
-                assert_eq!((p.s * 64) % p.k, 0, "K | N (total={total}, k_log={k_log})");
+                assert_eq!((p.s * WORD_BITS) % p.k, 0, "K | N (total={total}, k_log={k_log})");
                 assert!(p.k * p.m >= total, "coverage (total={total}, k_log={k_log})");
                 assert!(
-                    2 * p.m * 64 + k_log < p.s * 64,
+                    2 * p.m * WORD_BITS + k_log < p.s * WORD_BITS,
                     "coefficient bound (total={total}, k_log={k_log})"
                 );
                 assert!(
@@ -1523,10 +1722,10 @@ mod tests {
                     "residue slack (total={total}, k_log={k_log})"
                 );
                 // narrowest: one alignment step less must break the bound
-                let step = p.k / gcd(p.k as u64, 64) as usize;
+                let step = p.k / gcd(p.k as u64, W) as usize;
                 if p.s > step {
                     assert!(
-                        2 * p.m * 64 + k_log + 1 > (p.s - step) * 64,
+                        2 * p.m * WORD_BITS + k_log + 1 > (p.s - step) * WORD_BITS,
                         "narrower would do (total={total}, k_log={k_log})"
                     );
                 }
@@ -1535,12 +1734,12 @@ mod tests {
         }
         // wide enough products only take blocks of at least MIN_BLOCK_WORDS
         for &words in &[2_048usize, 34_000, 545_000] {
-            let p = Params::select((words as u64) * 64, (words as u64) * 64);
+            let p = Params::select((words as u64) * W, (words as u64) * W);
             assert!(p.m as u64 >= MIN_BLOCK_WORDS, "block floor at {words}: m={}", p.m);
         }
         // the scratch bound covers the planner's choice, tightly
         for &words in &[16_400usize, 68_000, 545_000] {
-            let p = Params::select((words as u64) * 64, (words as u64) * 64);
+            let p = Params::select((words as u64) * W, (words as u64) * W);
             let bound = memory_requirement_up_to(2 * words + 1).size();
             let need = ss_scratch_words(&p).size();
             assert!(bound >= need, "bound {bound} < need {need} at {words}");
@@ -1550,11 +1749,16 @@ mod tests {
 
     #[test]
     fn test_planner_choices() {
+        if W != 64 {
+            // pinned for 64-bit words only
+            return;
+        }
         // the choices that a forced-parameter sweep measured fastest on the
-        // calibration machine (one point per sweep size); pin them so that a
-        // change to the model or the kernel ladder shows up as a diff
+        // calibration machine (64-bit words; one point per sweep size); pin
+        // them so that a change to the model or the kernel ladder shows up
+        // as a diff
         let pick = |words: usize| {
-            let p = Params::select((words as u64) * 64, (words as u64) * 64);
+            let p = Params::select((words as u64) * W, (words as u64) * W);
             (p.k, p.s)
         };
         let expected: &[(usize, usize, usize)] = &[
@@ -1594,7 +1798,7 @@ mod tests {
         for (a, b) in shapes {
             // the backend's own share of the envelope, checked in isolation
             let bound = memory_requirement_up_to(a + b).size();
-            let need = ss_scratch_words(&Params::select((a as u64) * 64, (b as u64) * 64)).size();
+            let need = ss_scratch_words(&Params::select((a as u64) * W, (b as u64) * W)).size();
             assert!(bound >= need, "({a}, {b}): bound {bound} < need {need}");
             assert!(bound <= 2 * need, "({a}, {b}): bound {bound} is loose (need {need})");
 
@@ -1721,6 +1925,7 @@ mod tests {
     /// transform length is timed with its narrowest covering residues.
     #[test]
     #[ignore]
+    #[cfg(feature = "std")]
     fn bench_planner_sweep() {
         let sizes: &[usize] = &[8_000, 17_000, 34_000, 68_000, 136_000, 272_000, 545_000];
         let reps = 3;
@@ -1789,6 +1994,7 @@ mod tests {
     /// `--ignored --nocapture` (release profile) to see where time goes.
     #[test]
     #[ignore]
+    #[cfg(feature = "std")]
     fn bench_stage_breakdown() {
         for la in [136_000usize, 545_000] {
             let p = Params::select((la as u64) * 64, (la as u64) * 64);
@@ -1845,6 +2051,52 @@ mod tests {
                 "la={la} k_log={} K={k} m={m} s={s} | load+twist {load:.1}ms fwd×2 {fwd:.1}ms pointwise {pw_time:.1}ms (sqr {pw_sqr:.1}ms) inv {inv:.1}ms unwrap {unw:.1}ms",
                 p.k_log
             );
+        }
+    }
+
+    /// Transform timing per split of the levels; run with
+    /// `--ignored --nocapture` (release profile). Best of several runs.
+    #[test]
+    #[ignore]
+    #[cfg(feature = "std")]
+    fn bench_transform_split() {
+        let now = || std::time::Instant::now();
+        let ms = |t: std::time::Duration| t.as_secs_f64() * 1e3;
+        for la in [136_000usize, 272_000, 545_000] {
+            let p = Params::select((la as u64) * 64, (la as u64) * 64);
+            let r = Ref::new(p.s);
+            let mut rng = TestRng(0x5EED);
+            let mut spec: Vec<Word> = Vec::new();
+            for _ in 0..p.k {
+                spec.extend_from_slice(&random_residue(&mut rng, &r));
+            }
+            let (mut tmp, mut unit) = scratch(p.s);
+            let mut work = spec.clone();
+            let splits = [
+                0,
+                fuse_levels(&p).max(1),
+                fuse_levels(&p),
+                fuse_levels(&p) + 2,
+            ];
+            for fuse in splits {
+                let mut best = (f64::MAX, f64::MAX);
+                for _ in 0..5 {
+                    work.copy_from_slice(&spec);
+                    let t0 = now();
+                    forward_transform_with(&mut work, &p, &mut tmp, &mut unit, fuse);
+                    let fwd = ms(t0.elapsed());
+                    work.copy_from_slice(&spec);
+                    let t1 = now();
+                    inverse_transform_with(&mut work, &p, &mut tmp, &mut unit, fuse);
+                    let inv = ms(t1.elapsed());
+                    best = (best.0.min(fwd), best.1.min(inv));
+                }
+                let words = (p.k / 2 * p.k_log * p.s) as f64;
+                println!(
+                    "la={la} K={} s={} fuse={fuse} | fwd {:.2}ms ({:.2} ns/word) inv {:.2}ms ({:.2} ns/word)",
+                    p.k, p.s, best.0, best.0 * 1e6 / words, best.1, best.1 * 1e6 / words
+                );
+            }
         }
     }
 }
