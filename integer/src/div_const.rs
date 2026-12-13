@@ -212,11 +212,17 @@ impl ConstLargeDivisor {
         preinverse: &[Word],
     ) -> (Option<mul::ss::PackedOperand>, Option<mul::ss::PackedOperand>) {
         let n = divisor.len();
-        // Pack only where the per-block products dispatch to the transform
-        // kernels themselves — the dispatcher's own cut is strict (`>`), and
-        // packing at the boundary would force transform scratch the dispatched
-        // budget does not reserve.
-        if n <= mul::threshold::ss() {
+        // Pack only where the per-block products dispatch to the SS engine —
+        // on targets whose tier is the FMA-NTT there is nothing to prepare.
+        // The dispatcher's own cut is strict (`>`), and packing at the
+        // boundary would force transform scratch the dispatched budget does
+        // not reserve.
+        if n <= mul::threshold::ss()
+            || cfg!(all(
+                feature = "fma-ntt",
+                any(target_feature = "fma", all(target_arch = "aarch64", target_feature = "neon"))
+            ))
+        {
             return (None, None);
         }
         let l = n / 4;
@@ -925,6 +931,13 @@ mod tests {
     /// once the modulus reaches the transform threshold, the reciprocal's top words
     /// once they do.
     #[test]
+    #[cfg(not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )
+    )))]
     fn test_prepared_spectra_engagement() {
         use crate::primitive::WORD_BITS_USIZE;
 

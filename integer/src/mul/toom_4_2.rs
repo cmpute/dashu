@@ -31,7 +31,14 @@ pub const MIN_LEN: usize = 32;
 /// products are balanced and dispatch to the Toom-3/Toom-4 ladders, so the
 /// children are accounted through the dispatcher's chain model rather than
 /// a per-word formula.
-pub(crate) fn memory_chain_budget(a: usize, b: usize) -> Layout {
+/// [`memory_chain_budget_with`] with the transform tier barred from the children,
+/// matching [`crate::mul::memory_chain_budget_with`]: this budget is reached
+/// from the SS engine's pointwise products (a `(2s, s)` shape sits in the
+/// band), whose child products must not re-enter the transform that is
+/// asking for their scratch — without the bar, a tuned-low SS threshold
+/// makes the budget recursion a fixed point (child `(n, n)` routes back to
+/// the SS budget of the very shape being priced).
+pub(crate) fn memory_chain_budget_with(a: usize, b: usize, allow_fft: bool) -> Layout {
     let (n, s, t) = split_params(a, b).expect("operands not in the Toom-4x2 band");
     // Level peak: main-chain buffers (v0 2n, vinf s+t, pv1/pvm1/pv2/o1
     // 2n+3 each) plus the largest scoped phase (6 evaluation buffers of
@@ -40,11 +47,11 @@ pub(crate) fn memory_chain_budget(a: usize, b: usize) -> Layout {
     // The recursive products run sequentially and share the remaining
     // memory, so the child budget is the max, not the sum.
     let child = crate::mul::max_layout3(
-        crate::mul::memory_chain_budget(n, n),
-        crate::mul::memory_chain_budget(n + 2, n + 1),
+        crate::mul::memory_chain_budget_with(n, n, allow_fft),
+        crate::mul::memory_chain_budget_with(n + 2, n + 1, allow_fft),
         // The vinf product's operands may have s < t; the budget is for the
         // swapped (dispatcher) order.
-        crate::mul::memory_chain_budget(s.max(t), s.min(t)),
+        crate::mul::memory_chain_budget_with(s.max(t), s.min(t), allow_fft),
     );
     memory::add_layout(level, child)
 }
@@ -261,7 +268,7 @@ mod tests {
         let expected = schoolbook_mul(&a, &b);
 
         let mut c = vec![0 as Word; xs + ys];
-        let layout = memory_chain_budget(xs, ys);
+        let layout = memory_chain_budget_with(xs, ys, true);
         let mut alloc = crate::memory::MemoryAllocation::new(layout);
         let mut memory = alloc.memory();
         let carry = add_signed_mul(&mut c, Positive, &a, &b, &mut memory);
@@ -303,7 +310,7 @@ mod tests {
         let b = vec![Word::MAX; 128];
         let expected = schoolbook_mul(&a, &b);
         let mut c = vec![0 as Word; 384];
-        let layout = memory_chain_budget(256, 128);
+        let layout = memory_chain_budget_with(256, 128, true);
         let mut alloc = crate::memory::MemoryAllocation::new(layout);
         let mut memory = alloc.memory();
         let carry = add_signed_mul(&mut c, Positive, &a, &b, &mut memory);
@@ -316,7 +323,7 @@ mod tests {
         let a = pattern_words(400, 0x9999_9999_9999_999b);
         let b = pattern_words(200, 0x7777_7777_7777_7779);
         let mut c = vec![0 as Word; 600];
-        let layout = memory_chain_budget(400, 200);
+        let layout = memory_chain_budget_with(400, 200, true);
         let mut alloc = crate::memory::MemoryAllocation::new(layout);
         let mut memory1 = alloc.memory();
         let _c = add_signed_mul(&mut c, Positive, &a, &b, &mut memory1);
@@ -388,7 +395,7 @@ mod tests {
             let mut c0 = vec![0 as Word; xs + ys];
             let mut c1 = vec![0 as Word; xs + ys];
             let l_t = crate::mul::toom_3::memory_requirement_up_to(ys);
-            let l_42 = memory_chain_budget(xs, ys);
+            let l_42 = memory_chain_budget_with(xs, ys, true);
             let layout = if l_t.size() > l_42.size() { l_t } else { l_42 };
             let warmup = 5;
             let iters = 20;

@@ -39,7 +39,8 @@ use crate::arch::add::sub_with_borrow;
 use crate::arch::word::{SignedWord, Word};
 use crate::memory::{self, Memory, MemoryAllocation};
 use crate::mul::helpers::{self, bit_len};
-use crate::mul::{self, threshold, CHUNKING_RATIO};
+use crate::mul::transform::CHUNKING_RATIO;
+use crate::mul::{self, threshold};
 use crate::sqr;
 use crate::Sign;
 
@@ -322,6 +323,11 @@ pub(crate) fn add_signed_mul(
         // Either operand is zero: the product contributes nothing.
         return 0;
     }
+    // Every product computed inside this call (pointwise products, chunk
+    // tails, ladder-recursion children) stays off the transform tier: the
+    // scratch budgets are priced with the tier barred, and the ladder's
+    // closed-form child budgets cannot model an SS child.
+    let _bar = crate::mul::FftBarGuard::new();
 
     let same = core::ptr::eq(a, b);
     // By word lengths, as the caller's scratch budget was: the parameters of
@@ -449,6 +455,9 @@ pub(crate) fn add_signed_mul_chunked(
 ) -> SignedWord {
     debug_assert!(a.len() >= b.len() && c.len() == a.len() + b.len());
     debug_assert!(a.len() >= CHUNKING_RATIO * b.len());
+
+    // see the note on the guard in [`add_signed_mul`]
+    let _bar = crate::mul::FftBarGuard::new();
 
     let chunk_len = 2 * b.len();
     let p = Params::select(chunk_len, b.len());
@@ -960,7 +969,7 @@ mod tests {
         for len in lens {
             let need = memory_requirement_exact(len, len).size();
             widest = widest.max(need);
-            let up_to = sqr::memory_requirement_up_to(len).size();
+            let up_to = sqr::memory_requirement_envelope(len).size();
             assert!(up_to >= need, "squaring {len} words");
             assert!(up_to >= widest, "a shorter operand than {len} words");
         }

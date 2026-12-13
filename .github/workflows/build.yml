@@ -42,6 +42,9 @@ jobs:
       - name: Drop postgres/diesel/dev-deps for Rust 1.68
         if: matrix.rust == '1.68'
         run: python3 .github/workflows/drop_incompatible_deps_for_msrv.py
+      - name: Drop the fma-ntt feature for Rust 1.85 (wide requires 1.89)
+        if: matrix.rust == '1.85'
+        run: python3 .github/workflows/drop_incompatible_deps_for_msrv.py --fma-only
       - name: Pin transitive deps for MSRV
         if: matrix.rust != 'stable'
         run: |
@@ -79,6 +82,13 @@ jobs:
         run: |
           cargo doc --workspace --exclude dashu-python --all-features --no-deps --document-private-items
           cargo doc -p dashu-python --all-features --no-deps --document-private-items
+      # x86_64 has no fused fma by default, so the FMA-NTT backend is compiled out
+      # of the run above; this one documents it (rustdoc type-checks private items).
+      - name: cargo doc (dashu-int +fma, documents the FMA-NTT backend)
+        env:
+          RUSTFLAGS: -C target-feature=+fma
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc -p dashu-int --all-features --no-deps --document-private-items
 
   fuzz-check:
     name: cargo check fuzz
@@ -120,6 +130,9 @@ jobs:
           toolchain: stable
           targets: aarch64-unknown-linux-gnu
       - run: cargo build --target aarch64-unknown-linux-gnu --all-features --workspace --exclude dashu-python
+      # aarch64 NEON has a fused fma, so this compiles the FMA-NTT backend into
+      # the no_std build and exercises its libm scalar fallbacks.
+      - run: cargo check --target aarch64-unknown-linux-gnu -p dashu-int --no-default-features --features fma-ntt --tests
 
   build-thumbv7em:
     name: Build bare metal

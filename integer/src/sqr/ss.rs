@@ -5,11 +5,9 @@
 //! products square through the squaring dispatcher
 //! ([`sqr_below_fft`](crate::sqr::sqr_below_fft)) instead of multiplying.
 
-use alloc::alloc::Layout;
-
 use crate::{
     arch::word::{SignedWord, Word},
-    memory::{self, Memory},
+    memory::Memory,
     mul::ss,
     Sign,
 };
@@ -27,24 +25,4 @@ pub(crate) fn add_signed_sqr_same_len(
     let n = a.len();
     debug_assert!(c.len() == 2 * n);
     ss::add_signed_mul(c, sign, a, a, memory)
-}
-
-/// Scratch for one SS square of the exact length: the budget of the very
-/// parameters the transform runs with. Not monotone in the length (the
-/// planner may switch to a transform whose scratch is wider); allocations
-/// shared by operands of several lengths use [`memory_requirement_up_to`].
-pub(crate) fn memory_requirement(len: usize) -> Layout {
-    ss::memory_requirement_exact(len, len)
-}
-
-/// Scratch covering every SS square of at most `len` words (`len` at or above
-/// the transform threshold): the widest SS envelope over every length up to
-/// `len`, plus the widest ladder square below the threshold — a single
-/// allocation sized by this serves the shorter operands too, and they stay on
-/// the ladder.
-pub(crate) fn memory_requirement_up_to(len: usize) -> Layout {
-    memory::max_layout(
-        ss::memory_requirement_up_to(2 * len),
-        super::memory_requirement_dispatch(crate::mul::threshold::ss() - 1, true),
-    )
 }

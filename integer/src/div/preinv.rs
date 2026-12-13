@@ -411,7 +411,16 @@ mod tests {
     /// produce identical results whether the fixed multipliers' spectra arrive
     /// packed (what the `ConstDivisor` does) or not.
     #[test]
-    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    #[cfg(all(
+        not(any(force_bits = "16", target_pointer_width = "16")),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            )
+        ))
+    ))]
     fn test_block_division_with_packed_spectra() {
         let n = 5336usize; // k = n - n/4 = 4002 reaches the transform threshold
         assert!(n >= crate::mul::threshold::ss());

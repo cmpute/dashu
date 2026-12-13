@@ -2,14 +2,26 @@
 
 ## Unreleased
 
+### Fixed
+- `to_string` in base 10 extracts two digits per division via a pair table in
+  the medium/large formatting paths (was one serial division per digit), and
+  the schoolbook division's multiply-subtract kernel uses a wrap-around
+  borrow chain instead of a double-word offset-carry chain.
+- `UBig::checked_legendre` now returns `None` for `n <= 1` and even composites `n >= 4` (avoiding
+  an underflow panic on `n = 0`) and returns `Some(0)` / `Some(1)` by parity for `n = 2`.
+
 ### Add
 - Schönhage–Strassen integer-FFT multiplication backend (`mul::ss`): exact
   products via a negacyclic convolution over `Z/(2^N+1)` whose butterflies
-  perform no multiplications (shifts, additions, subtractions only). Products
-  whose smaller operand is above `THRESHOLD_SS_NTT` (default 2500 words,
-  tunable via `DASHU_THRESHOLD_SS_NTT` under the `tuning` feature) route to
-  it: balanced shapes in a single transform, heavily unbalanced ones chunked
-  against the short operand's prepared spectrum. The transform length and the
+  perform no multiplications (shifts, additions, subtractions only). The
+  transform tier runs one engine per target — the FMA-NTT where it is
+  available, this backend everywhere else (32-bit words, targets without a
+  fused multiply-add, builds without the `fma-ntt` feature). On those
+  targets, products whose smaller operand is above `THRESHOLD_SS_NTT`
+  (default 2500 words, tunable via `DASHU_THRESHOLD_SS_NTT` under the
+  `tuning` feature) route to it: balanced shapes in a single transform,
+  heavily unbalanced ones chunked against the short operand's prepared
+  spectrum. The transform length and the
   residue width are chosen per
   product shape by a fitted cost model (`DASHU_SS_FORCE=k_log,j` pins them
   under the `tuning` feature, for calibration sweeps). Each butterfly is a
@@ -59,6 +71,65 @@
   (~12% faster end to end), exactness unchanged. (Within this same release the spectra
   moved to the divisor itself — packed once per divisor at construction, see the
   `new_with_full_preinv` change below — and the per-call entry point was removed.)
+- Experimental `fma-ntt` feature: a single-threaded multiplication/squaring backend for 64-bit
+  words that runs two radix-2 NTTs over Proth primes near 2⁵⁰ with the modular arithmetic
+  performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time via `wide::f64x8`).
+  Digit packing and the coefficient write-back are shared with the integer NTT
+  this release removes (the packing now lives in `arch::pack`); the two-prime
+  Garner reconstruction, the shape planner and the scratch budget are new. The
+  backend requires Rust ≥ 1.89 (the `wide` dependency, pinned to exactly 1.7.1 because a later
+  snapshot miscompiles under bare `avx512f` targets — a downstream crate needing a different
+  `wide` 1.x patch will conflict) and compiles only for targets whose
+  `f64::mul_add` is genuinely fused — x86 with the `fma` feature (e.g. `-C target-cpu=native`)
+  and aarch64 (NEON). `wide`'s generic `mul_add` fallback is an unfused `(a * b) + c`, whose
+  double rounding would break the mulmod error budget, so on other targets the feature is a
+  no-op and the existing dispatch (the SS FFT on 64-bit words) handles every product unchanged.
+  The dispatch enables it inside shape windows measured end-to-end on Apple M1 (NEON, native
+  codegen, including a vectorized twiddle generator, interleaved dual-operand butterfly sweeps
+  and a lane-arithmetic Garner reconstruction): products above the Toom-4x2 band (2.5:1 to just
+  under 3:1) with a moderately-filled transform from 700 words of the smaller operand (24-40%
+  faster than the chunked Toom-4 tier they replace), band products from 1300 words even with a
+  low-utilization transform (11-37%), and balanced near-full-transform products from 1300 words
+  and squares from 1340 words (17-34% faster than the Toom-4/NTT tiers; above 4000 words the
+  backend also beats the integer NTT by 16-17%). Everything outside the windows measured slower
+  and stays on the existing dispatch; the balanced/squaring thresholds are floored above the
+  Toom recursion children (the 1300-word default lands at 1335 words after the clamp, the
+  squaring default at 1340), and all three can be re-tuned per machine via
+  `DASHU_THRESHOLD_FMA_NTT_MUL` / `DASHU_THRESHOLD_FMA_NTT_BALANCED` / `DASHU_THRESHOLD_FMA_NTT_SQR`.
+  The forward transform now runs as a Gentleman-Sande decimation-in-frequency sweep and the
+  inverse as a Cooley-Tukey decimation-in-time sweep, so their bit-reversed orders cancel around
+  the pointwise product and the pipeline runs no explicit bit-reversal pass (another 28-30% off
+  the transform-heavy shapes; it also exposed and fixed a latent twiddle-table state dependency
+  where the first stage relied on a previous stage having written W[0] = 1).
+  Mixed-radix transform lengths `3 * 2^k` (both primes carry the factor 3 in `p - 1`) remove
+  most transform-length doublings: the planner enumerates `{2^j} ∪ {3·2^j}` and scores both
+  families, so shapes that previously straddled a length cliff (up to 87% wasted transform)
+  now pick a 1.5x-granular length. The radix-3 stage needs an order-3 root per prime (banked
+  alongside the order-2^32 roots); mixed lengths carry a higher utilization floor (13/16) in
+  the multiplication window, while the squaring window keeps 7/10 and measured the FMA engine
+  ahead of its ladder replacement on every admitted mixed shape.
+  A chunked pipeline for heavily unbalanced products (the short operand's spectra transformed
+  once per prime and reused across the long operand's chunks) is enabled from 1000 words of the
+  smaller operand. Its planner chooses the transform length and the chunk size jointly (the
+  widest feasible digit width, then the best of the fixed, full-capacity and aligned no-tail
+  chunkings per candidate length, scored by chunk-transform butterflies plus a calibrated tail
+  estimate) instead of inheriting the integer NTT's fixed chunking, and its per-stage twiddle
+  tables are built once per call instead of per transform. With that, the chunked backend beats
+  the previous dispatch end to end on 19 of 20 measured shapes (short side 1000-8000 words,
+  ratios 3:1 to 20:1, by 3-68%); the one measured loss (4:1 with a short side above the
+  Toom-4x2 band, where the integer NTT's per-shape 48-bit packing fits the same transform
+  length in fewer coefficients) is excluded from the window. The threshold is tunable via
+  `DASHU_THRESHOLD_FMA_NTT_CHUNKED`. A three-prime variant (third and fourth Proth primes
+  banked with full root/CRT constants, 150/200-bit capacity) was implemented and benchmarked
+  for the balanced regime: at the length-cliff shapes where its half-length transform applies,
+  the integer NTT running the same three primes measured 7-8% faster, so it is not selected;
+  the k-parameterized pipeline and the three-prime Garner remain banked (the scalar
+  reconstruction is covered by unit tests; the lane write-back has no pipeline wiring yet).
+  The scratch budgets that reserve once for a loop's largest square (the root and power
+  recursions square at decreasing sizes; the modular loops trim leading zero words) consume
+  the squaring budget through a monotone range bound
+  (`sqr::memory_requirement_envelope`), so tuned thresholds cannot under-reserve their loops.
+
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas
@@ -83,6 +154,16 @@
   `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
+- Manually unroll the schoolbook sweep kernels (`add/sub_mul_dword_same_len_in_place`,
+  `add/sub_mul_word_same_len_in_place`) 8 words per iteration via `chunks_exact` with a
+  scalar remainder, shortening the plain one-word-per-iteration loops that LLVM leaves
+  unrolled in the shipped (baseline and runtime-BMI2) builds. Each kernel keeps a scalar
+  loop below its measured break-even (`add` dword: 12 words, `sub` dword: 8, single-word:
+  32) and all sweep variants share one `#[inline(always)]` word step so scalar, chunk and
+  tail loops stay arithmetically identical. In-process kernel sweeps measure 10–12% faster
+  per word from the break-even up (unchanged below it); end to end on x86-64 (default
+  build, runtime BMI2 dispatch): big × small products −10..−11%, balanced products −4..−6%
+  from 24 words up, division with 32-word divisors −13%.
 - Large Montgomery rings (`MontgomeryRepr` with multi-word moduli) reduce with a mul_low-based REDC
   instead of the quadratic fused per-limb loop above a threshold of 640 words (tunable via
   `DASHU_THRESHOLD_REDC_MUL_LOW` under the `tuning` feature; below it the fused loop is unchanged).
@@ -108,21 +189,25 @@
 - Specialize `Rem`, `DivRem`, and `DivRemAssign` with primitive divisors on `UBig` and `IBig` to
   dispatch directly to word/double-word kernels without constructing intermediate `UBig`/`IBig`
   values or `TryFrom` checks, and add a single-word fast path for inline dividends.
+- Behavior-preserving refactors of the multiplication internals ahead of the `fma-ntt` backend:
+  the NTT coefficient packing is generic over a `PackedCoeff` element trait (the integer lane
+  types are unchanged, `f64` is added), digit write-back goes through the shared
+  `add_shifted_bits` helper, the chunk-split helper takes `FnMut` closures, and squaring
+  dispatches through the same `mul::transform` engine tier as multiplication.
 
 ### Remove
 - The modular multi-prime transform backend (three Proth-prime NTTs with CRT
-  reconstruction, the former `mul::ntt`) and its squaring counterpart: the
-  Schönhage–Strassen FFT took over its whole dispatch band — the balanced
-  transform range it measured 1.6–2.4× faster in, and the chunked unbalanced
-  range it estimated 1.2–2.3× faster in — and serves the fixed-multiplier
-  spectra the modular pipeline used to prepare. The environment knobs
-  `DASHU_THRESHOLD_NTT_MUL`, `DASHU_THRESHOLD_NTT_SQR`, `DASHU_THRESHOLD_NTT_ASYM_MIN` and
-  `DASHU_THRESHOLD_NTT_ASYM_RATIO` are gone with it; the transform band now follows
+  reconstruction, the former `mul::ntt`) and its squaring counterpart. The
+  transform tier's engines are substitutes, not complements: targets with the
+  FMA-NTT run it alone (shapes its windows reject fall to the Toom ladder),
+  and every other target runs the Schönhage–Strassen FFT, which measured
+  1.6–2.4× faster than the modular transform across its whole balanced band
+  and 1.9–2.1× faster than chunked Toom-4 in the unbalanced band, and serves
+  the fixed-multiplier spectra the modular pipeline used to prepare. The
+  environment knobs `DASHU_THRESHOLD_NTT_MUL`, `DASHU_THRESHOLD_NTT_SQR`,
+  `DASHU_THRESHOLD_NTT_ASYM_MIN` and `DASHU_THRESHOLD_NTT_ASYM_RATIO` are gone
+  with it; on targets without the FMA-NTT the transform band follows
   `DASHU_THRESHOLD_SS_NTT` alone.
-
-### Fix
-- `UBig::checked_legendre` now returns `None` for `n <= 1` and even composites `n >= 4` (avoiding
-  an underflow panic on `n = 0`) and returns `Some(0)` / `Some(1)` by parity for `n = 2`.
 
 [#147]: https://github.com/cmpute/dashu/issues/147
 
