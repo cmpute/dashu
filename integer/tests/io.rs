@@ -479,7 +479,8 @@ fn test_decimal_roundtrip_multi_word() {
     ] {
         let mut words_vec = Vec::with_capacity(words);
         for _ in 0..words {
-            words_vec.push(next());
+            // truncate to the platform word width; the value stays arbitrary
+            words_vec.push(next() as Word);
         }
         let a = UBig::from_words(&words_vec);
         let s = a.to_string();
