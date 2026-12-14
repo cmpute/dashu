@@ -233,18 +233,17 @@ fn three_prime_coeff_bound() -> u64 {
     (n1 / d) as u64
 }
 
-/// Smaller-operand digit bound of the four-prime capacity
-/// `P0 * P1 * P2 * P3 ~ 2^200` at the packing width `b = 92`:
-/// `floor((P0*P1*P2*P3 - 1) / (2^92 - 1)^2)` (computed exactly offline;
-/// `2^184` in the denominator keeps the bound just under `2^16` digits,
-/// `94166` words of the smaller operand — pinned by
-/// `test_four_prime_coeff_bound`).
-const FOUR_PRIME_COEFF_BOUND: u64 = 65_507;
-
 /// `p0 * p1 mod p3` — the residual of the two-prime sub-product on the
 /// fourth prime, the lane constant of [`garner_write_back_4`]'s third
 /// layer (computed offline; pinned by `test_four_prime_coeff_bound`).
 const PM01_MOD_P3: u64 = 655_480_692_792_872;
+
+/// The 92-bit width's smaller-operand digit bound of the four-prime
+/// capacity `C = P0*P1*P2*P3 ~ 2^200`:
+/// `floor((C - 1) / (2^92 - 1)^2) = 65507` digits = `94166` words (the
+/// 92-bit win band's edge; pinned by `test_four_prime_coeff_bound`).
+#[cfg(test)]
+const FOUR_PRIME_COEFF_BOUND: u64 = 65_507;
 
 /// Select the transform parameters for a four-prime plan
 /// (`P0 * P1 * P2 * P3 ~ 2^200`), or `None` when the smaller operand
@@ -264,12 +263,20 @@ pub(crate) fn plan_four_prime(la_words: usize, lb_words: usize, op: Op) -> Optio
         return None;
     }
     let bits = u64::from(Word::BITS);
-    // ceil(words * 64 / 92): truncation here would drop the top digits.
-    let m = (la_words as u64 * bits + 91) / 92;
-    let n = (lb_words as u64 * bits + 91) / 92;
-    if m.min(n) > FOUR_PRIME_COEFF_BOUND {
-        return None;
-    }
+    // Two fixed widths: 92-bit slices for the measured win band (operand
+    // words up to 94166, the 92-bit capacity), then whole 64-bit words as
+    // the capacity fallback — whole words reuse `pack64` as-is, and the
+    // 200-bit coefficient bound (`t < 2^72`) never binds below
+    // `MAX_LEN_POINTS`. The fallback exists for shapes past the
+    // three-prime capacity ceiling (4194304 words), where the
+    // alternative is the Toom-4 ladder; within the three-prime range the
+    // (k = 3, b = 64) pipeline is strictly cheaper and the cost model
+    // keeps it.
+    let (b, m, n) = if la_words <= 94_166 && lb_words <= 94_166 {
+        (92u32, (la_words as u64 * bits + 91) / 92, (lb_words as u64 * bits + 91) / 92)
+    } else {
+        (64u32, la_words as u64, lb_words as u64)
+    };
     let t = m.checked_add(n)?.checked_sub(1)?;
     if t > MAX_LEN_POINTS {
         return None;
@@ -279,7 +286,7 @@ pub(crate) fn plan_four_prime(la_words: usize, lb_words: usize, op: Op) -> Optio
         return None;
     }
     Some(Plan {
-        b: 92,
+        b,
         m: m as usize,
         n: n as usize,
         t: t as usize,
@@ -862,14 +869,16 @@ fn pack_operand(out: &mut [f64], src: &[Word], b: u32, len: usize, field: Field)
     } else if b == 92 {
         pack92(out, src, field);
     } else {
+        // The two-prime planner's narrow widths (40..45): plain
+        // bit-slicing, exact in binary64 well past 53 bits of range.
         crate::arch::pack::pack(out, src, b, len);
     }
     debug_assert!(out[len..].iter().all(|&x| x == 0.0));
 }
 
-/// Pack 92-bit digits (`b = 92`) into canonical `[0, p)` residues, for
-/// the four-prime capacity. Digit `i` is the bit slice `[92i, 92i + 92)`
-/// of the little-endian operand — spanning two words — split as
+/// Pack 92-bit digits into canonical `[0, p)` residues, for the
+/// four-prime win band. Digit `i` is the bit slice `[92i, 92i + 92)` of
+/// the little-endian operand — spanning up to three words — split as
 /// `a * 2^50 + b0` (`a < 2^42`, `b0 < 2^50`) and reduced through the
 /// prime's own fold constant: `2^50 ≡ 2^50 - p (mod p)`, so
 /// `digit ≡ a * (2^50 - p) + b0 (mod p)` — one exact `u128` remainder
@@ -920,11 +929,27 @@ fn pack64(out: &mut [f64], words: &[Word], field: Field) {
     let p = field.modulus();
     let d = (1u64 << 50) - field.modulus_u64();
     let lo_mask = (1u64 << 50) - 1;
+    // The folded value `v = lo50 + hi14 * d` stays below `3p` while
+    // `d < 2^37` (P0/P1/P2), and below `~5p` for the fourth prime whose
+    // `d = 63 * 2^32 - 1 ~ 2^38` (used only by the four-prime capacity
+    // fallback): six conditional subtractions canonicalize both.
     for (i, &w) in words.iter().enumerate() {
         let x = w as u64;
-        let v = (x & lo_mask) + (x >> 50) * d; // < 3p < 2^52
-        debug_assert!(v < 3 * (p as u64));
+        let v = (x & lo_mask) + (x >> 50) * d; // < 5p < 2^53
+        debug_assert!(v < 5 * (p as u64));
         let mut r = v as f64;
+        if r >= p {
+            r -= p;
+        }
+        if r >= p {
+            r -= p;
+        }
+        if r >= p {
+            r -= p;
+        }
+        if r >= p {
+            r -= p;
+        }
         if r >= p {
             r -= p;
         }
@@ -2266,14 +2291,18 @@ mod tests {
         assert_eq!((p.b, p.k, p.m, p.n), (92, 4, 696, 696));
         assert_eq!(p.t, 1391);
         assert_eq!(p.len, 2048);
-        // The coefficient bound caps the smaller operand at 65507 digits
-        // (94166 words); one word more overflows the 200-bit capacity.
+        // The 92-bit width caps the smaller operand at 65507 digits
+        // (94166 words); one word more narrows the packing to whole
+        // 64-bit words, whose capacity (t < 2^72) covers every
+        // allocatable shape — the ceiling is `MAX_LEN_POINTS` instead.
         let words_max = (u128::from(FOUR_PRIME_COEFF_BOUND) * 92 / 64) as usize;
-        assert!(
-            plan_four_prime(words_max, words_max, Op::Mul).is_some(),
-            "the bound's word count plans"
-        );
-        assert!(plan_four_prime(words_max + 1, words_max + 1, Op::Mul).is_none());
+        let p = plan_four_prime(words_max, words_max, Op::Mul).unwrap();
+        assert_eq!(p.b, 92, "the bound's word count keeps the 92-bit width");
+        let p = plan_four_prime(words_max + 1, words_max + 1, Op::Mul).unwrap();
+        assert_eq!(p.b, 64, "one word more narrows to whole-word digits");
+        // Past `MAX_LEN_POINTS` (t = m + n - 1 over ~2^31-word operands)
+        // no plan exists; the alternative there is the Toom-4 ladder.
+        assert!(plan_four_prime(1 << 33, 1 << 33, Op::Mul).is_none());
         // Zero operands plan to nothing.
         assert!(plan_four_prime(0, 5, Op::Mul).is_none());
         assert!(plan_four_prime(5, 0, Op::Mul).is_none());
@@ -2359,6 +2388,53 @@ mod tests {
             *limb = u64::MAX;
         }
         v
+    }
+
+    #[test]
+    fn test_four_prime_fallback_width_pipeline() {
+        // The b = 64 capacity fallback only triggers past the 92-bit
+        // capacity; run its pipeline directly against the schoolbook at
+        // shapes small enough for a fast reference.
+        for &(la, lb) in &[
+            (8usize, 8),
+            (8, 17),
+            (17, 17),
+            (23, 17),
+            (40, 17),
+            (23, 40),
+            (40, 40),
+            (64, 64),
+            (100, 37),
+        ] {
+            let plan = Plan {
+                b: 64,
+                m: la,
+                n: lb,
+                t: la + lb - 1,
+                len: (la + lb - 1).max(2).next_power_of_two(),
+                k: 4,
+                op: Op::Mul,
+            };
+            let mut state = 0x4b1d_5eafu64;
+            let mut random_words = |count: usize| -> Vec<Word> {
+                (0..count)
+                    .map(|_| {
+                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        state
+                    })
+                    .collect()
+            };
+            let a = random_words(la);
+            let bw = random_words(lb);
+            let layout = memory_requirement_plan(&plan, la + lb);
+            let mut alloc = MemoryAllocation::new(layout);
+            let mut memory = alloc.memory();
+            let mut got = vec![0 as Word; la + lb];
+            let carry = add_signed_product(&mut got, Sign::Positive, &a, &bw, &plan, &mut memory);
+            assert_eq!(carry, 0, "4p b=64 {la}x{lb}");
+            let expected = schoolbook_mul(&a, &bw);
+            assert_eq!(got, words_from_digits(&expected), "4p b=64 {la}x{lb}");
+        }
     }
 
     #[test]

@@ -506,7 +506,11 @@ mod fma {
             return None;
         }
         let plan = fma_ntt::plan_four_prime(a, b, fma_ntt::Op::Mul)?;
-        if !plan.utilized() {
+        // The 92-bit width keeps its measured 5/8 fill floor. The
+        // narrower fallback widths (b < 92) exist to cover shapes past
+        // the three-prime capacity ceiling, where the alternative is the
+        // Toom-4 ladder — no floor there.
+        if plan.b == 92 && !plan.utilized() {
             return None;
         }
         Some(plan)
@@ -636,6 +640,13 @@ mod fma {
             assert!(four_prime_window(45_000, 45_000).is_some());
             assert!(four_prime_window(47_000, 47_000).is_some());
             assert!(four_prime_window(49_200, 49_200).is_none()); // util 52% < 5/8
+                                                                  // Past the 92-bit capacity (94166 words) the width falls back
+                                                                  // (84/88/91) and the window admits without the fill floor:
+                                                                  // the alternative is the Toom-4 ladder, hopeless at these
+                                                                  // sizes.
+            assert!(four_prime_window(94_200, 94_200).is_some());
+            assert!(four_prime_window(100_000, 100_000).is_some());
+            assert!(four_prime_window(1_000_000, 1_000_000).is_some());
             assert!(four_prime_window(1_000, 1_000).is_none()); // below the floor
             assert!(four_prime_window(24_000, 11_000).is_none()); // in band
                                                                   // The chunked shapes and the Toom-4x2 band never route to the
