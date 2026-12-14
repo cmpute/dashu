@@ -94,7 +94,6 @@ pub fn add_signed_mul(
     sign: Sign,
     a: &[Word],
     b: &[Word],
-    allow_fft: bool,
     memory: &mut Memory,
 ) -> SignedWord {
     assert!(a.len() >= b.len() && b.len() >= MIN_LEN && c.len() == a.len() + b.len());
@@ -133,11 +132,10 @@ pub fn add_signed_mul(
 
     // Evaluate at inf: V(inf) = x3 * y1 (z4).
     let (vinf, mut memory) = memory.allocate_slice_fill(s + t, 0);
-    debug_assert_zero!(if allow_fft {
-        mul::add_signed_mul(&mut vinf[..], Positive, x3, y1, &mut memory)
-    } else {
-        mul::add_signed_mul_below_fft(&mut vinf[..], Positive, x3, y1, &mut memory)
-    });
+    // the evaluation children always dispatch below the transform tier:
+    // their budgets (this function's own, threaded with the context flag)
+    // price them on the ladder
+    debug_assert_zero!(mul::add_signed_mul_below_fft(&mut vinf[..], Positive, x3, y1, &mut memory));
 
     let (pv1, mut memory) = memory.allocate_slice_fill(2 * n + 3, 0); // -> V(1), then z2
     let (pvm1, mut memory) = memory.allocate_slice_fill(2 * n + 3, 0); // -> |V(-1)|
@@ -161,16 +159,20 @@ pub fn add_signed_mul(
         let (bsm1, mut memory) = memory.allocate_slice_copy_fill(n + 1, y0, 0);
         let sy = add::sub_in_place_with_sign(&mut bsm1[..], y1);
         sigma1 = sx * sy;
-        debug_assert_zero!(if allow_fft {
-            mul::add_signed_mul(&mut pv1[..], Positive, as1, bs1, &mut memory)
-        } else {
-            mul::add_signed_mul_below_fft(&mut pv1[..], Positive, as1, bs1, &mut memory)
-        });
-        debug_assert_zero!(if allow_fft {
-            mul::add_signed_mul(&mut pvm1[..], Positive, asm1, bsm1, &mut memory)
-        } else {
-            mul::add_signed_mul_below_fft(&mut pvm1[..], Positive, asm1, bsm1, &mut memory)
-        });
+        debug_assert_zero!(mul::add_signed_mul_below_fft(
+            &mut pv1[..],
+            Positive,
+            as1,
+            bs1,
+            &mut memory
+        ));
+        debug_assert_zero!(mul::add_signed_mul_below_fft(
+            &mut pvm1[..],
+            Positive,
+            asm1,
+            bsm1,
+            &mut memory
+        ));
         // o1 = (V(1) - sigma1*|V(-1)|)/2 = z1 + z3; pv1 -> z2.
         o1.copy_from_slice(pv1);
         debug_assert_zero!(add::add_signed_in_place(&mut o1[..], -sigma1, pvm1));
@@ -190,11 +192,13 @@ pub fn add_signed_mul(
         as2[n] += mul::add_mul_word_in_place(&mut as2[..n], 8, x3);
         let (bs2, mut memory) = memory.allocate_slice_copy_fill(n + 1, y0, 0);
         bs2[n] = mul::add_mul_word_in_place(&mut bs2[..n], 2, y1);
-        debug_assert_zero!(if allow_fft {
-            mul::add_signed_mul(&mut pv2[..], Positive, as2, bs2, &mut memory)
-        } else {
-            mul::add_signed_mul_below_fft(&mut pv2[..], Positive, as2, bs2, &mut memory)
-        });
+        debug_assert_zero!(mul::add_signed_mul_below_fft(
+            &mut pv2[..],
+            Positive,
+            as2,
+            bs2,
+            &mut memory
+        ));
         debug_assert_zero!(add::sub_in_place(&mut pv2[..], v0));
         {
             // pv2 -= 16 * vinf; 16 * vinf may span s + t + 1 words, so the
@@ -288,7 +292,7 @@ mod tests {
         let layout = memory_chain_budget_with(xs, ys, true);
         let mut alloc = crate::memory::MemoryAllocation::new(layout);
         let mut memory = alloc.memory();
-        let carry = add_signed_mul(&mut c, Positive, &a, &b, true, &mut memory);
+        let carry = add_signed_mul(&mut c, Positive, &a, &b, &mut memory);
         assert_eq!(carry, 0);
         assert_eq!(&c[..], &expected[..], "toom42 mismatch at {xs}x{ys}");
     }
@@ -330,7 +334,7 @@ mod tests {
         let layout = memory_chain_budget_with(256, 128, true);
         let mut alloc = crate::memory::MemoryAllocation::new(layout);
         let mut memory = alloc.memory();
-        let carry = add_signed_mul(&mut c, Positive, &a, &b, true, &mut memory);
+        let carry = add_signed_mul(&mut c, Positive, &a, &b, &mut memory);
         assert_eq!(carry, 0);
         assert_eq!(&c[..], &expected[..]);
     }
@@ -343,10 +347,10 @@ mod tests {
         let layout = memory_chain_budget_with(400, 200, true);
         let mut alloc = crate::memory::MemoryAllocation::new(layout);
         let mut memory1 = alloc.memory();
-        let _c = add_signed_mul(&mut c, Positive, &a, &b, true, &mut memory1);
+        let _c = add_signed_mul(&mut c, Positive, &a, &b, &mut memory1);
         let mut alloc2 = crate::memory::MemoryAllocation::new(layout);
         let mut memory2 = alloc2.memory();
-        let _c = add_signed_mul(&mut c, Negative, &a, &b, true, &mut memory2);
+        let _c = add_signed_mul(&mut c, Negative, &a, &b, &mut memory2);
         assert!(c.iter().all(|&w| w == 0));
     }
 
@@ -454,7 +458,7 @@ mod tests {
             });
             let t_42 = time(&mut |mem| {
                 c1.fill(0);
-                let _c = add_signed_mul(&mut c1, Positive, &a, &b, true, mem);
+                let _c = add_signed_mul(&mut c1, Positive, &a, &b, mem);
             });
 
             assert_eq!(&c0[..], &c1[..], "mismatch at {xs}x{ys}");

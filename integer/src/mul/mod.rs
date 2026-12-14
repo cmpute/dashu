@@ -829,8 +829,7 @@ fn dispatch<'a>(
     // FMA-NTT where it is available, the SS FFT otherwise (see
     // `transform`). The engines are substitutes, so a shape the target's
     // engine rejects falls through to the Toom-4x2 band and the ladder,
-    // never to another transform engine. Inside an SS computation the tier
-    // is barred entirely (see [`FftBarGuard`]).
+    // never to another transform engine.
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
     if allow_fft {
         if let Some(plan) = transform::candidate(a.len(), b.len(), transform::Op::Mul) {
@@ -844,7 +843,7 @@ fn dispatch<'a>(
         && b.len() <= THRESHOLD_TOOM42_MAX_DEFAULT
         && toom_4_2::in_band(a.len(), b.len())
     {
-        toom_4_2::add_signed_mul(c, sign, a, b, allow_fft, memory)
+        toom_4_2::add_signed_mul(c, sign, a, b, memory)
     } else if b.len() <= threshold::simple() {
         simple::add_signed_mul(c, sign, a, b, memory)
     } else if b.len() <= threshold::karatsuba() {
