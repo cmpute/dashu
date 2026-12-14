@@ -177,6 +177,27 @@
   `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
+- The FMA-NTT's modular product rounds its quotient with one fused
+  multiply-add against the binary64 integer boundary `2^52` instead of a
+  rounding instruction: `fma(h, 1/p, 2^52) − 2^52` is exactly
+  `round_ties_even(h · 1/p)` because the sum lies where the ulp is 1, and
+  it rounds the *exact* product (the old form pre-rounded it first), which
+  also tightens the mulmod error budget (worst quotient deviation
+  0.6875 instead of 0.8125). Measured 8% faster per fused-multiply-add
+  primitive in isolation and codegen-neutral in the butterfly sweeps
+  (whose bound lies elsewhere); AVX2 codegen no longer contains the
+  microcoded `vroundpd`.
+- The DIF butterflies bias their difference by `p` (`u − v + p ∈ (0, 2p)`)
+  and pass it as `mulmod`'s first operand, whose budget admits a `2p` value
+  (`|q − a·b/p| < 3/4` and the biased sum stays under `2^53`): the
+  difference's reduction rides inside the product instead of paying its own
+  compare-plus-blend, so the DIF stage loop runs two `vblendvpd` per
+  butterfly pair instead of three. Bit-exact (the DIF butterfly stays
+  self-canonical; the DIT butterfly cannot do the same — its difference is
+  taken after the multiply, and a biased upper half would re-enter the next
+  stage's `addmod` through the even sub-block). Measured 0-5% faster on the
+  sweep itself; a documented sweep-interleaving experiment (both primes in
+  one loop) measured slower and is recorded in the transform module docs.
 - Manually unroll the schoolbook sweep kernels (`add/sub_mul_dword_same_len_in_place`,
   `add/sub_mul_word_same_len_in_place`) 8 words per iteration via `chunks_exact` with a
   scalar remainder, shortening the plain one-word-per-iteration loops that LLVM leaves
