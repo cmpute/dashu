@@ -2771,6 +2771,169 @@ mod tests {
         }
     }
 
+    /// The eight-prime candidates' measured crossover against the routed
+    /// dispatch, same binary, interleaved rounds (best of the timed
+    /// rounds; Ryzen 5 7535U class machine):
+    ///
+    /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::crossover_fma_ntt_8x192 -- --ignored --nocapture --exact`
+    #[test]
+    #[ignore]
+    #[allow(clippy::let_underscore_must_use)]
+    #[cfg(feature = "std")]
+    fn crossover_fma_ntt_8x192() {
+        use crate::memory::MemoryAllocation;
+        use crate::mul::transform::TransformPlan;
+        use crate::Sign::Positive;
+        use std::time::Instant;
+
+        let mut state = 0xAB_CD_12_34u64;
+        let mut words = |n: usize, salt: u64| -> Vec<Word> {
+            (0..n)
+                .map(|i| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(salt);
+                    (state >> 11) ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                })
+                .collect()
+        };
+        eprintln!("--- chunked (8p whole-divisor vs routed 2p chunked) ---");
+        // The measured sample set: the doc's chunked rows, the win
+        // points' neighbors, and the 4:1 band at increasing short sides.
+        for &(la, lb) in &[
+            (12_000usize, 4_000usize),
+            (4_000, 1_000),
+            (8_000, 2_000),
+            (12_000, 3_000),
+            (16_000, 4_000),
+            (40_000, 4_000),
+            (48_000, 8_000),
+            (160_000, 8_000),
+            (48_000, 12_000),
+            (84_000, 12_000),
+            (72_000, 12_000),
+            (36_000, 9_000),
+            (96_000, 24_000),
+            (84_000, 24_000),
+            (108_000, 24_000),
+            (120_000, 24_000),
+            (96_000, 16_000),
+            (96_000, 32_000),
+            (80_000, 20_000),
+        ] {
+            let (a, b) = (words(la, 11), words(lb, 17));
+            let plan8 = match plan_chunked_8(la, lb) {
+                Some(p) => p,
+                None => {
+                    eprintln!("{}x{}: no whole-divisor 8p plan", la, lb);
+                    continue;
+                }
+            };
+            let plan2 = plan_chunked(la, lb).expect("2p chunked plan");
+            let layout = crate::memory::max_layout(
+                memory_requirement_chunked_plan(&plan2, la, lb),
+                memory_requirement_chunked_plan(&plan8, la, lb),
+            );
+            let mut t2 = f64::MAX;
+            let mut t8 = f64::MAX;
+            for round in 0..10 {
+                for (slot, plan) in [(0usize, &plan2), (1usize, &plan8)] {
+                    let mut alloc = MemoryAllocation::new(layout);
+                    let mut memory = alloc.memory();
+                    let mut c = vec![0 as Word; la + lb];
+                    let t = Instant::now();
+                    let _ = if slot == 0 {
+                        add_signed_product_chunked(&mut c, Positive, &a, &b, plan, &mut memory)
+                    } else {
+                        add_signed_product_chunked_8(&mut c, Positive, &a, &b, plan, &mut memory)
+                    };
+                    let dt = t.elapsed().as_secs_f64() * 1e3;
+                    if round >= 2 {
+                        if slot == 0 {
+                            t2 = t2.min(dt);
+                        } else {
+                            t8 = t8.min(dt);
+                        }
+                    }
+                }
+            }
+            println!(
+                "{}x{}: 2p W={} L={} {:.1} ms | 8p W={} L={} {:.1} ms ({:.3}x)",
+                la,
+                lb,
+                plan2.chunk_words,
+                plan2.len,
+                t2,
+                plan8.chunk_words,
+                plan8.len,
+                t8,
+                t8 / t2
+            );
+        }
+
+        eprintln!("--- balanced (forced 8p vs routed winner) ---");
+        for &side in &[
+            12_000usize,
+            16_000,
+            18_000,
+            24_000,
+            36_000,
+            45_000,
+            47_000,
+            48_000,
+            72_000,
+            96_000,
+            130_000,
+            180_000,
+        ] {
+            let (a, b) = (words(side, 23), words(side, 29));
+            let plan8 = plan_eight_prime(side, side, Op::Mul).expect("8p balanced feasible");
+            let routed =
+                crate::mul::transform::candidate(side, side, crate::mul::transform::Op::Mul)
+                    .expect("routed plan");
+            let routed = match routed {
+                TransformPlan::Fma(crate::mul::fma_ntt::FmaPlan::Balanced(p)) => p,
+                other => panic!("routed to the wrong engine: {other:?}"),
+            };
+            let layout = crate::memory::max_layout(
+                memory_requirement_plan(&routed, 2 * side),
+                memory_requirement_plan(&plan8, 2 * side),
+            );
+            let mut t_routed = f64::MAX;
+            let mut t8 = f64::MAX;
+            for round in 0..10 {
+                for slot in 0..2 {
+                    let mut alloc = MemoryAllocation::new(layout);
+                    let mut memory = alloc.memory();
+                    let mut c = vec![0 as Word; 2 * side];
+                    let t = Instant::now();
+                    if slot == 0 {
+                        let _ = add_signed_product(&mut c, Positive, &a, &b, &routed, &mut memory);
+                    } else {
+                        let _ = add_signed_product(&mut c, Positive, &a, &b, &plan8, &mut memory);
+                    }
+                    let dt = t.elapsed().as_secs_f64() * 1e3;
+                    if round >= 2 {
+                        if slot == 0 {
+                            t_routed = t_routed.min(dt);
+                        } else {
+                            t8 = t8.min(dt);
+                        }
+                    }
+                }
+            }
+            println!(
+                "{}x{}: routed k={} L={} {:.1} ms | 8p L={} {:.1} ms ({:.3}x)",
+                side,
+                side,
+                routed.k,
+                routed.len,
+                t_routed,
+                plan8.len,
+                t8,
+                t8 / t_routed
+            );
+        }
+    }
+
     fn run_mul_3p(a: &[Word], b: &[Word]) -> Vec<Word> {
         let plan = plan_three_prime(a.len(), b.len(), Op::Mul).expect("3-prime plan feasible");
         let layout = memory_requirement_plan(&plan, a.len() + b.len());
@@ -3208,7 +3371,6 @@ mod tests {
     /// shapes, and the capacity boundary.
     #[test]
     fn test_plan_eight_prime_shapes() {
-        use field::banked::{P4 as _, P5 as _, P6 as _, P7 as _};
         let p = plan_eight_prime(3, 3, Op::Mul).unwrap();
         assert_eq!((p.b, p.k, p.m, p.n, p.t), (192, 8, 1, 1, 1));
         let p = plan_eight_prime(1000, 1000, Op::Mul).unwrap();

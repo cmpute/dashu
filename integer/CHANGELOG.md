@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Fixed
+- The FMA-NTT's `pack92` could emit non-canonical residues: the low 50
+  bits of a 92-bit slice are whole-word-sourced and can already reach `p`
+  (up to ~2.4e-4 of digits on the second prime), and the sum with the
+  unreduced high-half remainder reaches `~2.06p` — past what the single
+  trailing conditional subtraction canonicalizes. The low half is reduced
+  first, keeping the post-add sum under `2p`; the deterministic
+  counterexample (high half `p / d`, low half `2^50 - 1`) is pinned by a
+  unit test alongside a random sweep against the per-digit oracle.
 - The FMA-NTT's `pack64` could emit non-canonical residues: the double
   fold's second pass lands in `[p, 2p)` for a sliver of words — the high
   half at the top of a length window, or a whole-word digit whose low 50
@@ -185,6 +193,26 @@
   `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
+- An eight-prime 8x192 FMA-NTT pipeline is implemented behind the forced
+  planners (no default-dispatch routing): the primes `p4..p7` =
+  (261906/261855/261837/261825)·2³² + 1 extend the screened set (all
+  carry `3 | p − 1`, screen-pinned like the rest; selection notes and
+  bit patterns in `mul::fma_ntt::field`). 192-bit digits (three whole
+  words) pack through four exact 48-bit halves; the reconstruction is a
+  direct CRT (`u_i = r_i·C_i mod p_i` lanes, a seven-limb `Σ u_i·Q_i`
+  accumulator under `8P < 2^403`, reduced by 4P/2P/P); the chunked
+  variant accepts whole-divisor chunk widths only. Measured
+  (same-binary A/B, Ryzen 5 7535U, best of 8; the
+  `crossover_fma_ntt_8x192` probe pins 31 shapes): the balanced 8x192
+  pipeline loses to the routed winner everywhere measured (best cases
+  −2..−3% behind at 18000²/36000²/72000², −16..−37% at the other eight
+  shapes); the chunked variant wins only where the two-prime chunked
+  plan carries a large misaligned tail (48000×12000 −16%, 84000×12000
+  −15%, 96000×24000 −27%, 108000×24000 −37%) and loses its neighbors —
+  the wins are sporadic rather than a stable band, and the three-sample
+  ≥5% window gate is not met, so nothing is routed. The capacity (65166
+  digits = 195498-word short side) roughly doubles the four-prime
+  92-bit band's ceiling if a use for it appears.
 - The FMA-NTT's third and fourth primes are re-selected by an exhaustive
   screen (`p = k * 2^32 + 1`, `2^49 < p < 2^50`, `3 | k`, candidates in
   descending `p`, each screened by the rounding error of its binary64
