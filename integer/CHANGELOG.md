@@ -192,11 +192,13 @@
   already banked; the 92-bit digits pack through the prime's own fold
   constant (one exact u128 remainder per digit — 92 bits exceed binary64's
   exact range), and the 200-bit CRT reconstruction stays scalar in four
-  limbs. Note `pack64` now canonicalizes its folded residue with six
-  conditional subtractions: the fourth prime's fold constant is
-  `63 * 2^32 - 1 ~ 2^38`, so the folded value reaches `~5p` — the two
-  subtractions the three-prime packing needs would leave it non-canonical
-  there.
+  limbs. Note `pack64` now folds twice
+  (`v = lo50 + hi14·d`, then `v = v·lo50' + v·hi14'·d` on the folded
+  value): the fourth prime's fold constant is `63 * 2^32 - 1 ~ 2^38`, so
+  the single-fold value reaches `~5p` — beyond what the two conditional
+  subtractions the three-prime packing uses can canonicalize; the second
+  fold brings every prime's residue under `p` directly, replacing those
+  subtractions (and costing a handful of extra integer ops per word).
 - The FMA-NTT's transform tier picks between its two-prime and three-prime
   pipelines with a cost model (`k * (L/2) * log2(L)`, continuous log: the
   radix-3 stage of a mixed length counts as one extra level) instead of

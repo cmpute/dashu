@@ -926,38 +926,22 @@ fn pack92(out: &mut [f64], src: &[Word], field: Field) {
 // The widening cast is a no-op where this module compiles (64-bit words).
 #[allow(clippy::unnecessary_cast)]
 fn pack64(out: &mut [f64], words: &[Word], field: Field) {
-    let p = field.modulus();
-    let d = (1u64 << 50) - field.modulus_u64();
+    let p = field.modulus_u64();
+    let d = (1u64 << 50) - p;
     let lo_mask = (1u64 << 50) - 1;
-    // The folded value `v = lo50 + hi14 * d` stays below `3p` while
-    // `d < 2^37` (P0/P1/P2), and below `~5p` for the fourth prime whose
-    // `d = 63 * 2^32 - 1 ~ 2^38` (used only by the four-prime capacity
-    // fallback): six conditional subtractions canonicalize both.
+    // Two fold passes: `x ≡ lo50 + hi14 * d (mod p)`, and the folded
+    // value folds again the same way. The first pass leaves `v1 <
+    // 2^53` (exact in u64); the second pass's high half is at most 4,
+    // so `v2 <= 2^50 + 4*d < p` for every prime in the set — including
+    // the fourth, whose fold constant `d = 63 * 2^32 - 1 ~ 2^38` would
+    // leave the single-fold value near `5p` beyond the reach of a
+    // couple of conditional subtractions.
     for (i, &w) in words.iter().enumerate() {
         let x = w as u64;
-        let v = (x & lo_mask) + (x >> 50) * d; // < 5p < 2^53
-        debug_assert!(v < 5 * (p as u64));
-        let mut r = v as f64;
-        if r >= p {
-            r -= p;
-        }
-        if r >= p {
-            r -= p;
-        }
-        if r >= p {
-            r -= p;
-        }
-        if r >= p {
-            r -= p;
-        }
-        if r >= p {
-            r -= p;
-        }
-        if r >= p {
-            r -= p;
-        }
-        debug_assert!((0.0..p).contains(&r));
-        out[i] = r;
+        let v1 = (x & lo_mask) + (x >> 50) * d; // < 2^53, exact
+        let v = (v1 & lo_mask) + (v1 >> 50) * d; // < p
+        debug_assert!(v < p);
+        out[i] = v as f64;
     }
     out[words.len()..].fill(0.0);
 }
