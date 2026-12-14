@@ -38,7 +38,7 @@ use crate::add;
 use crate::arch::add::sub_with_borrow;
 use crate::arch::word::{SignedWord, Word};
 use crate::memory::{self, Memory, MemoryAllocation};
-use crate::mul::helpers::{self, bit_len};
+use crate::mul::helpers::{self, is_zero};
 use crate::mul::transform::CHUNKING_RATIO;
 use crate::mul::{self, threshold};
 use crate::sqr;
@@ -319,7 +319,7 @@ pub(crate) fn add_signed_mul(
     memory: &mut Memory,
 ) -> SignedWord {
     debug_assert!(a.len() >= b.len() && c.len() == a.len() + b.len());
-    if bit_len(a) == 0 || bit_len(b) == 0 {
+    if is_zero(a) || is_zero(b) {
         // Either operand is zero: the product contributes nothing.
         return 0;
     }
@@ -402,7 +402,7 @@ fn mul_with_spectrum(
     p: &Params,
     memory: &mut Memory,
 ) -> SignedWord {
-    if bit_len(a) == 0 {
+    if is_zero(a) {
         return 0;
     }
     let stride = p.s + 1;

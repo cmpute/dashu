@@ -7,18 +7,13 @@ use crate::{
     mul, Sign,
 };
 
-/// Bit length of the operand (excludes leading zero words; zero for an empty
-/// or all-zero operand).
+/// Whether the operand is zero. The operand slices are not always normalized
+/// (exponentiation squares fixed-size windows), so leading zero words are
+/// possible and the check must cover every word.
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-pub(crate) fn bit_len(words: &[Word]) -> u64 {
-    let leading_zeros = words.iter().rev().take_while(|&&w| w == 0).count();
-    let used = words.len() - leading_zeros;
-    if used == 0 {
-        return 0;
-    }
-    let hi_word = words[used - 1];
-    let hi_bits = Word::BITS - hi_word.leading_zeros();
-    (used as u64 - 1) * Word::BITS as u64 + hi_bits as u64
+#[must_use]
+pub(crate) fn is_zero(words: &[Word]) -> bool {
+    words.iter().all(|&w| w == 0)
 }
 
 /// c += sign * a * b

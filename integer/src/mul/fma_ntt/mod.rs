@@ -594,7 +594,7 @@ pub(crate) fn add_signed_product_chunked(
     // The plan must describe exactly these operand lengths.
     debug_assert_eq!(coeff_count(plan.chunk_words as u64 * u64::from(Word::BITS), plan.b), plan.m);
     debug_assert_eq!(coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.b), plan.n);
-    if crate::mul::helpers::bit_len(a) == 0 || crate::mul::helpers::bit_len(b) == 0 {
+    if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
         return 0;
     }
 
@@ -643,7 +643,7 @@ pub(crate) fn add_signed_product_chunked(
                           _b: &[Word],
                           _mem: &mut Memory|
      -> SignedWord {
-        if crate::mul::helpers::bit_len(a_chunk) == 0 {
+        if crate::mul::helpers::is_zero(a_chunk) {
             return 0;
         }
 
@@ -702,7 +702,7 @@ pub(crate) fn add_signed_product(
     debug_assert_eq!(coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.b), plan.n);
     // Reachable when callers pass conservatively-sized slices (e.g. modular
     // residues with leading zeros): a zero operand changes nothing.
-    if crate::mul::helpers::bit_len(a) == 0 || crate::mul::helpers::bit_len(b) == 0 {
+    if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
         return 0;
     }
     let prod_len = a.len() + b.len();
@@ -755,7 +755,7 @@ pub(crate) fn square_into_zeroed(
     debug_assert!(out.len() == 2 * a.len());
     debug_assert!(out.iter().all(|&v| v == 0));
     debug_assert_eq!(coeff_count(a.len() as u64 * u64::from(Word::BITS), plan.b), plan.m);
-    if crate::mul::helpers::bit_len(a) == 0 {
+    if crate::mul::helpers::is_zero(a) {
         return 0;
     }
     let prod_len = out.len();
