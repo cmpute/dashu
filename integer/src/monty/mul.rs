@@ -7,7 +7,7 @@ use crate::{
     cmp,
     error::panic_different_rings,
     helper_macros::{forward_modular_binop_to_assign, impl_modular_commutative_op_for_ref},
-    high::{mul_low_into, mul_low_memory_exact},
+    high::{mul_low_into, mul_low_memory_exact_prepared},
     memory::{self, Memory, MemoryAllocation},
     mul,
     primitive::{double_word, extend_word, locate_top_word_plus_one, split_dword},
@@ -164,42 +164,21 @@ fn product_fill_budget(s: usize) -> Layout {
 /// scratch.
 fn redc_mul_low_budget(s: usize) -> Layout {
     // Phase 2's `q·m` product runs the SS pipeline directly when the
-    // modulus's spectra are pre-transformed (bypassing the transform tier),
-    // so the direct SS budget must be covered on top of the generic one
-    // (on targets whose tier is the FMA-NTT the prepared route runs there
-    // and the generic tier budget already covers it).
-    #[cfg_attr(
-        any(
-            force_bits = "16",
-            target_pointer_width = "16",
-            all(
-                feature = "fma-ntt",
-                any(
-                    target_feature = "fma",
-                    all(target_arch = "aarch64", target_feature = "neon")
-                )
-            )
-        ),
-        allow(unused_mut)
-    )]
+    // modulus's spectrum is pre-transformed (bypassing the transform tier),
+    // whose budget is not the dispatcher's on every target: cover it too.
+    // Such a spectrum exists only above the SS threshold
+    // (`MontgomeryLargeRepr::new`).
     let mut product_scratch = mul::memory_requirement_exact(2 * s, s);
-    // (32-bit words keep the SS engine, where the mut is used)
-    #[cfg(all(
-        not(any(force_bits = "16", target_pointer_width = "16")),
-        not(all(
-            feature = "fma-ntt",
-            any(
-                target_feature = "fma",
-                all(target_arch = "aarch64", target_feature = "neon")
-            )
-        ))
-    ))]
-    {
-        product_scratch =
-            memory::max_layout(product_scratch, crate::mul::ss::memory_requirement_exact(2 * s, s));
+    if s > mul::threshold::ss() {
+        product_scratch = memory::max_layout(
+            product_scratch,
+            crate::mul::ss::memory_requirement_prepared(2 * s, s),
+        );
     }
+    // Phase 1's low window may likewise run against the ring's other
+    // prepared spectrum.
     memory::max_layout(
-        memory::add_layout(memory::array_layout::<Word>(s), mul_low_memory_exact(s, s, s)),
+        memory::add_layout(memory::array_layout::<Word>(s), mul_low_memory_exact_prepared(s, s, s)),
         memory::add_layout(memory::array_layout::<Word>(3 * s), product_scratch),
     )
 }
@@ -718,13 +697,6 @@ mod tests {
     /// product buffer, across sizes around the dispatch boundaries of the two products
     /// it makes (the low-window sweep, Karatsuba/Toom and the transform kernels).
     #[test]
-    #[cfg(not(all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        )
-    )))]
     fn test_redc_mul_low_matches_fused() {
         // `[a, b]` operand pairs: dense, unbalanced-shape and sparse-valued cases.
         let pairs_of = |m: &UBig, words: usize| {
@@ -801,13 +773,6 @@ mod tests {
     /// [`new_with_spectra`](crate::monty::MontgomeryRepr::new_with_spectra) **and** the mul_low REDC's
     /// products dispatch to the transform kernels; plain rings never carry them.
     #[test]
-    #[cfg(not(all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        )
-    )))]
     fn test_prepared_spectra_engagement() {
         let fft_threshold = crate::mul::threshold::ss();
         let mut words_list = alloc::vec![3usize, 40, 400, 4200];

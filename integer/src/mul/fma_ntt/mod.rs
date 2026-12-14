@@ -493,6 +493,59 @@ fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedP
     best.map(|(_, plan)| plan)
 }
 
+/// The backend's two pipelines, as the transform tier routes them: the
+/// engine's share of a `TransformPlan`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FmaPlan {
+    /// A single convolution ([`add_signed_product`], [`square_into_zeroed`]).
+    Balanced(Plan),
+    /// The chunked pipeline for heavily unbalanced products
+    /// ([`add_signed_product_chunked`]).
+    Chunked(ChunkedPlan),
+}
+
+impl FmaPlan {
+    /// `c += sign * a * b` with `a >= b`, under this plan.
+    #[must_use]
+    pub(crate) fn execute(
+        &self,
+        c: &mut [Word],
+        sign: Sign,
+        a: &[Word],
+        b: &[Word],
+        memory: &mut Memory<'_>,
+    ) -> SignedWord {
+        match self {
+            FmaPlan::Balanced(plan) => add_signed_product(c, sign, a, b, plan, memory),
+            FmaPlan::Chunked(plan) => add_signed_product_chunked(c, sign, a, b, plan, memory),
+        }
+    }
+
+    /// `out = a * a` with `out` pre-zeroed, under this plan. A square's
+    /// ratio is 1: the chunked pipeline's window never claims one.
+    #[must_use]
+    pub(crate) fn execute_sqr(
+        &self,
+        out: &mut [Word],
+        a: &[Word],
+        memory: &mut Memory<'_>,
+    ) -> SignedWord {
+        match self {
+            FmaPlan::Balanced(plan) => square_into_zeroed(out, a, plan, memory),
+            FmaPlan::Chunked(_) => unreachable!("squares are never routed to the chunked pipeline"),
+        }
+    }
+
+    /// Exact scratch budget of this plan for operands of `a` and `b` words;
+    /// engine-for-engine the twin of [`FmaPlan::execute`].
+    pub(crate) fn memory_requirement(&self, a: usize, b: usize) -> Layout {
+        match self {
+            FmaPlan::Balanced(plan) => memory_requirement_plan(plan, a + b),
+            FmaPlan::Chunked(plan) => memory_requirement_chunked_plan(plan, a, b),
+        }
+    }
+}
+
 /// Exact scratch budget of one [`add_signed_product_chunked`] call with
 /// this shape: the long-lived spectra and the persistent stage twiddle
 /// tables (both primes' b-hat plus a forward/inverse table pair), the

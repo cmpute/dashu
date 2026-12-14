@@ -34,32 +34,20 @@ const_assert!(THRESHOLD_TOOM4_MUL_DEFAULT + 1 >= toom_4::MIN_LEN);
 const_assert!(THRESHOLD_TOOM4_MUL_DEFAULT > THRESHOLD_KARATSUBA_DEFAULT);
 
 /// Smaller operand length at or above which products go to the transform
-/// tier's SS engine (on targets where the SS FFT is the tier's engine):
-/// balanced shapes in one transform, heavily unbalanced ones chunked
+/// tier's SS engine, the base engine of every target with at least 32-bit
+/// words: balanced shapes in one transform, heavily unbalanced ones chunked
 /// against the short operand's prepared spectrum. Calibrated against the
-/// Toom-4 ladder (the `crossover_ss` and `crossover_ss_sqr` benches); on
-/// targets with the FMA-NTT engine the tier follows the FMA windows
-/// instead, so this value only gates the SS paths and the Toom-4x2 band's
-/// upper edge below.
+/// Toom-4 ladder (the `crossover_ss` and `crossover_ss_sqr` benches).
+/// Where the FMA-NTT is built its windows go first; the value is also the
+/// Toom-4x2 band's upper edge.
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 const THRESHOLD_SS_NTT_DEFAULT: usize = 2_500;
-/// The tier's SS engine is compiled out on 16-bit word targets — use
-/// `usize::MAX` so no gate ever engages it.
+/// The SS engine is compiled out on 16-bit word targets — use `usize::MAX`
+/// so no gate ever engages it.
 #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
 const THRESHOLD_SS_NTT_DEFAULT: usize = usize::MAX;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 const_assert!(THRESHOLD_SS_NTT_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
-
-/// The Toom-4x2 band's upper edge (what the transform tier's threshold
-/// used to provide): band shapes past it belong to the transform tier's
-/// engine or, where that engine's windows reject them, to the chunked
-/// Toom-4 ladder.
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-const THRESHOLD_TOOM42_MAX_DEFAULT: usize = 4_000;
-#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-const THRESHOLD_TOOM42_MAX_DEFAULT: usize = usize::MAX;
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-const_assert!(THRESHOLD_TOOM42_MAX_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
 
 /// Smaller operand length at or above which products above the Toom-4x2
 /// band (2.5:1 to just under 3:1) go to the FMA-NTT backend instead of the
@@ -75,8 +63,8 @@ const_assert!(THRESHOLD_TOOM42_MAX_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
 const THRESHOLD_FMA_NTT_MUL_DEFAULT: usize = 700;
 
 /// Smaller operand length at or above which balanced products (ratio at or
-/// below 1.5:1) go to the FMA-NTT backend instead of the Toom-4/NTT tiers,
-/// and above which band products route even with a low-utilization
+/// below 1.5:1) go to the FMA-NTT backend instead of the Toom-4 ladder or
+/// the SS FFT, and above which band products route even with a low-utilization
 /// transform (see the FMA windows in `transform`). Below this size the ladder
 /// measured faster even inside the near-full transform windows (1024 words
 /// at 5/8 utilization: 11% slower); the smallest admitted balanced shape
@@ -112,14 +100,11 @@ const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
 /// A tuning value only selects between algorithms, it must never make a product
 /// fail. Each value is therefore clamped to the range in which the kernel it
 /// gates accepts every operand it is handed: a kernel is never entered below its
-/// `MIN_LEN` (nor the schoolbook kernel above its `MAX_SMALLER_LEN`), and the
-/// transform threshold is not below the Toom-4 one, as the scratch budgets rely on
-/// the transform taking the longest operands only. The exceptions taken unclamped
-/// are `ntt_asym_min`, `ntt_asym_ratio`, `fma_ntt_mul` and `fma_ntt_chunked`:
-/// their uses combine them with saturating arithmetic, or gate the same value on
-/// both sides of the dispatch/budget/envelope trio (the FMA envelope takes the
-/// minimum across its windows), so an out-of-range value only skews the
-/// dispatch, it cannot overflow or underflow a budget.
+/// `MIN_LEN` (nor the schoolbook kernel above its `MAX_SMALLER_LEN`). The
+/// exceptions taken unclamped are `fma_ntt_mul` and `fma_ntt_chunked`: their
+/// uses gate the same value on both sides of the dispatch/budget/envelope trio
+/// (the FMA envelope takes the minimum across its windows), so an out-of-range
+/// value only skews the dispatch, it cannot overflow or underflow a budget.
 pub(crate) mod threshold {
     #[inline]
     pub fn simple() -> usize {
@@ -170,32 +155,23 @@ pub(crate) mod threshold {
         super::THRESHOLD_TOOM4_MUL_DEFAULT
     }
     /// Smaller operand length at or above which products go to the
-    /// transform tier's SS engine (on targets where the SS FFT is the
-    /// tier's engine): balanced shapes in one transform, heavily unbalanced
-    /// ones chunked against the short operand's prepared spectrum.
-    /// Tunable via `DASHU_THRESHOLD_SS_NTT`; the value only selects between
-    /// kernels, and the SS engine accepts every operand it is handed, so
-    /// no clamping is needed beyond a floor for degenerate sizes. On
-    /// targets whose tier is the FMA-NTT engine, the value still bounds
-    /// the Toom-4x2 band and the below-FFT ladder routing.
+    /// transform tier's SS engine: balanced shapes in one transform,
+    /// heavily unbalanced ones chunked against the short operand's prepared
+    /// spectrum. Tunable via `DASHU_THRESHOLD_SS_NTT`; the value only
+    /// selects between kernels, and the SS engine accepts every operand it
+    /// is handed, so no clamping is needed beyond a floor for degenerate
+    /// sizes. Where the FMA-NTT is built its windows go first; the value is
+    /// also the Toom-4x2 band's upper edge.
     #[inline]
     pub fn ss() -> usize {
-        // Nothing to tune where the tier is the FMA-NTT engine or on
-        // 16-bit words (the engine is compiled out).
+        // Read on 64-bit words only, where the calibration benches run.
         #[cfg(all(
             feature = "tuning",
             not(any(
                 force_bits = "16",
                 force_bits = "32",
                 target_pointer_width = "16",
-                target_pointer_width = "32",
-                all(
-                    feature = "fma-ntt",
-                    any(
-                        target_feature = "fma",
-                        all(target_arch = "aarch64", target_feature = "neon")
-                    )
-                )
+                target_pointer_width = "32"
             ))
         ))]
         {
@@ -211,21 +187,11 @@ pub(crate) mod threshold {
     /// the residue width a multiple `j` of the transform length (in words
     /// per 64 bits): `DASHU_SS_FORCE=9,17` pins a 512-point transform over
     /// 136-word residues regardless of what the planner would pick. Tuning
-    /// aid only; it matters on targets whose tier is the SS engine.
+    /// aid only.
     #[cfg(all(
         feature = "tuning",
         not(any(force_bits = "16", target_pointer_width = "16"))
     ))]
-    #[cfg_attr(
-        all(
-            feature = "fma-ntt",
-            any(
-                target_feature = "fma",
-                all(target_arch = "aarch64", target_feature = "neon")
-            )
-        ),
-        allow(dead_code)
-    )]
     #[inline]
     pub fn ss_force() -> Option<(usize, usize)> {
         let s = std::env::var("DASHU_SS_FORCE").ok()?;
@@ -313,18 +279,33 @@ pub(crate) mod threshold {
 mod fma_ntt_dispatch_tests {
     use super::*;
 
-    /// The exact budget chain must route exactly like the dispatcher:
-    /// routed shapes get the engine's budget, rejected shapes keep the
-    /// plain chain.
+    /// The exact budget chain must route exactly like the dispatcher: a
+    /// shape the FMA window claims gets the engine's budget, one it rejects
+    /// above the SS threshold gets the base engine's, and one rejected below
+    /// it keeps the plain chain.
     #[test]
     fn test_budget_chain_matches_dispatch() {
-        // routed: the chain must cover the engine's budget
+        // routed to the FMA-NTT: the chain must cover the engine's budget
         let plan = transform::candidate(2800, 2800, transform::Op::Mul).expect("measured window");
         let layout = memory_chain_budget(2800, 2800);
-        assert!(layout.size() >= transform::memory_requirement(&plan, 2800, 2800).size());
-        // rejected: the chain is whatever the ladder needs (no engine arm)
-        let layout = memory_chain_budget(1400, 1400);
-        assert!(layout.size() > 0);
+        assert!(
+            layout.size()
+                >= transform::memory_requirement(&plan, 2800, 2800, transform::Op::Mul).size()
+        );
+        // rejected by the FMA window (70% mixed utilization) but above the SS
+        // threshold: the base engine, at exactly its budget
+        assert!(matches!(
+            transform::candidate(2896, 2896, transform::Op::Mul),
+            Some(transform::TransformPlan::Ss)
+        ));
+        assert_eq!(
+            memory_chain_budget(2896, 2896).size(),
+            ss::memory_requirement_exact(2896, 2896).size()
+        );
+        // rejected below the SS threshold: the chain is whatever the ladder
+        // needs (no engine arm)
+        assert!(transform::candidate(1700, 1700, transform::Op::Mul).is_none());
+        assert!(memory_chain_budget(1700, 1700).size() > 0);
     }
 }
 
@@ -350,18 +331,10 @@ mod karatsuba;
 mod simple;
 /// Schönhage–Strassen integer-FFT backend: the transform butterflies are
 /// shift/add/sub only (no multiplications), and its pointwise products run on
-/// the kernels below it. The transform tier's engine on targets without the
-/// FMA-NTT.
-#[cfg(all(
-    not(any(force_bits = "16", target_pointer_width = "16")),
-    not(all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        )
-    ))
-))]
+/// the kernels below it. The transform tier's base engine (see `transform`);
+/// compiled out on 16-bit words, where no spectrum of a product worth a
+/// transform fits the address space.
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) mod ss;
 pub(crate) mod toom_3;
 mod toom_4;
@@ -372,17 +345,7 @@ mod toom_4_2;
 /// so every gate that would engage a prepared operand is always false), but
 /// the plumbing through the windowed kernels and the block division still
 /// type-checks.
-#[cfg(any(
-    force_bits = "16",
-    target_pointer_width = "16",
-    all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        )
-    )
-))]
+#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
 pub(crate) mod ss {
     #![allow(dead_code)] // the stub exists only so the plumbing type-checks
 
@@ -391,7 +354,13 @@ pub(crate) mod ss {
         memory::Memory,
         Sign,
     };
+    use alloc::alloc::Layout;
     use core::marker::PhantomData;
+
+    /// Never called on 16-bit-word targets.
+    pub fn memory_requirement_prepared(_a_len: usize, _b_len: usize) -> Layout {
+        unreachable!("the SS FFT is unavailable on 16-bit-word targets")
+    }
 
     /// Placeholder prepared operand; never constructed.
     pub struct PreparedOperand<'a> {
@@ -556,13 +525,12 @@ fn memory_chain_budget_with(a: usize, b: usize, allow_fft: bool) -> Layout {
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
     if allow_fft {
         if let Some(plan) = transform::candidate(a, b, transform::Op::Mul) {
-            return transform::memory_requirement(&plan, a, b);
+            return transform::memory_requirement(&plan, a, b, transform::Op::Mul);
         }
     }
     #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
     let _ = (a, b, allow_fft);
-    if b >= threshold::toom42_min() && b <= THRESHOLD_TOOM42_MAX_DEFAULT && toom_4_2::in_band(a, b)
-    {
+    if b >= threshold::toom42_min() && b <= threshold::ss() && toom_4_2::in_band(a, b) {
         return toom_4_2::memory_chain_budget_with(a, b);
     }
     let ladder = if b <= threshold::simple() {
@@ -596,16 +564,6 @@ fn memory_chain_budget_with(a: usize, b: usize, allow_fft: bool) -> Layout {
 /// budget of the very route [`add_signed_mul_below_fft`] runs (the SS
 /// engine's pointwise products price their scratch with this).
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-#[cfg_attr(
-    all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        )
-    ),
-    allow(dead_code)
-)]
 pub(crate) fn memory_requirement_exact_below_fft(a_len: usize, b_len: usize) -> Layout {
     memory_chain_budget_with(a_len.max(b_len), a_len.min(b_len), false)
 }
@@ -678,7 +636,7 @@ pub(crate) fn memory_chain_budget_envelope(total_cap: usize, smaller_cap: usize)
 ///
 /// Bounds shapes at a level whose dispatch either cannot re-enter the
 /// chunked FMA backend at all, or reaches it through a bound that already
-/// accounts for the re-entry. The integer NTT's nested chunk call is the
+/// accounts for the re-entry. The SS chunked pipeline's tail bound is the
 /// first kind: every shape inside it sits below the 2:1 ratio, where no
 /// chunked backend is reachable. The chunked FMA envelope's own nested
 /// tail bound is the second kind: its tails can keep the chunking ratio,
@@ -710,12 +668,12 @@ fn memory_chain_budget_envelope_inner(
         return memory::zero_layout();
     }
 
-    // The ladder is reachable at every smaller-side length: on targets
-    // whose tier is the SS FFT it takes everything below the SS threshold,
-    // and on FMA-NTT targets the FMA windows reject shapes of any size
-    // back to it. (The below-FFT budgets — the SS engine's pointwise
-    // products — use the exact [`memory_chain_budget_with`] instead, whose
-    // ladder arm is unbounded too.)
+    // The ladder is reachable at every smaller-side length: it takes
+    // everything below the SS threshold, and the FMA windows (where the
+    // engine is built) reject shapes of any size back to it. (The
+    // below-FFT budgets — the SS engine's pointwise products — use the
+    // exact [`memory_chain_budget_with`] instead, whose ladder arm is
+    // unbounded too.)
     let direct_cap = cap;
     let mut best = ladder_budget(direct_cap);
     if direct_cap >= threshold::toom42_min() {
@@ -723,9 +681,9 @@ fn memory_chain_budget_envelope_inner(
         best = memory::max_layout(best, band_budget_envelope(band_total));
     }
 
-    // The transform tier: the integer NTT arm (with its nested chunk-tail
-    // bound), the balanced FMA arm and the chunked FMA arm (flag-gated) —
-    // see `transform::envelope`.
+    // The transform tier: the SS arm (with its nested chunk-tail bound)
+    // and the FMA arms (the chunked one flag-gated) — see
+    // `transform::envelope`.
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
     {
         best = memory::max_layout(best, transform::envelope(total_cap, cap, include_chunked_fma));
@@ -789,16 +747,6 @@ pub fn add_signed_mul<'a>(
 /// two residues through the regular dispatcher, and this entry keeps such a
 /// product (whose shape can be above the SS threshold) from re-entering the
 /// transform that is asking for it.
-#[cfg_attr(
-    all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        )
-    ),
-    allow(dead_code)
-)]
 pub(crate) fn add_signed_mul_below_fft<'a>(
     c: &mut [Word],
     sign: Sign,
@@ -825,11 +773,9 @@ fn dispatch<'a>(
         mem::swap(&mut a, &mut b);
     }
 
-    // The transform tier: one ladder position, one engine per target — the
-    // FMA-NTT where it is available, the SS FFT otherwise (see
-    // `transform`). The engines are substitutes, so a shape the target's
-    // engine rejects falls through to the Toom-4x2 band and the ladder,
-    // never to another transform engine.
+    // The transform tier (see `transform`): the FMA-NTT's windows where
+    // the engine is built, then the SS FFT from its threshold up. A shape
+    // both leave falls through to the Toom-4x2 band and the ladder below.
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
     if allow_fft {
         if let Some(plan) = transform::candidate(a.len(), b.len(), transform::Op::Mul) {
@@ -840,7 +786,7 @@ fn dispatch<'a>(
     let _ = (allow_fft, &a, &b);
 
     if b.len() >= threshold::toom42_min()
-        && b.len() <= THRESHOLD_TOOM42_MAX_DEFAULT
+        && b.len() <= threshold::ss()
         && toom_4_2::in_band(a.len(), b.len())
     {
         toom_4_2::add_signed_mul(c, sign, a, b, memory)
@@ -909,11 +855,10 @@ fn add_signed_mul_same_len_dispatch(
     } else if n <= threshold::toom4() {
         toom_3::add_signed_mul_same_len(c, sign, a, b, memory)
     } else {
-        // The transform tier: one ladder position, one engine per target
-        // (see `mul::transform`). Equal-length shapes are never chunked
-        // and sit below the Toom-4x2 band, so the target engine's balanced
-        // window decides; a rejected shape falls through to the ladder
-        // below.
+        // The transform tier (see `mul::transform`): equal-length shapes
+        // are never chunked and sit below the Toom-4x2 band, so the
+        // engines' balanced windows decide; a shape they both leave falls
+        // through to the ladder below.
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
         if allow_fft {
             if let Some(plan) = transform::candidate(n, n, transform::Op::Mul) {
@@ -1089,8 +1034,10 @@ mod threshold_tests {
         }
     }
 
-    /// The chunked-SS asymmetric entry must agree with the chunked Toom-4
-    /// path it replaces, at a shape that exercises the dispatch gate.
+    /// The chunked-SS entry must agree with the chunked Toom-4 path it
+    /// replaces, at a shape the tier routes chunked, on exactly its own
+    /// budget (the entry itself, so that the check holds where the FMA-NTT
+    /// claims the shape first).
     #[test]
     #[cfg(all(
         feature = "std",
@@ -1098,14 +1045,7 @@ mod threshold_tests {
             force_bits = "16",
             force_bits = "32",
             target_pointer_width = "16",
-            target_pointer_width = "32",
-            all(
-                feature = "fma-ntt",
-                any(
-                    target_feature = "fma",
-                    all(target_arch = "aarch64", target_feature = "neon")
-                )
-            )
+            target_pointer_width = "32"
         ))
     ))]
     fn chunked_ss_entry_matches_toom4_chunks() {
@@ -1119,20 +1059,15 @@ mod threshold_tests {
             .collect();
         let mut c_ss = vec![0 as Word; xs + ys];
         let mut c_toom = vec![0 as Word; xs + ys];
-        let l_ss = ss::memory_requirement_chunked(xs, ys);
-        let l_toom = toom_4::memory_requirement_up_to(ys);
-        let layout = if l_ss.size() > l_toom.size() {
-            l_ss
-        } else {
-            l_toom
-        };
         {
-            let mut alloc = crate::memory::MemoryAllocation::new(layout);
+            let mut alloc =
+                crate::memory::MemoryAllocation::new(ss::memory_requirement_chunked(xs, ys));
             let mut mem = alloc.memory();
-            let _c = add_signed_mul(&mut c_ss, Positive, &a, &b, &mut mem);
+            let _c = ss::add_signed_mul_chunked(&mut c_ss, Positive, &a, &b, &mut mem);
         }
         {
-            let mut alloc = crate::memory::MemoryAllocation::new(layout);
+            let mut alloc =
+                crate::memory::MemoryAllocation::new(toom_4::memory_requirement_up_to(ys));
             let mut mem = alloc.memory();
             helpers::add_signed_mul_split_into_chunks(
                 &mut c_toom,
@@ -1161,14 +1096,7 @@ mod threshold_tests {
             force_bits = "16",
             force_bits = "32",
             target_pointer_width = "16",
-            target_pointer_width = "32",
-            all(
-                feature = "fma-ntt",
-                any(
-                    target_feature = "fma",
-                    all(target_arch = "aarch64", target_feature = "neon")
-                )
-            )
+            target_pointer_width = "32"
         ))
     ))]
     fn crossover_ss_chunked() {
@@ -1271,14 +1199,7 @@ mod threshold_tests {
             force_bits = "16",
             force_bits = "32",
             target_pointer_width = "16",
-            target_pointer_width = "32",
-            all(
-                feature = "fma-ntt",
-                any(
-                    target_feature = "fma",
-                    all(target_arch = "aarch64", target_feature = "neon")
-                )
-            )
+            target_pointer_width = "32"
         ))
     ))]
     fn crossover_ss() {

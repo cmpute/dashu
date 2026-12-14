@@ -70,5 +70,9 @@ pub use sqr::sqr_high;
 pub use sqr_low::sqr_low;
 
 // Slice-level kernels, shared with the constant-divisor block division (div::preinv).
-pub(crate) use mul::{memory_requirement_up_to, mul_high_into};
-pub(crate) use mul_low::{memory_requirement_exact as mul_low_memory_exact, mul_low_into};
+// Both kernels take an optional prepared fixed multiplier, so their callers
+// budget through the `_prepared` variants.
+pub(crate) use mul::{memory_requirement_up_to_prepared, mul_high_into};
+pub(crate) use mul_low::{
+    memory_requirement_exact_prepared as mul_low_memory_exact_prepared, mul_low_into,
+};

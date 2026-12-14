@@ -39,7 +39,7 @@ use crate::arch::add::sub_with_borrow;
 use crate::arch::word::{SignedWord, Word};
 use crate::memory::{self, Memory, MemoryAllocation};
 use crate::mul::helpers::{self, is_zero};
-use crate::mul::transform::CHUNKING_RATIO;
+use crate::mul::transform::{Op, CHUNKING_RATIO};
 use crate::mul::{self, threshold};
 use crate::sqr;
 use crate::Sign;
@@ -262,35 +262,50 @@ fn pointwise_budget(s: usize) -> Layout {
     )
 }
 
-/// Scratch layout for one multiplication with these parameters (product
-/// accumulator `K·m + s + 8` words, pointwise dispatch scratch recursive).
-fn ss_scratch_words(p: &Params) -> Layout {
+/// Scratch layout for one pipeline with these parameters: `spectra`
+/// transformed operands held in the scratch (two for a product; one for a
+/// square, or beside a prepared operand that owns the other), the temps, the
+/// pointwise product, the product accumulator `K·m + s + 8` words, and the
+/// pointwise dispatch scratch (recursive).
+fn pipeline_scratch_words(p: &Params, spectra: usize) -> Layout {
     let stride = p.s + 1;
-    let spectra = p.k * stride * 2;
     let temps = 3 * stride; // butterfly output, sentinel stand-in, scale buffer
     let pw_product = 2 * p.s + 2;
     let product = p.k * p.m + p.s + 8;
     memory::add_layout(
-        memory::array_layout::<Word>(spectra + temps + pw_product + product + 8),
+        memory::array_layout::<Word>(spectra * p.k * stride + temps + pw_product + product + 8),
         pointwise_budget(p.s),
     )
 }
 
-/// Scratch required for the exact operands (`a_len ≥ b_len`): the budget of
-/// the very parameters [`add_signed_mul`] runs with.
+/// Scratch required for multiplying the exact operands (`a_len ≥ b_len`): the
+/// budget of the very parameters [`add_signed_mul`] runs with.
 pub(crate) fn memory_requirement_exact(a_len: usize, b_len: usize) -> Layout {
-    ss_scratch_words(&Params::select(a_len, b_len))
+    pipeline_scratch_words(&Params::select(a_len, b_len), 2)
 }
 
-/// Scratch covering every multiplication routed here with total `≤ total_cap`
-/// (both operands at least [`threshold::ss`] words); monotone in `total_cap`.
+/// Scratch required for squaring `len` words ([`add_signed_sqr_same_len`]):
+/// one spectrum, the square transforming its operand once.
+pub(crate) fn memory_requirement_sqr(len: usize) -> Layout {
+    pipeline_scratch_words(&Params::select(len, len), 1)
+}
+
+/// Scratch required for a product of `a_len` by `b_len` words against a
+/// prepared operand ([`add_signed_mul_with_prepared`]): one spectrum, the
+/// prepared one being owned by its [`PackedOperand`].
+pub(crate) fn memory_requirement_prepared(a_len: usize, b_len: usize) -> Layout {
+    pipeline_scratch_words(&Params::select(a_len, b_len), 1)
+}
+
+/// Scratch covering every product or square of operation `op` routed here
+/// with total `≤ total_cap`; monotone in `total_cap`.
 ///
 /// The planner only sees `a + b + 1` words, so the bound does not depend
 /// on how the total splits between the operands. The candidates of a
 /// smaller total are a subset of the candidates here (a longer total only
 /// widens blocks and residues, and a fit that was acceptable stays so),
 /// so the widest of them bounds every planner choice.
-pub(crate) fn memory_requirement_up_to(total_cap: usize) -> Layout {
+pub(crate) fn memory_requirement_up_to(total_cap: usize, op: Op) -> Layout {
     // The threshold can read `usize::MAX` (16-bit words, or a tuned gate that
     // turns the backend off entirely), so the doubling saturates.
     if total_cap < threshold::ss().saturating_mul(2) {
@@ -298,10 +313,14 @@ pub(crate) fn memory_requirement_up_to(total_cap: usize) -> Layout {
     }
     // +1: the slack word of the planner's `total`
     let l = total_cap.saturating_add(1);
+    let spectra = match op {
+        Op::Mul => 2,
+        Op::Sqr => 1,
+    };
     let mut best = memory::zero_layout();
     for k_log in MIN_LOG_K..=MAX_LOG_K {
         if let Some(p) = Params::candidate(k_log, l) {
-            best = memory::max_layout(best, ss_scratch_words(&p));
+            best = memory::max_layout(best, pipeline_scratch_words(&p, spectra));
         }
     }
     best
@@ -324,34 +343,54 @@ pub(crate) fn add_signed_mul(
         return 0;
     }
 
-    let same = core::ptr::eq(a, b);
     // By word lengths, as the caller's scratch budget was: the parameters of
     // the significant bits could need more scratch than was allocated.
-    mul_with(c, sign, a, b, &Params::select(a.len(), b.len()), same, memory)
+    mul_with(c, sign, a, b, &Params::select(a.len(), b.len()), false, memory)
 }
 
-/// The pipeline proper, with the parameters already chosen.
+/// `c += sign·a²` with `a.len() == c.len()/2`: the product pipeline with the
+/// operand aliasing itself — one forward transform instead of two, and the
+/// pointwise products square through the squaring dispatcher.
+///
+/// Returns the carry into a hypothetical word above `c`.
+#[must_use]
+pub(crate) fn add_signed_sqr_same_len(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    memory: &mut Memory,
+) -> SignedWord {
+    debug_assert!(c.len() == 2 * a.len());
+    if is_zero(a) {
+        return 0;
+    }
+    mul_with(c, sign, a, a, &Params::select(a.len(), a.len()), true, memory)
+}
+
+/// The pipeline proper, with the parameters already chosen. `square` runs
+/// it as [`add_signed_sqr_same_len`] does (`a` and `b` one slice): a single
+/// spectrum, and pointwise squares.
 fn mul_with(
     c: &mut [Word],
     sign: Sign,
     a: &[Word],
     b: &[Word],
     p: &Params,
-    same: bool,
+    square: bool,
     memory: &mut Memory,
 ) -> SignedWord {
     let stride = p.s + 1;
 
     let spec_len = p.k * stride;
     let prod_len = p.k * p.m + p.s + 8;
-    let buf_len = spec_len * if same { 1 } else { 2 }
+    let buf_len = spec_len * if square { 1 } else { 2 }
         + 3 * stride // butterfly output, sentinel stand-in, scale buffer
         + (2 * p.s + 2) // pointwise product
         + prod_len; // two's-complement product accumulator
     let (buf, mut mem) = memory.allocate_slice_fill::<Word>(buf_len, 0);
 
     let (a_t, rest) = buf.split_at_mut(spec_len);
-    let (mut b_t, rest) = match same {
+    let (mut b_t, rest) = match square {
         true => (None, rest),
         false => {
             let (b_t, rest) = rest.split_at_mut(spec_len);
@@ -490,7 +529,7 @@ pub(crate) fn add_signed_mul_chunked(
 pub(crate) fn memory_requirement_chunked(a_len: usize, b_len: usize) -> Layout {
     debug_assert!(a_len >= b_len);
     let chunk_len = 2 * b_len;
-    let own = ss_scratch_words(&Params::select(chunk_len, b_len));
+    let own = memory_requirement_exact(chunk_len, b_len);
     let tail = a_len % chunk_len;
     if tail == 0 {
         return own;
@@ -519,6 +558,12 @@ pub(crate) struct PackedOperand {
 impl PackedOperand {
     /// Prepare `b` for repeated products against varying sides of exactly
     /// `a_len` words, in owned storage.
+    ///
+    /// Only worth its while where the per-call product would reach this
+    /// backend, i.e. with `b` above [`threshold::ss`] words — and only there
+    /// may a kernel be handed one: the windowed kernels budget a prepared
+    /// operand's pipeline above that threshold and no lower (see
+    /// `high::mul::memory_requirement_up_to`).
     pub(crate) fn pack(a_len: usize, b: &[Word]) -> Self {
         let p = Params::select(a_len, b.len());
         let stride = p.s + 1;
@@ -877,13 +922,17 @@ mod tests {
             let p = Params::select(words, words);
             assert!(p.m as u64 >= MIN_BLOCK_WORDS, "block floor at {words}: m={}", p.m);
         }
-        // the scratch bound covers the planner's choice, tightly
+        // the scratch bounds cover the planner's choice, tightly
         for &words in &[16_400usize, 68_000, 545_000] {
-            let p = Params::select(words, words);
-            let bound = memory_requirement_up_to(2 * words + 1).size();
-            let need = ss_scratch_words(&p).size();
+            let total = 2 * words + 1;
+            let need = memory_requirement_exact(words, words).size();
+            let bound = memory_requirement_up_to(total, Op::Mul).size();
             assert!(bound >= need, "bound {bound} < need {need} at {words}");
             assert!(bound <= 4 * need, "bound {bound} is loose at {words} (need {need})");
+            let need = memory_requirement_sqr(words).size();
+            let bound = memory_requirement_up_to(total, Op::Sqr).size();
+            assert!(bound >= need, "square bound {bound} < need {need} at {words}");
+            assert!(bound <= 4 * need, "square bound {bound} is loose at {words} (need {need})");
         }
     }
 
@@ -937,8 +986,8 @@ mod tests {
         .collect();
         for (a, b) in shapes {
             // the backend's own share of the envelope, checked in isolation
-            let bound = memory_requirement_up_to(a + b).size();
-            let need = ss_scratch_words(&Params::select(a, b)).size();
+            let bound = memory_requirement_up_to(a + b, Op::Mul).size();
+            let need = memory_requirement_exact(a, b).size();
             assert!(bound >= need, "({a}, {b}): bound {bound} < need {need}");
             assert!(bound <= 2 * need, "({a}, {b}): bound {bound} is loose (need {need})");
 
@@ -950,7 +999,7 @@ mod tests {
 
     #[test]
     fn test_squaring_budget_covers_shorter_operands() {
-        // One allocation sized by `sqr::memory_requirement_up_to(len)` serves
+        // One allocation sized by `sqr::memory_requirement_envelope(len)` serves
         // every operand of at most `len` words, as exponentiation needs it.
         // The exact budget cannot stand in: this backend's planner is not
         // monotone in the length — some lengths pick a transform whose
@@ -960,7 +1009,7 @@ mod tests {
         lens.extend((ss + 6_000..ss + 60_000).step_by(13));
         let mut widest = 0;
         for len in lens {
-            let need = memory_requirement_exact(len, len).size();
+            let need = memory_requirement_sqr(len).size();
             widest = widest.max(need);
             let up_to = sqr::memory_requirement_envelope(len).size();
             assert!(up_to >= need, "squaring {len} words");
@@ -1110,8 +1159,8 @@ mod tests {
 
     #[test]
     fn test_ss_sqr_matches_scalar() {
-        // the squaring path (b aliases a): one forward transform and a
-        // squaring kernel in every pointwise step
+        // the squaring entry: one forward transform and a squaring kernel in
+        // every pointwise step, on the single-spectrum budget
         let sizes = [40usize, 41, 333, 2561, 8000];
         let mut rng = TestRng(0xD00D);
         for &n in &sizes {
@@ -1130,11 +1179,35 @@ mod tests {
                 mul::multiply(&mut want, &a, &a, &mut mem);
             }
             let mut got = vec![0 as Word; 2 * n];
-            let mut alloc = crate::memory::MemoryAllocation::new(memory_requirement_exact(n, n));
+            let mut alloc = crate::memory::MemoryAllocation::new(memory_requirement_sqr(n));
             let mut mem = alloc.memory();
-            let carry = add_signed_mul(&mut got, crate::Sign::Positive, &a, &a, &mut mem);
+            let carry = add_signed_sqr_same_len(&mut got, crate::Sign::Positive, &a, &mut mem);
             debug_assert!(carry == 0, "the product fits the result buffer");
             assert_eq!(got, want, "ss sqr {n}");
+        }
+    }
+
+    /// The squaring and the prepared-operand budgets are the product's less
+    /// the spectrum they do not hold.
+    #[test]
+    fn test_single_spectrum_budgets() {
+        let word = core::mem::size_of::<Word>();
+        for &n in &[333usize, 2561, 8000] {
+            let spectrum = {
+                let p = Params::select(n, n);
+                p.k * (p.s + 1) * word
+            };
+            let product = memory_requirement_exact(n, n).size();
+            assert_eq!(product - memory_requirement_sqr(n).size(), spectrum, "square {n}");
+            assert_eq!(
+                product - memory_requirement_prepared(n, n).size(),
+                spectrum,
+                "prepared {n}"
+            );
+            assert!(
+                memory_requirement_prepared(n + 1, n).size() < product,
+                "prepared ({n}+1, {n})"
+            );
         }
     }
 
@@ -1199,10 +1272,10 @@ mod tests {
             let carry = add_signed_mul(&mut got, crate::Sign::Positive, &a, &b, &mut mem);
             assert_eq!((carry, got), (0, want), "ss mul {la}×{lb} with {zeros} leading zero words");
 
-            let mut alloc = crate::memory::MemoryAllocation::new(memory_requirement_exact(la, la));
+            let mut alloc = crate::memory::MemoryAllocation::new(memory_requirement_sqr(la));
             let mut mem = alloc.memory();
             let mut got = vec![0 as Word; 2 * la];
-            let carry = add_signed_mul(&mut got, crate::Sign::Positive, &a, &a, &mut mem);
+            let carry = add_signed_sqr_same_len(&mut got, crate::Sign::Positive, &a, &mut mem);
             assert_eq!((carry, got), (0, want_sqr), "ss sqr {la} with {zeros} leading zero words");
         }
     }
@@ -1225,7 +1298,7 @@ mod tests {
             .map(|&n| {
                 let total = 2 * n + 1;
                 (MIN_LOG_K..=MAX_LOG_K)
-                    .map(|k_log| ss_scratch_words(&Params::covering(k_log, total)))
+                    .map(|k_log| pipeline_scratch_words(&Params::covering(k_log, total), 2))
                     .max_by_key(|l| l.size())
                     .unwrap()
             })

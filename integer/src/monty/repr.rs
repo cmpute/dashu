@@ -212,10 +212,7 @@ impl MontgomeryLargeRepr {
         let (prepared_neg_mod_inv, prepared_modulus) = if with_spectra
             && s > mul::threshold::ss()
             && s >= super::mul::threshold::redc_mul_low()
-            && !cfg!(all(
-                feature = "fma-ntt",
-                any(target_feature = "fma", all(target_arch = "aarch64", target_feature = "neon"))
-            )) {
+        {
             (
                 Some(ss::PackedOperand::pack(s, &neg_mod_inv)),
                 Some(ss::PackedOperand::pack(s, &modulus)),

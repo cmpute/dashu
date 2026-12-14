@@ -62,20 +62,27 @@ mod threshold {
 /// exact for the given shape (the recursion's splits are derived from the
 /// window alone).
 pub(crate) fn memory_requirement_exact(na: usize, nb: usize, window: usize) -> Layout {
+    memory_requirement(na, nb, window, false)
+}
+
+/// [`memory_requirement_exact`] for a caller that may hand [`mul_low_into`]
+/// a prepared fixed multiplier (`bp`): the product then runs the SS pipeline
+/// directly, whose budget is not the dispatcher's on every target.
+pub(crate) fn memory_requirement_exact_prepared(na: usize, nb: usize, window: usize) -> Layout {
+    memory_requirement(na, nb, window, true)
+}
+
+fn memory_requirement(na: usize, nb: usize, window: usize, prepared: bool) -> Layout {
     debug_assert!(na >= 1 && nb >= 1 && window >= 1 && window <= na + nb);
     if window >= na + nb || window > threshold::simple() {
-        // Full product of the (window-trimmed) operands, low words kept.
-        // The subquadratic fallback runs either the ladder (no prepared
-        // operand) or the integer NTT pipeline directly (a pre-transformed
-        // fixed multiplier bypasses the transform tier), so both engines'
-        // budgets must be covered.
+        // Full product of the (window-trimmed) operands, low words kept:
+        // the dispatcher's route, or the SS pipeline directly against the
+        // prepared operand — which is packed only above the SS threshold, so
+        // its budget is covered only there.
         let (a, b) = (na.min(window), nb.min(window));
-        #[cfg_attr(any(force_bits = "16", target_pointer_width = "16"), allow(unused_mut))]
         let mut scratch = mul::memory_requirement_exact(a + b, a.min(b));
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        {
-            scratch =
-                memory::max_layout(scratch, crate::mul::memory_requirement_exact(a + b, a.min(b)));
+        if prepared && b > mul::threshold::ss() {
+            scratch = memory::max_layout(scratch, mul::ss::memory_requirement_prepared(a, b));
         }
         memory::add_layout(memory::array_layout::<Word>(a + b), scratch)
     } else {

@@ -61,10 +61,25 @@ mod threshold {
 
 /// Temporary memory required by [`mul_high`] for a window of `n` words.
 pub(crate) fn memory_requirement_up_to(n: usize) -> Layout {
+    memory_requirement(n, false)
+}
+
+/// [`memory_requirement_up_to`] for the top level of a block reduction that
+/// may hand [`mul_high_into`] a prepared fixed multiplier of the exact
+/// block's shape: the block then runs the SS pipeline directly, whose
+/// budget is not the dispatcher's on every target.
+pub(crate) fn memory_requirement_up_to_prepared(n: usize) -> Layout {
+    memory_requirement(n, true)
+}
+
+/// The two budgets differ only in whether the top-level exact block may run
+/// on a prepared operand; the recursion below it never does.
+fn memory_requirement(n: usize, prepared: bool) -> Layout {
     // Recursion layout (l = n/4, k = n - l); the bump allocator reuses the same
     // region across the sequential scopes, so only the larger scope matters:
     //   exact high block:  2k words + mul::memory_requirement_up_to(2k, k)
-    //   cross products:    (l + 3) words + memory_requirement_up_to(l)
+    //                      (and the SS pipeline's, on a prepared operand)
+    //   cross products:    (l + 3) words + memory_requirement(l, false)
     // The max is computed exactly instead of a closed formula so that tuning
     // either this threshold or the multiplication thresholds stays sound.
     if n <= threshold::simple() {
@@ -72,19 +87,16 @@ pub(crate) fn memory_requirement_up_to(n: usize) -> Layout {
     } else {
         let l = n / 4;
         let k = n - l;
-        // The exact block runs the ladder — or the integer NTT pipeline
-        // directly, when the caller's block reduction hands over a
-        // pre-transformed fixed multiplier of this shape (bypassing the
-        // transform tier) — so both engines' budgets must be covered.
-        #[cfg_attr(any(force_bits = "16", target_pointer_width = "16"), allow(unused_mut))]
+        // The exact block runs the dispatcher's route, or the SS pipeline
+        // directly against the prepared operand — which is packed only above
+        // the SS threshold, so its budget is covered only there.
         let mut block = mul::memory_requirement_up_to(2 * k, k);
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        {
-            block = memory::max_layout(block, crate::mul::memory_requirement_exact(2 * k, k));
+        if prepared && k > mul::threshold::ss() {
+            block = memory::max_layout(block, mul::ss::memory_requirement_prepared(2 * k, k));
         }
         let block = memory::add_layout(memory::array_layout::<Word>(2 * k), block);
         let cross =
-            memory::add_layout(memory::array_layout::<Word>(l + 3), memory_requirement_up_to(l));
+            memory::add_layout(memory::array_layout::<Word>(l + 3), memory_requirement(l, false));
         memory::max_layout(block, cross)
     }
 }
