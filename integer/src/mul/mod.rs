@@ -563,7 +563,7 @@ fn memory_chain_budget_with(a: usize, b: usize, allow_fft: bool) -> Layout {
     let _ = (a, b, allow_fft);
     if b >= threshold::toom42_min() && b <= THRESHOLD_TOOM42_MAX_DEFAULT && toom_4_2::in_band(a, b)
     {
-        return toom_4_2::memory_chain_budget_with(a, b, allow_fft);
+        return toom_4_2::memory_chain_budget_with(a, b);
     }
     let ladder = if b <= threshold::simple() {
         // The schoolbook kernel needs no scratch itself, but it splits a long
