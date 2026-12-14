@@ -1,13 +1,14 @@
 //! FMA-NTT multiplication backend.
 //!
-//! Exact integer multiplication/squaring via two NTTs over Proth primes near
-//! `2^50`, with the modular arithmetic performed on `f64` lanes using fused
-//! multiply-add. Eight butterflies run at once through `wide::f64x8`.
+//! Exact integer multiplication/squaring via NTTs over two or three Proth
+//! primes near `2^50`, with the modular arithmetic performed on `f64` lanes
+//! using fused multiply-add. Eight butterflies run at once through
+//! `wide::f64x8`.
 //!
 //! Pipeline (multiplication): pack each operand into `2^b`-bit digits (low
 //! first), forward-transform both spectra per prime, multiply pointwise,
 //! inverse-transform, and reconstruct the convolution coefficients by
-//! two-prime Garner. Coefficients are written into a zeroed product word
+//! multi-prime Garner. Coefficients are written into a zeroed product word
 //! array at their bit offsets with carry ripple (reusing
 //! [`crate::arch::shift_add::add_shifted_bits`]), then accumulated into the
 //! caller's buffer. Squaring packs and transforms one operand only.
@@ -36,11 +37,6 @@ use wide::f64x8;
 pub(crate) const MIN_DIGIT_BITS: u32 = 40;
 /// Widest digit under the two-prime capacity (`P0 * P1 ~ 2^100`).
 pub(crate) const MAX_DIGIT_BITS_TWO_PRIME: u32 = 45;
-/// Widest digit under the three-prime capacity (`P0 * P1 * P2 ~ 2^150`).
-/// Unused while the planner's three-prime arm is disabled (see `plan`);
-/// kept as the documented width if that arm returns.
-#[allow(dead_code)]
-const MAX_DIGIT_BITS_THREE_PRIME: u32 = 49;
 
 /// Largest transform length (`len` counts points). With digits of at least
 /// `MIN_DIGIT_BITS` bits, a length of `2^32` points covers operands of
@@ -172,13 +168,11 @@ pub(crate) fn plan(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
     let la_bits = la_words as u64 * u64::from(Word::BITS);
     let lb_bits = lb_words as u64 * u64::from(Word::BITS);
 
-    // A three-prime arm (P0*P1*P2 ~ 2^150, digits up to 49 bits) was
-    // benchmarked and rejected: at the length cliffs where its half-length
-    // transform buys a 2x, the third pipeline gives the advantage back and
-    // the 3-prime integer NTT — which runs the same prime count and length
-    // there — measured 7-8% faster (2896/5657-word shapes, M1 NEON). The
-    // machinery below (k-parameterized pipeline and Garner) stays; re-add
-    // the arm here if a per-prime cost improvement changes the balance.
+    // Three-prime shapes are the windowed arm's business: digits wider than
+    // `MAX_DIGIT_BITS_TWO_PRIME` need whole-word packing, and the third
+    // pipeline only pays where the two-prime window declines the shape, so
+    // the window lives in `mul::transform` (`plan_three_prime` here provides
+    // the plans).
     let capacity: u128 = (P0 as u128) * (P1 as u128);
     for b in (MIN_DIGIT_BITS..=MAX_DIGIT_BITS_TWO_PRIME).rev() {
         // ceil division, MSRV-friendly form
@@ -222,9 +216,6 @@ pub(crate) fn plan(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
 /// `(capacity - 1) / (2^64 - 1)^2` is evaluated by the nested-floor
 /// identity `floor(floor(x/a)/b) = floor(x/(a*b))` over the 100-bit
 /// product `P0 * P1`, which fits.
-// Dead outside tests for as long as the prototype stays unwired (its only
-// lib caller is itself marked dead).
-#[allow(dead_code)]
 fn three_prime_coeff_bound() -> u64 {
     let a: u128 = (P0 as u128) * (P1 as u128);
     let d: u128 = (1u128 << 64) - 1;
@@ -240,11 +231,11 @@ fn three_prime_coeff_bound() -> u64 {
     (n1 / d) as u64
 }
 
-/// PROTOTYPE (unwired): three-prime plan with whole-word digits.
-///
-/// Select transform parameters under the three-prime capacity
+/// Select the transform parameters for a three-prime plan
 /// (`P0 * P1 * P2 ~ 2^150`), or `None` when the smaller operand overflows
-/// it. Digits are whole 64-bit words (`b = 64`): wider digits never need a
+/// that capacity.
+///
+/// Digits are whole 64-bit words (`b = 64`): wider digits never need a
 /// larger transform and never produce more of them, and at 150-bit
 /// capacity the coefficient bound `min(m, n) * (2^64 - 1)^2 < 2^150` allows
 /// a smaller side of `~2^22` words — every allocatable shape — so the
@@ -254,10 +245,8 @@ fn three_prime_coeff_bound() -> u64 {
 /// [`pack64`] folds each word into `[0, p)` through the `p = 2^50 - d`
 /// packing. Transform lengths are pure powers of two: `P2`'s `p - 1` lacks
 /// the factor 3, so the mixed-radix lengths `3 * 2^j` have no third prime
-/// to run on (this loses utilization against the two-prime planner at some
-/// shapes — part of what the prototype measures).
-// Unwired by design: tests and the crossover benchmark force it explicitly.
-#[allow(dead_code)]
+/// to run on — one reason the dispatch window for these plans (see
+/// `mul::transform`'s candidates) is measured before it admits a shape.
 pub(crate) fn plan_three_prime(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
     if la_words == 0 || lb_words == 0 {
         return None;
@@ -2003,12 +1992,14 @@ mod tests {
         }
     }
 
-    /// PROTOTYPE measurement: the three-prime whole-word-packing path
-    /// against the default dispatch, at the shapes the candidate targets —
-    /// short sides over the two-prime limit of ~10.7K words, balanced and
-    /// chunked. The prototype is unwired: this target's tier runs the
+    /// Measurement of the three-prime whole-word-packing path against the
+    /// dispatch, at the shapes the window targets — short sides over the
+    /// two-prime limit of ~10.7K words, balanced and chunked. `default` is
+    /// what this target's tier runs for the shape through its windows; with
+    /// the three-prime window tuned off
+    /// (`DASHU_THRESHOLD_FMA_NTT_THREE_PRIME` at its maximum) that is the
     /// two-prime engine where its window claims the shape and the Toom
-    /// ladder elsewhere (`default` names which).
+    /// ladder elsewhere.
     ///
     /// Run on the target machine with native codegen:
     /// ```sh
@@ -2018,6 +2009,8 @@ mod tests {
     /// ```
     ///
     /// # Verdict (AMD Ryzen 5 7535U, AVX2 with a fused multiply-add)
+    ///
+    /// The default taken with the window tuned off:
     ///
     /// | shape | three-prime | default | ratio |
     /// |---|---:|---|---:|
@@ -2033,11 +2026,11 @@ mod tests {
     /// | 24576×73728 | 13.98 ms | 12.83 ms, chunked | 0.92x |
     ///
     /// Where the two-prime window declines the shape the three-prime engine
-    /// is 2.2-4x faster than the ladder that runs otherwise: a window may
-    /// take every such product whose transform fills at least 5/8. Where the
+    /// is 2.2-4x faster than the ladder that runs otherwise: the window takes
+    /// every such product whose transform fills at least 5/8. Where the
     /// two-prime window claims the shape the balance is the machine's — up to
     /// 43% slower right after a length doubling, up to 27% faster at the
-    /// perfectly filled lengths — so the window must not override it. In the
+    /// perfectly filled lengths — so the window does not override it. In the
     /// chunked band the plain three-prime convolution loses 6-17% on seven of
     /// nine shapes (two wins: 16384×49152 and the 4:1 hole 13000×52000).
     #[test]
@@ -2080,14 +2073,20 @@ mod tests {
             16_384, 16_400, 17_500, 20_000, 22_000, 24_576, 24_600, 26_000, 30_000, 32_000, 32_768,
             32_800, 36_000, 40_000, 45_000, 49_152, 49_200, 56_000, 64_000, 65_536, 65_600,
         ];
-        // What the tier runs for the shape without the window.
-        let route = |a: usize, b: usize| match crate::mul::transform::candidate(
-            a,
-            b,
-            crate::mul::transform::Op::Mul,
-        ) {
-            Some(_) => "fma2",
-            None => "ladder",
+        // What the tier runs for the shape through its windows.
+        let route = |a: usize, b: usize| {
+            use crate::mul::transform::TransformPlan;
+            match crate::mul::transform::candidate(a, b, crate::mul::transform::Op::Mul) {
+                Some(TransformPlan::Fma(FmaPlan::Balanced(plan))) => {
+                    if plan.k == 3 {
+                        "fma3"
+                    } else {
+                        "fma2"
+                    }
+                }
+                Some(TransformPlan::Fma(FmaPlan::Chunked(_))) => "chunk",
+                _ => "ladder",
+            }
         };
 
         println!("=== three-prime, balanced (n x n) ===");

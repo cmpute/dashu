@@ -140,7 +140,19 @@
   recursions square at decreasing sizes; the modular loops trim leading zero words) consume
   the squaring budget through a monotone range bound
   (`sqr::memory_requirement_envelope`), so tuned thresholds cannot under-reserve their loops.
-
+  Balanced products from 11000 words of the smaller operand that the two-prime window declines
+  gain a three-prime window: the convolution runs over three Proth primes (`P0·P1·P2 ~ 2^150`)
+  with one whole 64-bit word packed per digit through the `p = 2^50 − d` fold, and the
+  reconstruction extends to a three-prime Garner (lane-arithmetic, three-limb write-back). The
+  window fires where the transform fills at least 5/8 — shapes the Toom-4 ladder takes otherwise,
+  and there the `f64` engine measures 2.2-4x faster (55-75% less time at 11500², 13000², 22000²,
+  26000² and 49200² words; AMD Ryzen 5 7535U, AVX2 with a fused multiply-add, best of 5). The
+  two-prime window keeps every shape it claims (the third pipeline measured up to 43% slower right
+  after a length doubling on that machine), chunked products keep the chunked pipeline, and
+  squares keep the two-prime window (their table is not calibrated); the window floor is tunable
+  via `DASHU_THRESHOLD_FMA_NTT_THREE_PRIME`. The three-prime budgets are covered by the existing
+  FMA envelope (its narrowest-digit sizing already dominates the whole-word digit counts), so
+  tuned thresholds cannot under-reserve them either.
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas
