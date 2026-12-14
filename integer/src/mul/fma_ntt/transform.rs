@@ -77,8 +77,7 @@ pub(crate) fn forward_pair(
         let (_, s) = mixed_parts(len);
         let (frac, stage) = (&scratch[..2 * s], &scratch[2 * s..]);
         let omega3 = frac[s + s / 2];
-        let omega3sq = field.mulmod(omega3, omega3);
-        mixed_dif_pair_impl(Some(b), a, field, omega3, omega3sq, frac, stage);
+        mixed_dif_pair_impl(Some(b), a, field, omega3, frac, stage);
         return;
     }
     dif_sweep_pair(a, b, len, field, omega, scratch);
@@ -201,8 +200,7 @@ pub(crate) fn forward_with_table(a: &mut [f64], len: usize, field: Field, table:
         // order-3 root of this transform).
         let (frac, stage) = (&table[..2 * s], &table[2 * s..]);
         let omega3 = frac[s + s / 2];
-        let omega3sq = field.mulmod(omega3, omega3);
-        mixed_dif_pair_impl(None, a, field, omega3, omega3sq, frac, stage);
+        mixed_dif_pair_impl(None, a, field, omega3, frac, stage);
         return;
     }
     dif_prebuilt(a, len, field, table);
@@ -217,22 +215,18 @@ pub(crate) fn inverse_with_table(a: &mut [f64], len: usize, field: Field, table:
         let (k, s) = mixed_parts(len);
         // The three s-point sub-sweeps first (unscaled — the fractional
         // table carries the whole 1/len normalization), then the radix-3
-        // combine. The combine's omega3^{-1}/omega3^{-2} are of the same
-        // root family the forward's radix-3 stage used (omega3^(s mod 3),
-        // w^s with s = 2^k), so they alternate with k's parity.
+        // combine. The combine's omega3^{-1} is of the same root family
+        // the forward's radix-3 stage used (omega3^(s mod 3), w^s with
+        // s = 2^k), so it alternates with k's parity.
         let omega3 = field.omega3().expect("mixed lengths need a factor-3 field");
         let omega3sq = field.mulmod(omega3, omega3);
-        let (omega3inv, omega3inv2) = if k % 2 == 0 {
-            (omega3sq, omega3)
-        } else {
-            (omega3, omega3sq)
-        };
+        let omega3inv = if k % 2 == 0 { omega3sq } else { omega3 };
         let frac = &table[..2 * s];
         let stage = &table[2 * s..];
         for r in 0..3 {
             dit_prebuilt(&mut a[r * s..(r + 1) * s], s, field, stage);
         }
-        r3_dit_combine(&mut a[..len], s, field, omega3inv, omega3inv2, frac);
+        r3_dit_combine(&mut a[..len], s, field, omega3inv, frac);
         return;
     }
     dit_prebuilt(a, len, field, table);
@@ -307,42 +301,42 @@ pub(crate) fn table_scratch_len(len: usize) -> usize {
 }
 
 /// Radix-3 decimation-in-frequency stage for a `3 * 2^k`-point transform:
-/// three-point butterflies over the three `s`-strided blocks (two omega3
-/// multiplies per triad), then the fractional pre-twiddles `w^{n}` /
-/// `w^{2n}` that make each third a plain `s`-point transform of root
-/// `w^3`. Natural order in, three `s`-point sub-spectra out: `X(3*j + r)`
-/// lives in slice `r`.
-fn r3_dif_stage(a: &mut [f64], s: usize, field: Field, omega3: f64, omega3sq: f64, frac: &[f64]) {
+/// three-point butterflies over the three `s`-strided blocks, then the
+/// fractional pre-twiddles `w^{n}` / `w^{2n}` that make each third a plain
+/// `s`-point transform of root `w^3`. Natural order in, three `s`-point
+/// sub-spectra out: `X(3*j + r)` lives in slice `r`.
+///
+/// The butterfly folds the two `omega3` multiplies of the direct form into
+/// one: since `omega3^2 = -1 - omega3` (order-3 root), with
+/// `t = omega3 * (x1 - x2)` the triad is `x0 + x1 + x2`,
+/// `x0 - x2 + t`, `x0 - x1 - t` — the same three field elements the
+/// textbook form produces, at one `mulmod` per triad. The shared `t`
+/// serializes the two outputs' tail; across triads the independent chains
+/// keep the multiplier ports fed.
+fn r3_dif_stage(a: &mut [f64], s: usize, field: Field, omega3: f64, frac: &[f64]) {
     if s < 8 {
         for n1 in 0..s {
             let x0 = a[n1];
             let x1 = a[n1 + s];
             let x2 = a[n1 + 2 * s];
+            let t = field.mulmod(omega3, field.submod(x1, x2));
             let v0 = field.addmod(field.addmod(x0, x1), x2);
-            let v1 = field
-                .addmod(field.addmod(x0, field.mulmod(omega3, x1)), field.mulmod(omega3sq, x2));
-            let v2 = field
-                .addmod(field.addmod(x0, field.mulmod(omega3sq, x1)), field.mulmod(omega3, x2));
+            let v1 = field.addmod(field.submod(x0, x2), t);
+            let v2 = field.submod(field.submod(x0, x1), t);
             a[n1] = v0;
             a[n1 + s] = field.mulmod(v1, frac[n1]);
             a[n1 + 2 * s] = field.mulmod(v2, frac[s + n1]);
         }
     } else {
         let w3 = f64x8::splat(omega3);
-        let w3sq = f64x8::splat(omega3sq);
         for n1 in (0..s).step_by(8) {
             let x0 = load8(a, n1);
             let x1 = load8(a, n1 + s);
             let x2 = load8(a, n1 + 2 * s);
+            let t = field.mulmod_lanes(w3, field.submod_lanes(x1, x2));
             let v0 = field.addmod_lanes(field.addmod_lanes(x0, x1), x2);
-            let v1 = field.addmod_lanes(
-                field.addmod_lanes(x0, field.mulmod_lanes(w3, x1)),
-                field.mulmod_lanes(w3sq, x2),
-            );
-            let v2 = field.addmod_lanes(
-                field.addmod_lanes(x0, field.mulmod_lanes(w3sq, x1)),
-                field.mulmod_lanes(w3, x2),
-            );
+            let v1 = field.addmod_lanes(field.submod_lanes(x0, x2), t);
+            let v2 = field.submod_lanes(field.submod_lanes(x0, x1), t);
             let o1 = field.mulmod_lanes(v1, load8(frac, n1));
             let o2 = field.mulmod_lanes(v2, load8(frac, s + n1));
             store8(a, n1, v0);
@@ -355,48 +349,36 @@ fn r3_dif_stage(a: &mut [f64], s: usize, field: Field, omega3: f64, omega3sq: f6
 /// Radix-3 decimation-in-time combine for a `3 * 2^k`-point transform
 /// (inverse): the three unscaled `s`-point sub-spectra are un-twiddled by
 /// the fractional table (`frac[0]` carries the whole `1/(3 * 2^k)`
-/// normalization) and summed with the omega3^{-r} weights.
-fn r3_dit_combine(
-    a: &mut [f64],
-    s: usize,
-    field: Field,
-    omega3inv: f64,
-    omega3inv2: f64,
-    frac: &[f64],
-) {
-    // Every sum below is exact (`u0 + u1 < 2p` on canonical inputs), so
-    // the inner addmod of each output chain fuses into a plain add: only
-    // the outer reduction keeps its conditional.
+/// normalization) and summed with the `omega3inv^{-r}` weights.
+///
+/// Like [`r3_dif_stage`], the butterfly folds the two internal `omega3inv`
+/// multiplies into one via `omega3inv^2 = -1 - omega3inv`:
+/// `t = omega3inv * (u1 - u2)`, outputs `u0 + u1 + u2`, `u0 - u2 + t`,
+/// `u0 - u1 - t` — the same field elements as the textbook form.
+fn r3_dit_combine(a: &mut [f64], s: usize, field: Field, omega3inv: f64, frac: &[f64]) {
+    // Every difference below is exact (`u0 - u2 > -p` on canonical
+    // inputs), so each `submod` chain tail is one compare + one add.
     if s < 8 {
         for n1 in 0..s {
             let u0 = field.mulmod(a[n1], frac[0]);
             let u1 = field.mulmod(a[n1 + s], frac[n1]);
             let u2 = field.mulmod(a[n1 + 2 * s], frac[s + n1]);
+            let t = field.mulmod(omega3inv, field.submod(u1, u2));
             a[n1] = field.addmod(field.addmod(u0, u1), u2);
-            a[n1 + s] = field.addmod(
-                field.addmod(u0, field.mulmod(omega3inv, u1)),
-                field.mulmod(omega3inv2, u2),
-            );
-            a[n1 + 2 * s] = field.addmod(
-                field.addmod(u0, field.mulmod(omega3inv2, u1)),
-                field.mulmod(omega3inv, u2),
-            );
+            a[n1 + s] = field.addmod(field.submod(u0, u2), t);
+            a[n1 + 2 * s] = field.submod(field.submod(u0, u1), t);
         }
     } else {
         let w1 = f64x8::splat(omega3inv);
-        let w2 = f64x8::splat(omega3inv2);
         let t0 = f64x8::splat(frac[0]);
         for n1 in (0..s).step_by(8) {
             let u0 = field.mulmod_lanes(load8(a, n1), t0);
             let u1 = field.mulmod_lanes(load8(a, n1 + s), load8(frac, n1));
             let u2 = field.mulmod_lanes(load8(a, n1 + 2 * s), load8(frac, s + n1));
-            let m11 = field.mulmod_lanes(w1, u1);
-            let m12 = field.mulmod_lanes(w2, u2);
-            let m21 = field.mulmod_lanes(w2, u1);
-            let m22 = field.mulmod_lanes(w1, u2);
+            let t = field.mulmod_lanes(w1, field.submod_lanes(u1, u2));
             store8(a, n1, field.addmod_lanes(field.addmod_lanes(u0, u1), u2));
-            store8(a, n1 + s, field.addmod_lanes(field.addmod_lanes(u0, m11), m12));
-            store8(a, n1 + 2 * s, field.addmod_lanes(field.addmod_lanes(u0, m21), m22));
+            store8(a, n1 + s, field.addmod_lanes(field.submod_lanes(u0, u2), t));
+            store8(a, n1 + 2 * s, field.submod_lanes(field.submod_lanes(u0, u1), t));
         }
     }
 }
@@ -409,7 +391,6 @@ fn mixed_dif_pair_impl(
     a: &mut [f64],
     field: Field,
     omega3: f64,
-    omega3sq: f64,
     frac: &[f64],
     stage: &[f64],
 ) {
@@ -420,10 +401,10 @@ fn mixed_dif_pair_impl(
         debug_assert!(bb.len() >= len);
     }
     match b.as_deref_mut() {
-        None => r3_dif_stage(a, s, field, omega3, omega3sq, frac),
+        None => r3_dif_stage(a, s, field, omega3, frac),
         Some(bb) => {
-            r3_dif_stage(a, s, field, omega3, omega3sq, frac);
-            r3_dif_stage(bb, s, field, omega3, omega3sq, frac);
+            r3_dif_stage(a, s, field, omega3, frac);
+            r3_dif_stage(bb, s, field, omega3, frac);
         }
     }
     for r in 0..3 {
@@ -880,6 +861,181 @@ mod tests {
     /// Gentleman-Sande output holds X[rev(i)].
     fn rev_index(i: usize, len: usize) -> usize {
         (i.reverse_bits()) >> (usize::BITS - len.trailing_zeros())
+    }
+
+    /// The direct (textbook) radix-3 DIF butterfly: four internal
+    /// multiplies per triad. Kept only for the A/B probe below.
+    fn r3_dif_stage_direct(
+        a: &mut [f64],
+        s: usize,
+        field: Field,
+        omega3: f64,
+        omega3sq: f64,
+        frac: &[f64],
+    ) {
+        if s < 8 {
+            for n1 in 0..s {
+                let x0 = a[n1];
+                let x1 = a[n1 + s];
+                let x2 = a[n1 + 2 * s];
+                let v0 = field.addmod(field.addmod(x0, x1), x2);
+                let v1 = field
+                    .addmod(field.addmod(x0, field.mulmod(omega3, x1)), field.mulmod(omega3sq, x2));
+                let v2 = field
+                    .addmod(field.addmod(x0, field.mulmod(omega3sq, x1)), field.mulmod(omega3, x2));
+                a[n1] = v0;
+                a[n1 + s] = field.mulmod(v1, frac[n1]);
+                a[n1 + 2 * s] = field.mulmod(v2, frac[s + n1]);
+            }
+        } else {
+            let w3 = f64x8::splat(omega3);
+            let w3sq = f64x8::splat(omega3sq);
+            for n1 in (0..s).step_by(8) {
+                let x0 = load8(a, n1);
+                let x1 = load8(a, n1 + s);
+                let x2 = load8(a, n1 + 2 * s);
+                let v0 = field.addmod_lanes(field.addmod_lanes(x0, x1), x2);
+                let v1 = field.addmod_lanes(
+                    field.addmod_lanes(x0, field.mulmod_lanes(w3, x1)),
+                    field.mulmod_lanes(w3sq, x2),
+                );
+                let v2 = field.addmod_lanes(
+                    field.addmod_lanes(x0, field.mulmod_lanes(w3sq, x1)),
+                    field.mulmod_lanes(w3, x2),
+                );
+                let o1 = field.mulmod_lanes(v1, load8(frac, n1));
+                let o2 = field.mulmod_lanes(v2, load8(frac, s + n1));
+                store8(a, n1, v0);
+                store8(a, n1 + s, o1);
+                store8(a, n1 + 2 * s, o2);
+            }
+        }
+    }
+
+    /// The direct (textbook) radix-3 DIT combine: four internal
+    /// multiplies per triad. Kept only for the A/B probe below.
+    fn r3_dit_combine_direct(
+        a: &mut [f64],
+        s: usize,
+        field: Field,
+        omega3inv: f64,
+        omega3inv2: f64,
+        frac: &[f64],
+    ) {
+        if s < 8 {
+            for n1 in 0..s {
+                let u0 = field.mulmod(a[n1], frac[0]);
+                let u1 = field.mulmod(a[n1 + s], frac[n1]);
+                let u2 = field.mulmod(a[n1 + 2 * s], frac[s + n1]);
+                a[n1] = field.addmod(field.addmod(u0, u1), u2);
+                a[n1 + s] = field.addmod(
+                    field.addmod(u0, field.mulmod(omega3inv, u1)),
+                    field.mulmod(omega3inv2, u2),
+                );
+                a[n1 + 2 * s] = field.addmod(
+                    field.addmod(u0, field.mulmod(omega3inv2, u1)),
+                    field.mulmod(omega3inv, u2),
+                );
+            }
+        } else {
+            let w1 = f64x8::splat(omega3inv);
+            let w2 = f64x8::splat(omega3inv2);
+            let t0 = f64x8::splat(frac[0]);
+            for n1 in (0..s).step_by(8) {
+                let u0 = field.mulmod_lanes(load8(a, n1), t0);
+                let u1 = field.mulmod_lanes(load8(a, n1 + s), load8(frac, n1));
+                let u2 = field.mulmod_lanes(load8(a, n1 + 2 * s), load8(frac, s + n1));
+                let m11 = field.mulmod_lanes(w1, u1);
+                let m12 = field.mulmod_lanes(w2, u2);
+                let m21 = field.mulmod_lanes(w2, u1);
+                let m22 = field.mulmod_lanes(w1, u2);
+                store8(a, n1, field.addmod_lanes(field.addmod_lanes(u0, u1), u2));
+                store8(a, n1 + s, field.addmod_lanes(field.addmod_lanes(u0, m11), m12));
+                store8(a, n1 + 2 * s, field.addmod_lanes(field.addmod_lanes(u0, m21), m22));
+            }
+        }
+    }
+
+    /// Same-binary A/B of the folded radix-3 butterfly (one internal
+    /// multiply, `omega3^2 = -1 - omega3`) against the direct textbook
+    /// form (four multiplies), on the radix-3 stage/combine kernels over
+    /// mixed lengths. Run with:
+    /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib radix3_butterfly_ab -- --ignored --nocapture --exact`
+    #[test]
+    #[ignore]
+    #[cfg(feature = "std")]
+    fn radix3_butterfly_ab() {
+        use std::time::Instant;
+        for field in [Field::P2, Field::P3] {
+            for &len in &[1536usize, 49152] {
+                let (_, s) = mixed_parts(len);
+                let mut scratch = vec![0.0; table_scratch_len(len)];
+                build_stage_table(&mut scratch, len, field, omega_of2(field), false);
+                let frac = &scratch[..2 * s];
+                let omega3 = frac[s + s / 2];
+                let omega3sq = field.mulmod(omega3, omega3);
+                // inverse-side constants, same parity rule as
+                // `inverse_with_table` (s = 2^k, k = s.trailing_zeros()).
+                let k = s.trailing_zeros();
+                let omega3inv = if k % 2 == 0 { omega3sq } else { omega3 };
+                let omega3inv2 = field.mulmod(omega3inv, omega3inv);
+
+                let mut state = 0xfeed_beef_1234_5678u64;
+                let base: Vec<f64> = (0..len)
+                    .map(|_| (lcg(&mut state) % field.modulus_u64()) as f64)
+                    .collect();
+
+                // Bit-exactness: the folded form must produce the very
+                // same field elements as the direct form.
+                let mut new_a = base.clone();
+                let mut old_a = base.clone();
+                r3_dif_stage(&mut new_a, s, field, omega3, frac);
+                r3_dif_stage_direct(&mut old_a, s, field, omega3, omega3sq, frac);
+                assert_eq!(new_a, old_a, "DIF butterfly mismatch");
+                let mut new_b = old_a.clone();
+                let mut old_b = old_a.clone();
+                r3_dit_combine(&mut new_b, s, field, omega3inv, frac);
+                r3_dit_combine_direct(&mut old_b, s, field, omega3inv, omega3inv2, frac);
+                assert_eq!(new_b, old_b, "DIT combine mismatch");
+
+                // Interleaved timing, best of the rounds after warmup.
+                let mut t_new = f64::MAX;
+                let mut t_old = f64::MAX;
+                for round in 0..9 {
+                    let mut wa = base.clone();
+                    let mut wb = base.clone();
+                    let t = Instant::now();
+                    r3_dif_stage(&mut wa, s, field, omega3, frac);
+                    r3_dit_combine(&mut wa, s, field, omega3inv, frac);
+                    let tn = t.elapsed().as_secs_f64() * 1e6;
+                    let t = Instant::now();
+                    r3_dif_stage_direct(&mut wb, s, field, omega3, omega3sq, frac);
+                    r3_dit_combine_direct(&mut wb, s, field, omega3inv, omega3inv2, frac);
+                    let to = t.elapsed().as_secs_f64() * 1e6;
+                    if round >= 2 {
+                        t_new = t_new.min(tn);
+                        t_old = t_old.min(to);
+                    }
+                }
+                println!(
+                    "{field:?} len={len}: folded {t_new:.1} us vs direct {t_old:.1} us ({:.3}x)",
+                    t_new / t_old
+                );
+            }
+        }
+    }
+
+    /// The order-2^32 root for the banked fields (the two-prime helper
+    /// above only knows P0/P1).
+    fn omega_of2(field: Field) -> f64 {
+        match field.modulus_u64() {
+            P0 => OMEGA0 as f64,
+            crate::mul::fma_ntt::field::P1 => OMEGA1 as f64,
+            crate::mul::fma_ntt::field::banked::P2 => {
+                crate::mul::fma_ntt::field::banked::OMEGA2 as f64
+            }
+            _ => crate::mul::fma_ntt::field::banked::OMEGA3 as f64,
+        }
     }
 
     #[test]

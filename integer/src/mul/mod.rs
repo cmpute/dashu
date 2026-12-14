@@ -183,11 +183,11 @@ const THRESHOLD_FMA_NTT_THREE_PRIME_DEFAULT: usize = 11_000;
 
 /// Smaller operand length at or above which the four-prime whole-slice
 /// pipeline (`b = 92`, `k = 4`) joins the candidate table. The cost model
-/// only routes it where its transform length halves against both the
-/// two-prime and three-prime pipelines (the bands past their power-of-two
-/// length doublings); this floor merely keeps its heavier CRT tail out of
+/// only routes it where its transform length halves against the other
+/// pipelines (the bands past their length doublings — measured from
+/// 16385^2 words up); this floor merely keeps its heavier CRT tail out of
 /// the small shapes where the fixed per-digit costs dominate.
-const THRESHOLD_FMA_NTT_FOUR_PRIME_DEFAULT: usize = 33_000;
+const THRESHOLD_FMA_NTT_FOUR_PRIME_DEFAULT: usize = 16_000;
 
 /// Environment-variable overrides for multiplication thresholds.
 ///

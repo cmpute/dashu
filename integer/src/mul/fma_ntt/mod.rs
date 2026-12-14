@@ -236,14 +236,7 @@ fn three_prime_coeff_bound() -> u64 {
 /// `p0 * p1 mod p3` — the residual of the two-prime sub-product on the
 /// fourth prime, the lane constant of [`garner_write_back_4`]'s third
 /// layer (computed offline; pinned by `test_four_prime_coeff_bound`).
-const PM01_MOD_P3: u64 = 655_480_692_792_872;
-
-/// The 92-bit width's smaller-operand digit bound of the four-prime
-/// capacity `C = P0*P1*P2*P3 ~ 2^200`:
-/// `floor((C - 1) / (2^92 - 1)^2) = 65507` digits = `94166` words (the
-/// 92-bit win band's edge; pinned by `test_four_prime_coeff_bound`).
-#[cfg(test)]
-const FOUR_PRIME_COEFF_BOUND: u64 = 65_507;
+const PM01_MOD_P3: u64 = 713_719_720_438_668;
 
 /// Select the transform parameters for a four-prime plan
 /// (`P0 * P1 * P2 * P3 ~ 2^200`), or `None` when the smaller operand
@@ -251,37 +244,45 @@ const FOUR_PRIME_COEFF_BOUND: u64 = 65_507;
 ///
 /// The packing width is `b = 92`: the widest width whose coefficient bound
 /// still covers the whole target range (`b = 96` caps the smaller operand
-/// at 384 words — useless — while `b = 92` reaches `94166` words). Digits
-/// are 92-bit slices across word boundaries
-/// ([`crate::arch::pack::pack`]'s generic bit-slicing path), transform
-/// lengths are pure powers of two (`P3`'s `p - 1` lacks the factor 3,
-/// like `P2`'s), and `k = 4` triples... quadruples the transform count of
-/// the two-prime pipeline — the dispatch window (see `mul::transform`'s
-/// candidates) only lets the cost model route it where the length halves.
+/// at 384 words — useless — while `b = 92` reaches 94090 words, the exact
+/// bound `floor((C - 1) / (2^92 - 1)^2) = 65454` digits; pinned by
+/// `test_four_prime_coeff_bound`). Digits are 92-bit slices across word
+/// boundaries ([`crate::arch::pack::pack`]'s generic bit-slicing path),
+/// and `k = 4` quadruples the transform count of the two-prime pipeline —
+/// the dispatch window (see `mul::transform`'s candidates) only lets the
+/// cost model route it where the length rewards the extra primes.
 pub(crate) fn plan_four_prime(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
     if la_words == 0 || lb_words == 0 {
         return None;
     }
     let bits = u64::from(Word::BITS);
     // Two fixed widths: 92-bit slices for the measured win band (operand
-    // words up to 94166, the 92-bit capacity), then whole 64-bit words as
-    // the capacity fallback — whole words reuse `pack64` as-is, and the
-    // 200-bit coefficient bound (`t < 2^72`) never binds below
-    // `MAX_LEN_POINTS`. The fallback exists for shapes past the
-    // three-prime capacity ceiling (4194304 words), where the
+    // words up to 94090, the 92-bit capacity at the current primes), then
+    // whole 64-bit words as the capacity fallback — whole words reuse
+    // `pack64` as-is, and the 200-bit coefficient bound (`t < 2^72`)
+    // never binds below `MAX_LEN_POINTS`. The fallback exists for shapes
+    // past the three-prime capacity ceiling (4192768 words), where the
     // alternative is the Toom-4 ladder; within the three-prime range the
     // (k = 3, b = 64) pipeline is strictly cheaper and the cost model
     // keeps it.
-    let (b, m, n) = if la_words <= 94_166 && lb_words <= 94_166 {
-        (92u32, (la_words as u64 * bits + 91) / 92, (lb_words as u64 * bits + 91) / 92)
-    } else {
-        (64u32, la_words as u64, lb_words as u64)
+    let (b, m, n) = {
+        let m92 = (la_words as u64 * bits + 91) / 92;
+        let n92 = (lb_words as u64 * bits + 91) / 92;
+        // The 92-bit width while its capacity bound admits; the
+        // whole-word fallback beyond (unlimited at these sizes).
+        if m92.min(n92) <= four_prime_digit_bound(92) {
+            (92u32, m92, n92)
+        } else {
+            (64u32, la_words as u64, lb_words as u64)
+        }
     };
     let t = m.checked_add(n)?.checked_sub(1)?;
     if t > MAX_LEN_POINTS {
         return None;
     }
-    let len = t.max(2).checked_next_power_of_two()?;
+    // Every prime carries an order-3 root, so the mixed-radix lengths
+    // `3 * 2^j` are available alongside pure powers of two.
+    let len = plan_len(t)? as u64;
     if len > MAX_LEN_POINTS {
         return None;
     }
@@ -296,6 +297,24 @@ pub(crate) fn plan_four_prime(la_words: usize, lb_words: usize, op: Op) -> Optio
     })
 }
 
+/// Smaller-operand digit bound of the four-prime capacity `C =
+/// P0*P1*P2*P3 ~ 2^200` at packing width `b`: a safe lower bound of
+/// `floor((C - 1) / (2^b - 1)^2)` — namely `floor(C / 2^(2b))`, short by
+/// only the `2^(1-b)` sliver of the `(1 - 2^-b)^-2` factor. `C` lives in
+/// four limbs; `2b` is in `[168, 184]`, so the shifted bound keeps the
+/// top two.
+fn four_prime_digit_bound(b: u32) -> u64 {
+    let p01 = u128::from(P0) * u128::from(P1);
+    let m0 = u128::from(p01 as u64) * u128::from(P2);
+    let m1w = (m0 >> 64) + u128::from((p01 >> 64) as u64) * u128::from(P2);
+    let l = [m0 as u64, m1w as u64, (m1w >> 64) as u64]; // p012's three limbs
+    let r0v = u128::from(l[0]) * u128::from(P3);
+    let r1v = u128::from(l[1]) * u128::from(P3) + (r0v >> 64);
+    let r2v = u128::from(l[2]) * u128::from(P3) + (r1v >> 64);
+    debug_assert!((168..=184u32).contains(&(2 * b)));
+    ((r1v >> (2 * b - 64)) + (r2v >> (2 * b - 128))) as u64
+}
+
 /// Select the transform parameters for a three-prime plan
 /// (`P0 * P1 * P2 ~ 2^150`), or `None` when the smaller operand overflows
 /// that capacity.
@@ -308,10 +327,8 @@ pub(crate) fn plan_four_prime(la_words: usize, lb_words: usize, op: Op) -> Optio
 ///
 /// Whole-word digits exceed the `2^49` auto-canonical bound, so
 /// [`pack64`] folds each word into `[0, p)` through the `p = 2^50 - d`
-/// packing. Transform lengths are pure powers of two: `P2`'s `p - 1` lacks
-/// the factor 3, so the mixed-radix lengths `3 * 2^j` have no third prime
-/// to run on — one reason the dispatch window for these plans (see
-/// `mul::transform`'s candidates) is measured before it admits a shape.
+/// packing. All three primes carry an order-3 root, so the mixed-radix
+/// lengths `3 * 2^j` are available alongside pure powers of two.
 pub(crate) fn plan_three_prime(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
     if la_words == 0 || lb_words == 0 {
         return None;
@@ -325,7 +342,9 @@ pub(crate) fn plan_three_prime(la_words: usize, lb_words: usize, op: Op) -> Opti
     if t > MAX_LEN_POINTS {
         return None;
     }
-    let len = t.max(2).checked_next_power_of_two()?;
+    // All three primes carry an order-3 root, so the mixed-radix lengths
+    // `3 * 2^j` are available alongside pure powers of two.
+    let len = plan_len(t)? as u64;
     if len > MAX_LEN_POINTS {
         return None;
     }
@@ -916,30 +935,31 @@ fn pack92(out: &mut [f64], src: &[Word], field: Field) {
 }
 
 /// Pack whole 64-bit words as digits (`b = 64`) into canonical `[0, p)`
-/// residues, for the three-prime capacity.
+/// residues, for the multi-prime pipelines.
 ///
 /// Each word satisfies `x ≡ lo + (x >> 50) * d (mod p)` with
-/// `lo = x & (2^50 - 1)` and `d = 2^50 - p`: all primes have the form
-/// `p = 2^50 - d` with `d < 2^37`, so the folded value stays below
-/// `3p < 2^52` and exact in binary64; two conditional subtractions bring it
-/// back into `[0, p)`.
+/// `lo = x & (2^50 - 1)` and `d = 2^50 - p` (see the `banked` selection
+/// notes in `field`): the identity is applied twice — the first fold's
+/// value `hi14 * d + lo` overflows 53 bits for the widest fold constants,
+/// so both passes run in `u64` — and the second fold's result is below
+/// `2p` for every prime in the set, canonicalized by one conditional
+/// subtraction (matching `pack92`'s `[0, 2p)` reducer).
 // The widening cast is a no-op where this module compiles (64-bit words).
 #[allow(clippy::unnecessary_cast)]
 fn pack64(out: &mut [f64], words: &[Word], field: Field) {
     let p = field.modulus_u64();
     let d = (1u64 << 50) - p;
     let lo_mask = (1u64 << 50) - 1;
-    // Two fold passes: `x ≡ lo50 + hi14 * d (mod p)`, and the folded
-    // value folds again the same way. The first pass leaves `v1 <
-    // 2^53` (exact in u64); the second pass's high half is at most 4,
-    // so `v2 <= 2^50 + 4*d < p` for every prime in the set — including
-    // the fourth, whose fold constant `d = 63 * 2^32 - 1 ~ 2^38` would
-    // leave the single-fold value near `5p` beyond the reach of a
-    // couple of conditional subtractions.
     for (i, &w) in words.iter().enumerate() {
         let x = w as u64;
-        let v1 = (x & lo_mask) + (x >> 50) * d; // < 2^53, exact
-        let v = (v1 & lo_mask) + (v1 >> 50) * d; // < p
+        // First pass: `v1 = lo50 + hi14 * d`, at most ~1.75 * 2^53 for the
+        // widest fold constant (`d = 232 * 2^32 - 1`), exact in u64.
+        // Second pass on `v1` with the same identity: its high half `h`
+        // shrinks as the window fills, keeping `v2 < 2p` (the lo50-only
+        // words `h = 0` cap at `2^50 - 1 < 2p` as well).
+        let v1 = (x & lo_mask) + (x >> 50) * d;
+        let v = (v1 & lo_mask) + (v1 >> 50) * d;
+        let v = if v >= p { v - p } else { v };
         debug_assert!(v < p);
         out[i] = v as f64;
     }
@@ -1224,7 +1244,7 @@ fn garner_three(r0: u64, r1: u64, r2: u64) -> [u64; 3] {
 /// [`garner_write_back_3`]: `u3 = (r3 - x012 mod p3) * inv(p0*p1*p2) mod
 /// p3`, `ck = x012 + (p0*p1*p2) * u3`. The mod-`p3` steps run on lanes
 /// through [`Field::P3`], reducing the sub-products by their residuals
-/// `p0 - p3 = 100 * 2^31` and `p0 * p1 mod p3` ([`PM01_MOD_P3`]); the
+/// `p0 - p3 = 219 * 2^32` and `p0 * p1 mod p3` ([`PM01_MOD_P3`]); the
 /// 200-bit reconstruction stays scalar in four limbs.
 fn garner_write_back_4(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
     let field1 = Field::P1;
@@ -2150,6 +2170,8 @@ mod tests {
             (13_700, 13_700),
             (16_000, 16_000),
             (16_384, 16_384),
+            (16_385, 16_385),
+            (32_800, 32_800),
             (30_000, 30_000),
             (32_000, 32_000),
             (32_768, 32_768),
@@ -2232,11 +2254,13 @@ mod tests {
         let p = plan_three_prime(2, 2, Op::Mul).unwrap();
         assert_eq!((p.b, p.m, p.n, p.t, p.len, p.k), (64, 2, 2, 3, 4, 3));
 
-        // Just below / above the len-32768 boundary (t = 2n - 1).
+        // Just below / above the len-32768 boundary (t = 2n - 1): past
+        // it the mixed length 3 * 2^14 = 49152 covers t with a far
+        // better fill than the doubled power of two.
         let p = plan_three_prime(16_384, 16_384, Op::Mul).unwrap();
         assert_eq!((p.t, p.len), (32_767, 32_768));
         let p = plan_three_prime(16_385, 16_385, Op::Mul).unwrap();
-        assert_eq!((p.t, p.len), (32_769, 65_536));
+        assert_eq!((p.t, p.len), (32_769, 49_152));
 
         // Zero operands plan to nothing.
         assert!(plan_three_prime(0, 5, Op::Mul).is_none());
@@ -2267,19 +2291,20 @@ mod tests {
 
     #[test]
     fn test_plan_four_prime_shapes() {
-        // 92-bit digits: digit counts at ceil(words * 64 / 92), pure
-        // power-of-two lengths, k = 4.
+        // 92-bit digits: digit counts at ceil(words * 64 / 92), lengths
+        // from the mixed lattice {2^j} ∪ {3·2^j} (every prime carries an
+        // order-3 root), k = 4.
         let p = plan_four_prime(2, 2, Op::Mul).unwrap();
         assert_eq!((p.b, p.k, p.len), (92, 4, 4));
         let p = plan_four_prime(1000, 1000, Op::Mul).unwrap();
         assert_eq!((p.b, p.k, p.m, p.n), (92, 4, 696, 696));
         assert_eq!(p.t, 1391);
-        assert_eq!(p.len, 2048);
-        // The 92-bit width caps the smaller operand at 65507 digits
-        // (94166 words); one word more narrows the packing to whole
-        // 64-bit words, whose capacity (t < 2^72) covers every
-        // allocatable shape — the ceiling is `MAX_LEN_POINTS` instead.
-        let words_max = (u128::from(FOUR_PRIME_COEFF_BOUND) * 92 / 64) as usize;
+        assert_eq!(p.len, 1536); // 3 * 512: mixed length under 2048
+                                 // The 92-bit width caps the smaller operand at 65454 digits
+                                 // (94090 words); one word more narrows the packing to whole
+                                 // 64-bit words, whose capacity (t < 2^72) covers every
+                                 // allocatable shape — the ceiling is `MAX_LEN_POINTS` instead.
+        let words_max = (u128::from(four_prime_digit_bound(92)) * 92 / 64) as usize;
         let p = plan_four_prime(words_max, words_max, Op::Mul).unwrap();
         assert_eq!(p.b, 92, "the bound's word count keeps the 92-bit width");
         let p = plan_four_prime(words_max + 1, words_max + 1, Op::Mul).unwrap();
@@ -2294,10 +2319,11 @@ mod tests {
 
     #[test]
     fn test_four_prime_coeff_bound() {
-        // The hard-coded bound must equal the exact
-        // floor((P0*P1*P2*P3 - 1) / (2^92 - 1)^2), verified in u128 limb
-        // arithmetic: B * d <= C - 1 < (B + 1) * d with d = (2^92 - 1)^2.
+        // The per-width bound must equal the safe floor(C / 2^(2b)), a
+        // shade under the exact floor((C - 1) / (2^92 - 1)^2); verified in
+        // u128 limb arithmetic: B * d <= C - 1 < (B + 1) * d with
         // d = (2^92 - 1)^2 = 2^184 - 2^93 + 1, four limbs.
+        let b92 = four_prime_digit_bound(92);
         let d = mul_limbs(&[u64::MAX, (1u64 << 28) - 1], &[u64::MAX, (1u64 << 28) - 1]);
         // C = P0 * P1 * P2 * P3, built by repeated limbs-times-prime (the
         // same region pattern as `reconstruct4`).
@@ -2311,9 +2337,9 @@ mod tests {
         let c_limbs = [r0v as u64, r1v as u64, r2v as u64, (r2v >> 64) as u64];
         let c_minus_1 = sub_one(c_limbs);
         // B * d, four limbs (B < 2^16, d spans three limbs, d[3] = 0).
-        let p0 = u128::from(FOUR_PRIME_COEFF_BOUND) * u128::from(d[0]);
-        let p1 = u128::from(FOUR_PRIME_COEFF_BOUND) * u128::from(d[1]);
-        let p2 = u128::from(FOUR_PRIME_COEFF_BOUND) * u128::from(d[2]);
+        let p0 = u128::from(b92) * u128::from(d[0]);
+        let p1 = u128::from(b92) * u128::from(d[1]);
+        let p2 = u128::from(b92) * u128::from(d[2]);
         let r1 = (p0 >> 64) + p1;
         let r2 = (r1 >> 64) + p2;
         let bd = [p0 as u64, r1 as u64, r2 as u64, (r2 >> 64) as u64];

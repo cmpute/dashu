@@ -303,15 +303,14 @@ mod fma {
     /// balanced pipelines under the cost model.
     ///
     /// The candidate table holds the two-prime planner's widest feasible
-    /// width and the three-prime whole-word width; each is admitted by its
-    /// own window (the ladder-facing thresholds and utilization floors stay
-    /// the admission policy), and the transform cost
-    /// `k * (L/2) * log2(L)` — `k` primes each run a forward pair and an
-    /// inverse, `L/2 * log2(L)` butterflies per transform — picks between
-    /// the admitted ones. Where the windows co-admit a shape the model can
-    /// route either way (the three-prime pipeline's halved transform length
-    /// buys back its extra prime); where neither admits, the shape falls to
-    /// the Toom-4x2 band or the ladder as before.
+    /// width, the three-prime whole-word width and the four-prime 92-bit
+    /// width; each is admitted by its own window (the ladder-facing
+    /// thresholds and utilization floors stay the admission policy), and
+    /// the transform cost of [`pipeline_cost`] picks between the admitted
+    /// ones. Where several windows co-admit a shape the model routes by
+    /// the transform lengths (the extra primes pay wherever they halve the
+    /// length); where none admits, the shape falls to the Toom-4x2 band or
+    /// the ladder as before.
     pub(super) fn candidate(a: usize, b: usize, op: Op) -> Option<fma_ntt::FmaPlan> {
         if let Some(plan) = chunked_candidate(a, b) {
             return Some(fma_ntt::FmaPlan::Chunked(plan));
@@ -342,17 +341,25 @@ mod fma {
     /// stage at roughly one radix-2 level of cost, so its depth is
     /// `j + log2(3)`, not the integer `j + 1` — the distinction decides
     /// shapes right at the length boundaries (same-binary A/B probes at
-    /// those shapes confirmed the continuous form). The pack, pointwise
-    /// and CRT/Garner tails are left out on purpose: they rank the
-    /// candidates the same way at the shapes where the model decides
-    /// (their per-digit costs are within a few percent across `k = 2, 3`).
+    /// those shapes confirmed the continuous form). Mixed lengths carry a
+    /// further 1.1x surcharge: the radix-3 stage and fractional-twiddle
+    /// table cost more per point than the continuous depth credits, and
+    /// the whole crossover matrix ranks identically for any value in the
+    /// 1.03..1.2 range the probes bracket, so the midpoint stands. The
+    /// pack, pointwise and CRT/Garner tails are left out on purpose: they
+    /// rank the candidates the same way at the shapes where the model
+    /// decides.
     fn pipeline_cost(plan: &fma_ntt::Plan) -> f64 {
         /// `log2(3)`: the radix-3 stage's depth contribution.
         const LOG2_3: f64 = 1.584_962_500_721_156_3;
+        /// Calibrated cost surcharge of a mixed-radix length (its radix-3
+        /// stage and fractional-twiddle table cost more per point than
+        /// the continuous depth credits).
+        const MIXED_SURCHARGE: f64 = 1.1;
         let len = plan.len;
-        let depth =
-            len.trailing_zeros() as f64 + if len % 3 == 0 && len > 1 { LOG2_3 } else { 0.0 };
-        plan.k as f64 * (len as f64 / 2.0) * depth
+        let mixed = len % 3 == 0 && len > 1;
+        let depth = len.trailing_zeros() as f64 + if mixed { LOG2_3 } else { 0.0 };
+        plan.k as f64 * (len as f64 / 2.0) * depth * if mixed { MIXED_SURCHARGE } else { 1.0 }
     }
 
     /// Scratch envelope of the engine over every product shape with total
@@ -483,7 +490,14 @@ mod fma {
             return None;
         }
         let plan = fma_ntt::plan_three_prime(a, b, fma_ntt::Op::Mul)?;
-        if !plan.utilized() {
+        // Uniform 5/8 fill floor for both length families: the pipeline
+        // fires only where the two-prime window declines (its capacity is
+        // exhausted) and the alternative is the Toom-4 ladder — 2.2-4x
+        // slower than a full three-prime transform at these sizes, so a
+        // 5/8-filled mixed or pure transform still wins by a wide margin.
+        // (`utilized()`'s stricter 13/16 mixed floor is the two-prime
+        // window's calibration against its own ladder competition.)
+        if plan.t * 8 < 5 * plan.len {
             return None;
         }
         Some(plan)
@@ -506,11 +520,13 @@ mod fma {
             return None;
         }
         let plan = fma_ntt::plan_four_prime(a, b, fma_ntt::Op::Mul)?;
-        // The 92-bit width keeps its measured 5/8 fill floor. The
-        // narrower fallback widths (b < 92) exist to cover shapes past
-        // the three-prime capacity ceiling, where the alternative is the
-        // Toom-4 ladder — no floor there.
-        if plan.b == 92 && !plan.utilized() {
+        // The 92-bit width keeps the uniform 5/8 fill floor (its
+        // competitor includes the two-prime pipeline, which the cost
+        // model prices separately anyway). The whole-word fallback width
+        // (b = 64) skips the floor entirely: it only fires past the
+        // three-prime capacity ceiling, where the alternative is the
+        // Toom-4 ladder — no floor needed there.
+        if plan.b == 92 && plan.t * 8 < 5 * plan.len {
             return None;
         }
         Some(plan)
@@ -621,29 +637,32 @@ mod fma {
             assert!(three_prime_window(56_000, 56_000).is_some());
             assert!(three_prime_window(64_000, 64_000).is_some());
             assert!(three_prime_window(65_536, 65_536).is_some());
-            // Just past a power-of-two length boundary the transform fills
-            // half of the doubled length: the 5/8 floor keeps the window out.
-            assert!(three_prime_window(32_800, 32_800).is_none());
-            assert!(three_prime_window(65_600, 65_600).is_none());
+            // Past a power-of-two length boundary the mixed length
+            // 3 * 2^j takes over and keeps the fill at 2/3 — the window
+            // stays in (the all-four-primes omega3 support is what makes
+            // these mixed lengths available here).
+            assert!(three_prime_window(32_800, 32_800).is_some());
+            assert!(three_prime_window(65_600, 65_600).is_some());
             // Below the window floor, whatever the two-prime planner says.
             assert!(three_prime_window(10_700, 10_700).is_none());
 
             // The four-prime window: from its floor up, wherever the
-            // 92-bit packing fills at least 5/8 of its power-of-two
-            // length — the win bands past both other pipelines' length
-            // doublings (validated end to end in
-            // `crossover_fma_ntt_window`). Past a 131072 boundary the
-            // packing itself drops below 5/8 and the window keeps out.
-            assert!(four_prime_window(32_000, 32_000).is_none()); // below the floor
+            // 92-bit packing fills at least 5/8 of its length — the win
+            // bands past the other pipelines' length doublings (validated
+            // end to end in `crossover_fma_ntt_window`). The cost model
+            // keeps it out of the co-admitted shapes where its length does
+            // not halve.
+            assert!(four_prime_window(16_000, 16_000).is_some()); // at the floor
+            assert!(four_prime_window(32_000, 32_000).is_some());
             assert!(four_prime_window(36_000, 36_000).is_some());
             assert!(four_prime_window(40_000, 40_000).is_some());
             assert!(four_prime_window(45_000, 45_000).is_some());
             assert!(four_prime_window(47_000, 47_000).is_some());
-            assert!(four_prime_window(49_200, 49_200).is_none()); // util 52% < 5/8
-                                                                  // Past the 92-bit capacity (94166 words) the width falls back
-                                                                  // (84/88/91) and the window admits without the fill floor:
-                                                                  // the alternative is the Toom-4 ladder, hopeless at these
-                                                                  // sizes.
+            assert!(four_prime_window(49_200, 49_200).is_some()); // mixed L=98304, util 70%
+                                                                  // Past the 92-bit capacity (94090 words) the width falls back
+                                                                  // to whole 64-bit words and the window admits without the
+                                                                  // fill floor: the alternative is the Toom-4 ladder, hopeless
+                                                                  // at these sizes.
             assert!(four_prime_window(94_200, 94_200).is_some());
             assert!(four_prime_window(100_000, 100_000).is_some());
             assert!(four_prime_window(1_000_000, 1_000_000).is_some());
@@ -660,17 +679,16 @@ mod fma {
             assert!(fma_ntt::plan_three_prime(13_000, 13_000, fma_ntt::Op::Sqr).is_some());
             assert!(candidate(13_000, 13_000, Op::Sqr).is_some());
 
-            // Where both windows admit, the cost model
-            // `k * (L/2) * log2(L)` picks the pipeline: the three-prime
-            // pipeline's halved transform length buys back its extra prime
-            // right after the two-prime lengths double (16384^2, 32768^2,
-            // 64000^2, 65536^2) and, with the continuous log, also where the
-            // two-prime length carries the radix-3 stage (13700^2, 16000^2,
-            // 30000^2, 32000^2, 56000^2: 7-9% each) — measured end to end in
-            // same-binary A/B probes (Ryzen 5 7535U, best of 5). At the
-            // equally-filled same-length shape 11000^2 the second prime
-            // still wins, and past the three-prime boundary cliffs
-            // (32800^2, 65600^2) the window rejects the pipeline outright.
+            // Where several windows admit, the cost model
+            // `k * (L/2) * log2(L) * (1.1 if L mixed)` picks the pipeline,
+            // matching the same-binary crossover probes (Ryzen 5 7535U,
+            // best of 6): the three-prime pipeline wins wherever a pure
+            // length holds while the two-prime one doubles or goes mixed
+            // (16384^2, 32768^2, 64000^2, 65536^2: -27%; 56000^2: -3%),
+            // the four-prime pipeline wins wherever its 92-bit digits halve
+            // the length the others cannot (16385^2, 32800^2, 65600^2:
+            // -25%), and the second prime keeps the equally-filled
+            // small shape 11000^2.
             assert!(
                 matches!(candidate(11_000, 11_000, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 2)
             );
@@ -693,7 +711,7 @@ mod fma {
                 matches!(candidate(32_768, 32_768, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 3)
             );
             assert!(
-                matches!(candidate(32_800, 32_800, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 2)
+                matches!(candidate(32_800, 32_800, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 4)
             );
             assert!(
                 matches!(candidate(56_000, 56_000, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 3)

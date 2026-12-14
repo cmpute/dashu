@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Fixed
+- The FMA-NTT's `pack64` could emit non-canonical residues: the double
+  fold's second pass lands in `[p, 2p)` for a sliver of words — the high
+  half at the top of a length window, or a whole-word digit whose low 50
+  bits already reach `p` (measured rate ~1e-5 per word on the second
+  prime) — and the DIF butterflies' biased difference then goes negative
+  on such an input. The second fold's result now takes one conditional
+  subtraction (its `[0, 2p)` bound covers every prime in the set),
+  matching `pack92`'s reducer.
 - `to_string` in base 10 extracts two digits per division via a pair table in
   the medium/large formatting paths (was one serial division per digit), and
   the schoolbook division's multiply-subtract kernel uses a wrap-around
@@ -177,28 +185,61 @@
   `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
+- The FMA-NTT's third and fourth primes are re-selected by an exhaustive
+  screen (`p = k * 2^32 + 1`, `2^49 < p < 2^50`, `3 | k`, candidates in
+  descending `p`, each screened by the rounding error of its binary64
+  reciprocal — the conservative quotient-error bounds are pinned in a unit
+  test, and the selection notes live with the constants in
+  `mul::fma_ntt::field`). The fourth prime moves from `261963 * 2^32 + 1`
+  (fails the screen at 0.9926) to `261912 * 2^32 + 1`; the third prime
+  keeps `262080 * 2^32 + 1 = 2^50 - 2^38 + 1`. All four primes now carry
+  the factor 3 in `p - 1`, so the three- and four-prime pipelines plan the
+  mixed-radix lengths `3 * 2^j` alongside pure powers of two (the length
+  families the two-prime pipeline already runs), with an order-3 root per
+  prime for the radix-3 stage.
+- The FMA-NTT's radix-3 butterflies fold their two internal `omega3`
+  multiplies into one via `omega3^2 = -1 - omega3`: with
+  `t = omega3 * (x1 - x2)` the triad outputs `x0 + x1 + x2`, `x0 - x2 + t`,
+  `x0 - x1 - t` — the same field elements as the textbook form (bit-exact,
+  pinned by a probe test), at one `mulmod` per triad instead of four. The
+  mixed-length DIF stage drops from six to three multiplies per triad
+  including the fractional twiddles, the DIT combine from seven to four.
+  Same-binary A/B on the stage kernels: 24-29% faster end to end on mixed
+  lengths (1536 and 49152 points, both new primes); the shared `t`'s
+  dependency chain does not offset the saved multiplies.
+- The FMA-NTT's transform-tier cost model charges mixed-radix lengths a
+  1.1x surcharge on top of the continuous log (the radix-3 stage and the
+  fractional-twiddle table cost more per point than the depth credit; the
+  crossover matrix ranks identically anywhere in the 1.03..1.2 range the
+  probes bracket), and the four-prime window's smaller-operand floor drops
+  from 33000 to 16000 words — with mixed lengths available to every
+  pipeline, the four-prime win bands start at 16385^2 (measured 21-26%
+  faster than the three-prime route at 16385^2, 32800^2 and 65600^2, the
+  shapes where the 92-bit digits halve the length the others cannot),
+  while the three-prime pipeline keeps the shapes whose pure lengths hold
+  (16384^2, 32768^2, 64000^2, 65536^2: 27% over the two-prime route;
+  56000^2: 3%).
 - The FMA-NTT gains a four-prime pipeline (`k = 4`) with two packing
-  widths: 92-bit slices for the win band (operand words up to 94166, the
+  widths: 92-bit slices for the win band (operand words up to 94090, the
   92-bit capacity), and whole 64-bit words as the capacity fallback past
   it — the 200-bit capacity `P0*P1*P2*P3` then covers every allocatable
   shape, removing the 33.5 MB operand ceiling where multiplication fell
   to the Toom-4 ladder. The transform-tier candidate table sweeps the
-  four-prime pipeline alongside the two- and three-prime ones, and its
-  widths halve the transform length exactly past the other pipelines'
-  power-of-two length doublings: measured 26-32% faster than the routed
-  winner at 45000^2 and 47000^2 words (same-binary A/B probes, Ryzen 5
-  7535U, best of 5; the `crossover_fma_ntt_window` bench pins all three
-  pipelines per shape). The fourth prime and its Garner constants were
-  already banked; the 92-bit digits pack through the prime's own fold
-  constant (one exact u128 remainder per digit — 92 bits exceed binary64's
-  exact range), and the 200-bit CRT reconstruction stays scalar in four
-  limbs. Note `pack64` now folds twice
-  (`v = lo50 + hi14·d`, then `v = v·lo50' + v·hi14'·d` on the folded
-  value): the fourth prime's fold constant is `63 * 2^32 - 1 ~ 2^38`, so
-  the single-fold value reaches `~5p` — beyond what the two conditional
-  subtractions the three-prime packing uses can canonicalize; the second
-  fold brings every prime's residue under `p` directly, replacing those
-  subtractions (and costing a handful of extra integer ops per word).
+  four-prime pipeline alongside the two- and three-prime ones; its widths
+  halve the transform length past the other pipelines' length doublings
+  (26-32% faster than the previous routed winner at 45000^2 and 47000^2
+  words — a tie against the three-prime pipeline since its mixed lengths
+  landed, see above; same-binary A/B probes, Ryzen 5 7535U, best of 5; the
+  `crossover_fma_ntt_window` bench pins all three pipelines per shape).
+  The fourth prime and its Garner constants were already banked; the
+  92-bit digits pack through the prime's own fold constant (one exact u128
+  remainder per digit — 92 bits exceed binary64's exact range), and the
+  200-bit CRT reconstruction stays scalar in four limbs. Note `pack64` now
+  folds twice (`v = lo50 + hi14 * d`, then the same fold on the folded
+  value): the fourth prime's fold constant is `~2^40`, so the single-fold
+  value reaches `~15p` — beyond what conditional subtractions can
+  canonicalize; the second fold brings every prime's residue under `2p`,
+  and one conditional subtraction canonicalizes (see the `Fixed` entry).
 - The FMA-NTT's transform tier picks between its two-prime and three-prime
   pipelines with a cost model (`k * (L/2) * log2(L)`, continuous log: the
   radix-3 stage of a mixed length counts as one extra level) instead of
