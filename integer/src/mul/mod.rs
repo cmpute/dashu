@@ -168,24 +168,38 @@ const THRESHOLD_FMA_NTT_BALANCED_DEFAULT: usize = 1_300;
 #[allow(dead_code)]
 const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
 
+/// Smaller operand length at or above which the three-prime whole-word
+/// window may consider a balanced product (the window itself only fires
+/// where the two-prime planner declines the shape — see the three-prime
+/// window in `transform`). The value sits just below the two-prime
+/// capacity boundary (~11008 words at the widest 43-bit digits), where
+/// the measured window begins; the other predicate conditions do the
+/// precise shaping.
+// Defined on every target: the thresholds are plain constants, and they
+// are unused where the FMA-NTT backend is compiled out (no fused fma),
+// which the thresholds themselves never mind.
+#[allow(dead_code)]
+const THRESHOLD_FMA_NTT_THREE_PRIME_DEFAULT: usize = 11_000;
+
 /// Environment-variable overrides for multiplication thresholds.
 ///
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_MUL`,
 /// `DASHU_THRESHOLD_KARATSUBA_MUL`, `DASHU_THRESHOLD_TOOM42_MIN`,
 /// `DASHU_THRESHOLD_TOOM4_MUL`, `DASHU_THRESHOLD_SS_NTT` or, with the
 /// `fma-ntt` feature, `DASHU_THRESHOLD_FMA_NTT_MUL`,
-/// `DASHU_THRESHOLD_FMA_NTT_BALANCED` and `DASHU_THRESHOLD_FMA_NTT_CHUNKED`
-/// (the squaring thresholds live in `sqr::threshold`) to override the
-/// compile-time defaults.
+/// `DASHU_THRESHOLD_FMA_NTT_BALANCED`, `DASHU_THRESHOLD_FMA_NTT_CHUNKED`
+/// and `DASHU_THRESHOLD_FMA_NTT_THREE_PRIME` (the squaring thresholds live
+/// in `sqr::threshold`) to override the compile-time defaults.
 ///
 /// A tuning value only selects between algorithms, it must never make a product
 /// fail. Each value is therefore clamped to the range in which the kernel it
 /// gates accepts every operand it is handed: a kernel is never entered below its
 /// `MIN_LEN` (nor the schoolbook kernel above its `MAX_SMALLER_LEN`). The
-/// exceptions taken unclamped are `fma_ntt_mul` and `fma_ntt_chunked`: their
-/// uses gate the same value on both sides of the dispatch/budget/envelope trio
-/// (the FMA envelope takes the minimum across its windows), so an out-of-range
-/// value only skews the dispatch, it cannot overflow or underflow a budget.
+/// exceptions taken unclamped are `fma_ntt_mul`, `fma_ntt_chunked` and
+/// `fma_ntt_three_prime`: their uses gate the same value on both sides of
+/// the dispatch/budget/envelope trio (the FMA envelope takes the minimum
+/// across its windows), so an out-of-range value only skews the dispatch,
+/// it cannot overflow or underflow a budget.
 pub(crate) mod threshold {
     #[inline]
     pub fn simple() -> usize {
@@ -408,6 +422,21 @@ pub(crate) mod threshold {
             }
         }
         super::THRESHOLD_FMA_NTT_CHUNKED_DEFAULT
+    }
+
+    // unused where the FMA-NTT backend is compiled out (no fused fma)
+    #[allow(dead_code)]
+    #[inline]
+    pub fn fma_ntt_three_prime() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_THREE_PRIME") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v;
+                }
+            }
+        }
+        super::THRESHOLD_FMA_NTT_THREE_PRIME_DEFAULT
     }
 }
 

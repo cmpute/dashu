@@ -299,12 +299,22 @@ mod fma {
     use alloc::alloc::Layout;
 
     /// The engine's plan for `a >= b` words when one of its windows claims
-    /// the shape: the chunked pipeline's, else the balanced one's.
+    /// the shape: the chunked pipeline's, else the balanced two-prime
+    /// window's, else (for a product the two-prime window declines) the
+    /// three-prime one's.
     pub(super) fn candidate(a: usize, b: usize, op: Op) -> Option<fma_ntt::FmaPlan> {
         if let Some(plan) = chunked_candidate(a, b) {
             return Some(fma_ntt::FmaPlan::Chunked(plan));
         }
-        balanced_candidate(a, b, op).map(fma_ntt::FmaPlan::Balanced)
+        if let Some(plan) = balanced_candidate(a, b, op) {
+            return Some(fma_ntt::FmaPlan::Balanced(plan));
+        }
+        if op == Op::Mul {
+            if let Some(plan) = three_prime_candidate(a, b) {
+                return Some(fma_ntt::FmaPlan::Balanced(plan));
+            }
+        }
+        None
     }
 
     /// Scratch envelope of the engine over every product shape with total
@@ -317,10 +327,14 @@ mod fma {
         // re-dispatched by the other wrappers. Its budget bound is
         // monotone in the total cap, so it dominates every such outcome;
         // below the lowest threshold no window can claim a shape, so the
-        // gate takes the minimum across the three: tuning any one
-        // threshold up must not strand a routed shape without budget.
+        // gate takes the minimum across the four (the three-prime window's
+        // plans are covered by the same envelope: its digit count at whole
+        // words stays below the narrowest-digit bound the envelope sizes
+        // for): tuning any one threshold up must not strand a routed shape
+        // without budget.
         let fma_min = threshold::fma_ntt_mul()
             .min(threshold::fma_ntt_balanced())
+            .min(threshold::fma_ntt_three_prime())
             .min(crate::sqr::threshold::fma_ntt_sqr());
         let mut best = memory::zero_layout();
         if cap >= fma_min {
@@ -403,6 +417,52 @@ mod fma {
         }
     }
 
+    /// Window predicate of the three-prime whole-word pipeline, `a >= b`
+    /// words, for the products the two-prime window has declined.
+    ///
+    /// The three-prime engine runs the convolution over `P0*P1*P2 ~ 2^150`
+    /// with one whole 64-bit word per digit (`fma_ntt::plan_three_prime`),
+    /// so its coefficient count is far below the two-prime planner's — but
+    /// the third pipeline costs 50% more transforms, and its lengths are
+    /// pure powers of two. The measurements (`crossover_fma_ntt_three_prime`,
+    /// AMD Ryzen 5 7535U, AVX2 with a fused multiply-add, best of 5) resolve
+    /// into a plain rule:
+    ///
+    /// * where the two-prime window declines the shape, the Toom-4 ladder
+    ///   takes it otherwise, and the three-prime engine is 2.2-4x faster
+    ///   there: -56% at 11500^2, -60% at 13000^2, -63% at 22000^2, -69% at
+    ///   26000^2 and -75% at 49200^2 words. The window fires for every such
+    ///   product from its floor up whose transform fills at least 5/8;
+    /// * where the two-prime window claims the shape, the balance is the
+    ///   machine's: the three-prime engine measured up to 43% slower right
+    ///   after a length doubling and up to 27% faster at the perfectly
+    ///   filled lengths. The window never overrides the two-prime window's
+    ///   claim.
+    ///
+    /// The floor `THRESHOLD_FMA_NTT_THREE_PRIME_DEFAULT` sits just under the
+    /// two-prime capacity boundary, where the declined shapes begin, and
+    /// the plan's own 5/8 floor rejects the sparse transforms. Chunked
+    /// shapes stay on the chunked pipeline: outside two shapes (-70% at
+    ///   13000x52000, -15% at 16384x49152) the plain three-prime convolution
+    ///   measured 6-17% slower there, and two points are not an interval.
+    fn three_prime_candidate(a: usize, b: usize) -> Option<fma_ntt::Plan> {
+        // Only where the two-prime window declines the shape.
+        if balanced_candidate(a, b, Op::Mul).is_some() {
+            return None;
+        }
+        if is_chunked(a, b) || super::super::toom_4_2::in_band(a, b) {
+            return None;
+        }
+        if b < threshold::fma_ntt_three_prime() {
+            return None;
+        }
+        let plan = fma_ntt::plan_three_prime(a, b, fma_ntt::Op::Mul)?;
+        if !plan.utilized() {
+            return None;
+        }
+        Some(plan)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::super::{candidate as tier_candidate, TransformPlan};
@@ -481,6 +541,51 @@ mod fma {
             assert!(chunked_candidate(999, 300).is_none()); // below the threshold
             assert!(fma_ntt::plan_chunked(1000, 300).is_some());
             assert!(fma_ntt::plan_chunked(20_000, 2000).is_some());
+
+            // The three-prime window: every product the two-prime window
+            // declines, from the window floor up, whose transform fills at
+            // least 5/8 — there the Toom-4 ladder runs otherwise, and the
+            // three-prime engine is 2.2-4x faster (bench rows of
+            // `crossover_fma_ntt_three_prime`).
+            assert!(three_prime_candidate(11_500, 11_500).is_some()); // -56%
+            assert!(three_prime_candidate(12_000, 12_000).is_some()); // -57%
+            assert!(three_prime_candidate(12_288, 12_288).is_some()); // -58%
+            assert!(three_prime_candidate(12_300, 12_300).is_some()); // -58%
+            assert!(three_prime_candidate(13_000, 13_000).is_some()); // -60%
+            assert!(three_prime_candidate(22_000, 22_000).is_some()); // -63%
+            assert!(three_prime_candidate(24_600, 24_600).is_some()); // -67%
+            assert!(three_prime_candidate(26_000, 26_000).is_some()); // -69%
+            assert!(three_prime_candidate(45_000, 45_000).is_some()); // -73%
+            assert!(three_prime_candidate(49_200, 49_200).is_some()); // -75%
+                                                                      // The two-prime window still claims these, and keeps them: the
+                                                                      // three-prime engine measured up to 43% slower there (faster
+                                                                      // only at the perfectly filled lengths — the machine's balance,
+                                                                      // not a rule the window may lean on). 32800^2 and 65600^2 fill
+                                                                      // but half of their pure-power-of-two lengths as well.
+            assert!(three_prime_candidate(11_000, 11_000).is_none());
+            assert!(three_prime_candidate(13_700, 13_700).is_none());
+            assert!(three_prime_candidate(16_000, 16_000).is_none());
+            assert!(three_prime_candidate(16_384, 16_384).is_none());
+            assert!(three_prime_candidate(30_000, 30_000).is_none());
+            assert!(three_prime_candidate(32_000, 32_000).is_none());
+            assert!(three_prime_candidate(32_768, 32_768).is_none());
+            assert!(three_prime_candidate(32_800, 32_800).is_none());
+            assert!(three_prime_candidate(56_000, 56_000).is_none());
+            assert!(three_prime_candidate(64_000, 64_000).is_none());
+            assert!(three_prime_candidate(65_536, 65_536).is_none());
+            assert!(three_prime_candidate(65_600, 65_600).is_none());
+            // Below the window floor, whatever the two-prime planner says.
+            assert!(three_prime_candidate(10_700, 10_700).is_none());
+            // The chunked shapes and the Toom-4x2 band never route to the
+            // balanced pipelines.
+            assert!(three_prime_candidate(52_000, 13_000).is_none()); // 4:1, the chunked hole
+            assert!(three_prime_candidate(24_000, 11_000).is_none()); // 2.18:1, in band
+                                                                      // Squares never take this window (its sqr table is not calibrated);
+                                                                      // the 13000^2 square passes the two-prime squaring window instead
+                                                                      // (its 7/10 floor is per-operation and admits what multiplication's
+                                                                      // 13/16 mixed floor declines).
+            assert!(fma_ntt::plan_three_prime(13_000, 13_000, fma_ntt::Op::Sqr).is_some());
+            assert!(candidate(13_000, 13_000, Op::Sqr).is_some());
         }
 
         /// The full tier routes each shape to the engine its windows claim:
@@ -534,6 +639,13 @@ mod fma {
             assert!(matches!(
                 tier_candidate(1900, 1900, Op::Sqr),
                 Some(TransformPlan::Fma(FmaPlan::Balanced(_)))
+            ));
+            // A product the two-prime window declines, from the three-prime
+            // window's floor up: the engine's three-prime plan (the ladder
+            // would take it without that window).
+            assert!(matches!(
+                tier_candidate(12_300, 12_300, Op::Mul),
+                Some(TransformPlan::Fma(FmaPlan::Balanced(plan))) if plan.k == 3
             ));
             // Below every window: the ladder keeps the shape.
             assert!(tier_candidate(2000, 500, Op::Mul).is_none());
