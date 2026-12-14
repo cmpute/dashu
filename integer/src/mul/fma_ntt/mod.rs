@@ -1861,6 +1861,83 @@ mod tests {
         }
     }
 
+    /// Calibration bench of the transform-tier cost model: forced
+    /// two-prime vs forced three-prime at the shapes where the two windows
+    /// co-admit (the model's flip candidates and its non-flip controls),
+    /// interleaved rounds in one binary. The `3p/2p` column must agree with
+    /// the sign of `pipeline_cost`'s decision: < 1 wherever the model
+    /// routes three-prime, > 1 wherever it keeps two-prime.
+    ///
+    /// Run in release with native FMA enabled:
+    /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::crossover_fma_ntt_window -- --ignored --nocapture --exact`
+    #[test]
+    #[ignore]
+    #[allow(clippy::let_underscore_must_use)]
+    #[cfg(feature = "std")]
+    fn crossover_fma_ntt_window() {
+        use crate::memory::MemoryAllocation;
+        use crate::Sign::Positive;
+        use std::time::Instant;
+
+        let mut state = 0xAB_CD_12_34u64;
+        let mut words = |n: usize, salt: u64| -> Vec<Word> {
+            (0..n)
+                .map(|i| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(salt);
+                    (state >> 11) ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                })
+                .collect()
+        };
+
+        for &(na, nb) in &[
+            (11_000usize, 11_000),
+            (13_700, 13_700),
+            (16_000, 16_000),
+            (16_384, 16_384),
+            (30_000, 30_000),
+            (32_000, 32_000),
+            (32_768, 32_768),
+            (56_000, 56_000),
+            (64_000, 64_000),
+            (65_536, 65_536),
+        ] {
+            let (a, b) = (words(na, 11), words(nb, 17));
+            let plan2 = plan(na, nb, Op::Mul).expect("2-prime plan");
+            let plan3 = plan_three_prime(na, nb, Op::Mul).expect("3-prime plan");
+            let layout = crate::memory::max_layout(
+                memory_requirement_plan(&plan2, na + nb),
+                memory_requirement_plan(&plan3, na + nb),
+            );
+            let (mut t2, mut t3) = (f64::MAX, f64::MAX);
+            for round in 0..6 {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut memory = alloc.memory();
+                let mut c = vec![0 as Word; na + nb];
+                let t = Instant::now();
+                let _ = add_signed_product(&mut c, Positive, &a, &b, &plan2, &mut memory);
+                if round >= 1 {
+                    t2 = t2.min(t.elapsed().as_secs_f64() * 1e3);
+                }
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut memory = alloc.memory();
+                let mut c = vec![0 as Word; na + nb];
+                let t = Instant::now();
+                let _ = add_signed_product(&mut c, Positive, &a, &b, &plan3, &mut memory);
+                if round >= 1 {
+                    t3 = t3.min(t.elapsed().as_secs_f64() * 1e3);
+                }
+            }
+            println!(
+                "{na}x{nb}: 2p k={} L={} {t2:.3} ms | 3p k={} L={} {t3:.3} ms | 3p/2p {:.3}",
+                plan2.k,
+                plan2.len,
+                plan3.k,
+                plan3.len,
+                t3 / t2
+            );
+        }
+    }
+
     fn run_mul_3p(a: &[Word], b: &[Word]) -> Vec<Word> {
         let plan = plan_three_prime(a.len(), b.len(), Op::Mul).expect("3-prime plan feasible");
         let layout = memory_requirement_plan(&plan, a.len() + b.len());
