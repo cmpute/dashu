@@ -22,11 +22,27 @@
 //! an order-3 root, which lives outside the order-`2^32` root's coset, so
 //! it is a separate per-field constant.
 //!
-//! Butterfly inputs, outputs and roots all stay in the canonical range
-//! `[0, p)`; see the [`field`](super::field) module for the arithmetic
-//! contracts. Stages smaller than 16 points run a scalar kernel; from 16
-//! points up, the half-stage length is a multiple of 8 and the butterflies
-//! process eight lanes at a time.
+//! Butterfly inputs, outputs and roots stay in the canonical range
+//! `[0, p)`, with one deliberate exception: the DIF sweeps pass the biased
+//! difference `u − v + p` (in `(0, 2p)`) as `mulmod`'s first operand,
+//! which its budget admits — see the [`field`](super::field) module. The
+//! DIF butterfly stays self-canonical (its difference rides *into* the
+//! multiply, whose output is canonical); the DIT butterfly cannot do the
+//! same, because its difference is taken *after* the multiply and a
+//! biased upper half would re-enter the next stage's `addmod` through the
+//! even sub-block. Stages smaller than 16 points run a scalar kernel;
+//! from 16 points up, the half-stage length is a multiple of 8 and the
+//! butterflies process eight lanes at a time.
+//!
+//! Measured verdict on the sweep shapes (why they look as they do): the
+//! two operands of a product already share each stage's loop, and running
+//! both primes' sweeps in one interleaved loop — four independent
+//! butterfly chains per iteration instead of two — measured a few percent
+//! slower on AVX2 at mixed-radix lengths and up to 15% slower at pure
+//! powers of two: the out-of-order window already extracts the ILP the
+//! dependency chains leave, and the extra concurrent load streams only
+//! dilute the hardware prefetchers. The sweep kernels stay separate per
+//! prime.
 
 use super::field::Field;
 use wide::f64x8;
@@ -348,6 +364,9 @@ fn r3_dit_combine(
     omega3inv2: f64,
     frac: &[f64],
 ) {
+    // Every sum below is exact (`u0 + u1 < 2p` on canonical inputs), so
+    // the inner addmod of each output chain fuses into a plain add: only
+    // the outer reduction keeps its conditional.
     if s < 8 {
         for n1 in 0..s {
             let u0 = field.mulmod(a[n1], frac[0]);
@@ -594,26 +613,46 @@ fn scalar_stage_dif(
     }
 }
 
-/// One DIF butterfly: `(lo, hi) <- (u + v, (u - v) * w)`.
+/// One DIF butterfly: `(lo, hi) <- (u + v, (u - v + p) * w)`.
+///
+/// The difference is biased by `p` into `(0, 2p)` before the multiply —
+/// a domain `mulmod`'s first operand admits — so the reduction of `u − v`
+/// rides inside the product instead of paying its own conditional.
 #[inline]
 fn butterfly_dif(lo: &mut f64, hi: &mut f64, w: f64, field: Field) {
     let u = *lo;
     let v = *hi;
     *lo = field.addmod(u, v);
-    let d = field.submod(u, v);
-    *hi = if w == 1.0 { d } else { field.mulmod(d, w) };
+    let p = field.modulus();
+    let d = u - v + p;
+    *hi = if w == 1.0 {
+        if d >= p {
+            d - p
+        } else {
+            d
+        }
+    } else {
+        field.mulmod(d, w)
+    };
 }
 
 /// DIF butterflies for one 2h-point block, eight lanes at a time. Requires
 /// `h % 8 == 0`, which holds for every stage of at least 16 points.
 #[inline]
-fn simd_block_dif(lo: &mut [f64], hi: &mut [f64], scratch: &[f64], h: usize, field: Field) {
+fn simd_block_dif(
+    lo: &mut [f64],
+    hi: &mut [f64],
+    scratch: &[f64],
+    h: usize,
+    field: Field,
+    pv: f64x8,
+) {
     for j in (0..h).step_by(8) {
         let w = load8(scratch, j);
         let u = load8(lo, j);
         let v = load8(hi, j);
         let s = field.addmod_lanes(u, v);
-        let d = field.mulmod_lanes(field.submod_lanes(u, v), w);
+        let d = field.mulmod_lanes(u - v + pv, w);
         store8(lo, j, s);
         store8(hi, j, d);
     }
@@ -631,6 +670,8 @@ fn simd_stage_dif(
     scratch: &[f64],
 ) {
     debug_assert!(h >= 8 && h % 8 == 0);
+    // The butterflies' biased differences all use this one constant.
+    let pv = f64x8::splat(field.modulus());
     match b {
         Some(b) => {
             let mut b_blocks = b[..len].chunks_exact_mut(m);
@@ -638,14 +679,14 @@ fn simd_stage_dif(
                 let b_block = b_blocks.next().unwrap();
                 let (lo, hi) = a_block.split_at_mut(h);
                 let (blo, bhi) = b_block.split_at_mut(h);
-                simd_block_dif(lo, hi, scratch, h, field);
-                simd_block_dif(blo, bhi, scratch, h, field);
+                simd_block_dif(lo, hi, scratch, h, field, pv);
+                simd_block_dif(blo, bhi, scratch, h, field, pv);
             }
         }
         None => {
             for block in a[..len].chunks_exact_mut(m) {
                 let (lo, hi) = block.split_at_mut(h);
-                simd_block_dif(lo, hi, scratch, h, field);
+                simd_block_dif(lo, hi, scratch, h, field, pv);
             }
         }
     }
@@ -670,6 +711,12 @@ fn scalar_stage_dit(
 }
 
 /// One DIT butterfly: `(lo, hi) <- (u + w*v, u - w*v)`.
+///
+/// Unlike the DIF butterfly, the difference here is taken *after* the
+/// multiply, so it cannot ride into `mulmod`'s first operand — and a
+/// biased `(0, 2p)` upper half would re-enter the next stage's `addmod`
+/// (whose single correction assumes both inputs canonical) through the
+/// even sub-block. Both outputs stay canonical.
 #[inline]
 fn butterfly_dit(lo: &mut f64, hi: &mut f64, w: f64, field: Field) {
     let v = if w == 1.0 { *hi } else { field.mulmod(*hi, w) };

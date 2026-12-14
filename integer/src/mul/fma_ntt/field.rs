@@ -17,19 +17,41 @@
 //! the plain product `h = fl(a·b)` has rounding error `e = a·b − h ≤ 2^46`
 //! (recoverable exactly by the first `mul_add`, since `|e|` fits binary64).
 //! `q = round(h · fl(1/p))` differs from the true quotient `a·b/p` by less
-//! than `1/2 + 2^46/p + 1/8 + 1/8 < 0.8125` — the ties-even rounding, the
-//! product error `e/p < 1/16`, the half-ulp of `h · fl(1/p)` (whose value
-//! can cross `2^50`, where a half-ulp is `1/8`) and the relative error of
-//! `fl(1/p)` — so `d + e = a·b − q·p` is an exact integer with
-//! `|d + e| < p`; a single conditional addition of `p` brings it back to
-//! the canonical range. The second `mul_add` and the final sum are exact
-//! because `|h − q·p| < p + 2^46 < 2^53`.
+//! than `1/2 + 2^46/p + 1/8 < 0.6875` — the ties-even rounding, the
+//! product error `e/p < 1/16` and the relative error of `fl(1/p)` — so
+//! `d + e = a·b − q·p` is an exact integer with `|d + e| < p`; a single
+//! conditional addition of `p` brings it back to the canonical range. The
+//! second `mul_add` and the final sum are exact because
+//! `|h − q·p| < p + 2^46 < 2^53`. The rounding of `q` runs on the *exact*
+//! product, in one fused multiply-add: `h · fl(1/p)` stays below `2^51`,
+//! and adding [`INTEGER_ROUNDING_BIAS`] — `2^52`, the smallest power of
+//! two whose ulp is 1 — puts the sum in `[2^52, 2^53)`, where the fused
+//! add's single round-to-nearest-even is exactly
+//! `round_ties_even(h · fl(1/p))`; subtracting the bias back leaves the
+//! rounded integer — no rounding instruction (microcoded on AVX2), at the
+//! cost of one subtraction.
 //!
-//! The budget is what forbids lazy reduction: with inputs relaxed to 2p,
-//! the error of `h · fl(1/p)` grows to 1/4 and the total hits 1.02 ≥ 1
-//! (a double correction would restore it — one extra select per mulmod).
-//! It also caps the pointwise stage: feeding it values ≥ 2p pushes
-//! `a·b` towards 16p² ≈ 2¹⁰⁴, breaking the representability of `e`.
+//! The first operand of [`Field::mulmod`] may lie in `[0, 2p)` — the
+//! butterflies pass the biased difference `u − v + p`. With `a < 2p`,
+//! `b < p` the budget still closes: `|e| ≤ 2^47` gives `e/p ≤ 1/8`, the
+//! relative error of `fl(1/p)` contributes another `1/8`, and
+//! `h · fl(1/p) ≤ 2p · (1 + 2⁻⁵³)` keeps the biased sum below `2^53` —
+//! `|q − a·b/p| < 3/4` and `|d + e| < p`. What stays forbidden is *both*
+//! operands at `2p`: then `h · fl(1/p)` reaches `4p ≈ 2^52.1`, the biased
+//! sum crosses `2^53` (ulp 2 — the rounding returns even integers), and
+//! the quotient error alone reaches `1.27`. This is also why rounding the
+//! *half* scale (`s/(2p)` against the same bias) cannot implement the
+//! canonical correction directly: the nearest integer of `s/(2p)` decides
+//! at `s = p` exactly, and it follows the direction of `fl(1/p)`'s
+//! rounding error — which is *downward* for both primes, so the form
+//! would return `s = p` unchanged. The conditional-add form (`addmod`)
+//! remains the canonical corrector.
+//!
+//! That same closure is what forbids lazy reduction everywhere else:
+//! intermediate values stay canonical (only the DIF butterflies' first
+//! `mulmod` operand rides at `2p`), and the pointwise stage cannot take
+//! `2p` values on *both* sides — there `a·b` pushes towards
+//! `16p² ≈ 2¹⁰⁴`, breaking the representability of `e`.
 
 // The fma-ntt feature (and thus this whole module) requires Rust 1.89
 // through its `wide` dependency, so `round_ties_even` (stable since 1.77)
@@ -130,18 +152,12 @@ fn fused_mul_add(x: f64, y: f64, z: f64) -> f64 {
     }
 }
 
-/// Round to the nearest integer, ties to even (scalar lane).
-#[inline]
-fn round_ties_even_scalar(x: f64) -> f64 {
-    #[cfg(feature = "std")]
-    {
-        x.round_ties_even()
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        libm::roundeven(x)
-    }
-}
+/// The ulp-one boundary of binary64: `2^52`, the smallest power of two
+/// whose unit of least precision is 1. Adding it to a value below `2^51`
+/// in one fused multiply-add makes that add's single round-to-nearest-even
+/// an integer rounding (`round_ties_even` of the exact product); see
+/// [`Field::mulmod`].
+const INTEGER_ROUNDING_BIAS: f64 = 4503599627370496.0;
 
 /// Per-prime constants for exact modular arithmetic on `f64` values.
 ///
@@ -233,14 +249,19 @@ impl Field {
         }
     }
 
-    /// Exact product reduced into `[0, p)` (scalar lane).
+    /// Exact product reduced into `[0, p)` (scalar lane). The first operand
+    /// may lie in `[0, 2p)` — the butterflies pass the biased difference
+    /// `u − v + p` — the second must be canonical.
     #[inline]
     pub fn mulmod(self, a: f64, b: f64) -> f64 {
         let h = a * b;
         // e is the exact residual a*b - h, representable in f64.
         let e = fused_mul_add(a, b, -h);
         // q differs from a*b/p by less than 1, in the round-to-nearest sense.
-        let q = round_ties_even_scalar(h * self.pinv);
+        // The rounding runs on the *exact* product h * pinv: biasing the
+        // fused add by the ulp-one boundary (see the module doc) makes its
+        // single round-to-nearest-even exactly `round_ties_even(h * pinv)`.
+        let q = fused_mul_add(h, self.pinv, INTEGER_ROUNDING_BIAS) - INTEGER_ROUNDING_BIAS;
         let d = fused_mul_add(-q, self.p, h);
         let r = d + e;
         if r < 0.0 {
@@ -272,14 +293,20 @@ impl Field {
         }
     }
 
-    /// Exact product reduced into `[0, p)` (eight independent lanes).
+    /// Exact product reduced into `[0, p)` (eight independent lanes). The
+    /// first operand may lie in `[0, 2p)` — the butterflies pass the biased
+    /// difference `u − v + p` — the second must be canonical.
     #[inline]
     pub fn mulmod_lanes(self, a: f64x8, b: f64x8) -> f64x8 {
         let p = f64x8::splat(self.p);
         let pinv = f64x8::splat(self.pinv);
+        let bias = f64x8::splat(INTEGER_ROUNDING_BIAS);
         let h = a * b;
         let e = a.mul_add(b, -h);
-        let q = (h * pinv).round_ties_even();
+        // One fused multiply-add rounds the exact product h * pinv to the
+        // nearest integer (ties even): see the scalar `mulmod` — the bias
+        // puts the sum in [2^52, 2^53), where binary64's ulp is 1.
+        let q = h.mul_add(pinv, bias) - bias;
         let d = (-q).mul_add(p, h);
         let r = d + e;
         r.simd_lt(f64x8::ZERO).select(r + p, r)
@@ -321,13 +348,12 @@ mod tests {
     }
 
     /// The mulmod body forced through the `libm` calls that `no_std` builds
-    /// use instead of std's `f64::mul_add`/`round_ties_even`; validated
-    /// against the same integer oracle so the libm path is covered on
-    /// every test build.
+    /// use instead of std's `f64::mul_add`; validated against the same
+    /// integer oracle so the libm path is covered on every test build.
     fn mulmod_libm(field: Field, a: f64, b: f64) -> f64 {
         let h = a * b;
         let e = libm::fma(a, b, -h);
-        let q = libm::roundeven(h * field.pinv);
+        let q = libm::fma(h, field.pinv, INTEGER_ROUNDING_BIAS) - INTEGER_ROUNDING_BIAS;
         let d = libm::fma(-q, field.p, h);
         let r = d + e;
         if r < 0.0 {
@@ -429,6 +455,42 @@ mod tests {
                     mulmod_libm(field, af, bf),
                     oracle(field, a, b),
                     "mulmod_libm({a}, {b})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_mulmod_first_operand_two_p() {
+        // The butterflies pass the biased difference `u - v + p`, so the
+        // first operand may reach `2p - 1`. Check the budget closure (the
+        // biased sum must stay below `2^53`) against the integer oracle,
+        // including the `a = p` tie and the extremes.
+        for field in [Field::P0, Field::P1] {
+            let p = field.modulus_u64();
+            let mut state = 0x0fed_cb98_7654_3210u64;
+            for _ in 0..10_000 {
+                let a = lcg(&mut state) % (2 * p - 1);
+                let b = lcg(&mut state) % p;
+                let af = a as f64;
+                let bf = b as f64;
+                assert_eq!(
+                    field.mulmod(af, bf),
+                    oracle(field, a, b),
+                    "mulmod({a}, {b}) with a in [0, 2p)"
+                );
+                assert_eq!(
+                    mulmod_libm(field, af, bf),
+                    oracle(field, a, b),
+                    "mulmod_libm({a}, {b})"
+                );
+            }
+            for &a in &[p - 1, p, p + 1, 2 * p - 1] {
+                let b = p - 1;
+                assert_eq!(
+                    field.mulmod(a as f64, b as f64),
+                    oracle(field, a, b),
+                    "mulmod({a}, {b}) boundary"
                 );
             }
         }
