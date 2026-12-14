@@ -321,6 +321,7 @@ mod fma {
         // threshold up must not strand a routed shape without budget.
         let fma_min = threshold::fma_ntt_mul()
             .min(threshold::fma_ntt_balanced())
+            .min(threshold::fma_ntt_low_util())
             .min(crate::sqr::threshold::fma_ntt_sqr());
         let mut best = memory::zero_layout();
         if cap >= fma_min {
@@ -339,22 +340,25 @@ mod fma {
     /// the current thresholds: `Some(plan)` when the engine takes the product
     /// in a single convolution.
     ///
-    /// The shape windows, measured on Apple M1 (NEON, native codegen), are:
-    /// * a moderately-filled transform (at least 5/8 significant coefficients)
-    ///   wins from `THRESHOLD_FMA_NTT_MUL_DEFAULT` above the Toom-4x2 band
-    ///   (2.5:1 to just under 3:1, facing the slow chunked Toom-4) and from
-    ///   `THRESHOLD_FMA_NTT_BALANCED_DEFAULT` for balanced and slightly
-    ///   unbalanced shapes facing the full ladder (15-40% wins);
-    /// * above the band even a low-utilization transform wins once the smaller
-    ///   operand reaches `THRESHOLD_FMA_NTT_BALANCED_DEFAULT`: the chunked
-    ///   Toom-4 fallback grows with the long operand while the FMA cost stays
-    ///   flat between length cliffs (11-37% wins).
+    /// A fixed utilization floor only makes sense at small sizes: as the
+    /// operands grow, the transform's `N log N` scaling overtakes the Toom
+    /// ladder even right after a length cliff (utilization ~67%). The window
+    /// therefore accepts any non-chunked shape (`a < CHUNKING_RATIO * b`) that
+    /// clears either:
+    /// * the utilization floor (`utilized()` for `Mul`, `heavily_utilized()`
+    ///   for `Sqr`) from the base threshold (`fma_ntt_mul` above the Toom-4x2
+    ///   band, `fma_ntt_balanced` at or below 2.5:1, `fma_ntt_sqr` for
+    ///   squares); or
+    /// * the low-utilization threshold (`fma_ntt_balanced` above the band,
+    ///   `fma_ntt_low_util` for balanced/band products and squares), where the
+    ///   transform wins against the ladder even at the cliff bottom.
     ///
-    /// Shapes inside the Toom-4x2 band stay on that kernel, and everything the
-    /// windows reject measured slower than the default dispatch (down to 2.5x
-    /// right after a transform-length doubling).
+    /// Band shapes (1.5:1 to 2.5:1) are no longer unconditionally excluded:
+    /// above the threshold the transform beats Toom-4x2 and also prevents
+    /// chunked-pipeline tails (which often land in the 1.5:1–2.5:1 band) from
+    /// falling back to the Toom-4 ladder.
     fn balanced_candidate(a: usize, b: usize, op: Op) -> Option<fma_ntt::Plan> {
-        if !is_chunked(a, b) && !super::super::toom_4_2::in_band(a, b) {
+        if !is_chunked(a, b) {
             let plan = fma_ntt::plan(
                 a,
                 b,
@@ -364,14 +368,10 @@ mod fma {
                 },
             )?;
             let fits = match op {
-                // Squares (ratio 1, never in the Toom-4x2 band): only the
-                // utilization window decides, measured in `sqr`'s crossover
-                // against the Toom-4 tier. The window is tighter than
-                // multiplication's (5/8) and kept its 7/10 floor when mixed
-                // radix raised the utilizations: every admitted shape
-                // measured faster, while the just-below-cliff shapes it
-                // keeps out measured up to 20% slower on the ladder.
-                Op::Sqr => b >= crate::sqr::threshold::fma_ntt_sqr() && plan.heavily_utilized(),
+                Op::Sqr => {
+                    b >= crate::sqr::threshold::fma_ntt_sqr()
+                        && (plan.heavily_utilized() || b >= threshold::fma_ntt_low_util())
+                }
                 Op::Mul => {
                     let above_band = a * 2 > b * 5;
                     if plan.utilized() {
@@ -381,7 +381,11 @@ mod fma {
                             threshold::fma_ntt_balanced()
                         }
                     } else {
-                        above_band && b >= threshold::fma_ntt_balanced()
+                        b >= if above_band {
+                            threshold::fma_ntt_balanced()
+                        } else {
+                            threshold::fma_ntt_low_util()
+                        }
                     }
                 }
             };
@@ -416,51 +420,44 @@ mod fma {
         /// is exercised in `tests/tuning.rs` (env vars are process-global).
         #[test]
         fn test_fma_ntt_candidate_windows() {
-            // Balanced shapes with a moderately-filled transform, from the
-            // balanced threshold up.
+            // Balanced shapes with a utilized transform, from the balanced
+            // threshold (600) up.
             assert!(balanced_candidate(2800, 2800, Op::Mul).is_some());
             assert!(balanced_candidate(2048, 2048, Op::Mul).is_some());
             assert!(balanced_candidate(1400, 1400, Op::Mul).is_some());
-            // Balanced below the balanced threshold or below the utilization
-            // floor: the ladder is faster there.
-            assert!(balanced_candidate(1024, 1024, Op::Mul).is_none());
+            assert!(balanced_candidate(1024, 1024, Op::Mul).is_some());
+            // Below the balanced threshold: the ladder is faster.
             assert!(balanced_candidate(512, 512, Op::Mul).is_none());
             assert!(balanced_candidate(2, 2, Op::Mul).is_none());
-            // The len-doubling cliffs persist for mixed lengths at lower
-            // utilization (the radix-3 stage costs two multiplies per triad,
-            // so mixed lens need 13/16): 1700 words (80% at len 6144) and
-            // 2896 words (70% at len 12288) stay below it, on the ladder.
-            assert!(balanced_candidate(1700, 1700, Op::Mul).is_none());
-            assert!(balanced_candidate(2896, 2896, Op::Mul).is_none());
-            // Above the Toom-4x2 band: moderately-filled transforms from the
-            // band threshold up, and low-utilization transforms from the
-            // balanced threshold up (the chunked Toom-4 fallback grows with the
-            // long operand while the FMA cost stays flat between cliffs).
+            // Low-utilization mixed-length cliff shapes: rejected below
+            // `fma_ntt_low_util` (1600), admitted from `fma_ntt_low_util` up
+            // (where the transform beats the ladder even at ~67-80% util).
+            assert!(balanced_candidate(800, 800, Op::Mul).is_none());
+            assert!(balanced_candidate(1500, 1500, Op::Mul).is_none());
+            assert!(balanced_candidate(1700, 1700, Op::Mul).is_some());
+            assert!(balanced_candidate(2896, 2896, Op::Mul).is_some());
+            assert!(balanced_candidate(6000, 6000, Op::Mul).is_some());
+            // Above the Toom-4x2 band: admitted from `fma_ntt_mul` / `fma_ntt_balanced`.
             assert!(balanced_candidate(2099, 700, Op::Mul).is_some());
             assert!(balanced_candidate(2999, 1000, Op::Mul).is_some());
             assert!(balanced_candidate(4197, 1400, Op::Mul).is_some());
             assert!(balanced_candidate(5399, 1800, Op::Mul).is_some());
             assert!(balanced_candidate(4799, 1600, Op::Mul).is_some());
             assert!(balanced_candidate(5249, 1750, Op::Mul).is_some());
-            // 2549x850 (just under 3:1): 80% mixed utilization sits under
-            // the 13/16 mixed floor — the chunked Toom-4 tier keeps it.
-            assert!(balanced_candidate(2549, 850, Op::Mul).is_none());
-            // The chunked shapes and the Toom-4x2 band never route to the
-            // balanced predicate.
+            // Band shapes (1.5:1 to 2.5:1) are now admitted above the window
+            // thresholds (and chunked shapes never route to the balanced predicate).
             assert!(balanced_candidate(6000, 1000, Op::Mul).is_none()); // 6:1, chunked
-            assert!(balanced_candidate(1500, 700, Op::Mul).is_none()); // 2.14:1, in band
+            assert!(balanced_candidate(1500, 700, Op::Mul).is_some()); // 2.14:1, utilized
+            assert!(balanced_candidate(21992, 13000, Op::Mul).is_some()); // chunked tail in band
+            assert!(balanced_candidate(1000, 500, Op::Mul).is_none()); // below threshold
 
-            // The squaring window: from its dedicated threshold up, with the
-            // tighter 7/10 utilization floor (see the Op::Sqr arm above).
-            // 1400 words: 99%-full pure len-4096 transform; 1300 words sits
-            // below the threshold; 1900 words fills 90% of the mixed len 6144
-            // and 2048 words 97% of the same length (pre mixed radix they were
-            // 67% and 73% of the pure 8192-point window, and 1900 stayed below
-            // the floor).
+            // The squaring window: from `fma_ntt_sqr` (600) up with
+            // `heavily_utilized()`, or any utilization from `fma_ntt_low_util` up.
             assert!(balanced_candidate(1400, 1400, Op::Sqr).is_some());
-            assert!(balanced_candidate(1300, 1300, Op::Sqr).is_none());
+            assert!(balanced_candidate(1300, 1300, Op::Sqr).is_some());
             assert!(balanced_candidate(1900, 1900, Op::Sqr).is_some());
             assert!(balanced_candidate(2048, 2048, Op::Sqr).is_some());
+            assert!(balanced_candidate(500, 500, Op::Sqr).is_none());
             // Plans exist for all of these; only the windows gate the routing.
             assert!(fma_ntt::plan(2, 2, fma_ntt::Op::Mul).is_some());
             assert!(fma_ntt::plan(2896, 2896, fma_ntt::Op::Mul).is_some());
@@ -506,11 +503,17 @@ mod fma {
                 ),
                 "the balanced window claims the shape"
             );
-            // 6000 words: 69% mixed utilization, under the 13/16 mixed
-            // floor — the ladder keeps it (the engines are substitutes, so
-            // a shape the target's engine rejects falls through to the
-            // ladder, never to another transform engine).
-            assert!(tier_candidate(6000, 6000, Op::Mul).is_none());
+            // 6000 words: low-utilization mixed length, now above
+            // `fma_ntt_low_util` — routed to the FMA engine.
+            assert!(matches!(
+                tier_candidate(6000, 6000, Op::Mul),
+                Some(TransformPlan::Fma(FmaPlan::Balanced(_)))
+            ));
+            // 1500 words: low-utilization mixed length below
+            // `fma_ntt_low_util` — the ladder keeps it (the engines are
+            // substitutes, so a shape the target's engine rejects falls
+            // through to the ladder, never to another transform engine).
+            assert!(tier_candidate(1500, 1500, Op::Mul).is_none());
             // Squares route through the same two balanced arms: the FMA
             // engine inside its measured window (1400 words, 99%-full pure
             // len-4096 transform; 6000 words fills 73% of the mixed

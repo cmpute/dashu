@@ -1757,4 +1757,145 @@ mod tests {
             );
         }
     }
+
+    /// Calibration sweep for the FMA-NTT shape windows against the Toom
+    /// ladder (`below_fft`): balanced products, squares, and Toom-4x2 band
+    /// shapes (2:1, 2.25:1) across length cliffs and utilization troughs.
+    ///
+    /// Run in release with native FMA enabled:
+    /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::crossover_fma_ntt_window -- --ignored --nocapture --exact`
+    #[test]
+    #[ignore]
+    #[cfg(feature = "std")]
+    fn crossover_fma_ntt_window() {
+        use crate::memory::MemoryAllocation;
+        use crate::Sign::Positive;
+        use std::time::Instant;
+
+        fn words(n: usize, seed: u64) -> Vec<Word> {
+            let mut s = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            (0..n)
+                .map(|_| {
+                    s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    s as Word
+                })
+                .collect()
+        }
+
+        fn best_time_ms(mut f: impl FnMut()) -> f64 {
+            f();
+            let mut best = f64::INFINITY;
+            for _ in 0..5 {
+                let t0 = Instant::now();
+                f();
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                if ms < best {
+                    best = ms;
+                }
+            }
+            best
+        }
+
+        let print_mul = |label: &str, shapes: &[(usize, usize)]| {
+            println!("\n=== {label} (forced two-prime FMA vs below_fft ladder) ===");
+            println!(
+                "{:>13} {:>3} {:>7} {:>5} {:>9} {:>9} {:>7}",
+                "shape", "b", "L", "util", "fma(ms)", "lad(ms)", "lad/fma"
+            );
+            println!("{}", "-".repeat(61));
+            for &(la, lb) in shapes {
+                let a = words(la, 11);
+                let b = words(lb, 17);
+                let plan = plan(la, lb, Op::Mul).expect("feasible plan");
+                let util = (plan.t as f64 / plan.len as f64) * 100.0;
+                let lay_fma = memory_requirement_plan(&plan, la + lb);
+                let lay_lad = crate::mul::memory_requirement_exact_below_fft(la, lb);
+                let t_fma = best_time_ms(|| {
+                    let mut alloc = MemoryAllocation::new(lay_fma);
+                    let mut mem = alloc.memory();
+                    let mut c = vec![0 as Word; la + lb];
+                    std::hint::black_box(add_signed_product(
+                        &mut c, Positive, &a, &b, &plan, &mut mem,
+                    ));
+                });
+                let t_lad = best_time_ms(|| {
+                    let mut alloc = MemoryAllocation::new(lay_lad);
+                    let mut mem = alloc.memory();
+                    let mut c = vec![0 as Word; la + lb];
+                    let _ =
+                        crate::mul::add_signed_mul_below_fft(&mut c, Positive, &a, &b, &mut mem);
+                });
+                println!(
+                    "{:>13} {:>3} {:>7} {:>4.0}% {:>9.3} {:>9.3} {:>7.2}",
+                    format!("{la}x{lb}"),
+                    plan.b,
+                    plan.len,
+                    util,
+                    t_fma,
+                    t_lad,
+                    t_lad / t_fma
+                );
+            }
+        };
+
+        let balanced: Vec<(usize, usize)> = [
+            500, 600, 700, 750, 800, 850, 900, 1000, 1100, 1200, 1300, 1400, 1450, 1500, 1550,
+            1600, 1650, 1700, 1800, 2000, 2500, 2850, 3000, 4000, 5550, 6000, 11500, 22000,
+        ]
+        .iter()
+        .map(|&n| (n, n))
+        .collect();
+        print_mul("balanced mul", &balanced);
+
+        let band_2x: Vec<(usize, usize)> = [400, 500, 600, 700, 800, 1000, 1500, 2000, 3000, 6000]
+            .iter()
+            .map(|&s| (2 * s, s))
+            .collect();
+        print_mul("2:1 band mul", &band_2x);
+
+        let band_225x: Vec<(usize, usize)> = [400, 500, 600, 800, 1000, 1600, 2400, 4000]
+            .iter()
+            .map(|&s| (s * 9 / 4, s))
+            .collect();
+        print_mul("2.25:1 band mul", &band_225x);
+
+        println!("\n=== sqr (forced two-prime FMA vs below_fft ladder) ===");
+        println!(
+            "{:>13} {:>3} {:>7} {:>5} {:>9} {:>9} {:>7}",
+            "words", "b", "L", "util", "fma(ms)", "lad(ms)", "lad/fma"
+        );
+        println!("{}", "-".repeat(61));
+        for &n in &[
+            500, 600, 700, 750, 800, 900, 1000, 1200, 1400, 1450, 1500, 1600, 1700, 2000, 2850,
+            4000, 5550, 6000,
+        ] {
+            let a = words(n, 23);
+            let plan = plan(n, n, Op::Sqr).expect("feasible plan");
+            let util = (plan.t as f64 / plan.len as f64) * 100.0;
+            let lay_fma = memory_requirement_plan(&plan, 2 * n);
+            let lay_lad = crate::sqr::memory_requirement_exact_below_fft(n);
+            let t_fma = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(lay_fma);
+                let mut mem = alloc.memory();
+                let mut out = vec![0 as Word; 2 * n];
+                std::hint::black_box(square_into_zeroed(&mut out, &a, &plan, &mut mem));
+            });
+            let t_lad = best_time_ms(|| {
+                let mut alloc = MemoryAllocation::new(lay_lad);
+                let mut mem = alloc.memory();
+                let mut out = vec![0 as Word; 2 * n];
+                crate::sqr::sqr_below_fft(&mut out, &a, &mut mem);
+            });
+            println!(
+                "{:>13} {:>3} {:>7} {:>4.0}% {:>9.3} {:>9.3} {:>7.2}",
+                n,
+                plan.b,
+                plan.len,
+                util,
+                t_fma,
+                t_lad,
+                t_lad / t_fma
+            );
+        }
+    }
 }

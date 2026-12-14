@@ -131,7 +131,13 @@ pub fn add_signed_mul(
 
     // Evaluate at 0: V(0) = x0 * y0 (z0).
     let (v0, mut memory) = memory.allocate_slice_fill(2 * n, 0);
-    debug_assert_zero!(mul::add_signed_mul_same_len(&mut v0[..], Positive, x0, y0, &mut memory));
+    debug_assert_zero!(mul::add_signed_mul_same_len_below_fft(
+        &mut v0[..],
+        Positive,
+        x0,
+        y0,
+        &mut memory
+    ));
 
     // Evaluate at inf: V(inf) = x3 * y1 (z4).
     let (vinf, mut memory) = memory.allocate_slice_fill(s + t, 0);

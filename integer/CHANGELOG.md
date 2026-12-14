@@ -18,8 +18,16 @@
   `high::mul_low` keep their own, smaller budgets.
 - The intra-doc links of the SS FFT backend's module doc, of the squaring entry's and of the
   Toom-4x2 budget resolve again, so `cargo doc` passes with `-D warnings`.
+- `toom_4_2::add_signed_mul` now dispatches its `v0` evaluation child via
+  `add_signed_mul_same_len_below_fft` (matching its other evaluation children and its budget).
 
 ### Add
+- FMA-NTT window recalibration: replaced the size-independent utilization rejection with a
+  low-utilization threshold (`THRESHOLD_FMA_NTT_LOW_UTIL_DEFAULT`, tunable via
+  `DASHU_THRESHOLD_FMA_NTT_LOW_UTIL` under `tuning`), admitted Toom-4x2 band shapes (1.5:1 to
+  2.5:1) above the FMA-NTT thresholds (which also prevents chunked-pipeline tails in that band
+  from falling back to the Toom-4 ladder), lowered the base mul/balanced/sqr thresholds, and
+  added `crossover_fma_ntt_window` for target calibration.
 - Schönhage–Strassen integer-FFT multiplication backend (`mul::ss`): exact
   products via a negacyclic convolution over `Z/(2^N+1)` whose butterflies
   perform no multiplications (shifts, additions, subtractions only). It is

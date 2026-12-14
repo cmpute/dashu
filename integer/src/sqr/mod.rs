@@ -117,13 +117,13 @@ const_assert!(THRESHOLD_TOOM4_SQR_DEFAULT > THRESHOLD_KARATSUBA_SQR_DEFAULT);
 /// 1340 words: 25% faster than the Toom-4 tier it replaces); below it the
 /// FMA edge of squaring is too small and the ladder wins stretches of
 /// every window (1340 words was the smallest admitted shape, the
-/// 1800-1900-word stretch measured up to 8% slower at the lower
-/// utilization floor the multiplication window uses).
+/// Placeholder calibrated on Ryzen 5 7535U (+fma); pending re-calibration on
+/// Apple M1 via `crossover_fma_ntt_window`.
 // Defined on every target: the threshold is a plain constant, and it is
 // unused where the FMA-NTT backend is compiled out (no fused fma), which
 // the threshold itself never minds.
 #[allow(dead_code)]
-const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 1_340;
+const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 600;
 
 /// Environment-variable overrides for squaring thresholds.
 ///

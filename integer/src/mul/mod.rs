@@ -133,28 +133,38 @@ const_assert!(THRESHOLD_TOOM42_MAX_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
 /// Smaller operand length at or above which products above the Toom-4x2
 /// band (2.5:1 to just under 3:1) go to the FMA-NTT backend instead of the
 /// chunked Toom-4 tier (within the utilization window of
-/// `fma_ntt::Plan::utilized`). The value is the smallest confirmed winning
-/// shape on
-/// Apple M1 (NEON, native codegen, 700x2099 words: 37% faster end to end
-/// than the chunked Toom-4 tier it replaces).
+/// `fma_ntt::Plan::utilized`). Placeholder calibrated on Ryzen 5 7535U
+/// (+fma); pending re-calibration on Apple M1 via `crossover_fma_ntt_window`.
 // Defined on every target: the thresholds are plain constants, and they
 // are unused where the FMA-NTT backend is compiled out (no fused fma),
 // which the thresholds themselves never mind.
 #[allow(dead_code)]
-const THRESHOLD_FMA_NTT_MUL_DEFAULT: usize = 700;
+const THRESHOLD_FMA_NTT_MUL_DEFAULT: usize = 600;
 
-/// Smaller operand length at or above which balanced products (ratio at or
-/// below 1.5:1) go to the FMA-NTT backend instead of the Toom-4 ladder,
-/// and above which band products route even with a low-utilization
-/// transform (see the FMA windows in `transform`). Below this size the ladder
-/// measured faster even inside the near-full transform windows (1024 words
-/// at 5/8 utilization: 11% slower); the smallest admitted balanced shape
-/// (1340 words) measured 34% faster.
+/// Smaller operand length at or above which balanced and band products
+/// (ratio < 3:1) with a utilized transform go to the FMA-NTT backend instead
+/// of the Toom-4 / Toom-4x2 ladder, and above which above-band products
+/// route even with a low-utilization transform (see the FMA windows in
+/// `transform`). Placeholder calibrated on Ryzen 5 7535U (+fma); pending
+/// re-calibration on Apple M1 via `crossover_fma_ntt_window`.
 // Defined on every target: the thresholds are plain constants, and they
 // are unused where the FMA-NTT backend is compiled out (no fused fma),
 // which the thresholds themselves never mind.
 #[allow(dead_code)]
-const THRESHOLD_FMA_NTT_BALANCED_DEFAULT: usize = 1_300;
+const THRESHOLD_FMA_NTT_BALANCED_DEFAULT: usize = 600;
+
+/// Smaller operand length at or above which balanced and band products (and
+/// squares) route to the FMA-NTT backend even with a low-utilization
+/// transform (just past a transform-length cliff). Below this size the
+/// ladder can beat a low-utilization transform; above it the transform's
+/// `N log N` scaling dominates the ladder even at the cliff bottom.
+/// Placeholder calibrated on Ryzen 5 7535U (+fma); pending re-calibration on
+/// Apple M1 via `crossover_fma_ntt_window`.
+// Defined on every target: the thresholds are plain constants, and they
+// are unused where the FMA-NTT backend is compiled out (no fused fma),
+// which the thresholds themselves never mind.
+#[allow(dead_code)]
+const THRESHOLD_FMA_NTT_LOW_UTIL_DEFAULT: usize = 1_600;
 
 /// Smaller operand length at or above which heavily unbalanced products
 /// (ratio >= 3, the chunking territory) go to the chunked FMA-NTT
@@ -174,7 +184,8 @@ const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
 /// `DASHU_THRESHOLD_KARATSUBA_MUL`, `DASHU_THRESHOLD_TOOM42_MIN`,
 /// `DASHU_THRESHOLD_TOOM4_MUL`, `DASHU_THRESHOLD_SS_NTT` or, with the
 /// `fma-ntt` feature, `DASHU_THRESHOLD_FMA_NTT_MUL`,
-/// `DASHU_THRESHOLD_FMA_NTT_BALANCED` and `DASHU_THRESHOLD_FMA_NTT_CHUNKED`
+/// `DASHU_THRESHOLD_FMA_NTT_BALANCED`, `DASHU_THRESHOLD_FMA_NTT_LOW_UTIL`
+/// and `DASHU_THRESHOLD_FMA_NTT_CHUNKED`
 /// (the squaring thresholds live in `sqr::threshold`) to override the
 /// compile-time defaults.
 ///
@@ -182,7 +193,8 @@ const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
 /// fail. Each value is therefore clamped to the range in which the kernel it
 /// gates accepts every operand it is handed: a kernel is never entered below its
 /// `MIN_LEN` (nor the schoolbook kernel above its `MAX_SMALLER_LEN`). The
-/// exceptions taken unclamped are `fma_ntt_mul` and `fma_ntt_chunked`: their
+/// exceptions taken unclamped are `fma_ntt_mul`, `fma_ntt_low_util` and
+/// `fma_ntt_chunked`: their
 /// uses gate the same value on both sides of the dispatch/budget/envelope trio
 /// (the FMA envelope takes the minimum across its windows), so an out-of-range
 /// value only skews the dispatch, it cannot overflow or underflow a budget.
@@ -389,6 +401,23 @@ pub(crate) mod threshold {
             }
         }
         super::THRESHOLD_FMA_NTT_BALANCED_DEFAULT.max(floor)
+    }
+    /// FMA-NTT backend dispatch threshold for low-utilization transforms on
+    /// balanced/band products and squares (just past a transform-length
+    /// cliff). Like [`fma_ntt_mul`], any value only skews the dispatch.
+    // unused where the FMA-NTT backend is compiled out (no fused fma)
+    #[allow(dead_code)]
+    #[inline]
+    pub fn fma_ntt_low_util() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_LOW_UTIL") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v;
+                }
+            }
+        }
+        super::THRESHOLD_FMA_NTT_LOW_UTIL_DEFAULT
     }
     /// FMA-NTT chunked dispatch threshold for the smaller operand of
     /// heavily unbalanced products. Only compiled with the `fma-ntt`

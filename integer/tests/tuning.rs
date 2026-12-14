@@ -20,7 +20,7 @@ use helpers::{operands, product, square, with_env, WORD_BITS};
 /// The FMA-NTT variables are only read with the `fma-ntt` feature on a target with a
 /// fused `mul_add`, and `DASHU_THRESHOLD_SS_NTT` only where the SS engine is the transform
 /// tier's; setting a variable is harmless (it goes unread) when its engine is not built.
-const VARS: [&str; 16] = [
+const VARS: [&str; 17] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
@@ -29,6 +29,7 @@ const VARS: [&str; 16] = [
     "DASHU_THRESHOLD_FMA_NTT_MUL",
     "DASHU_THRESHOLD_FMA_NTT_CHUNKED",
     "DASHU_THRESHOLD_FMA_NTT_BALANCED",
+    "DASHU_THRESHOLD_FMA_NTT_LOW_UTIL",
     "DASHU_THRESHOLD_SIMPLE_SQR",
     "DASHU_THRESHOLD_KARATSUBA_SQR",
     "DASHU_THRESHOLD_TOOM4_SQR",
