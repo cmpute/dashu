@@ -5,7 +5,7 @@
 //! followed by a Montgomery reduction (REDC) instead of a division, so it is faster than Barrett
 //! whenever the REDC is cheaper than the division.
 //!
-//! The operand product reuses the crate's fast multiplication (Karatsuba / Toom-3 / NTT). The
+//! The operand product reuses the crate's fast multiplication (Karatsuba / Toom-3 / Toom-4). The
 //! reduction on multi-word rings is a word-by-word REDC using the double-word fused
 //! multiply-subtract kernel — quadratic in the modulus size but fastest in its band — and above
 //! a tunable threshold it switches to a mul_low-based variant whose two full-width products ride

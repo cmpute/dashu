@@ -203,6 +203,7 @@ pub fn add_signed_mul(
             b,
             CHUNK_LEN,
             memory,
+            true,
             add_signed_mul_chunk,
         )
     }

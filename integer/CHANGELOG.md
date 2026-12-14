@@ -7,29 +7,103 @@
   the medium/large formatting paths (was one serial division per digit), and
   the schoolbook division's multiply-subtract kernel uses a wrap-around
   borrow chain instead of a double-word offset-carry chain.
+- `UBig::checked_legendre` now returns `None` for `n <= 1` and even composites `n >= 4` (avoiding
+  an underflow panic on `n = 0`) and returns `Some(0)` / `Some(1)` by parity for `n = 2`.
+- The scratch budgets of the windowed product kernels (`mul_high` / `mul_low`) cover the SS
+  pipeline that a product against a prepared spectrum actually runs — the per-block products
+  of the constant-divisor block reduction and of the mul_low-based Montgomery reduction. They
+  priced it with the budget of a product of the window's short side by itself (the same call
+  twice over), which is the prepared pipeline's budget only by chance: that pipeline
+  transforms the longer side, under the longer side's parameters. The plain `high::mul_high` /
+  `high::mul_low` keep their own, smaller budgets.
+- The intra-doc links of the SS FFT backend's module doc, of the squaring entry's and of the
+  Toom-4x2 budget resolve again, so `cargo doc` passes with `-D warnings`.
 
 ### Add
+- Schönhage–Strassen integer-FFT multiplication backend (`mul::ss`): exact
+  products via a negacyclic convolution over `Z/(2^N+1)` whose butterflies
+  perform no multiplications (shifts, additions, subtractions only). It is
+  the transform tier's engine wherever the FMA-NTT is not built (32-bit
+  words, targets without a fused multiply-add, builds without the
+  `fma-ntt` feature): every product whose smaller operand is above
+  `THRESHOLD_SS_NTT` (default 2500 words, tunable via
+  `DASHU_THRESHOLD_SS_NTT` under the `tuning` feature) routes to it —
+  balanced shapes in a single transform, heavily unbalanced ones chunked
+  against the short operand's prepared spectrum. The transform length and
+  the residue width are chosen per product shape by a fitted cost model
+  (`DASHU_SS_FORCE=k_log,j` pins them under the `tuning` feature, for
+  calibration sweeps). Each butterfly is a
+  single pass over its two residues that steps four words at a time and runs
+  the carry chains of a block one after another, so that each carry stays in
+  the carry flag for the whole block; the input twist and the inverse rescale
+  are single-output rotation kernels (one borrow chain per word), and the
+  transform levels run in a cache-blocked order (transform cost no longer
+  grows once the spectra leave the caches); the pointwise products stay below
+  the FFT range and run on the Toom ladder (squares on the squaring ladder),
+  and squarings reuse one forward transform.
+- Heavily unbalanced products (long operand ≥ 3× the short one, short side above the
+  transform threshold) multiply by chunking the long operand into pieces of twice the short
+  side's length, each against the short operand's prepared transform spectrum — the transform
+  work over the long operand is linear in its length.
+- Prepared operands: the fixed multipliers of the transform band (a constant divisor's block
+  reduction, a Montgomery ring's REDC constants, prepared high/low products) hold the
+  operand's twisted forward spectrum, transforming only the varying side of each product.
+- `MontgomeryRepr::new_with_spectra(m)`: like `new`, but a multi-word ring additionally
+  packs the forward spectra of the mul_low-based REDC's two fixed multipliers at
+  construction (about `O(m)` words of memory), so each reduction transforms only the
+  varying sides (~1.3× further in the transform band). Spectra are prepared only when
+  the products dispatch to the transform kernels; below that band the request is a no-op.
+- `high::mul_low(a, b, out_words)` computes the low `out_words` words of a product
+  **exactly** (dropped terms never influence the kept columns, unlike `high::mul_high`),
+  with a flag reporting whether any product content lies above the window. Below ~256
+  words of window it sweeps the product triangle at about half the cost of a full
+  schoolbook multiplication (2.4× at 40 words); above that it falls back to the
+  subquadratic full multiplication of the window-trimmed operands.
+- `high::sqr_low(a, out_words)`: the squaring counterpart — the exact low `out_words`
+  words of `a²` with the same sticky flag. Unlike `mul_low` it ships without a
+  windowed sweep band: squaring already exploits its symmetric triangle recursively
+  (Karatsuba/Toom square cheaper than the equivalent multiply), and a quarter-square
+  windowed sweep measured break-even at best against the dispatching `sqr`, so the
+  kernel computes the full square of the window-trimmed operand and keeps the low
+  words; the value here is the exact-window API, not a speedup.
+- The constant-divisor block kernel (`ConstDivisor::new_with_full_preinv`) recovers the
+  exact residual of each block from the low `n + 1` words of `q̂·d` through `mul_low`
+  instead of multiplying the full product, halving that step for divisors up to ~256
+  words (block reductions with e.g. 200-word divisors measure ~3% faster end to end;
+  larger divisors are unchanged — they were already bound by the high-half product and
+  the transform-range multiplication).
+- In the transform range (divisors of more than 2 500 words) the block kernel pre-transforms
+  its two fixed multipliers — the divisor and the reciprocal's high words — and reuses the
+  spectra across all blocks of a reduction. This drops one of the three transforms of
+  every per-block transform multiplication: the 48M/4M-bit reduction measures 0.87s → 0.77s
+  (~12% faster end to end), exactness unchanged. (Within this same release the spectra
+  moved to the divisor itself — packed once per divisor at construction, see the
+  `new_with_full_preinv` change below — and the per-call entry point was removed.)
 - Experimental `fma-ntt` feature: a single-threaded multiplication/squaring backend for 64-bit
   words that runs two radix-2 NTTs over Proth primes near 2⁵⁰ with the modular arithmetic
   performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time via `wide::f64x8`).
-  Digit packing and the coefficient write-back are shared with the existing integer
-  NTT; the two-prime Garner reconstruction, the shape planner and the scratch budget are new. The
+  Digit packing and the coefficient write-back are shared with the integer NTT
+  this release removes (the packing now lives in `arch::pack`); the two-prime
+  Garner reconstruction, the shape planner and the scratch budget are new. The
   backend requires Rust ≥ 1.89 (the `wide` dependency, pinned to exactly 1.7.1 because a later
   snapshot miscompiles under bare `avx512f` targets — a downstream crate needing a different
   `wide` 1.x patch will conflict) and compiles only for targets whose
   `f64::mul_add` is genuinely fused — x86 with the `fma` feature (e.g. `-C target-cpu=native`)
   and aarch64 (NEON). `wide`'s generic `mul_add` fallback is an unfused `(a * b) + c`, whose
   double rounding would break the mulmod error budget, so on other targets the feature is a
-  no-op and the integer ladder handles every product unchanged.
+  no-op and the existing dispatch (the Schönhage–Strassen FFT above its threshold, the Toom
+  ladder below) handles every product unchanged. Where it is built it owns the transform tier
+  in the SS FFT's place: the shapes its windows leave stay on the Toom-4x2 band (up to 4000
+  words of the smaller operand, the removed engine's threshold) and on the Toom ladder.
   The dispatch enables it inside shape windows measured end-to-end on Apple M1 (NEON, native
   codegen, including a vectorized twiddle generator, interleaved dual-operand butterfly sweeps
   and a lane-arithmetic Garner reconstruction): products above the Toom-4x2 band (2.5:1 to just
   under 3:1) with a moderately-filled transform from 700 words of the smaller operand (24-40%
   faster than the chunked Toom-4 tier they replace), band products from 1300 words even with a
   low-utilization transform (11-37%), and balanced near-full-transform products from 1300 words
-  and squares from 1340 words (17-34% faster than the Toom-4/NTT tiers; above 4000 words the
-  backend also beats the integer NTT by 16-17%). Everything outside the windows measured slower
-  and stays on the existing dispatch; the balanced/squaring thresholds are floored above the
+  and squares from 1340 words (17-34% faster than the Toom-4 tier they replace). Everything
+  outside the windows measured slower and stays on the existing dispatch; the balanced/squaring
+  thresholds are floored above the
   Toom recursion children (the 1300-word default lands at 1335 words after the clamp, the
   squaring default at 1340), and all three can be re-tuned per machine via
   `DASHU_THRESHOLD_FMA_NTT_MUL` / `DASHU_THRESHOLD_FMA_NTT_BALANCED` / `DASHU_THRESHOLD_FMA_NTT_SQR`.
@@ -66,6 +140,7 @@
   recursions square at decreasing sizes; the modular loops trim leading zero words) consume
   the squaring budget through a monotone range bound
   (`sqr::memory_requirement_envelope`), so tuned thresholds cannot under-reserve their loops.
+
 - Implement `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`)
   for `IBig` with both `&IBig` and `&UBig` moduli.
 - `MontgomeryRepr::lucas_uv(p: i32, q: i32, k: &UBig)` computes `(U_k, V_k, Q^k)` of a Lucas
@@ -122,6 +197,13 @@
   preparation and stay unchanged).
 - Mark `Repr::drop` as `#[inline]` so inline-sized `UBig`/`IBig` temporaries eliminate cross-crate
   drop calls.
+- A squaring routed to the Schönhage–Strassen FFT reserves one transform spectrum instead of
+  two (it transforms its operand once): about 40% less scratch at every size (3.5M instead of
+  5.8M words when squaring 545 000 words). Squaring has an explicit entry into the backend,
+  and `a * a` is a plain product there as it is on the rest of the ladder (it used to take
+  the squaring pipeline when both operands were the same buffer).
+- `arch::pack` and `arch::shift_add` are compiled wherever words are at least 32 bits wide
+  again, as before the FMA-NTT became their only consumer.
 - Specialize `Rem`, `DivRem`, and `DivRemAssign` with primitive divisors on `UBig` and `IBig` to
   dispatch directly to word/double-word kernels without constructing intermediate `UBig`/`IBig`
   values or `TryFrom` checks, and add a single-word fast path for inline dividends.
@@ -131,9 +213,21 @@
   `add_shifted_bits` helper, the chunk-split helper takes `FnMut` closures, and squaring
   dispatches through the same `mul::transform` engine tier as multiplication.
 
-### Fix
-- `UBig::checked_legendre` now returns `None` for `n <= 1` and even composites `n >= 4` (avoiding
-  an underflow panic on `n = 0`) and returns `Some(0)` / `Some(1)` by parity for `n = 2`.
+### Remove
+- The modular multi-prime transform backend (three Proth-prime NTTs with CRT
+  reconstruction, the former `mul::ntt`) and its squaring counterpart. The
+  Schönhage–Strassen FFT takes its place as the transform tier's engine
+  wherever the FMA-NTT is not built: every product above
+  `DASHU_THRESHOLD_SS_NTT`, which is also the Toom-4x2 band's upper edge
+  there, as the removed engine's threshold used to be. Where the FMA-NTT is
+  built the tier is that engine's alone and the SS FFT is compiled out; the
+  band there keeps the removed engine's upper edge. The FFT measured
+  1.6–2.4× faster than the modular transform across its whole balanced band
+  and 1.9–2.1× faster than chunked Toom-4 in the unbalanced band, and serves
+  the fixed-multiplier spectra the modular pipeline used to prepare. The
+  environment knobs `DASHU_THRESHOLD_NTT_MUL`, `DASHU_THRESHOLD_NTT_SQR`,
+  `DASHU_THRESHOLD_NTT_ASYM_MIN` and `DASHU_THRESHOLD_NTT_ASYM_RATIO` are gone
+  with it.
 
 [#147]: https://github.com/cmpute/dashu/issues/147
 

@@ -22,12 +22,12 @@ use crate::{
     cmp, div,
     helper_macros::debug_assert_zero,
     high::{
-        memory_requirement_up_to as mul_high_memory_up_to, mul_high_into, mul_low_into,
-        mul_low_memory_exact,
+        memory_requirement_up_to_prepared, mul_high_into, mul_low_into,
+        mul_low_memory_exact_prepared,
     },
     math::FastDivideNormalized2,
     memory::{self, Memory, MemoryAllocation},
-    mul::ntt,
+    mul::ss,
     shift,
 };
 use alloc::{alloc::Layout, boxed::Box};
@@ -47,8 +47,8 @@ pub(crate) fn is_applicable(lhs_len: usize, rhs_len: usize) -> bool {
 /// transforms; both `None` runs the per-block products with their own
 /// transforms.
 pub(crate) struct PreparedMultipliers<'a> {
-    pub(crate) d: Option<ntt::PreparedOperand<'a>>,
-    pub(crate) dinv: Option<ntt::PreparedOperand<'a>>,
+    pub(crate) d: Option<ss::PreparedOperand<'a>>,
+    pub(crate) dinv: Option<ss::PreparedOperand<'a>>,
 }
 
 /// Compute the low `n` words of `floor(B² / (divisor + 1))`, where `B = 2^(WORD_BITS·n)`
@@ -93,12 +93,14 @@ pub(crate) fn memory_requirement_exact(lhs_len: usize, rhs_len: usize) -> Layout
     // One (rhs_len+3)-word accumulator for the quotient estimate (doubling as the
     // high-half product window) and one (rhs_len+1)-word buffer for the exact
     // residual, then the scratch of the two multiplication kernels, which run in
-    // sequence and can reuse the same region.
+    // sequence and can reuse the same region. Both may run against a prepared
+    // spectrum of their fixed multiplier (see [`PreparedMultipliers`]), so they
+    // are budgeted for that case.
     let block_memory = memory::add_layout(
         memory::array_layout::<Word>(2 * rhs_len + 4),
         memory::max_layout(
-            mul_high_memory_up_to(rhs_len),
-            mul_low_memory_exact(rhs_len + 1, rhs_len, rhs_len + 1),
+            memory_requirement_up_to_prepared(rhs_len),
+            mul_low_memory_exact_prepared(rhs_len + 1, rhs_len, rhs_len + 1),
         ),
     );
     // After the full blocks are consumed, `tail_len = rhs_len + (lhs_len % rhs_len)` words
@@ -411,10 +413,25 @@ mod tests {
     /// produce identical results whether the fixed multipliers' spectra arrive
     /// packed (what the `ConstDivisor` does) or not.
     #[test]
-    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    #[cfg(all(
+        not(any(force_bits = "16", target_pointer_width = "16")),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))
+    ))]
     fn test_block_division_with_packed_spectra() {
         let n = 5336usize; // k = n - n/4 = 4002 reaches the transform threshold
-        assert!(n >= crate::mul::threshold::ntt());
+        assert!(n >= crate::mul::threshold::ss());
         for d in divisor_cases(n).into_iter().take(2) {
             let l = n / 4;
             let k = n - l;
@@ -423,8 +440,8 @@ mod tests {
                 let mut d_buf = Buffer::from(&d[..]);
                 div::normalize(&mut d_buf)
             };
-            let prepared_d = ntt::PackedOperand::pack(n + 1, &d);
-            let prepared_dinv = ntt::PackedOperand::pack(k, &preinv[l..]);
+            let prepared_d = ss::PackedOperand::pack(n + 1, &d);
+            let prepared_dinv = ss::PackedOperand::pack(k, &preinv[l..]);
 
             for x in dividend_cases(2 * n, &d).into_iter().take(2) {
                 // packed

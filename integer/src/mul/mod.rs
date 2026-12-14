@@ -28,31 +28,107 @@ const_assert!(THRESHOLD_KARATSUBA_DEFAULT + 1 >= toom_3::MIN_LEN);
 const THRESHOLD_TOOM42_MIN_DEFAULT: usize = 96;
 const_assert!(THRESHOLD_TOOM42_MIN_DEFAULT >= toom_4_2::MIN_LEN);
 
-/// Smaller operand length at or above which heavily unbalanced products use
-/// the chunked NTT path (smaller operand transformed once) even below the
-/// NTT threshold.
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-const THRESHOLD_NTT_ASYM_MIN_DEFAULT: usize = 2500;
-/// Minimum ratio between the operand lengths for the chunked NTT path. At
-/// least three full 2*b chunks are needed to amortize the b-hat transform;
-/// below that the chunked Toom-3/Toom-4 path measured faster head-to-head.
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-const THRESHOLD_NTT_ASYM_RATIO_DEFAULT: usize = 6;
-
 /// If smaller operand length <= this, Toom-3 multiplication will be used.
 const THRESHOLD_TOOM4_MUL_DEFAULT: usize = 1000;
 const_assert!(THRESHOLD_TOOM4_MUL_DEFAULT + 1 >= toom_4::MIN_LEN);
 const_assert!(THRESHOLD_TOOM4_MUL_DEFAULT > THRESHOLD_KARATSUBA_DEFAULT);
 
-/// If smaller operand length > this, NTT multiplication will be used.
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-const THRESHOLD_NTT_DEFAULT: usize = ntt::THRESHOLD_NTT;
-/// NTT unavailable on 16/32-bit word targets — use `usize::MAX` so dispatch never
-/// routes to the NTT path.
-#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-const THRESHOLD_NTT_DEFAULT: usize = usize::MAX;
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-const_assert!(THRESHOLD_NTT_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
+/// Smaller operand length at or above which products go to the transform
+/// tier's SS engine (on targets where the SS FFT is the tier's engine):
+/// balanced shapes in one transform, heavily unbalanced ones chunked
+/// against the short operand's prepared spectrum. Calibrated against the
+/// Toom-4 ladder (the `crossover_ss` and `crossover_ss_sqr` benches). On
+/// targets with the FMA-NTT engine the SS engine is compiled out and the
+/// value is never reached: the tier follows the FMA windows there, and the
+/// Toom-4x2 band has an edge of its own (`THRESHOLD_TOOM42_MAX_DEFAULT`).
+#[cfg(all(
+    not(any(force_bits = "16", target_pointer_width = "16")),
+    not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))
+))]
+const THRESHOLD_SS_NTT_DEFAULT: usize = 2_500;
+/// The SS engine is compiled out on 16-bit word targets and on the
+/// FMA-NTT's targets — use `usize::MAX` so no gate ever engages it.
+#[cfg(any(
+    force_bits = "16",
+    target_pointer_width = "16",
+    all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    )
+))]
+const THRESHOLD_SS_NTT_DEFAULT: usize = usize::MAX;
+#[cfg(all(
+    not(any(force_bits = "16", target_pointer_width = "16")),
+    not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))
+))]
+const_assert!(THRESHOLD_SS_NTT_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
+
+/// The Toom-4x2 band's upper edge on the FMA-NTT's targets, where the
+/// transform tier has no threshold of its own: band shapes (1.5:1 up to
+/// 2.5:1) past it belong to the FMA-NTT or, where its windows reject them,
+/// to the chunked Toom-4 ladder. (On the SS FFT's targets the SS threshold
+/// is the edge, and on 16-bit words the band is unbounded.)
+#[cfg(all(
+    feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+const THRESHOLD_TOOM42_MAX_DEFAULT: usize = 4_000;
+#[cfg(all(
+    feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+const_assert!(THRESHOLD_TOOM42_MAX_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
 
 /// Smaller operand length at or above which products above the Toom-4x2
 /// band (2.5:1 to just under 3:1) go to the FMA-NTT backend instead of the
@@ -68,7 +144,7 @@ const_assert!(THRESHOLD_NTT_DEFAULT > THRESHOLD_TOOM4_MUL_DEFAULT);
 const THRESHOLD_FMA_NTT_MUL_DEFAULT: usize = 700;
 
 /// Smaller operand length at or above which balanced products (ratio at or
-/// below 1.5:1) go to the FMA-NTT backend instead of the Toom-4/NTT tiers,
+/// below 1.5:1) go to the FMA-NTT backend instead of the Toom-4 ladder,
 /// and above which band products route even with a low-utilization
 /// transform (see the FMA windows in `transform`). Below this size the ladder
 /// measured faster even inside the near-full transform windows (1024 words
@@ -82,7 +158,7 @@ const THRESHOLD_FMA_NTT_BALANCED_DEFAULT: usize = 1_300;
 
 /// Smaller operand length at or above which heavily unbalanced products
 /// (ratio >= 3, the chunking territory) go to the chunked FMA-NTT
-/// pipeline instead of the chunked integer NTT / chunked Toom-4.
+/// pipeline instead of the chunked Toom-4 ladder.
 /// Compiled only with the `fma-ntt` feature on 64-bit words. The value is
 /// the smallest short side with a measured end-to-end win (1000 words at
 /// 3:1: 29% faster than the chunked Toom-4 tier it replaced).
@@ -96,7 +172,7 @@ const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
 ///
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_MUL`,
 /// `DASHU_THRESHOLD_KARATSUBA_MUL`, `DASHU_THRESHOLD_TOOM42_MIN`,
-/// `DASHU_THRESHOLD_TOOM4_MUL`, `DASHU_THRESHOLD_NTT_MUL` or, with the
+/// `DASHU_THRESHOLD_TOOM4_MUL`, `DASHU_THRESHOLD_SS_NTT` or, with the
 /// `fma-ntt` feature, `DASHU_THRESHOLD_FMA_NTT_MUL`,
 /// `DASHU_THRESHOLD_FMA_NTT_BALANCED` and `DASHU_THRESHOLD_FMA_NTT_CHUNKED`
 /// (the squaring thresholds live in `sqr::threshold`) to override the
@@ -105,14 +181,11 @@ const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
 /// A tuning value only selects between algorithms, it must never make a product
 /// fail. Each value is therefore clamped to the range in which the kernel it
 /// gates accepts every operand it is handed: a kernel is never entered below its
-/// `MIN_LEN` (nor the schoolbook kernel above its `MAX_SMALLER_LEN`), and the
-/// transform threshold is not below the Toom-4 one, as the scratch budgets rely on
-/// the transform taking the longest operands only. The exceptions taken unclamped
-/// are `ntt_asym_min`, `ntt_asym_ratio`, `fma_ntt_mul` and `fma_ntt_chunked`:
-/// their uses combine them with saturating arithmetic, or gate the same value on
-/// both sides of the dispatch/budget/envelope trio (the FMA envelope takes the
-/// minimum across its windows), so an out-of-range value only skews the
-/// dispatch, it cannot overflow or underflow a budget.
+/// `MIN_LEN` (nor the schoolbook kernel above its `MAX_SMALLER_LEN`). The
+/// exceptions taken unclamped are `fma_ntt_mul` and `fma_ntt_chunked`: their
+/// uses gate the same value on both sides of the dispatch/budget/envelope trio
+/// (the FMA envelope takes the minimum across its windows), so an out-of-range
+/// value only skews the dispatch, it cannot overflow or underflow a budget.
 pub(crate) mod threshold {
     #[inline]
     pub fn simple() -> usize {
@@ -150,32 +223,6 @@ pub(crate) mod threshold {
         }
         super::THRESHOLD_TOOM42_MIN_DEFAULT
     }
-    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    #[inline]
-    pub fn ntt_asym_min() -> usize {
-        #[cfg(feature = "tuning")]
-        {
-            if let Ok(s) = std::env::var("DASHU_THRESHOLD_NTT_ASYM_MIN") {
-                if let Ok(v) = s.parse::<usize>() {
-                    return v;
-                }
-            }
-        }
-        super::THRESHOLD_NTT_ASYM_MIN_DEFAULT
-    }
-    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    #[inline]
-    pub fn ntt_asym_ratio() -> usize {
-        #[cfg(feature = "tuning")]
-        {
-            if let Ok(s) = std::env::var("DASHU_THRESHOLD_NTT_ASYM_RATIO") {
-                if let Ok(v) = s.parse::<usize>() {
-                    return v;
-                }
-            }
-        }
-        super::THRESHOLD_NTT_ASYM_RATIO_DEFAULT
-    }
     #[inline]
     pub fn toom4() -> usize {
         #[cfg(feature = "tuning")]
@@ -188,21 +235,117 @@ pub(crate) mod threshold {
         }
         super::THRESHOLD_TOOM4_MUL_DEFAULT
     }
+    /// Smaller operand length at or above which products go to the
+    /// transform tier's SS engine: balanced shapes in one transform,
+    /// heavily unbalanced ones chunked against the short operand's prepared
+    /// spectrum. Tunable via `DASHU_THRESHOLD_SS_NTT`; the value only
+    /// selects between kernels, and the SS engine accepts every operand it
+    /// is handed, so no clamping is needed beyond a floor for degenerate
+    /// sizes. The value is also the Toom-4x2 band's upper edge. On 16-bit
+    /// words and on the FMA-NTT's targets the engine is compiled out and
+    /// the value reads `usize::MAX`, so no gate engages it.
     #[inline]
-    pub fn ntt() -> usize {
-        // There is no transform kernel with 16-bit words, hence nothing to tune.
+    pub fn ss() -> usize {
+        // Nothing to tune where the engine is compiled out; elsewhere read
+        // on 64-bit words only, where the calibration benches run.
         #[cfg(all(
             feature = "tuning",
-            not(any(force_bits = "16", target_pointer_width = "16"))
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            )),
+            not(all(
+                feature = "fma-ntt",
+                any(
+                    target_feature = "fma",
+                    all(target_arch = "aarch64", target_feature = "neon")
+                ),
+                not(any(
+                    force_bits = "16",
+                    force_bits = "32",
+                    target_pointer_width = "16",
+                    target_pointer_width = "32"
+                ))
+            ))
         ))]
         {
-            if let Ok(s) = std::env::var("DASHU_THRESHOLD_NTT_MUL") {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_SS_NTT") {
                 if let Ok(v) = s.parse::<usize>() {
-                    return v.max(toom4());
+                    return v.max(16);
                 }
             }
         }
-        super::THRESHOLD_NTT_DEFAULT
+        super::THRESHOLD_SS_NTT_DEFAULT
+    }
+    /// The Toom-4x2 band's upper edge, for the smaller operand: band shapes
+    /// with a shorter smaller operand are the kernel's, longer ones are not.
+    /// Where the SS FFT is the transform tier's engine the edge is its
+    /// threshold (the tier decides first, so the band only ever sees what
+    /// it leaves); on the FMA-NTT's targets, where the engine's windows
+    /// reject band shapes at any length, it is the fixed
+    /// `THRESHOLD_TOOM42_MAX_DEFAULT`; on 16-bit words there is no
+    /// transform tier, and the edge (never reached) is `usize::MAX`.
+    #[inline]
+    pub fn toom42_max() -> usize {
+        #[cfg(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))]
+        let edge = super::THRESHOLD_TOOM42_MAX_DEFAULT;
+        #[cfg(not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        )))]
+        let edge = ss();
+        edge
+    }
+    /// Forced transform parameters for the SS engine, as `(log2 K, j)` with
+    /// the residue width a multiple `j` of the transform length (in words
+    /// per 64 bits): `DASHU_SS_FORCE=9,17` pins a 512-point transform over
+    /// 136-word residues regardless of what the planner would pick. Tuning
+    /// aid only; it matters on the SS engine's targets.
+    #[cfg(all(
+        feature = "tuning",
+        not(any(force_bits = "16", target_pointer_width = "16")),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))
+    ))]
+    #[inline]
+    pub fn ss_force() -> Option<(usize, usize)> {
+        let s = std::env::var("DASHU_SS_FORCE").ok()?;
+        let (k_log, j) = s.split_once(',')?;
+        Some((k_log.parse().ok()?, j.parse().ok()?))
     }
     /// FMA-NTT backend dispatch threshold for products above the Toom-4x2
     /// band. Unlike the other thresholds this carries no clamp: a plan
@@ -228,17 +371,15 @@ pub(crate) mod threshold {
     /// bounds the smaller side, not a single range). Any value only skews
     /// the dispatch, see [`fma_ntt_mul`].
     ///
-    /// Clamped to at least a third of the integer-NTT threshold plus two:
-    /// the Toom-3/Toom-4 recursions evaluate balanced children of up to
-    /// `ntt()/3 + 1` words with closed-form scratch budgets that do not
-    /// model an FMA child, so the backend must never run there (the
-    /// above-band window only ever applies to top-level products, whose
-    /// budgets the chain models exactly).
+    /// Clamped to at least the default: the Toom ladders' closed-form
+    /// child budgets (in the envelope and the Toom-4x2 band) do not model
+    /// an FMA child, so a tuned value may only raise the floor, never
+    /// lower it.
     // unused where the FMA-NTT backend is compiled out (no fused fma)
     #[allow(dead_code)]
     #[inline]
     pub fn fma_ntt_balanced() -> usize {
-        let floor = ntt() / 3 + 2;
+        let floor = super::THRESHOLD_FMA_NTT_BALANCED_DEFAULT;
         #[cfg(feature = "tuning")]
         {
             if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_BALANCED") {
@@ -295,7 +436,10 @@ mod fma_ntt_dispatch_tests {
         // routed: the chain must cover the engine's budget
         let plan = transform::candidate(2800, 2800, transform::Op::Mul).expect("measured window");
         let layout = memory_chain_budget(2800, 2800);
-        assert!(layout.size() >= transform::memory_requirement(&plan, 2800, 2800).size());
+        assert!(
+            layout.size()
+                >= transform::memory_requirement(&plan, 2800, 2800, transform::Op::Mul).size()
+        );
         // rejected: the chain is whatever the ladder needs (no engine arm)
         let layout = memory_chain_budget(1400, 1400);
         assert!(layout.size() > 0);
@@ -321,16 +465,56 @@ mod fma_ntt_dispatch_tests {
 pub(crate) mod fma_ntt;
 mod helpers;
 mod karatsuba;
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-pub(crate) mod ntt;
+mod simple;
+/// Schönhage–Strassen integer-FFT backend: the transform butterflies are
+/// shift/add/sub only (no multiplications), and its pointwise products run on
+/// the kernels below it. The transform tier's engine on targets without the
+/// FMA-NTT (see `transform`); compiled out on 16-bit words, where no
+/// spectrum of a product worth a transform fits the address space.
+#[cfg(all(
+    not(any(force_bits = "16", target_pointer_width = "16")),
+    not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))
+))]
+pub(crate) mod ss;
+pub(crate) mod toom_3;
+mod toom_4;
+mod toom_4_2;
 
-/// Stub for 16-bit-word targets, where the NTT is unavailable: the prepared
-/// operand is never constructed (the transform threshold is `usize::MAX`, so
-/// every gate that would engage a prepared operand is always false), but the
-/// plumbing through the windowed kernels and the block division still
-/// type-checks.
-#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-pub(crate) mod ntt {
+/// Stub for the targets where the SS FFT is compiled out — 16-bit words,
+/// and the FMA-NTT's targets, where that engine owns the transform tier
+/// instead: no operand is ever prepared ([`packs`](ss::packs) is always false), but
+/// the plumbing through the windowed kernels, the block division and the
+/// transform tier still type-checks.
+#[cfg(any(
+    force_bits = "16",
+    target_pointer_width = "16",
+    all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    )
+))]
+pub(crate) mod ss {
     #![allow(dead_code)] // the stub exists only so the plumbing type-checks
 
     use crate::{
@@ -338,14 +522,73 @@ pub(crate) mod ntt {
         memory::Memory,
         Sign,
     };
+    use alloc::alloc::Layout;
     use core::marker::PhantomData;
+
+    /// The engine is compiled out: no operand is ever prepared.
+    pub fn packs(_n: usize) -> bool {
+        false
+    }
+
+    /// Never called where the SS FFT is compiled out.
+    pub fn memory_requirement_prepared(_a_len: usize, _b_len: usize) -> Layout {
+        unreachable!("the SS FFT is compiled out on this target")
+    }
+
+    // The transform tier's SS arms (`transform`) compile against this stub
+    // wherever the tier itself does; the SS threshold reads `usize::MAX`
+    // there, so no product is ever planned for the engine.
+
+    /// Never called where the SS FFT is compiled out.
+    pub fn add_signed_mul(
+        _c: &mut [Word],
+        _sign: Sign,
+        _a: &[Word],
+        _b: &[Word],
+        _memory: &mut Memory<'_>,
+    ) -> SignedWord {
+        unreachable!("the SS FFT is compiled out on this target")
+    }
+
+    /// Never called where the SS FFT is compiled out.
+    pub fn add_signed_mul_chunked(
+        _c: &mut [Word],
+        _sign: Sign,
+        _a: &[Word],
+        _b: &[Word],
+        _memory: &mut Memory<'_>,
+    ) -> SignedWord {
+        unreachable!("the SS FFT is compiled out on this target")
+    }
+
+    /// Never called where the SS FFT is compiled out.
+    pub fn memory_requirement_exact(_a_len: usize, _b_len: usize) -> Layout {
+        unreachable!("the SS FFT is compiled out on this target")
+    }
+
+    /// Never called where the SS FFT is compiled out.
+    pub fn memory_requirement_sqr(_len: usize) -> Layout {
+        unreachable!("the SS FFT is compiled out on this target")
+    }
+
+    /// Never called where the SS FFT is compiled out.
+    pub fn memory_requirement_chunked(_a_len: usize, _b_len: usize) -> Layout {
+        unreachable!("the SS FFT is compiled out on this target")
+    }
+
+    /// Never called where the SS FFT is compiled out. (The tier, whose
+    /// operation type this takes, is not compiled on 16-bit words.)
+    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    pub fn memory_requirement_up_to(_total_cap: usize, _op: super::transform::Op) -> Layout {
+        unreachable!("the SS FFT is compiled out on this target")
+    }
 
     /// Placeholder prepared operand; never constructed.
     pub struct PreparedOperand<'a> {
         _marker: PhantomData<&'a ()>,
     }
 
-    impl<'a> PreparedOperand<'a> {
+    impl PreparedOperand<'_> {
         pub fn b_len(&self) -> usize {
             0
         }
@@ -354,7 +597,7 @@ pub(crate) mod ntt {
         }
     }
 
-    /// Never called on 16-bit-word targets.
+    /// Never called where the SS FFT is compiled out.
     pub fn add_signed_mul_with_prepared(
         _c: &mut [Word],
         _sign: Sign,
@@ -362,10 +605,10 @@ pub(crate) mod ntt {
         _prepared: &PreparedOperand<'_>,
         _memory: &mut Memory<'_>,
     ) -> SignedWord {
-        unreachable!("NTT unavailable on 16-bit-word targets")
+        unreachable!("the SS FFT is compiled out on this target")
     }
 
-    /// Never called on 16-bit-word targets.
+    /// Never called where the SS FFT is compiled out.
     pub fn add_signed_mul_same_len_with_prepared(
         _c: &mut [Word],
         _sign: Sign,
@@ -373,13 +616,7 @@ pub(crate) mod ntt {
         _prepared: &PreparedOperand<'_>,
         _memory: &mut Memory<'_>,
     ) -> SignedWord {
-        unreachable!("NTT unavailable on 16-bit-word targets")
-    }
-
-    /// Whether the NTT can multiply operands of the given shape: always false on
-    /// 16-bit-word targets, so nothing is ever packed or dispatched here.
-    pub fn fits(_a_len: usize, _b_len: usize) -> bool {
-        false
+        unreachable!("the SS FFT is compiled out on this target")
     }
 
     /// Placeholder packed operand; never constructed.
@@ -389,25 +626,17 @@ pub(crate) mod ntt {
     }
 
     impl PackedOperand {
-        /// Never called on 16-bit-word targets.
+        /// Never called where the SS FFT is compiled out.
         pub fn pack(_a_len: usize, _b: &[Word]) -> Self {
-            unreachable!("NTT unavailable on 16-bit-word targets")
+            unreachable!("the SS FFT is compiled out on this target")
         }
 
-        /// Never called on 16-bit-word targets.
+        /// Never called where the SS FFT is compiled out.
         pub fn prepared(&self) -> PreparedOperand<'_> {
-            unreachable!("NTT unavailable on 16-bit-word targets")
+            unreachable!("the SS FFT is compiled out on this target")
         }
     }
 }
-mod simple;
-pub(crate) mod toom_3;
-mod toom_4;
-mod toom_4_2;
-
-/// The transform tier: one dispatch position of the multiplication ladder,
-/// occupied per shape window by competing engines (the integer NTT and the
-/// FMA-NTT). Gated with the NTT module: both engines are transform-based.
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) mod transform;
 
@@ -497,19 +726,33 @@ pub fn memory_requirement_up_to(total_len: usize, smaller_len: usize) -> Layout 
 /// own chunk loop, which is shorter than a chunk and so ends that loop), so
 /// the recursion terminates.
 fn memory_chain_budget(a: usize, b: usize) -> Layout {
+    memory_chain_budget_with(a, b, true)
+}
+
+/// [`memory_chain_budget`] with the transform tier barred from the top-level
+/// product and from everything it is split into, as in
+/// [`add_signed_mul_below_fft`]: the SS engine's pointwise products multiply
+/// two residues through the regular dispatcher, and this flag keeps such a
+/// product (whose shape can be above the SS threshold) from re-entering the
+/// transform that is asking for it. The executed path and the priced budget
+/// must stay in lockstep — the pointwise scratch region is exactly the
+/// below-FFT budget of one pointwise product.
+fn memory_chain_budget_with(a: usize, b: usize, allow_fft: bool) -> Layout {
     debug_assert!(a >= b);
     // The transform tier mirrors the dispatcher: both call
     // `transform::candidate`, and each engine's budget exists exactly when
     // its window claims the shape (the chunked pipelines' budgets include
     // their tails — the spectra stay alive while a tail re-dispatches).
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    if let Some(plan) = transform::candidate(a, b, transform::Op::Mul) {
-        return transform::memory_requirement(&plan, a, b);
+    if allow_fft {
+        if let Some(plan) = transform::candidate(a, b, transform::Op::Mul) {
+            return transform::memory_requirement(&plan, a, b, transform::Op::Mul);
+        }
     }
     #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-    let _ = (a, b);
-    if b >= threshold::toom42_min() && b <= threshold::ntt() && toom_4_2::in_band(a, b) {
-        return toom_4_2::memory_chain_budget(a, b);
+    let _ = (a, b, allow_fft);
+    if b >= threshold::toom42_min() && b <= threshold::toom42_max() && toom_4_2::in_band(a, b) {
+        return toom_4_2::memory_chain_budget_with(a, b);
     }
     let ladder = if b <= threshold::simple() {
         // The schoolbook kernel needs no scratch itself, but it splits a long
@@ -525,23 +768,13 @@ fn memory_chain_budget(a: usize, b: usize) -> Layout {
         karatsuba::memory_requirement_up_to(b)
     } else if b <= threshold::toom4() {
         toom_3::memory_requirement_up_to(b)
-    } else if b <= threshold::ntt() {
-        toom_4::memory_requirement_up_to(b)
     } else {
-        // Above the transform threshold the tier owns every shape that
-        // fits one transform (its budget already covers the integer NTT's
-        // chunk-loop tails), so what reaches here is beyond the largest
-        // transform. The piece products run sequentially over the same
-        // scratch.
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        {
-            debug_assert!(!ntt::fits(a, b));
-            return pieces_budget(a, b, ntt::MAX_OPERAND_LEN);
-        }
-        #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-        {
-            unreachable!("NTT unavailable on 16-bit targets");
-        }
+        // The Toom-4 kernel chunks the long operand and re-dispatches the
+        // tail, so it covers unbalanced shapes of any size — including the
+        // large shapes that reach the ladder although the transform tier
+        // would take them: with the tier barred (a pointwise product of the
+        // SS engine), or rejected by the FMA windows.
+        toom_4::memory_requirement_up_to(b)
     };
     // The chunked wrappers below the transform tier (karatsuba, toom-3,
     // toom-4) run every chunk and the tail re-dispatch sequentially over
@@ -549,31 +782,30 @@ fn memory_chain_budget(a: usize, b: usize) -> Layout {
     chunk_tail_budget_max(a, b, ladder)
 }
 
-/// Budget of [`add_signed_mul_in_pieces`] for operands of `a >= b` words: the piece
-/// products run sequentially over the same scratch.
+/// Exact scratch for a multiplication barred from the transform tier: the
+/// budget of the very route [`add_signed_mul_below_fft`] runs (the SS
+/// engine's pointwise products price their scratch with this).
+// Dead on the FMA-NTT's targets and on 16-bit words, where the SS engine
+// (its only caller) is compiled out.
+#[cfg_attr(
+    all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ),
+    allow(dead_code)
+)]
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-fn pieces_budget(a: usize, b: usize, piece_len: usize) -> Layout {
-    debug_assert!(a >= b && piece_len > 0);
-    if b <= piece_len {
-        // chunks of `piece_len` words of the long operand, then the tail, against `b`
-        let chunk = if a >= piece_len {
-            memory_chain_budget(piece_len, b)
-        } else {
-            memory::zero_layout()
-        };
-        let tail = a % piece_len;
-        let tail = if tail == 0 {
-            memory::zero_layout()
-        } else {
-            memory_chain_budget(tail.max(b), tail.min(b))
-        };
-        memory::max_layout(chunk, tail)
-    } else {
-        memory::max_layout(
-            pieces_budget(a, piece_len, piece_len),
-            memory_chain_budget(a, b - piece_len),
-        )
-    }
+pub(crate) fn memory_requirement_exact_below_fft(a_len: usize, b_len: usize) -> Layout {
+    memory_chain_budget_with(a_len.max(b_len), a_len.min(b_len), false)
 }
 
 /// Maximum of three layouts (word counts).
@@ -595,7 +827,7 @@ fn ladder_budget(b: usize) -> Layout {
     }
 }
 
-/// Bound on the Toom-4x2 budget ([`toom_4_2::memory_chain_budget`]) of every in-band shape
+/// Bound on the Toom-4x2 budget ([`toom_4_2::memory_chain_budget_with`]) of every in-band shape
 /// with total length `<= total`. It is monotone in `total`.
 ///
 /// An in-band shape `(a, b)` with `a + b = t` splits at `n <= t/5 + 1` (either
@@ -635,9 +867,7 @@ fn band_budget_envelope(total: usize) -> Layout {
 ///   [`band_budget_envelope`];
 /// * transform-based shapes pay a budget that is monotone in their total, plus (when the
 ///   long operand is processed in chunks, i.e. it is at least 3 times the short one) the
-///   budget of the tail `(b, a % b)`, whose total is below `2 * b <= total / 2`;
-/// * shapes beyond the largest transform are split into pieces multiplied one after the
-///   other ([`pieces_budget`]), each of which is again a shape within the caps.
+///   budget of the tail `(b, a % b)`, whose total is below `2 * b <= total / 2`.
 pub(crate) fn memory_chain_budget_envelope(total_cap: usize, smaller_cap: usize) -> Layout {
     memory_chain_budget_envelope_inner(total_cap, smaller_cap, true)
 }
@@ -646,7 +876,7 @@ pub(crate) fn memory_chain_budget_envelope(total_cap: usize, smaller_cap: usize)
 ///
 /// Bounds shapes at a level whose dispatch either cannot re-enter the
 /// chunked FMA backend at all, or reaches it through a bound that already
-/// accounts for the re-entry. The integer NTT's nested chunk call is the
+/// accounts for the re-entry. The SS chunked pipeline's tail bound is the
 /// first kind: every shape inside it sits below the 2:1 ratio, where no
 /// chunked backend is reachable. The chunked FMA envelope's own nested
 /// tail bound is the second kind: its tails can keep the chunking ratio,
@@ -678,36 +908,27 @@ fn memory_chain_budget_envelope_inner(
         return memory::zero_layout();
     }
 
-    // The ladder and the band only take smaller sides up to the transform threshold.
-    let direct_cap = cap.min(threshold::ntt());
+    // The ladder is reachable at every smaller-side length: on the SS FFT's
+    // targets it takes everything below the SS threshold, and on the
+    // FMA-NTT's targets the FMA windows reject shapes of any size back to
+    // it. (The below-FFT budgets — the SS engine's pointwise products — use
+    // the exact [`memory_chain_budget_with`] instead, whose ladder arm is
+    // unbounded too.)
+    let direct_cap = cap;
     let mut best = ladder_budget(direct_cap);
     if direct_cap >= threshold::toom42_min() {
         let band_total = total_cap.min(direct_cap.saturating_mul(7) / 2);
         best = memory::max_layout(best, band_budget_envelope(band_total));
     }
 
-    // The transform tier: the integer NTT arm (with its nested chunk-tail
-    // bound), the balanced FMA arm and the chunked FMA arm (flag-gated) —
+    // The transform tier: the SS arm (with its nested chunk-tail bound) on
+    // its targets, the FMA arms (the chunked one flag-gated) on theirs —
     // see `transform::envelope`.
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
     {
         best = memory::max_layout(best, transform::envelope(total_cap, cap, include_chunked_fma));
     }
     best
-}
-
-/// Budget for the tail re-dispatch of the chunked NTT over `a` in chunks
-/// of `2*b`: the tail re-enters the dispatcher while the persistent
-/// pipeline is still allocated, so its budget adds to the pipeline's.
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-fn chunk_tail_budget(a: usize, b: usize, own: Layout) -> Layout {
-    let tail = a % b;
-    // Without chunking the operands go through a single convolution: there is no tail.
-    if tail == 0 || !ntt::is_chunked(a, b) {
-        return own;
-    }
-    let tail_layout = memory_chain_budget(b, tail);
-    memory::add_layout(own, tail_layout)
 }
 
 /// Budget for the tail re-dispatch of a chunk loop over `a` in chunks of
@@ -753,31 +974,61 @@ pub fn multiply<'a>(c: &mut [Word], a: &'a [Word], b: &'a [Word], memory: &mut M
 pub fn add_signed_mul<'a>(
     c: &mut [Word],
     sign: Sign,
-    mut a: &'a [Word],
-    mut b: &'a [Word],
+    a: &'a [Word],
+    b: &'a [Word],
     memory: &mut Memory,
 ) -> SignedWord {
+    dispatch(c, sign, a, b, true, memory)
+}
+
+/// `c += sign * a * b` with the transform tier barred from the top-level
+/// product and from everything it is split into, as in
+/// [`memory_chain_budget_with`]: the SS engine's pointwise products multiply
+/// two residues through the regular dispatcher, and this entry keeps such a
+/// product (whose shape can be above the SS threshold) from re-entering the
+/// transform that is asking for it.
+pub(crate) fn add_signed_mul_below_fft<'a>(
+    c: &mut [Word],
+    sign: Sign,
+    a: &'a [Word],
+    b: &'a [Word],
+    memory: &mut Memory,
+) -> SignedWord {
+    dispatch(c, sign, a, b, false, memory)
+}
+
+fn dispatch<'a>(
+    c: &mut [Word],
+    sign: Sign,
+    mut a: &'a [Word],
+    mut b: &'a [Word],
+    allow_fft: bool,
+    memory: &mut Memory,
+) -> SignedWord {
+    #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+    let _ = allow_fft;
     debug_assert!(c.len() == a.len() + b.len());
 
     if a.len() < b.len() {
         mem::swap(&mut a, &mut b);
     }
 
-    // The transform tier: the integer NTT and the FMA-NTT compete for this
-    // single ladder position (see `transform`); whichever engine measures
-    // faster on the current machine for the shape takes it. Shapes below
-    // every engine's window fall through to the Toom-4x2 band and the
-    // ladder, and shapes beyond the largest transform fall through to the
-    // piecewise path at the ladder's tail.
+    // The transform tier: one ladder position, one engine per target — the
+    // FMA-NTT where it is available, the SS FFT otherwise (see
+    // `transform`). The engines are substitutes, so a shape the target's
+    // engine rejects falls through to the Toom-4x2 band and the ladder
+    // below, never to another transform engine.
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    if let Some(plan) = transform::candidate(a.len(), b.len(), transform::Op::Mul) {
-        return transform::execute(c, sign, a, b, &plan, memory);
+    if allow_fft {
+        if let Some(plan) = transform::candidate(a.len(), b.len(), transform::Op::Mul) {
+            return transform::execute(c, sign, a, b, &plan, memory);
+        }
     }
     #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-    let _ = (&a, &b);
+    let _ = (allow_fft, &a, &b);
 
     if b.len() >= threshold::toom42_min()
-        && b.len() <= threshold::ntt()
+        && b.len() <= threshold::toom42_max()
         && toom_4_2::in_band(a.len(), b.len())
     {
         toom_4_2::add_signed_mul(c, sign, a, b, memory)
@@ -787,66 +1038,15 @@ pub fn add_signed_mul<'a>(
         karatsuba::add_signed_mul(c, sign, a, b, memory)
     } else if b.len() <= threshold::toom4() {
         toom_3::add_signed_mul(c, sign, a, b, memory)
-    } else if b.len() <= threshold::ntt() {
-        toom_4::add_signed_mul(c, sign, a, b, memory)
     } else {
-        // Above the transform threshold the tier owns every shape that
-        // fits one transform, so what remains is beyond the largest
-        // transform: multiplied piecewise.
-        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        {
-            debug_assert!(!ntt::fits(a.len(), b.len()));
-            add_signed_mul_in_pieces(c, sign, a, b, ntt::MAX_OPERAND_LEN, memory)
-        }
-        #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-        {
-            let _ = (c, sign, a, b, memory);
-            unreachable!("NTT unavailable on 16-bit targets");
-        }
+        // The Toom-4 kernel chunks the long operand and re-dispatches the
+        // tail through [`add_signed_mul`], so it covers unbalanced shapes
+        // of any size — including the large shapes that reach the ladder
+        // although the transform tier would take them: with the tier barred
+        // (a pointwise product of the SS engine), or rejected by the FMA
+        // windows.
+        toom_4::add_signed_mul(c, sign, a, b, memory)
     }
-}
-
-/// c += sign * a * b for `a.len() >= b.len()`, as a sum of products of pieces of at
-/// most `piece_len` words of each operand.
-///
-/// This is how operands beyond the largest transform ([`ntt::MAX_OPERAND_LEN`]) are
-/// multiplied: the long operand is cut into chunks of `piece_len` words, and so is the
-/// short one when it is longer than that. Every piece product goes back through
-/// [`add_signed_mul`]. The scratch space is given by [`pieces_budget`].
-///
-/// Returns carry.
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-#[must_use]
-fn add_signed_mul_in_pieces(
-    c: &mut [Word],
-    sign: Sign,
-    a: &[Word],
-    b: &[Word],
-    piece_len: usize,
-    memory: &mut Memory,
-) -> SignedWord {
-    debug_assert!(a.len() >= b.len() && c.len() == a.len() + b.len() && piece_len > 0);
-
-    if b.len() <= piece_len {
-        // (a closure, as the dispatcher ties the lifetimes of its two operands together)
-        #[allow(clippy::redundant_closure)]
-        return helpers::add_signed_mul_split_into_chunks(
-            c,
-            sign,
-            a,
-            b,
-            piece_len,
-            memory,
-            |c, sign, a, b, memory| add_signed_mul(c, sign, a, b, memory),
-        );
-    }
-
-    // c += a * b_lo, then c += a * b_hi * Word^piece_len
-    let (b_lo, b_hi) = b.split_at(piece_len);
-    let mid = a.len() + piece_len;
-    let carry = add_signed_mul_in_pieces(&mut c[..mid], sign, a, b_lo, piece_len, memory);
-    let carry = crate::add::add_signed_word_in_place(&mut c[mid..], carry);
-    carry + add_signed_mul(&mut c[piece_len..], sign, a, b_hi, memory)
 }
 
 /// c += sign * a * b with len(a) == len(b)
@@ -860,6 +1060,34 @@ pub fn add_signed_mul_same_len(
     b: &[Word],
     memory: &mut Memory,
 ) -> SignedWord {
+    add_signed_mul_same_len_dispatch(c, sign, a, b, true, memory)
+}
+
+/// [`add_signed_mul_same_len`] with the transform tier barred, for the
+/// ladder kernels' recursion children: their closed-form scratch budgets
+/// (`karatsuba::memory_requirement_up_to`, the Toom-3/Toom-4 formulas)
+/// model ladder children only, so a tuned-low threshold must never route
+/// one of them back to the transform tier's engine.
+pub(crate) fn add_signed_mul_same_len_below_fft(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    b: &[Word],
+    memory: &mut Memory,
+) -> SignedWord {
+    add_signed_mul_same_len_dispatch(c, sign, a, b, false, memory)
+}
+
+fn add_signed_mul_same_len_dispatch(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    b: &[Word],
+    allow_fft: bool,
+    memory: &mut Memory,
+) -> SignedWord {
+    #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+    let _ = allow_fft;
     let n = a.len();
     debug_assert!(b.len() == n && c.len() == 2 * n);
 
@@ -870,32 +1098,18 @@ pub fn add_signed_mul_same_len(
     } else if n <= threshold::toom4() {
         toom_3::add_signed_mul_same_len(c, sign, a, b, memory)
     } else {
-        // The transform tier: one dispatch position, competing engines
+        // The transform tier: one ladder position, one engine per target
         // (see `mul::transform`). Equal-length shapes are never chunked
-        // and sit below the Toom-4x2 band, so the balanced FMA window and
-        // the integer NTT decide; a rejected plan falls through to the
-        // ladder below.
+        // and sit below the Toom-4x2 band, so the target engine's balanced
+        // window decides; a rejected shape falls through to the ladder
+        // below.
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        if let Some(plan) = transform::candidate(n, n, transform::Op::Mul) {
-            return transform::execute(c, sign, a, b, &plan, memory);
-        }
-        if n <= threshold::ntt() {
-            toom_4::add_signed_mul_same_len(c, sign, a, b, memory)
-        } else {
-            #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-            {
-                // The tier's integer arm owns every fitting shape above
-                // the transform threshold; what remains is beyond the
-                // largest transform: multiplied piecewise.
-                debug_assert!(!ntt::fits(n, n));
-                add_signed_mul_in_pieces(c, sign, a, b, ntt::MAX_OPERAND_LEN, memory)
-            }
-            #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-            {
-                let _ = (c, sign, a, b, memory);
-                unreachable!("NTT unavailable on 16-bit targets");
+        if allow_fft {
+            if let Some(plan) = transform::candidate(n, n, transform::Op::Mul) {
+                return transform::execute(c, sign, a, b, &plan, memory);
             }
         }
+        toom_4::add_signed_mul_same_len(c, sign, a, b, memory)
     }
 }
 
@@ -1064,38 +1278,46 @@ mod threshold_tests {
         }
     }
 
-    /// The chunked-NTT asymmetric entry must agree with the chunked Toom-4
-    /// path it replaces, at a shape that exercises the new dispatch gate.
+    /// The chunked-SS entry must agree with the chunked Toom-4 path it
+    /// replaces, at a shape the tier routes chunked, on exactly its own
+    /// budget.
     #[test]
     #[cfg(all(
         feature = "std",
-        not(any(force_bits = "16", target_pointer_width = "16"))
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        )),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            )
+        ))
     ))]
-    fn ntt_asym_entry_matches_toom4_chunks() {
-        let ys = threshold::ntt_asym_min();
-        let xs = threshold::ntt_asym_ratio() * ys;
+    fn chunked_ss_entry_matches_toom4_chunks() {
+        let ys = 6 * threshold::ss().max(600);
+        let xs = 6 * ys;
         let a: Vec<Word> = (0..xs)
             .map(|i| (i as Word + 1).wrapping_mul(0x9E3779B97F4A7C15u64 as Word))
             .collect();
         let b: Vec<Word> = (0..ys)
             .map(|i| (i as Word + 1).wrapping_mul(0xC6A4A7935BD1E995u64 as Word))
             .collect();
-        let mut c_ntt = vec![0 as Word; xs + ys];
+        let mut c_ss = vec![0 as Word; xs + ys];
         let mut c_toom = vec![0 as Word; xs + ys];
-        let l_ntt = ntt::memory_requirement_up_to(xs + ys, ys);
-        let l_toom = toom_4::memory_requirement_up_to(ys);
-        let layout = if l_ntt.size() > l_toom.size() {
-            l_ntt
-        } else {
-            l_toom
-        };
         {
-            let mut alloc = crate::memory::MemoryAllocation::new(layout);
+            let mut alloc =
+                crate::memory::MemoryAllocation::new(ss::memory_requirement_chunked(xs, ys));
             let mut mem = alloc.memory();
-            let _c = add_signed_mul(&mut c_ntt, Positive, &a, &b, &mut mem);
+            let _c = ss::add_signed_mul_chunked(&mut c_ss, Positive, &a, &b, &mut mem);
         }
         {
-            let mut alloc = crate::memory::MemoryAllocation::new(layout);
+            let mut alloc =
+                crate::memory::MemoryAllocation::new(toom_4::memory_requirement_up_to(ys));
             let mut mem = alloc.memory();
             helpers::add_signed_mul_split_into_chunks(
                 &mut c_toom,
@@ -1104,16 +1326,17 @@ mod threshold_tests {
                 &b,
                 ys,
                 &mut mem,
+                true,
                 toom_4::add_signed_mul_same_len,
             );
         }
-        assert_eq!(&c_ntt[..], &c_toom[..]);
+        assert_eq!(&c_ss[..], &c_toom[..]);
     }
 
-    /// Compare the chunked NTT path against chunked Toom-4 for heavily
-    /// unbalanced operands, to tune [`THRESHOLD_NTT_ASYM_MIN`]. Run with:
-    ///   cargo test -p dashu-int --features tuning --release \
-    ///     -- mul::threshold_tests::crossover_ntt_asym --ignored --nocapture
+    /// Compare the chunked SS path against chunked Toom-4 for heavily
+    /// unbalanced operands. Run with:
+    ///   cargo test -p dashu-int --release \
+    ///     -- mul::threshold_tests::crossover_ss_chunked --ignored --nocapture
     #[test]
     #[ignore]
     #[allow(clippy::let_underscore_must_use)]
@@ -1124,27 +1347,35 @@ mod threshold_tests {
             force_bits = "32",
             target_pointer_width = "16",
             target_pointer_width = "32"
+        )),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            )
         ))
     ))]
-    fn crossover_ntt_asym() {
+    fn crossover_ss_chunked() {
         use std::time::Instant;
 
+        let ys = threshold::ss();
         let sizes: &[(usize, usize)] = &[
-            (12288, 2048),
-            (12288, 3072),
-            (16384, 4096),
-            (24576, 4096),
-            (32768, 4096),
-            (65536, 4096),
+            (12 * ys, 2 * ys),
+            (18 * ys, 2 * ys),
+            (24 * ys, 2 * ys),
+            (36 * ys, 2 * ys),
+            (12 * ys, ys),
+            (36 * ys, ys),
         ];
 
         println!(
             "{:>11} {:>16} {:>14} {:>10}",
-            "xs_x_ys", "chunked-toom4(µs)", "ntt-chunked(µs)", "ratio"
+            "xs_x_ys", "chunked-toom4(µs)", "ss-chunked(µs)", "ratio"
         );
         println!("{}", "-".repeat(56));
 
-        for &(xs, ys) in sizes {
+        for &(xs, xs_len) in sizes {
             let a: Vec<Word> = (0..xs)
                 .map(|i| (i as Word + 1).wrapping_mul(0x9E3779B97F4A7C15u64 as Word))
                 .collect();
@@ -1154,8 +1385,8 @@ mod threshold_tests {
             let mut c0 = vec![0 as Word; xs + ys];
             let mut c1 = vec![0 as Word; xs + ys];
             let l_t = toom_4::memory_requirement_up_to(ys);
-            let l_n = ntt::memory_requirement_up_to(xs + ys, ys);
-            let layout = if l_t.size() > l_n.size() { l_t } else { l_n };
+            let l_s = ss::memory_requirement_chunked(xs_len, ys);
+            let layout = if l_t.size() > l_s.size() { l_t } else { l_s };
             let warmup = 3;
             let iters = 10;
 
@@ -1188,34 +1419,34 @@ mod threshold_tests {
                     &b,
                     ys,
                     mem,
+                    true,
                     toom_4::add_signed_mul_same_len,
                 );
             });
-            let t_ntt = time(&mut |mem| {
+            let t_ss = time(&mut |mem| {
                 c1.fill(0);
-                let _c = ntt::add_signed_mul(&mut c1, Positive, &a, &b, mem);
+                let _c = ss::add_signed_mul_chunked(&mut c1, Positive, &a, &b, mem);
             });
 
-            assert_eq!(&c0[..], &c1[..], "mismatch at {xs}x{ys}");
+            assert_eq!(&c0[..], &c1[..], "mismatch at {xs_len}x{ys}");
             println!(
                 "{:>11} {:>16.1} {:>14.1} {:>9.2}x",
-                format!("{}x{}", xs, ys),
+                format!("{}x{}", xs_len, ys),
                 t_toom,
-                t_ntt,
-                t_ntt / t_toom
+                t_ss,
+                t_toom / t_ss
             );
         }
     }
 
-    /// Compare NTT against toom-3 at various word counts to find [`THRESHOLD_NTT`].
+    /// Compare the Toom-4 ladder against the SS FFT at balanced word counts
+    /// around the transform threshold, to tune [`THRESHOLD_SS_NTT_DEFAULT`].
     ///
-    /// Run with (set a huge NTT threshold to keep toom-3 pure):
+    /// Run with:
     /// ```sh
-    /// DASHU_THRESHOLD_NTT_MUL=99999999 cargo test -p dashu-int --features tuning --release \
-    ///   -- mul::threshold_tests::crossover_ntt --ignored --nocapture
+    /// cargo test -p dashu-int --release \
+    ///   -- mul::threshold_tests::crossover_ss --ignored --nocapture
     /// ```
-    ///
-    /// The output is a table: words, b_pack, N, toom-3 time, NTT time, ratio.
     #[test]
     #[ignore]
     #[allow(clippy::let_underscore_must_use)]
@@ -1226,21 +1457,27 @@ mod threshold_tests {
             force_bits = "32",
             target_pointer_width = "16",
             target_pointer_width = "32"
+        )),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            )
         ))
     ))]
-    fn crossover_ntt() {
+    fn crossover_ss() {
         use std::time::Instant;
 
         let sizes: &[usize] = &[
-            1_000, 2_000, 3_000, 4_000, 5_000, 6_000, 7_000, 8_000, 9_000, 10_000, 20_000, 40_000,
-            80_000,
+            1_000, 1_500, 2_000, 2_500, 3_000, 4_000, 5_000, 6_000, 8_000, 12_000, 16_000, 24_000,
         ];
 
         println!(
-            "{:>10} {:>4} {:>8} {:>12} {:>12} {:>10}",
-            "words", "bp", "N", "toom-3(ms)", "ntt(ms)", "ratio"
+            "{:>10} {:>4} {:>8} {:>14} {:>12} {:>10}",
+            "words", "K", "s", "toom-4(ms)", "ss(ms)", "ratio"
         );
-        println!("{}", "-".repeat(68));
+        println!("{}", "-".repeat(64));
 
         for &n in sizes {
             let a: Vec<Word> = (0..n)
@@ -1250,33 +1487,30 @@ mod threshold_tests {
                 .map(|i| (i as u64 + 1).wrapping_mul(0xC6A4A7935BD1E995))
                 .collect();
             let mut c_toom = vec![0u64; 2 * n];
-            let mut c_ntt = vec![0u64; 2 * n];
+            let mut c_ss = vec![0u64; 2 * n];
 
-            let layout_ntt = super::ntt::memory_requirement_up_to(2 * n, n);
-            let layout_toom = super::toom_3::memory_requirement_up_to(n);
-            let layout = if layout_ntt.size() > layout_toom.size() {
-                layout_ntt
-            } else {
+            let layout_toom = toom_4::memory_requirement_up_to(n);
+            let layout_ss = ss::memory_requirement_exact(n, n);
+            let layout = if layout_toom.size() > layout_ss.size() {
                 layout_toom
+            } else {
+                layout_ss
             };
             let warmup = 2;
             let iters = 5;
 
-            // toom-3 (may use NTT internally depending on DASHU_THRESHOLD_NTT_MUL)
-            let t_toom = {
+            let time = |f: &mut dyn FnMut(&mut Memory)| {
                 let mut best = f64::MAX;
                 for _ in 0..warmup {
                     let mut alloc = crate::memory::MemoryAllocation::new(layout);
                     let mut mem = alloc.memory();
-                    c_toom.fill(0);
-                    let _ = super::toom_3::add_signed_mul(&mut c_toom, Positive, &a, &b, &mut mem);
+                    f(&mut mem);
                 }
                 for _ in 0..iters {
                     let mut alloc = crate::memory::MemoryAllocation::new(layout);
                     let mut mem = alloc.memory();
-                    c_toom.fill(0);
                     let start = Instant::now();
-                    let _ = super::toom_3::add_signed_mul(&mut c_toom, Positive, &a, &b, &mut mem);
+                    f(&mut mem);
                     let elapsed = start.elapsed().as_secs_f64() * 1000.0;
                     if elapsed < best {
                         best = elapsed;
@@ -1285,245 +1519,28 @@ mod threshold_tests {
                 best
             };
 
-            // NTT (via public entry, bypasses dispatch)
-            let t_ntt = {
-                let mut best = f64::MAX;
-                for _ in 0..warmup {
-                    let mut alloc = crate::memory::MemoryAllocation::new(layout);
-                    let mut mem = alloc.memory();
-                    c_ntt.fill(0);
-                    let _ = super::ntt::add_signed_mul(&mut c_ntt, Positive, &a, &b, &mut mem);
-                }
-                for _ in 0..iters {
-                    let mut alloc = crate::memory::MemoryAllocation::new(layout);
-                    let mut mem = alloc.memory();
-                    c_ntt.fill(0);
-                    let start = Instant::now();
-                    let _ = super::ntt::add_signed_mul(&mut c_ntt, Positive, &a, &b, &mut mem);
-                    let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-                    if elapsed < best {
-                        best = elapsed;
-                    }
-                }
-                best
-            };
+            // toom-4 (via its own entry: the whole ladder on every chunk)
+            let t_toom = time(&mut |mem| {
+                c_toom.fill(0);
+                let _ = toom_4::add_signed_mul_same_len(&mut c_toom, Positive, &a, &b, mem);
+            });
+            // the SS FFT (via its own entry, bypassing dispatch)
+            let t_ss = time(&mut |mem| {
+                c_ss.fill(0);
+                let _ = ss::add_signed_mul(&mut c_ss, Positive, &a, &b, mem);
+            });
 
-            assert_eq!(&c_ntt[..], &c_toom[..], "mismatch at n={n}");
+            assert_eq!(&c_ss[..], &c_toom[..], "mismatch at n={n}");
 
-            let (b_pack, nn, _k_eff) = super::ntt::select_params(n, n);
+            let (k, s) = ss::Params::selected_params(n, n);
             println!(
-                "{:>10} {:>4} {:>8} {:>12.3} {:>12.3} {:>9.2}x",
+                "{:>10} {:>4} {:>8} {:>14.3} {:>12.3} {:>9.2}x",
                 n,
-                b_pack,
-                nn,
+                k,
+                s,
                 t_toom,
-                t_ntt,
-                t_ntt / t_toom
-            );
-        }
-    }
-
-    #[test]
-    fn test_memory_envelope_below_toom42() {
-        for total in [0, 1, 2, 32, 64, 128] {
-            let cap = total / 2;
-            assert_eq!(
-                memory_chain_budget_envelope(total, cap),
-                memory_chain_budget(total - cap, cap),
-                "unexpected scratch for total={total} cap={cap}"
-            );
-        }
-    }
-
-    /// The envelope must dominate the per-shape chain budget for every shape within the
-    /// caps (total length `<= total_cap`, smaller side `<= smaller_cap`) — this is the
-    /// property the division, GCD and modular multiplication memory models rely on (a
-    /// sampled shape does NOT bound its neighbors since the Toom-4x2 band makes the budget
-    /// non-monotone in both the split and the total).
-    #[test]
-    fn test_memory_envelope_dominates_all_shapes_exhaustive() {
-        // Every total cap up to MAX and every smaller-side cap, against every shape.
-        const MAX: usize = 700;
-        // by_smaller[b]: the largest budget seen so far for a smaller side of exactly b
-        let mut by_smaller = vec![0usize; MAX / 2 + 1];
-        for total in 2..=MAX {
-            for (b, slot) in by_smaller
-                .iter_mut()
-                .enumerate()
-                .take(total / 2 + 1)
-                .skip(1)
-            {
-                *slot = (*slot).max(memory_chain_budget(total - b, b).size());
-            }
-            let mut need = 0;
-            for (cap, &budget) in by_smaller.iter().enumerate().take(total / 2 + 1).skip(1) {
-                need = need.max(budget);
-                let envelope = memory_chain_budget_envelope(total, cap).size();
-                assert!(
-                    need <= envelope,
-                    "envelope {envelope} bytes < shape {need} bytes at total={total} cap={cap}"
-                );
-            }
-            // a cap beyond half the total does not add shapes
-            assert_eq!(
-                memory_chain_budget_envelope(total, total).size(),
-                memory_chain_budget_envelope(total, total / 2).size()
-            );
-        }
-    }
-
-    #[test]
-    fn test_memory_envelope_dominates_sampled_shapes() {
-        // Larger sizes (through the Toom-4 and transform ranges): sampled shapes within
-        // the caps, including the operands-at-most-n-words square used by the modular
-        // multiplications.
-        // (there is no transform-based multiplication with 16-bit words)
-        let ntt = threshold::ntt().min(4000);
-        let totals = [
-            900,
-            1500,
-            2100,
-            3333,
-            5000,
-            // The band where the balanced FMA window's low-utilization
-            // clause engages (transform utilization between 5/8 and the
-            // mixed floor): keep totals sampled through it, so a gate or
-            // arm regression in the envelope cannot hide between samples.
-            5500,
-            6000,
-            6500,
-            7000,
-            7999,
-            8001,
-            8002,
-            9000,
-            2 * ntt + 100,
-            4 * ntt,
-            4 * ntt + 8,
-            5 * ntt + 3,
-            8 * ntt + 9,
-            20000,
-            30011,
-            50000,
-        ];
-        for total_cap in totals {
-            for cap in [
-                total_cap / 2,
-                total_cap / 3,
-                total_cap / 4 + 1,
-                total_cap / 7,
-                97,
-            ] {
-                let envelope = memory_chain_budget_envelope(total_cap, cap).size();
-                let larger = memory_chain_budget_envelope(total_cap + 1, cap + 1).size();
-                assert!(envelope <= larger, "not monotone at total={total_cap} cap={cap}");
-                for total in [total_cap, total_cap - 1, total_cap - 37, total_cap * 3 / 4] {
-                    let top = cap.min(total / 2);
-                    let step = (top / 150).max(1);
-                    let smaller = (1..=top).step_by(step).chain(top.saturating_sub(40)..=top);
-                    for b in smaller.filter(|&b| b >= 1) {
-                        let shape = memory_chain_budget(total - b, b).size();
-                        assert!(
-                            shape <= envelope,
-                            "envelope {envelope} bytes < shape {shape} bytes at \
-                             total_cap={total_cap} cap={cap} total={total} b={b}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    /// Operands beyond the largest transform are multiplied piecewise. The real piece
-    /// length is out of reach of a unit test, so the splitting (and its scratch budget)
-    /// is exercised with short pieces.
-    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    #[test]
-    fn test_mul_in_pieces() {
-        let shapes = [
-            (1, 1),
-            (5, 5),
-            (6, 5),
-            (7, 3),
-            (16, 16),
-            (17, 16),
-            (33, 32),
-            (40, 7),
-            (64, 64),
-            (65, 64),
-            (100, 37),
-            (131, 130),
-            (300, 150),
-        ];
-        for piece_len in [1, 2, 5, 16, 33, 64, 1000] {
-            for (la, lb) in shapes {
-                // all ones (the longest carry chains) and an irregular pattern
-                for (seed, step) in [(Word::MAX, 0), (0x9e37 as Word, 0x79b9 as Word)] {
-                    let fill = |len: usize, mult: Word| -> Vec<Word> {
-                        (0..len)
-                            .map(|i| {
-                                seed.wrapping_add(step.wrapping_mul(mult.wrapping_mul(i as Word)))
-                            })
-                            .collect()
-                    };
-                    let (a, b) = (fill(la, 3), fill(lb, 7));
-                    for sign in [Positive, crate::Sign::Negative] {
-                        let mut expected = fill(la + lb, 11);
-                        let mut c = expected.clone();
-
-                        let mut allocation =
-                            crate::memory::MemoryAllocation::new(memory_chain_budget(la, lb));
-                        let expected_carry =
-                            add_signed_mul(&mut expected, sign, &a, &b, &mut allocation.memory());
-
-                        let mut allocation =
-                            crate::memory::MemoryAllocation::new(pieces_budget(la, lb, piece_len));
-                        let carry = add_signed_mul_in_pieces(
-                            &mut c,
-                            sign,
-                            &a,
-                            &b,
-                            piece_len,
-                            &mut allocation.memory(),
-                        );
-                        assert_eq!(
-                            (carry, c),
-                            (expected_carry, expected),
-                            "la={la} lb={lb} piece_len={piece_len}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    #[test]
-    fn test_transform_capacity() {
-        use crate::arch::ntt::MAX_LOG_N;
-
-        // the pieces of an oversized product always fit a single convolution
-        let max = ntt::MAX_OPERAND_LEN;
-        assert!(ntt::fits(max, max));
-        assert!(ntt::fits(max, 1));
-        assert!(ntt::fits(max, max / 3));
-        if MAX_LOG_N < usize::BITS - 2 {
-            // one coefficient more than the largest transform (operands of 33554433
-            // words each with 32-bit words) does not fit, and neither does a chunked
-            // convolution above a third of the largest transform
-            assert!(ntt::fits(max + 1, max));
-            assert!(!ntt::fits(max + 2, max));
-            assert!(!ntt::fits(max + 1, max + 1));
-            assert!(ntt::fits(8 * max, max / 2));
-            assert!(!ntt::fits(8 * max, max));
-            assert!(!ntt::fits(3 * max, max * 3 / 4));
-        }
-        if Word::BITS == 32 && usize::BITS == 64 {
-            // such a product is budgeted piecewise (the scratch of the largest transform
-            // is only addressable with 32-bit words on a 64-bit host)
-            assert_eq!(
-                memory_chain_budget(max + 1, max + 1).size(),
-                pieces_budget(max + 1, max + 1, max).size()
+                t_ss,
+                t_toom / t_ss
             );
         }
     }

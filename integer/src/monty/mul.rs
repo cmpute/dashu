@@ -7,7 +7,7 @@ use crate::{
     cmp,
     error::panic_different_rings,
     helper_macros::{forward_modular_binop_to_assign, impl_modular_commutative_op_for_ref},
-    high::{mul_low_into, mul_low_memory_exact},
+    high::{mul_low_into, mul_low_memory_exact_prepared},
     memory::{self, Memory, MemoryAllocation},
     mul,
     primitive::{double_word, extend_word, locate_top_word_plus_one, split_dword},
@@ -163,20 +163,21 @@ fn product_fill_budget(s: usize) -> Layout {
 /// full `q·m` product `p` (2s words) plus that product's multiplication
 /// scratch.
 fn redc_mul_low_budget(s: usize) -> Layout {
-    // Phase 2's `q·m` product runs the integer NTT pipeline directly when
-    // the modulus's spectra are pre-transformed (bypassing the transform
-    // tier), so both engines' budgets must be covered.
-    #[cfg_attr(any(force_bits = "16", target_pointer_width = "16"), allow(unused_mut))]
+    // Phase 2's `q·m` product runs the SS pipeline directly when the
+    // modulus's spectrum is pre-transformed (bypassing the transform tier),
+    // whose budget is not the dispatcher's: cover it too. Such a spectrum
+    // exists only where `ss::packs` admits one (`MontgomeryLargeRepr::new`).
     let mut product_scratch = mul::memory_requirement_exact(2 * s, s);
-    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    {
+    if mul::ss::packs(s) {
         product_scratch = memory::max_layout(
             product_scratch,
-            crate::mul::ntt::memory_requirement_up_to(2 * s, s),
+            crate::mul::ss::memory_requirement_prepared(2 * s, s),
         );
     }
+    // Phase 1's low window may likewise run against the ring's other
+    // prepared spectrum.
     memory::max_layout(
-        memory::add_layout(memory::array_layout::<Word>(s), mul_low_memory_exact(s, s, s)),
+        memory::add_layout(memory::array_layout::<Word>(s), mul_low_memory_exact_prepared(s, s, s)),
         memory::add_layout(memory::array_layout::<Word>(3 * s), product_scratch),
     )
 }
@@ -322,7 +323,7 @@ pub(crate) fn redc_mul_low_in_place(
             Some(prepared) => {
                 debug_assert_eq!(q.len(), prepared.a_len());
                 let carry =
-                    mul::ntt::add_signed_mul_with_prepared(p, Positive, q, &prepared, &mut sub);
+                    mul::ss::add_signed_mul_with_prepared(p, Positive, q, &prepared, &mut sub);
                 debug_assert!(carry == 0);
             }
             None => mul::multiply(p, q, modulus, &mut sub),
@@ -682,7 +683,9 @@ mod tests {
         (UBig::ONE << (words * WORD_BITS_USIZE)) - UBig::from(9u8)
     }
 
-    /// Build the ring with packed spectra and return its large representation.
+    /// Build the ring with the spectra request of `new_with_spectra` (a
+    /// no-op where the SS engine is compiled out) and return its large
+    /// representation.
     fn large_ring(m: &UBig) -> MontgomeryLargeRepr {
         let ring = MontgomeryRepr::new_with_spectra(m.clone());
         match ring.data() {
@@ -736,10 +739,11 @@ mod tests {
             }
         }
 
-        // One shape in the transform band (the products dispatch to the NTT and
-        // the ring carries cached spectra): mul_low against fused, and mul_low with
-        // the ring's cached spectra against mul_low without them (per-call
-        // transforms) — both fixed sides take both routes.
+        // One shape in the transform band: mul_low against fused, and — where
+        // the ring carries cached spectra (the SS engine's targets; the products
+        // dispatch to the FFT there) — mul_low with the ring's cached spectra
+        // against mul_low without them (per-call transforms), so both fixed sides
+        // take both routes.
         let words = 4200;
         let m = odd_modulus(words);
         let r = large_ring(&m);
@@ -771,13 +775,29 @@ mod tests {
     /// [`new_with_spectra`](crate::monty::MontgomeryRepr::new_with_spectra) **and** the mul_low REDC's
     /// products dispatch to the transform kernels; plain rings never carry them.
     #[test]
+    #[cfg(all(
+        not(any(force_bits = "16", target_pointer_width = "16")),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))
+    ))]
     fn test_prepared_spectra_engagement() {
-        let ntt_threshold = crate::mul::threshold::ntt();
+        let fft_threshold = crate::mul::threshold::ss();
         let mut words_list = alloc::vec![3usize, 40, 400, 4200];
         // The pack gate is strict (the dispatcher's cut): the boundary itself must
         // not pack, one word above it must.
-        if ntt_threshold < 100_000 {
-            words_list.extend([ntt_threshold - 1, ntt_threshold, ntt_threshold + 1]);
+        if fft_threshold < 100_000 {
+            words_list.extend([fft_threshold - 1, fft_threshold, fft_threshold + 1]);
         }
         for words in words_list {
             let m = odd_modulus(words);
@@ -789,7 +809,7 @@ mod tests {
                         r.prepared_neg_mod_inv.is_some() && r.prepared_modulus.is_some()
                     };
                     assert!(!packed(plain), "{words}-word ring without the request");
-                    assert_eq!(packed(requested), words > ntt_threshold, "{words}-word ring");
+                    assert_eq!(packed(requested), words > fft_threshold, "{words}-word ring");
                 }
                 _ => unreachable!("a multi-word modulus must select the large representation"),
             }

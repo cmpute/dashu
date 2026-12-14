@@ -17,23 +17,21 @@ use helpers::{operands, product, square, with_env, WORD_BITS};
 
 /// Every threshold variable read by the multiplication, squaring, short product and
 /// Montgomery reduction kernels.
-/// The FMA-NTT variables are only read with the `fma-ntt` feature; setting them
-/// is harmless (they go unread) when it is off.
-const VARS: [&str; 19] = [
+/// The FMA-NTT variables are only read with the `fma-ntt` feature on a target with a
+/// fused `mul_add`, and `DASHU_THRESHOLD_SS_NTT` only where the SS engine is the transform
+/// tier's; setting a variable is harmless (it goes unread) when its engine is not built.
+const VARS: [&str; 16] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
     "DASHU_THRESHOLD_TOOM4_MUL",
-    "DASHU_THRESHOLD_NTT_MUL",
-    "DASHU_THRESHOLD_NTT_ASYM_MIN",
-    "DASHU_THRESHOLD_NTT_ASYM_RATIO",
+    "DASHU_THRESHOLD_SS_NTT",
     "DASHU_THRESHOLD_FMA_NTT_MUL",
     "DASHU_THRESHOLD_FMA_NTT_CHUNKED",
     "DASHU_THRESHOLD_FMA_NTT_BALANCED",
     "DASHU_THRESHOLD_SIMPLE_SQR",
     "DASHU_THRESHOLD_KARATSUBA_SQR",
     "DASHU_THRESHOLD_TOOM4_SQR",
-    "DASHU_THRESHOLD_NTT_SQR",
     "DASHU_THRESHOLD_FMA_NTT_SQR",
     "DASHU_THRESHOLD_MULHIGH_SIMPLE",
     "DASHU_THRESHOLD_SQRHIGH_SIMPLE",
@@ -155,18 +153,14 @@ fn test_threshold_overrides_never_fail() {
         check_products(&[(1924, 500), (1100, 1100), (1500, 300)])
     });
     // the transform kernel below the Toom-4 threshold
-    with_env(&[("DASHU_THRESHOLD_NTT_MUL", "100")], || {
+    with_env(&[("DASHU_THRESHOLD_SS_NTT", "100")], || {
         check_products(&[(300, 200), (150, 150)])
     });
-    with_env(&[("DASHU_THRESHOLD_NTT_ASYM_RATIO", "18446744073709551615")], || {
-        check_products(&[(2600, 2600)])
-    });
-    // the FMA-NTT backend entered at its Toom-recursion clamps (the
-    // balanced and squaring values clamp to `ntt()/3 + 2`: 1335 and 1340
-    // words; the band value is taken verbatim): products above the Toom-4x2
-    // band (2.5:1 to 3:1) with a moderately-filled transform, and balanced
-    // near-full-transform products. The ladder below and the band stay
-    // untouched. (Without a fused-`mul_add` target the backend compiles
+    // the FMA-NTT backend entered with tuned-down thresholds (the balanced
+    // and squaring values clamp to the defaults): products above the
+    // Toom-4x2 band (2.5:1 to 3:1) with a moderately-filled transform, and
+    // balanced near-full-transform products. The ladder below and the band
+    // stay untouched. (Without a fused-`mul_add` target the backend compiles
     // out and these overrides have no reader, so the gate mirrors the
     // engine's.)
     #[cfg(all(

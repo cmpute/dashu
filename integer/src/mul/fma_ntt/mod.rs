@@ -47,6 +47,11 @@ const MAX_DIGIT_BITS_THREE_PRIME: u32 = 49;
 /// hundreds of gigabits — the memory budget rejects long before this.
 const MAX_LEN_POINTS: u64 = 1 << 32;
 
+/// Number of `b_pack`-bit coefficients needed for a bit length.
+fn coeff_count(bit_len: u64, b_pack: u32) -> usize {
+    ((bit_len + b_pack as u64 - 1) / b_pack as u64) as usize
+}
+
 /// What the caller wants computed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Op {
@@ -488,6 +493,59 @@ fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedP
     best.map(|(_, plan)| plan)
 }
 
+/// The backend's two pipelines, as the transform tier routes them: the
+/// engine's share of a `TransformPlan`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FmaPlan {
+    /// A single convolution ([`add_signed_product`], [`square_into_zeroed`]).
+    Balanced(Plan),
+    /// The chunked pipeline for heavily unbalanced products
+    /// ([`add_signed_product_chunked`]).
+    Chunked(ChunkedPlan),
+}
+
+impl FmaPlan {
+    /// `c += sign * a * b` with `a >= b`, under this plan.
+    #[must_use]
+    pub(crate) fn execute(
+        &self,
+        c: &mut [Word],
+        sign: Sign,
+        a: &[Word],
+        b: &[Word],
+        memory: &mut Memory<'_>,
+    ) -> SignedWord {
+        match self {
+            FmaPlan::Balanced(plan) => add_signed_product(c, sign, a, b, plan, memory),
+            FmaPlan::Chunked(plan) => add_signed_product_chunked(c, sign, a, b, plan, memory),
+        }
+    }
+
+    /// `out = a * a` with `out` pre-zeroed, under this plan. A square's
+    /// ratio is 1: the chunked pipeline's window never claims one.
+    #[must_use]
+    pub(crate) fn execute_sqr(
+        &self,
+        out: &mut [Word],
+        a: &[Word],
+        memory: &mut Memory<'_>,
+    ) -> SignedWord {
+        match self {
+            FmaPlan::Balanced(plan) => square_into_zeroed(out, a, plan, memory),
+            FmaPlan::Chunked(_) => unreachable!("squares are never routed to the chunked pipeline"),
+        }
+    }
+
+    /// Exact scratch budget of this plan for operands of `a` and `b` words;
+    /// engine-for-engine the twin of [`FmaPlan::execute`].
+    pub(crate) fn memory_requirement(&self, a: usize, b: usize) -> Layout {
+        match self {
+            FmaPlan::Balanced(plan) => memory_requirement_plan(plan, a + b),
+            FmaPlan::Chunked(plan) => memory_requirement_chunked_plan(plan, a, b),
+        }
+    }
+}
+
 /// Exact scratch budget of one [`add_signed_product_chunked`] call with
 /// this shape: the long-lived spectra and the persistent stage twiddle
 /// tables (both primes' b-hat plus a forward/inverse table pair), the
@@ -587,15 +645,9 @@ pub(crate) fn add_signed_product_chunked(
     debug_assert!(c.len() == a.len() + b.len());
     debug_assert!(a.len() >= b.len());
     // The plan must describe exactly these operand lengths.
-    debug_assert_eq!(
-        crate::mul::ntt::coeff_count(plan.chunk_words as u64 * u64::from(Word::BITS), plan.b),
-        plan.m
-    );
-    debug_assert_eq!(
-        crate::mul::ntt::coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.b),
-        plan.n
-    );
-    if crate::mul::ntt::bit_len(a) == 0 || crate::mul::ntt::bit_len(b) == 0 {
+    debug_assert_eq!(coeff_count(plan.chunk_words as u64 * u64::from(Word::BITS), plan.b), plan.m);
+    debug_assert_eq!(coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.b), plan.n);
+    if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
         return 0;
     }
 
@@ -644,7 +696,7 @@ pub(crate) fn add_signed_product_chunked(
                           _b: &[Word],
                           _mem: &mut Memory|
      -> SignedWord {
-        if crate::mul::ntt::bit_len(a_chunk) == 0 {
+        if crate::mul::helpers::is_zero(a_chunk) {
             return 0;
         }
 
@@ -677,6 +729,7 @@ pub(crate) fn add_signed_product_chunked(
         b,
         plan.chunk_words,
         &mut mem,
+        false,
         &mut chunk_loop,
     )
 }
@@ -698,17 +751,11 @@ pub(crate) fn add_signed_product(
 ) -> SignedWord {
     debug_assert!(c.len() == a.len() + b.len());
     // The plan must describe exactly these operand lengths.
-    debug_assert_eq!(
-        crate::mul::ntt::coeff_count(a.len() as u64 * u64::from(Word::BITS), plan.b),
-        plan.m
-    );
-    debug_assert_eq!(
-        crate::mul::ntt::coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.b),
-        plan.n
-    );
+    debug_assert_eq!(coeff_count(a.len() as u64 * u64::from(Word::BITS), plan.b), plan.m);
+    debug_assert_eq!(coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.b), plan.n);
     // Reachable when callers pass conservatively-sized slices (e.g. modular
     // residues with leading zeros): a zero operand changes nothing.
-    if crate::mul::ntt::bit_len(a) == 0 || crate::mul::ntt::bit_len(b) == 0 {
+    if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
         return 0;
     }
     let prod_len = a.len() + b.len();
@@ -760,11 +807,8 @@ pub(crate) fn square_into_zeroed(
 ) -> SignedWord {
     debug_assert!(out.len() == 2 * a.len());
     debug_assert!(out.iter().all(|&v| v == 0));
-    debug_assert_eq!(
-        crate::mul::ntt::coeff_count(a.len() as u64 * u64::from(Word::BITS), plan.b),
-        plan.m
-    );
-    if crate::mul::ntt::bit_len(a) == 0 {
+    debug_assert_eq!(coeff_count(a.len() as u64 * u64::from(Word::BITS), plan.b), plan.m);
+    if crate::mul::helpers::is_zero(a) {
         return 0;
     }
     let prod_len = out.len();
@@ -1555,7 +1599,6 @@ mod tests {
             let smaller = la.min(lb);
             let candidates = [
                 memory_requirement(la, lb, Op::Mul),
-                Some(crate::mul::ntt::memory_requirement_up_to(la + lb, smaller)),
                 Some(crate::mul::toom_4::memory_requirement_up_to(smaller)),
                 Some(crate::mul::toom_3::memory_requirement_up_to(smaller)),
                 Some(memory_requirement_envelope(la + lb)),
@@ -1583,10 +1626,10 @@ mod tests {
 
         println!("=== multiplication, balanced (n x n) ===");
         println!(
-            "{:>7} {:>3} {:>7} {:>10} {:>10} {:>10} {:>10}",
-            "words", "b", "L", "toom4(ms)", "intntt(ms)", "fma(ms)", "default(ms)"
+            "{:>7} {:>3} {:>7} {:>10} {:>10} {:>10}",
+            "words", "b", "L", "toom4(ms)", "fma(ms)", "default(ms)"
         );
-        println!("{}", "-".repeat(66));
+        println!("{}", "-".repeat(58));
         for &n in balanced {
             let a = words(n, 1);
             let b = words(n, 2);
@@ -1598,12 +1641,6 @@ mod tests {
                 let mut mem = alloc.memory();
                 let mut c = vec![0 as Word; 2 * n];
                 let _ = crate::mul::toom_4::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
-            });
-            let t_ntt = best_time_ms(|| {
-                let mut alloc = MemoryAllocation::new(layout);
-                let mut mem = alloc.memory();
-                let mut c = vec![0 as Word; 2 * n];
-                let _ = crate::mul::ntt::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
             });
             let t_fma = best_time_ms(|| {
                 let mut alloc = MemoryAllocation::new(layout);
@@ -1618,21 +1655,21 @@ mod tests {
                 let _ = crate::mul::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
             });
             println!(
-                "{:>7} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3} {:>10.3}",
-                n, plan.b, plan.len, t_toom4, t_ntt, t_fma, t_default
+                "{:>7} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3}",
+                n, plan.b, plan.len, t_toom4, t_fma, t_default
             );
         }
 
         println!();
         println!("=== multiplication, chunked (short x long, ratio >= 3:1) ===");
         println!(
-            "{:>10} {:>3} {:>7} {:>10} {:>10} {:>10} {:>10}",
-            "words", "b", "L", "toom4(ms)", "intntt(ms)", "fma_ch(ms)", "default(ms)"
+            "{:>10} {:>3} {:>7} {:>10} {:>10} {:>10}",
+            "words", "b", "L", "toom4(ms)", "fma_ch(ms)", "default(ms)"
         );
-        println!("{}", "-".repeat(70));
+        println!("{}", "-".repeat(62));
         // Across the chunking boundary and the asym dispatch window; the
-        // direct intntt/fma_ch columns run each chunked pipeline against
-        // the same operands (the integer NTT chunks internally too).
+        // direct fma_ch column runs the chunked pipeline against the same
+        // operands.
         for &ratio in &[3usize, 4, 6, 10, 20] {
             for &s in &[1000usize, 2000, 4000, 8000] {
                 let l = ratio * s;
@@ -1640,9 +1677,8 @@ mod tests {
                 let b = words(s, 6 + ratio as u64);
                 let layout = {
                     let chunked = memory_requirement_chunked_envelope(s);
-                    let ntt = crate::mul::ntt::memory_requirement_up_to(l + s, s);
                     let t4 = crate::mul::toom_4::memory_requirement_up_to(s);
-                    [chunked, ntt, t4]
+                    [chunked, t4]
                         .into_iter()
                         .reduce(memory::max_layout)
                         .expect("non-empty")
@@ -1654,12 +1690,6 @@ mod tests {
                     let mut mem = alloc.memory();
                     let mut c = vec![0 as Word; l + s];
                     let _ = crate::mul::toom_4::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
-                });
-                let t_ntt = best_time_ms(|| {
-                    let mut alloc = MemoryAllocation::new(layout);
-                    let mut mem = alloc.memory();
-                    let mut c = vec![0 as Word; l + s];
-                    let _ = crate::mul::ntt::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
                 });
                 let t_fma = best_time_ms(|| {
                     let mut alloc = MemoryAllocation::new(layout);
@@ -1674,12 +1704,11 @@ mod tests {
                     let _ = crate::mul::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
                 });
                 println!(
-                    "{:>10} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3} {:>10.3}",
+                    "{:>10} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3}",
                     format!("{s}x{l}"),
                     plan.b,
                     plan.len,
                     t_toom4,
-                    t_ntt,
                     t_fma,
                     t_default
                 );
@@ -1689,10 +1718,10 @@ mod tests {
         println!();
         println!("=== multiplication, ratio 2.99:1 (short x long) ===");
         println!(
-            "{:>12} {:>3} {:>7} {:>10} {:>10} {:>10} {:>10}",
-            "words", "b", "L", "toom4(ms)", "intntt(ms)", "fma(ms)", "default(ms)"
+            "{:>12} {:>3} {:>7} {:>10} {:>10} {:>10}",
+            "words", "b", "L", "toom4(ms)", "fma(ms)", "default(ms)"
         );
-        println!("{}", "-".repeat(71));
+        println!("{}", "-".repeat(63));
         for &(s, l) in near_ratio {
             let a = words(l, 3);
             let b = words(s, 4);
@@ -1704,12 +1733,6 @@ mod tests {
                 let mut mem = alloc.memory();
                 let mut c = vec![0 as Word; l + s];
                 let _ = crate::mul::toom_4::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
-            });
-            let t_ntt = best_time_ms(|| {
-                let mut alloc = MemoryAllocation::new(layout);
-                let mut mem = alloc.memory();
-                let mut c = vec![0 as Word; l + s];
-                let _ = crate::mul::ntt::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
             });
             let t_fma = best_time_ms(|| {
                 let mut alloc = MemoryAllocation::new(layout);
@@ -1724,12 +1747,11 @@ mod tests {
                 let _ = crate::mul::add_signed_mul(&mut c, Positive, &a, &b, &mut mem);
             });
             println!(
-                "{:>12} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3} {:>10.3}",
+                "{:>12} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3}",
                 format!("{s}x{l}"),
                 plan.b,
                 plan.len,
                 t_toom4,
-                t_ntt,
                 t_fma,
                 t_default
             );

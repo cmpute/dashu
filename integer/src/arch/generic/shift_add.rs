@@ -1,3 +1,21 @@
+// Unused where the FMA-NTT is not built (its only consumer); see `arch`.
+#![cfg_attr(
+    not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    )),
+    allow(dead_code)
+)]
+
 use crate::arch::word::Word;
 
 /// Add a `Word`-sized limb value to `prod`, shifted left by `shift_bits`.

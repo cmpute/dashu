@@ -6,5 +6,4 @@ pub(crate) mod digits;
 #[path = "../generic/shift_add.rs"]
 pub(crate) mod shift_add;
 
-pub(crate) mod ntt;
 pub(crate) mod word;

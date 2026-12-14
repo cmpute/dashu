@@ -10,14 +10,84 @@ use crate::{
 };
 
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+use crate::helper_macros::debug_assert_zero;
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 use crate::mul::transform;
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-use crate::{helper_macros::debug_assert_zero, Sign};
-
+#[cfg(all(
+    test,
+    feature = "std",
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    )),
+    not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )
+    ))
+))]
+use crate::Sign;
 mod karatsuba;
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-pub(crate) mod ntt;
 mod simple;
+/// The SS FFT's squaring entry, the counterpart of [`crate::mul::ss`]; like
+/// it, compiled only where the SS FFT is the transform tier's engine.
+#[cfg(all(
+    not(any(force_bits = "16", target_pointer_width = "16")),
+    not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    ))
+))]
+pub(crate) mod ss;
+/// Stub for the FMA-NTT's targets, where the SS FFT is compiled out: the
+/// transform tier's squaring arm (`mul::transform`) refers to the entry and
+/// never plans a square for it. (On 16-bit words the tier is not compiled
+/// either.)
+#[cfg(all(
+    feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+pub(crate) mod ss {
+    #![allow(dead_code)] // the stub exists only so the tier type-checks
+
+    use crate::{
+        arch::word::{SignedWord, Word},
+        memory::Memory,
+        Sign,
+    };
+
+    /// Never called where the SS FFT is compiled out.
+    pub(crate) fn add_signed_sqr_same_len(
+        _c: &mut [Word],
+        _sign: Sign,
+        _a: &[Word],
+        _memory: &mut Memory<'_>,
+    ) -> SignedWord {
+        unreachable!("the SS FFT is compiled out on this target")
+    }
+}
 pub(crate) mod toom_3;
 mod toom_4;
 
@@ -40,16 +110,8 @@ const THRESHOLD_TOOM4_SQR_DEFAULT: usize = 1000;
 const_assert!(THRESHOLD_TOOM4_SQR_DEFAULT + 1 >= toom_4::MIN_LEN);
 const_assert!(THRESHOLD_TOOM4_SQR_DEFAULT > THRESHOLD_KARATSUBA_SQR_DEFAULT);
 
-/// If operand length > this, NTT squaring will be used (64-bit targets only).
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-const THRESHOLD_NTT_SQR_DEFAULT: usize = crate::mul::ntt::THRESHOLD_NTT;
-#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-const THRESHOLD_NTT_SQR_DEFAULT: usize = usize::MAX;
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-const_assert!(THRESHOLD_NTT_SQR_DEFAULT > THRESHOLD_TOOM4_SQR_DEFAULT);
-
 /// Operand length at or above which squaring goes to the FMA-NTT backend
-/// instead of the Toom-4/NTT tiers (within the utilization window of
+/// instead of the Toom-4 ladder (within the utilization window of
 /// `crate::mul::fma_ntt::Plan::heavily_utilized`). The value is the
 /// smallest confirmed winning shape on Apple M1 (NEON, native codegen,
 /// 1340 words: 25% faster than the Toom-4 tier it replaces); below it the
@@ -67,13 +129,13 @@ const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 1_340;
 ///
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_SQR`,
 /// `DASHU_THRESHOLD_KARATSUBA_SQR`, `DASHU_THRESHOLD_TOOM4_SQR` or
-/// `DASHU_THRESHOLD_NTT_SQR` (plus `DASHU_THRESHOLD_FMA_NTT_SQR` with the
-/// `fma-ntt` feature on a fused-`mul_add` target) to override the compile-time
-/// defaults. As for the multiplication thresholds, each value is clamped so that
-/// no kernel is entered below its minimum length, and the transform threshold is
-/// not below the Toom-4 one. `DASHU_THRESHOLD_NTT_SQR` also gates the transform
-/// tier's integer-NTT arm for squares (see `mul::transform::candidate`), so it
-/// disengages the NTT squaring engine exactly like it did before the tier.
+/// `DASHU_THRESHOLD_FMA_NTT_SQR` (the last with the `fma-ntt` feature on a
+/// fused-`mul_add` target) to override the compile-time defaults. As for the
+/// multiplication thresholds, each value is clamped so that no kernel is
+/// entered below its minimum length. Where the SS FFT is the transform
+/// tier's engine, squares have no threshold of their own: it takes them
+/// from the multiplication's `DASHU_THRESHOLD_SS_NTT` up (see
+/// `mul::threshold::ss`).
 /// Unlike the multiplication's schoolbook kernel, the squaring one has no length
 /// limit, so the base-case threshold carries no upper bound.
 pub(crate) mod threshold {
@@ -113,22 +175,6 @@ pub(crate) mod threshold {
         }
         super::THRESHOLD_TOOM4_SQR_DEFAULT
     }
-    #[inline]
-    pub fn ntt() -> usize {
-        // There is no transform kernel with 16-bit words, hence nothing to tune.
-        #[cfg(all(
-            feature = "tuning",
-            not(any(force_bits = "16", target_pointer_width = "16"))
-        ))]
-        {
-            if let Ok(s) = std::env::var("DASHU_THRESHOLD_NTT_SQR") {
-                if let Ok(v) = s.parse::<usize>() {
-                    return v.max(toom4());
-                }
-            }
-        }
-        super::THRESHOLD_NTT_SQR_DEFAULT
-    }
     /// FMA-NTT backend dispatch threshold. Clamped like the multiplication
     /// thresholds
     /// (never below the Toom-3/Toom-4 recursion children, whose closed-form
@@ -137,7 +183,7 @@ pub(crate) mod threshold {
     #[allow(dead_code)]
     #[inline]
     pub fn fma_ntt_sqr() -> usize {
-        let floor = ntt() / 3 + 2;
+        let floor = super::THRESHOLD_FMA_NTT_SQR_DEFAULT;
         #[cfg(feature = "tuning")]
         {
             if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_SQR") {
@@ -156,30 +202,18 @@ pub fn memory_requirement_exact(len: usize) -> Layout {
     } else if len <= threshold::karatsuba() {
         karatsuba::memory_requirement_up_to(len)
     } else {
-        // The transform tier mirrors the dispatch in [`sqr`]: each
+        // The transform tier mirrors the dispatch in [`sqr`]: the target
         // engine's budget exists exactly when its window claims the shape.
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
         if let Some(plan) = transform::candidate(len, len, transform::Op::Sqr) {
-            return transform::memory_requirement(&plan, len, len);
+            return transform::memory_requirement(&plan, len, len, transform::Op::Sqr);
         }
         if len <= threshold::toom4() {
             toom_3::memory_requirement_up_to(len)
-        } else if len <= threshold::ntt() {
-            toom_4::memory_requirement_up_to(len)
         } else {
-            // Above the transform threshold the tier owns every shape that
-            // fits one transform, so what remains is beyond the largest
-            // transform: multiplied piecewise.
-            #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-            {
-                debug_assert!(!crate::mul::ntt::fits(len, len));
-                crate::mul::memory_requirement_exact(2 * len, len)
-            }
-            #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-            {
-                let _ = len;
-                unreachable!("NTT unavailable on 16/32-bit targets");
-            }
+            // The Toom-4 square covers every length above its band: shapes
+            // the engine leaves fall through to it (see [`sqr`]).
+            toom_4::memory_requirement_up_to(len)
         }
     }
 }
@@ -187,37 +221,56 @@ pub fn memory_requirement_exact(len: usize) -> Layout {
 /// Monotone range bound of [`memory_requirement_exact`] over every operand
 /// length `<= max_len` words.
 ///
-/// The exact budget is piecewise-monotone: each engine's own budget grows
-/// with the operand length, but the claim windows interleave — most
-/// visibly, a `DASHU_THRESHOLD_NTT_SQR` value tuned below the FMA squaring
-/// threshold hands the stretch in between to the integer NTT (an
-/// order-of-magnitude bigger budget) while the FMA engine keeps the window
-/// above its own threshold, so the exact budget *drops* at that seam.
+/// The exact budget is piecewise-monotone: the ladder's and each engine's
+/// own budgets grow with the operand length, but the routes interleave. On
+/// the SS FFT's targets the engine takes every length from its threshold
+/// up, and its planner is not monotone in the length (a shorter operand
+/// can pick the wider transform); on the FMA-NTT's targets its windows
+/// reject stretches of every length back to the Toom-4 ladder.
 /// Callers that reserve once for the largest square of a loop whose
 /// operands can be shorter (the root and power recursions square at
 /// n/2, n/4, ... words; the modular loops trim leading zero words) must
-/// dominate every budget below their bound. Four monotone bounds cover
-/// all of them: the exact budget at `max_len` (whichever engine claims
-/// the top length, and the piecewise path beyond the largest transform),
-/// the exact budget at the top ladder length (the Toom ladder below the
-/// transform threshold is monotone), the integer NTT's own budget
-/// (monotone in the operand lengths, so it bounds every length the tier's
-/// integer arm can claim below), and the FMA engine's envelope over every
-/// shape with the operand's total (a square of at most `max_len` words),
-/// which bounds every length its windows claim.
+/// dominate every budget below their bound. Monotone bounds cover all of
+/// them: the exact budget at `max_len`; where the SS FFT is the engine,
+/// the exact budget at the top ladder length (the Toom ladder below its
+/// threshold is monotone) and the SS FFT's own budget (monotone in the
+/// operand lengths, so it bounds every length the tier's SS arm can claim
+/// below); where the FMA-NTT is, the Toom-4 budget of every length its
+/// windows reject, and the FMA engine's envelope over every shape with the
+/// operand's total (a square of at most `max_len` words), which bounds
+/// every length its windows claim.
 pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
-    // the two engine terms below are compiled out on 16-bit configurations,
+    // the engine terms below are compiled out on 16-bit configurations,
     // where the exact budget (monotone there) is the whole story
     #[cfg_attr(any(force_bits = "16", target_pointer_width = "16"), allow(unused_mut))]
-    let mut best = memory::max_layout(
-        memory_requirement_exact(max_len),
-        memory_requirement_exact(max_len.min(threshold::ntt())),
-    );
-    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    let mut best = memory_requirement_exact(max_len);
+    #[cfg(all(
+        not(any(force_bits = "16", target_pointer_width = "16")),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))
+    ))]
     {
+        // the exact budget at the top ladder length
         best = memory::max_layout(
             best,
-            crate::mul::ntt::memory_requirement_up_to(max_len.saturating_mul(2), max_len),
+            memory_requirement_exact(max_len.min(crate::mul::threshold::ss())),
+        );
+        // the SS engine claims every length above the threshold; its own
+        // (single-spectrum) envelope bounds the whole band
+        best = memory::max_layout(
+            best,
+            crate::mul::ss::memory_requirement_up_to(max_len.saturating_mul(2), transform::Op::Sqr),
         );
     }
     #[cfg(all(
@@ -234,12 +287,52 @@ pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
         ))
     ))]
     {
+        // the FMA windows reject shapes of any size back to the Toom-4
+        // ladder; its budget (monotone in the length) must be bounded too
+        best = memory::max_layout(best, toom_4::memory_requirement_up_to(max_len));
         best = memory::max_layout(
             best,
             crate::mul::fma_ntt::memory_requirement_envelope(max_len.saturating_mul(2)),
         );
     }
     best
+}
+
+/// `sqr` with the transform tier barred: the ladder kernels' recursion
+/// children stay on the ladder (their closed-form budgets model ladder
+/// children only), and so do the SS engine's own pointwise squares (see
+/// [`crate::mul::add_signed_mul_below_fft`]). The bar is a no-op on 16-bit
+/// words, where the dispatch is ladder-only anyway.
+pub(crate) fn sqr_below_fft(b: &mut [Word], a: &[Word], memory: &mut Memory) {
+    square_dispatch(b, a, false, memory)
+}
+
+/// Scratch for squaring when the dispatcher is barred from the transform
+/// tier (see [`sqr_below_fft`]): the Toom-4 square, at any length.
+// Dead on the FMA-NTT's targets and on 16-bit words, where the SS engine
+// (its only caller) is compiled out.
+#[cfg_attr(
+    any(
+        force_bits = "16",
+        target_pointer_width = "16",
+        all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        )
+    ),
+    allow(dead_code)
+)]
+pub(crate) fn memory_requirement_exact_below_fft(len: usize) -> Layout {
+    toom_4::memory_requirement_up_to(len)
 }
 
 /// Scratch memory required to square an `n`-word operand and reduce the `2n`-word
@@ -261,6 +354,10 @@ pub(crate) fn sqr_memory_requirement(n: usize) -> Layout {
 
 /// b = a * a. b must be filled with zeros. a.len() >= 2.
 pub fn sqr(b: &mut [Word], a: &[Word], memory: &mut Memory) {
+    square_dispatch(b, a, true, memory);
+}
+
+fn square_dispatch(b: &mut [Word], a: &[Word], allow_fft: bool, memory: &mut Memory) {
     debug_assert!(a.len() >= 2, "use native multiplication when a is small");
     debug_assert!(b.len() == a.len() * 2);
     debug_assert!(b.iter().all(|&v| v == 0));
@@ -270,41 +367,27 @@ pub fn sqr(b: &mut [Word], a: &[Word], memory: &mut Memory) {
     } else if a.len() <= threshold::karatsuba() {
         karatsuba::square(b, a, memory);
     } else {
-        // The transform tier: the integer NTT and the FMA-NTT compete for
-        // the position (see `mul::transform`). Squares are always
-        // balanced, so only the FMA utilization window and the transform
-        // threshold decide; shapes below every window fall through to the
-        // Toom ladder, shapes beyond the largest transform to the
-        // piecewise path.
+        // The transform tier: one ladder position, one engine per target
+        // (see `mul::transform`). Squares are always balanced, so only the
+        // target engine's balanced window decides; a rejected shape falls
+        // through to the Toom ladder below.
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        if let Some(plan) = transform::candidate(a.len(), a.len(), transform::Op::Sqr) {
-            debug_assert_zero!(transform::execute_sqr(b, a, &plan, memory));
-            return;
+        if allow_fft {
+            if let Some(plan) = transform::candidate(a.len(), a.len(), transform::Op::Sqr) {
+                debug_assert_zero!(transform::execute_sqr(b, a, &plan, memory));
+                return;
+            }
         }
+        #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+        let _ = allow_fft;
         if a.len() <= threshold::toom4() {
             toom_3::square(b, a, memory);
-        } else if a.len() <= threshold::ntt() {
-            toom_4::square(b, a, memory);
         } else {
-            // Above the transform threshold the tier owns every shape that
-            // fits one transform, so what remains is beyond the largest
-            // transform: multiplied piecewise.
-            #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-            {
-                debug_assert!(!crate::mul::ntt::fits(a.len(), a.len()));
-                debug_assert_zero!(crate::mul::add_signed_mul_same_len(
-                    b,
-                    Sign::Positive,
-                    a,
-                    a,
-                    memory
-                ));
-            }
-            #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-            {
-                let _ = (b, a, memory);
-                unreachable!("NTT unavailable on 16/32-bit targets");
-            }
+            // The Toom-4 square covers every length above its band: shapes
+            // the engine leaves fall through to it — those below its
+            // window, or with the tier barred from a ladder child or a
+            // pointwise square, of any length.
+            toom_4::square(b, a, memory);
         }
     }
 }
@@ -461,10 +544,10 @@ mod threshold_tests {
 
         println!("=== squaring, balanced (n x n) ===");
         println!(
-            "{:>7} {:>3} {:>7} {:>10} {:>10} {:>10} {:>10}",
-            "words", "b", "L", "toom4(ms)", "intntt(ms)", "fma(ms)", "default(ms)"
+            "{:>7} {:>3} {:>7} {:>10} {:>10} {:>10}",
+            "words", "b", "L", "toom4(ms)", "fma(ms)", "default(ms)"
         );
-        println!("{}", "-".repeat(66));
+        println!("{}", "-".repeat(58));
         for &n in sizes {
             let a = words(n);
             // one scratch block covering every measured kernel
@@ -472,10 +555,9 @@ mod threshold_tests {
                 let fma =
                     crate::mul::fma_ntt::memory_requirement(n, n, crate::mul::fma_ntt::Op::Sqr)
                         .expect("fma budget");
-                let ntt = crate::mul::ntt::memory_requirement_up_to(2 * n, n);
                 let t4 = toom_4::memory_requirement_up_to(n);
                 let t3 = toom_3::memory_requirement_up_to(n);
-                [fma, ntt, t4, t3]
+                [fma, t4, t3]
                     .into_iter()
                     .reduce(memory::max_layout)
                     .expect("non-empty")
@@ -488,12 +570,6 @@ mod threshold_tests {
                 let mut mem = alloc.memory();
                 let mut b = vec![0 as Word; 2 * n];
                 toom_4::square(&mut b, &a, &mut mem);
-            });
-            let t_ntt = best_time_ms(|| {
-                let mut alloc = crate::memory::MemoryAllocation::new(layout);
-                let mut mem = alloc.memory();
-                let mut b = vec![0 as Word; 2 * n];
-                let _ = ntt::add_signed_sqr_same_len(&mut b, Sign::Positive, &a, &mut mem);
             });
             let t_fma = best_time_ms(|| {
                 let mut alloc = crate::memory::MemoryAllocation::new(layout);
@@ -508,8 +584,115 @@ mod threshold_tests {
                 sqr(&mut b, &a, &mut mem);
             });
             println!(
-                "{:>7} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3} {:>10.3}",
-                n, plan.b, plan.len, t_toom4, t_ntt, t_fma, t_default
+                "{:>7} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3}",
+                n, plan.b, plan.len, t_toom4, t_fma, t_default
+            );
+        }
+    }
+
+    /// Compare the Toom-4 ladder against the SS FFT (the tier's engine on
+    /// targets without the FMA-NTT) at balanced word counts around the SS
+    /// threshold, to tune [`crate::mul::threshold::ss`] on the squaring
+    /// side. Run with:
+    /// ```sh
+    /// cargo test -p dashu-int --release \
+    ///   -- sqr::threshold_tests::crossover_ss_sqr --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore]
+    #[allow(clippy::let_underscore_must_use)]
+    #[cfg(all(
+        feature = "std",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        )),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))
+    ))]
+    fn crossover_ss_sqr() {
+        use std::time::Instant;
+
+        let sizes: &[usize] = &[
+            1_000, 1_500, 2_000, 2_500, 3_000, 4_000, 5_000, 6_000, 8_000, 12_000, 16_000, 24_000,
+        ];
+
+        println!(
+            "{:>10} {:>4} {:>8} {:>14} {:>12} {:>10}",
+            "words", "K", "s", "toom-4(µs)", "ss(µs)", "ratio"
+        );
+        println!("{}", "-".repeat(64));
+
+        for &n in sizes {
+            let a: Vec<Word> = (0..n)
+                .map(|i| (i as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15))
+                .collect();
+            let mut c_toom = vec![0u64; 2 * n];
+            let mut c_ss = vec![0u64; 2 * n];
+
+            let layout_toom = toom_4::memory_requirement_up_to(n);
+            let layout_ss = crate::mul::ss::memory_requirement_sqr(n);
+            let layout = if layout_toom.size() > layout_ss.size() {
+                layout_toom
+            } else {
+                layout_ss
+            };
+            let warmup = 2;
+            let iters = 5;
+
+            let time = |f: &mut dyn FnMut(&mut Memory)| {
+                let mut best = f64::MAX;
+                for _ in 0..warmup {
+                    let mut alloc = crate::memory::MemoryAllocation::new(layout);
+                    let mut mem = alloc.memory();
+                    f(&mut mem);
+                }
+                for _ in 0..iters {
+                    let mut alloc = crate::memory::MemoryAllocation::new(layout);
+                    let mut mem = alloc.memory();
+                    let start = Instant::now();
+                    f(&mut mem);
+                    let elapsed = start.elapsed().as_secs_f64() * 1_000_000.0;
+                    if elapsed < best {
+                        best = elapsed;
+                    }
+                }
+                best
+            };
+
+            let t_toom = time(&mut |mem| {
+                c_toom.fill(0);
+                toom_4::square(&mut c_toom, &a, mem);
+            });
+            let t_ss = time(&mut |mem| {
+                c_ss.fill(0);
+                let _ = ss::add_signed_sqr_same_len(&mut c_ss, Sign::Positive, &a, mem);
+            });
+
+            assert_eq!(&c_ss[..], &c_toom[..], "mismatch at n={n}");
+
+            let (k, s) = crate::mul::ss::Params::selected_params(n, n);
+            println!(
+                "{:>10} {:>4} {:>8} {:>14.1} {:>12.1} {:>9.2}x",
+                n,
+                k,
+                s,
+                t_toom,
+                t_ss,
+                t_toom / t_ss
             );
         }
     }
