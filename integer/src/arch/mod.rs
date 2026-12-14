@@ -6,34 +6,47 @@ pub(crate) use arch_impl::add;
 pub(crate) use arch_impl::digits;
 pub(crate) use arch_impl::word;
 
-#[cfg(all(
-    feature = "fma-ntt",
-    any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ),
-    not(any(
-        force_bits = "16",
-        force_bits = "32",
-        target_pointer_width = "16",
-        target_pointer_width = "32"
-    ))
-))]
+// The FMA-NTT is the only consumer of the bit-offset helpers and of the
+// coefficient packing. Both are defined wherever the words are at least
+// 32 bits wide, like the rest of this layer; the engine itself is built
+// only on some targets (see `mul::fma_ntt`), so the two stay unused
+// elsewhere.
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+#[cfg_attr(
+    not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    )),
+    allow(unused_imports)
+)]
 pub(crate) use arch_impl::shift_add;
 
-#[cfg(all(
-    feature = "fma-ntt",
-    any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ),
-    not(any(
-        force_bits = "16",
-        force_bits = "32",
-        target_pointer_width = "16",
-        target_pointer_width = "32"
-    ))
-))]
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+#[cfg_attr(
+    not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    )),
+    allow(dead_code)
+)]
 pub(crate) mod pack;
 
 #[cfg(test)]

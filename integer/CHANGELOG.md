@@ -186,6 +186,8 @@
   preparation and stay unchanged).
 - Mark `Repr::drop` as `#[inline]` so inline-sized `UBig`/`IBig` temporaries eliminate cross-crate
   drop calls.
+- `arch::pack` and `arch::shift_add` are compiled wherever words are at least 32 bits wide
+  again, as before the FMA-NTT became their only consumer.
 - Specialize `Rem`, `DivRem`, and `DivRemAssign` with primitive divisors on `UBig` and `IBig` to
   dispatch directly to word/double-word kernels without constructing intermediate `UBig`/`IBig`
   values or `TryFrom` checks, and add a single-word fast path for inline dividends.
