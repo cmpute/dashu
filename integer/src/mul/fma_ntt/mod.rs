@@ -927,7 +927,14 @@ fn pack92(out: &mut [f64], src: &[Word], field: Field) {
         };
         let digit = (s0 | s1 | s2) & ((u128::from(1u64) << 92) - 1);
         let a = (digit >> 50) as u64; // < 2^42
-        let b0 = (digit & ((u128::from(1u64) << 50) - 1)) as u64; // < 2^50
+        let mut b0 = (digit & ((u128::from(1u64) << 50) - 1)) as u64; // < 2^50
+        // The low 50 bits can already reach `p` (they are whole words'
+        // worth of bits, and `p < 2^50`), so reduce them before the add:
+        // `(a·d) mod p + b0` without this reaches `~2.06p`, past what one
+        // conditional subtraction canonicalizes.
+        if b0 >= p {
+            b0 -= p;
+        }
         let r = ((u128::from(a) * d) % pu + u128::from(b0)) as u64;
         *coeff = if r >= p { (r - p) as f64 } else { r as f64 };
     }
@@ -2528,6 +2535,79 @@ mod tests {
         }
         let ones = vec![Word::MAX; 70];
         assert_eq!(run_sqr_3p(&ones), words_from_digits(&schoolbook_sqr(&ones)));
+    }
+
+    /// `pack92`/`pack64` must emit canonical residues for every word:
+    /// the low 50 bits of a 92-bit slice can already reach `p`, and the
+    /// folded combinations can land in `[p, 2p)` — one conditional
+    /// subtraction past the pre-reduced parts has to suffice. The first
+    /// case per field is the deterministic counterexample of the old
+    /// single-subtraction form (high half `p / d`, low half `2^50 - 1`).
+    #[test]
+    fn test_pack92_pack64_canonical() {
+        for field in [Field::P0, Field::P1, Field::P2, Field::P3] {
+            let p = field.modulus_u64();
+            let d = (1u64 << 50) - p;
+            let a = p / d;
+            let lo = (1u64 << 50) - 1;
+            // digit 0 = a * 2^50 + lo, spread over two words
+            let words = vec![lo | ((a & ((1 << 14) - 1)) << 50), a >> 14];
+            let mut out = [0.0f64; 4];
+            pack_operand(&mut out, &words, 92, 4, field);
+            let want = ((u128::from(a) << 50 | u128::from(lo)) % u128::from(p)) as f64;
+            assert_eq!(out[0], want, "pack92 counterexample high={a}");
+            assert!(out[0] < p as f64);
+
+            // random full-slice sweep against the per-digit oracle
+            // (a * d + b0) mod p with the u128 intermediate the
+            // implementation itself uses.
+            let mut state = 0x1234_5678_9abc_def0u64;
+            for _ in 0..20_000 {
+                let w0 = random_words(1, &mut state)[0];
+                let w1 = random_words(1, &mut state)[0];
+                let w2 = random_words(1, &mut state)[0];
+                let words = vec![w0, w1, w2];
+                pack_operand(&mut out, &words, 92, 4, field);
+                for (i, &r) in out.iter().enumerate().take(2) {
+                    // digit i covers bits [92i, 92i + 92) — both digits
+                    // are complete within the three words
+                    let digit = if i == 0 {
+                        (u128::from(w0) | (u128::from(w1) << 64)) & ((1u128 << 92) - 1)
+                    } else {
+                        ((u128::from(w0) | (u128::from(w1) << 64)) >> 92)
+                            | ((u128::from(w2) & ((1u128 << 56) - 1)) << 36)
+                    };
+                    let a = (digit >> 50) as u64;
+                    let mut b0 = (digit & ((1u128 << 50) - 1)) as u64;
+                    if b0 >= p {
+                        b0 -= p;
+                    }
+                    let want = ((u128::from(a) * u128::from(d) % u128::from(p))
+                        + u128::from(b0)) as u64;
+                    let want = if want >= p { want - p } else { want };
+                    assert_eq!(r, want as f64, "pack92 digit {i}");
+                    assert!(r < p as f64);
+                }
+            }
+
+            // pack64 corners: u64::MAX and values straddling p
+            for &x in &[
+                u64::MAX,
+                (1 << 50) - 1,
+                1 << 50,
+                p - 1,
+                p,
+                p + 1,
+                u64::MAX - 1,
+                13 * (1 << 32),
+                (1 << 63) + (1 << 49),
+            ] {
+                let mut out64 = [0.0f64; 1];
+                pack_operand(&mut out64, &[x], 64, 1, field);
+                assert_eq!(out64[0], (x % p) as f64, "pack64 x={x:#x}");
+                assert!(out64[0] < p as f64);
+            }
+        }
     }
 
     #[test]
