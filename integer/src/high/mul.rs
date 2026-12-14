@@ -88,10 +88,10 @@ fn memory_requirement(n: usize, prepared: bool) -> Layout {
         let l = n / 4;
         let k = n - l;
         // The exact block runs the dispatcher's route, or the SS pipeline
-        // directly against the prepared operand — which is packed only above
-        // the SS threshold, so its budget is covered only there.
+        // directly against the prepared operand — which exists only where
+        // `ss::packs` admits one, so its budget is covered only there.
         let mut block = mul::memory_requirement_up_to(2 * k, k);
-        if prepared && k > mul::threshold::ss() {
+        if prepared && mul::ss::packs(k) {
             block = memory::max_layout(block, mul::ss::memory_requirement_prepared(2 * k, k));
         }
         let block = memory::add_layout(memory::array_layout::<Word>(2 * k), block);

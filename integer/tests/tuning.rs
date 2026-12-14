@@ -17,8 +17,9 @@ use helpers::{operands, product, square, with_env, WORD_BITS};
 
 /// Every threshold variable read by the multiplication, squaring, short product and
 /// Montgomery reduction kernels.
-/// The FMA-NTT variables are only read with the `fma-ntt` feature; setting them
-/// is harmless (they go unread) when it is off.
+/// The FMA-NTT variables are only read with the `fma-ntt` feature on a target with a
+/// fused `mul_add`, and `DASHU_THRESHOLD_SS_NTT` only where the SS engine is the transform
+/// tier's; setting a variable is harmless (it goes unread) when its engine is not built.
 const VARS: [&str; 16] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",

@@ -2,19 +2,18 @@
 //! interchangeable engines.
 //!
 //! Position in the ladder: `simple → karatsuba → toom3 → toom4 →
-//! [this tier]`. Two engines share the position, and one of them takes a
-//! product: the FMA-NTT (exact modular arithmetic on `f64` lanes over two
-//! primes, feature `fma-ntt`, 64-bit words with a fused multiply-add)
-//! claims the shapes inside its measured windows first, wherever it is
-//! built; the SS FFT (negacyclic convolution over `Z/(2^N+1)`, word-width
-//! agnostic) is the base engine and takes every other product above its
-//! threshold — all of them where the FMA-NTT does not exist (32-bit words,
-//! targets without a fused multiply-add, builds without the feature). A
-//! shape neither takes falls through to the Toom-4x2 band or the ladder.
-//! A future engine (an IFMA backend, a handwritten AVX-512 kernel, SVE,
-//! ...) joins the same way: an availability cfg, a plan variant, a window
-//! predicate and execution / budget / envelope arms in this one module.
-//! Nothing outside changes.
+//! [this tier]`. The engines are substitutes, not complements: exactly one
+//! owns the tier on a given target, chosen by availability — the FMA-NTT
+//! (exact modular arithmetic on `f64` lanes over two primes, feature
+//! `fma-ntt`, 64-bit words with a fused multiply-add) where it is
+//! available, the portable SS FFT (negacyclic convolution over
+//! `Z/(2^N+1)`, word-width agnostic) everywhere else. The target's engine
+//! decides every shape through its own windows, and what they reject falls
+//! through to the Toom-4x2 band or the ladder: no engine ever fills
+//! another's shapes. A future engine (an IFMA backend, a handwritten
+//! AVX-512 kernel, SVE, ...) joins the same way: an availability cfg, a
+//! plan variant, a window predicate and execution / budget / envelope arms
+//! in this one module. Nothing outside changes.
 //!
 //! The dispatcher and the budget chain both route through `candidate`, so
 //! the two can never disagree about which engine owns a shape. The scratch
@@ -23,6 +22,9 @@
 //! minimum across the engine's window thresholds, so tuning one threshold
 //! up cannot strand a routed shape without budget.
 
+// On the FMA-NTT's targets (as on 16-bit words) `ss` is the stub of a
+// compiled-out engine and `threshold::ss` reads `usize::MAX`: the SS arms
+// below exist there, but no shape ever reaches them.
 use super::{ss, threshold};
 use crate::arch::word::{SignedWord, Word};
 use crate::{
@@ -59,7 +61,8 @@ pub(crate) enum Op {
 /// The FMA-NTT plans are computed by the window predicates and carried
 /// here so the dispatcher, the budget chain and the executor read
 /// identical numbers; the SS FFT selects its parameters at execution time
-/// from the operand lengths (unit variants).
+/// from the operand lengths (unit variants). Only the target's engine is
+/// ever planned (the engines are substitutes).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TransformPlan {
     /// The SS FFT in one transform.
@@ -85,15 +88,17 @@ pub(crate) enum TransformPlan {
 }
 
 /// Dispatch condition of the transform tier for `a >= b` words under the
-/// current thresholds: `Some(plan)` when an engine takes the product,
-/// `None` when it falls through to the Toom-4x2 band or the ladder.
+/// current thresholds: `Some(plan)` when the target's engine takes the
+/// product, `None` when it falls through to the Toom-4x2 band or the
+/// ladder.
 ///
 /// The dispatcher and the budget chain ([`super::memory_chain_budget`])
-/// must agree, so both call this one function. The FMA-NTT goes first:
-/// where it is built, its measured shape windows decide (Apple M1, NEON,
-/// native codegen — the benchmark tables in the library tests, runnable
-/// via the `#[ignore]`d crossover tests). The SS FFT takes what is left
-/// above its own threshold.
+/// must agree, so both call this one function. The engines are
+/// substitutes: on a target with the FMA-NTT available, its measured
+/// shape windows decide (Apple M1, NEON, native codegen — the benchmark
+/// tables in the library tests, runnable via the `#[ignore]`d crossover
+/// tests); without it, the SS FFT takes every shape above its own
+/// threshold.
 pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
     #[cfg(all(
         feature = "fma-ntt",
@@ -111,11 +116,12 @@ pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
     if let Some(plan) = fma::candidate(a, b, op) {
         return Some(TransformPlan::Fma(plan));
     }
-    // The SS FFT, the base engine: every shape above its threshold (its
-    // planner admits any operand length), chunking the long operand of a
-    // product past the chunking ratio. The shape windows are a plain
+    // The SS FFT, the portable engine: every shape above its threshold
+    // (its planner admits any operand length), chunking the long operand of
+    // a product past the chunking ratio. The shape windows are a plain
     // threshold — calibrated against the Toom-4 ladder by the
-    // `crossover_ss`/`crossover_ss_sqr` benches.
+    // `crossover_ss`/`crossover_ss_sqr` benches. (A no-op branch on the
+    // FMA-NTT's targets, where the threshold is `usize::MAX`.)
     if b >= threshold::ss() {
         let chunked = op == Op::Mul && is_chunked(a, b);
         return Some(if chunked {
@@ -272,9 +278,9 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma
     best
 }
 
-/// The FMA-NTT's share of the tier: the shape windows it claims ahead of
-/// the SS FFT, its scratch envelope, and the tests pinning both. Built
-/// only with the engine.
+/// The FMA-NTT's share of the tier: the shape windows it claims, its
+/// scratch envelope, and the tests pinning both. Built only with the
+/// engine.
 #[cfg(all(
     feature = "fma-ntt",
     any(
@@ -302,8 +308,7 @@ mod fma {
     }
 
     /// Scratch envelope of the engine over every product shape with total
-    /// length `<= total_cap` and smaller side `<= cap`; the counterpart of
-    /// [`super::envelope`]'s SS arm.
+    /// length `<= total_cap` and smaller side `<= cap`.
     pub(super) fn envelope(total_cap: usize, cap: usize, include_chunked: bool) -> Layout {
         // Any balanced shape within the caps whose smaller side reaches the
         // lowest (runtime-tunable) FMA-NTT threshold — the band,
@@ -479,18 +484,19 @@ mod fma {
         }
 
         /// The full tier routes each shape to the engine its windows claim:
-        /// the FMA-NTT inside its measured windows, the SS FFT for what is
-        /// left above its threshold, the ladder for the rest.
+        /// the FMA-NTT inside its measured windows, and nothing outside
+        /// them (the ladder keeps the rejected shapes — the engines are
+        /// substitutes, so there is no second transform engine to fall
+        /// back to).
         #[test]
         fn test_tier_routing() {
-            use super::super::TransformPlan::Ss;
             // Measured FMA chunked win.
             assert!(
                 matches!(
                     tier_candidate(48000, 8000, Op::Mul),
                     Some(TransformPlan::Fma(FmaPlan::Chunked(_)))
                 ),
-                "the chunked pipeline claims the shape before the SS FFT"
+                "the chunked pipeline claims the shape"
             );
             // Measured FMA balanced win.
             assert!(
@@ -498,13 +504,13 @@ mod fma {
                     tier_candidate(2800, 2800, Op::Mul),
                     Some(TransformPlan::Fma(FmaPlan::Balanced(_)))
                 ),
-                "the balanced window claims the shape before the SS FFT"
+                "the balanced window claims the shape"
             );
             // 6000 words: 69% mixed utilization, under the 13/16 mixed
-            // floor — the FMA window rejects it, and the SS FFT (the base
-            // engine) takes it from its threshold up rather than the Toom-4
-            // ladder.
-            assert!(matches!(tier_candidate(6000, 6000, Op::Mul), Some(Ss)));
+            // floor — the ladder keeps it (the engines are substitutes, so
+            // a shape the target's engine rejects falls through to the
+            // ladder, never to another transform engine).
+            assert!(tier_candidate(6000, 6000, Op::Mul).is_none());
             // Squares route through the same two balanced arms: the FMA
             // engine inside its measured window (1400 words, 99%-full pure
             // len-4096 transform; 6000 words fills 73% of the mixed
@@ -542,25 +548,13 @@ mod fma {
 mod tests {
     use super::*;
 
-    /// The SS FFT is the tier's base engine: it takes every shape from its
+    /// Where the SS FFT is the tier's engine it takes every shape from its
     /// threshold up — balanced ones in one transform, the long operand of a
     /// heavily unbalanced product in chunks — and leaves the rest to the
-    /// Toom-4x2 band and the ladder. (Where the FMA-NTT is built its windows
-    /// go first; `fma::tests::test_tier_routing` covers that order.)
+    /// Toom-4x2 band and the ladder. (On the FMA-NTT's targets the engine
+    /// is compiled out and the threshold reads `usize::MAX`;
+    /// `fma::tests::test_tier_routing` covers those.)
     #[test]
-    #[cfg(not(all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        ),
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    )))]
     fn test_ss_tier_routing() {
         let t = threshold::ss();
         if t == usize::MAX {
@@ -580,10 +574,11 @@ mod tests {
     }
 
     /// Whatever engine a shape goes to, a square never takes a chunked
-    /// pipeline, and nothing below both engines' windows is claimed.
+    /// pipeline, and nothing below the engine's window is claimed.
     #[test]
     fn test_squares_are_never_chunked() {
-        let t = threshold::ss().max(16);
+        // (On the FMA-NTT's targets the SS threshold reads `usize::MAX`.)
+        let t = threshold::ss().clamp(16, 1 << 16);
         for &(a, b) in &[(t, t), (3 * t, t), (7 * t + 1, t), (10 * t, t - 1)] {
             assert!(
                 !matches!(candidate(a, b, Op::Sqr), Some(TransformPlan::SsChunked)),

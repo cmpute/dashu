@@ -165,11 +165,10 @@ fn product_fill_budget(s: usize) -> Layout {
 fn redc_mul_low_budget(s: usize) -> Layout {
     // Phase 2's `q·m` product runs the SS pipeline directly when the
     // modulus's spectrum is pre-transformed (bypassing the transform tier),
-    // whose budget is not the dispatcher's on every target: cover it too.
-    // Such a spectrum exists only above the SS threshold
-    // (`MontgomeryLargeRepr::new`).
+    // whose budget is not the dispatcher's: cover it too. Such a spectrum
+    // exists only where `ss::packs` admits one (`MontgomeryLargeRepr::new`).
     let mut product_scratch = mul::memory_requirement_exact(2 * s, s);
-    if s > mul::threshold::ss() {
+    if mul::ss::packs(s) {
         product_scratch = memory::max_layout(
             product_scratch,
             crate::mul::ss::memory_requirement_prepared(2 * s, s),
@@ -684,7 +683,9 @@ mod tests {
         (UBig::ONE << (words * WORD_BITS_USIZE)) - UBig::from(9u8)
     }
 
-    /// Build the ring with packed spectra and return its large representation.
+    /// Build the ring with the spectra request of `new_with_spectra` (a
+    /// no-op where the SS engine is compiled out) and return its large
+    /// representation.
     fn large_ring(m: &UBig) -> MontgomeryLargeRepr {
         let ring = MontgomeryRepr::new_with_spectra(m.clone());
         match ring.data() {
@@ -738,10 +739,11 @@ mod tests {
             }
         }
 
-        // One shape in the transform band (the products dispatch to the FFT and
-        // the ring carries cached spectra): mul_low against fused, and mul_low with
-        // the ring's cached spectra against mul_low without them (per-call
-        // transforms) — both fixed sides take both routes.
+        // One shape in the transform band: mul_low against fused, and — where
+        // the ring carries cached spectra (the SS engine's targets; the products
+        // dispatch to the FFT there) — mul_low with the ring's cached spectra
+        // against mul_low without them (per-call transforms), so both fixed sides
+        // take both routes.
         let words = 4200;
         let m = odd_modulus(words);
         let r = large_ring(&m);
@@ -773,6 +775,22 @@ mod tests {
     /// [`new_with_spectra`](crate::monty::MontgomeryRepr::new_with_spectra) **and** the mul_low REDC's
     /// products dispatch to the transform kernels; plain rings never carry them.
     #[test]
+    #[cfg(all(
+        not(any(force_bits = "16", target_pointer_width = "16")),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))
+    ))]
     fn test_prepared_spectra_engagement() {
         let fft_threshold = crate::mul::threshold::ss();
         let mut words_list = alloc::vec![3usize, 40, 400, 4200];

@@ -12,24 +12,25 @@
 - The scratch budgets of the windowed product kernels (`mul_high` / `mul_low`) cover the SS
   pipeline that a product against a prepared spectrum actually runs — the per-block products
   of the constant-divisor block reduction and of the mul_low-based Montgomery reduction. They
-  priced it with the dispatcher's budget twice over, which happened to match only where the
-  dispatcher routes the same shape to the SS FFT; with the FMA-NTT claiming the shape first
-  it did not. The plain `high::mul_high` / `high::mul_low` keep their own, smaller budgets.
+  priced it with the budget of a product of the window's short side by itself (the same call
+  twice over), which is the prepared pipeline's budget only by chance: that pipeline
+  transforms the longer side, under the longer side's parameters. The plain `high::mul_high` /
+  `high::mul_low` keep their own, smaller budgets.
 
 ### Add
 - Schönhage–Strassen integer-FFT multiplication backend (`mul::ss`): exact
   products via a negacyclic convolution over `Z/(2^N+1)` whose butterflies
   perform no multiplications (shifts, additions, subtractions only). It is
-  the transform tier's base engine: every product whose smaller operand is
-  above `THRESHOLD_SS_NTT` (default 2500 words, tunable via
-  `DASHU_THRESHOLD_SS_NTT` under the `tuning` feature) routes to it unless
-  the FMA-NTT claims the shape first where that engine is built — balanced
-  shapes in a single transform, heavily unbalanced ones chunked against the
-  short operand's prepared spectrum. (32-bit words, targets without a fused
-  multiply-add and builds without the `fma-ntt` feature run this backend
-  alone.) The transform length and the residue width are chosen per
-  product shape by a fitted cost model (`DASHU_SS_FORCE=k_log,j` pins them
-  under the `tuning` feature, for calibration sweeps). Each butterfly is a
+  the transform tier's engine wherever the FMA-NTT is not built (32-bit
+  words, targets without a fused multiply-add, builds without the
+  `fma-ntt` feature): every product whose smaller operand is above
+  `THRESHOLD_SS_NTT` (default 2500 words, tunable via
+  `DASHU_THRESHOLD_SS_NTT` under the `tuning` feature) routes to it —
+  balanced shapes in a single transform, heavily unbalanced ones chunked
+  against the short operand's prepared spectrum. The transform length and
+  the residue width are chosen per product shape by a fitted cost model
+  (`DASHU_SS_FORCE=k_log,j` pins them under the `tuning` feature, for
+  calibration sweeps). Each butterfly is a
   single pass over its two residues that steps four words at a time and runs
   the carry chains of a block one after another, so that each carry stays in
   the carry flag for the whole block; the input twist and the inverse rescale
@@ -89,9 +90,9 @@
   and aarch64 (NEON). `wide`'s generic `mul_add` fallback is an unfused `(a * b) + c`, whose
   double rounding would break the mulmod error budget, so on other targets the feature is a
   no-op and the existing dispatch (the Schönhage–Strassen FFT above its threshold, the Toom
-  ladder below) handles every product unchanged. Where it is built the engine goes first and
-  the SS FFT takes the shapes its windows leave above the SS threshold — the share the modular
-  transform used to cover, such as right after a transform-length doubling.
+  ladder below) handles every product unchanged. Where it is built it owns the transform tier
+  in the SS FFT's place: the shapes its windows leave stay on the Toom-4x2 band (up to 4000
+  words of the smaller operand, the removed engine's threshold) and on the Toom ladder.
   The dispatch enables it inside shape windows measured end-to-end on Apple M1 (NEON, native
   codegen, including a vectorized twiddle generator, interleaved dual-operand butterfly sweeps
   and a lane-arithmetic Garner reconstruction): products above the Toom-4x2 band (2.5:1 to just
@@ -213,11 +214,12 @@
 ### Remove
 - The modular multi-prime transform backend (three Proth-prime NTTs with CRT
   reconstruction, the former `mul::ntt`) and its squaring counterpart. The
-  Schönhage–Strassen FFT takes its place as the transform tier's base engine
-  on every target with at least 32-bit words: where the FMA-NTT is built its
-  measured windows claim a shape first, and the FFT takes every other shape
-  above `DASHU_THRESHOLD_SS_NTT` — which is also the Toom-4x2 band's upper
-  edge, as the removed engine's threshold used to be. The FFT measured
+  Schönhage–Strassen FFT takes its place as the transform tier's engine
+  wherever the FMA-NTT is not built: every product above
+  `DASHU_THRESHOLD_SS_NTT`, which is also the Toom-4x2 band's upper edge
+  there, as the removed engine's threshold used to be. Where the FMA-NTT is
+  built the tier is that engine's alone and the SS FFT is compiled out; the
+  band there keeps the removed engine's upper edge. The FFT measured
   1.6–2.4× faster than the modular transform across its whole balanced band
   and 1.9–2.1× faster than chunked Toom-4 in the unbalanced band, and serves
   the fixed-multiplier spectra the modular pipeline used to prepare. The

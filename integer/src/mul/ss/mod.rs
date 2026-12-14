@@ -537,6 +537,19 @@ pub(crate) fn memory_requirement_chunked(a_len: usize, b_len: usize) -> Layout {
     memory::add_layout(own, mul::memory_chain_budget(b_len.max(tail), b_len.min(tail)))
 }
 
+/// Whether a fixed operand of `n` words earns a prepared spectrum
+/// ([`PackedOperand`]) for its repeated products: only where the per-call
+/// product would reach this backend, i.e. with `n` above [`threshold::ss`]
+/// words.
+///
+/// A kernel handed a prepared operand runs the pipeline directly, past the
+/// transform tier's dispatch, so this is also the exact condition under
+/// which the windowed kernels' budgets have to cover the prepared
+/// pipeline's scratch ([`memory_requirement_prepared`]).
+pub(crate) fn packs(n: usize) -> bool {
+    n > threshold::ss()
+}
+
 /// An operand pre-transformed for repeated products against varying sides of
 /// one length: the twisted forward spectrum (see [`load_twisted`] and
 /// [`transform::forward_transform`]) in owned storage, with the parameters it
@@ -559,10 +572,9 @@ impl PackedOperand {
     /// Prepare `b` for repeated products against varying sides of exactly
     /// `a_len` words, in owned storage.
     ///
-    /// Only worth its while where the per-call product would reach this
-    /// backend, i.e. with `b` above [`threshold::ss`] words — and only there
-    /// may a kernel be handed one: the windowed kernels budget a prepared
-    /// operand's pipeline above that threshold and no lower (see
+    /// Callers pack only what [`packs`] admits: a kernel handed a prepared
+    /// operand bypasses the transform tier, and the windowed kernels budget
+    /// its pipeline exactly there and no lower (see
     /// `high::mul::memory_requirement_up_to`).
     pub(crate) fn pack(a_len: usize, b: &[Word]) -> Self {
         let p = Params::select(a_len, b.len());

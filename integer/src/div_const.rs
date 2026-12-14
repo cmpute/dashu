@@ -213,16 +213,16 @@ impl ConstLargeDivisor {
     ) -> (Option<mul::ss::PackedOperand>, Option<mul::ss::PackedOperand>) {
         let n = divisor.len();
         // Pack only where the per-block products reach the SS engine: from
-        // just above its threshold (the cut is strict, and packing at the
-        // boundary would force transform scratch the windowed kernels'
-        // budgets do not reserve).
-        if n <= mul::threshold::ss() {
+        // just above its threshold (`ss::packs`; the cut is strict, and
+        // packing at the boundary would force transform scratch the windowed
+        // kernels' budgets do not reserve).
+        if !mul::ss::packs(n) {
             return (None, None);
         }
         let l = n / 4;
         let k = n - l;
         let prepared_d = Some(mul::ss::PackedOperand::pack(n + 1, divisor));
-        let prepared_dinv = (k > mul::threshold::ss())
+        let prepared_dinv = mul::ss::packs(k)
             // The exact block multiplies the reciprocal's TOP k words.
             .then(|| mul::ss::PackedOperand::pack(k, &preinverse[l..]));
         (prepared_d, prepared_dinv)
@@ -925,6 +925,22 @@ mod tests {
     /// once the modulus reaches the transform threshold, the reciprocal's top words
     /// once they do.
     #[test]
+    #[cfg(all(
+        not(any(force_bits = "16", target_pointer_width = "16")),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))
+    ))]
     fn test_prepared_spectra_engagement() {
         use crate::primitive::WORD_BITS_USIZE;
 
@@ -968,7 +984,7 @@ mod tests {
 
         let fft = mul::threshold::ss();
         if fft >= 100_000 {
-            // no transform kernels on this word width
+            // no SS engine on this target (16-bit words, or the FMA-NTT's)
             return;
         }
         let m = (UBig::ONE << (fft * WORD_BITS_USIZE)) - UBig::from(9u8);
@@ -983,7 +999,23 @@ mod tests {
     ///   cargo test -p dashu-int --release const_divisor::tests::measure_packed_reduce -- --nocapture --ignored
     #[test]
     #[ignore]
-    #[cfg(feature = "std")]
+    #[cfg(all(
+        feature = "std",
+        not(any(force_bits = "16", target_pointer_width = "16")),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            ),
+            not(any(
+                force_bits = "16",
+                force_bits = "32",
+                target_pointer_width = "16",
+                target_pointer_width = "32"
+            ))
+        ))
+    ))]
     fn measure_packed_reduce() {
         use crate::primitive::WORD_BITS_USIZE;
         use std::time::Instant;

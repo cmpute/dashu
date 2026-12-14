@@ -206,20 +206,18 @@ impl MontgomeryLargeRepr {
         let neg_mod_inv = neg_inv_mod_pow2(&m);
         // On request, pack the spectra of the mul_low REDC's two fixed multipliers —
         // only where that REDC runs at all (the same predicate the reduction budget
-        // and dispatch apply) and its products dispatch to the transform kernels; the
-        // dispatcher's cut is strict (`>`), and packing at the boundary would force
-        // transform scratch the dispatched budget does not reserve.
-        let (prepared_neg_mod_inv, prepared_modulus) = if with_spectra
-            && s > mul::threshold::ss()
-            && s >= super::mul::threshold::redc_mul_low()
-        {
-            (
-                Some(ss::PackedOperand::pack(s, &neg_mod_inv)),
-                Some(ss::PackedOperand::pack(s, &modulus)),
-            )
-        } else {
-            (None, None)
-        };
+        // and dispatch apply) and its products reach the SS engine (`ss::packs`: the
+        // dispatcher's cut is strict, and packing at the boundary would force
+        // transform scratch the dispatched budget does not reserve).
+        let (prepared_neg_mod_inv, prepared_modulus) =
+            if with_spectra && mul::ss::packs(s) && s >= super::mul::threshold::redc_mul_low() {
+                (
+                    Some(ss::PackedOperand::pack(s, &neg_mod_inv)),
+                    Some(ss::PackedOperand::pack(s, &modulus)),
+                )
+            } else {
+                (None, None)
+            };
 
         Self {
             modulus,

@@ -77,11 +77,11 @@ fn memory_requirement(na: usize, nb: usize, window: usize, prepared: bool) -> La
     if window >= na + nb || window > threshold::simple() {
         // Full product of the (window-trimmed) operands, low words kept:
         // the dispatcher's route, or the SS pipeline directly against the
-        // prepared operand — which is packed only above the SS threshold, so
-        // its budget is covered only there.
+        // prepared operand — which exists only where `ss::packs` admits
+        // one, so its budget is covered only there.
         let (a, b) = (na.min(window), nb.min(window));
         let mut scratch = mul::memory_requirement_exact(a + b, a.min(b));
-        if prepared && b > mul::threshold::ss() {
+        if prepared && mul::ss::packs(b) {
             scratch = memory::max_layout(scratch, mul::ss::memory_requirement_prepared(a, b));
         }
         memory::add_layout(memory::array_layout::<Word>(a + b), scratch)
