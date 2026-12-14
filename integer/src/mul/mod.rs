@@ -789,7 +789,6 @@ pub fn add_signed_mul<'a>(
 /// two residues through the regular dispatcher, and this entry keeps such a
 /// product (whose shape can be above the SS threshold) from re-entering the
 /// transform that is asking for it.
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 #[cfg_attr(
     all(
         feature = "fma-ntt",
@@ -810,86 +809,6 @@ pub(crate) fn add_signed_mul_below_fft<'a>(
     dispatch(c, sign, a, b, false, memory)
 }
 
-// Whether an SS computation is running on this thread: every product
-// computed inside it — the engine's pointwise products, and the chunk-loop
-// tails and ladder-recursion children they re-dispatch — must stay off the
-// transform tier. The SS scratch budget is priced with the tier barred
-// (`memory_chain_budget_with`); without this flag, a tuned-low SS
-// threshold lets a ladder-recursion child route back to the SS engine,
-// whose scratch exceeds the ladder's closed-form child budgets.
-// A plain atomic rather than a thread-local: while an SS computation runs,
-// no product on any thread may enter the tier (a concurrent top-level
-// product that falls to the ladder instead computes identical results —
-// only its route changes, and its chain budget priced the tier, i.e. it is
-// over-reserved, never under).
-static FFT_BARRED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
-/// Marks the current thread as running inside an SS computation until
-/// dropped (nesting-safe: restores the previous state). Inert on targets
-/// whose tier is not the SS engine.
-#[cfg_attr(
-    any(
-        force_bits = "16",
-        target_pointer_width = "16",
-        all(
-            feature = "fma-ntt",
-            any(
-                target_feature = "fma",
-                all(target_arch = "aarch64", target_feature = "neon")
-            )
-        )
-    ),
-    allow(dead_code)
-)]
-pub(crate) struct FftBarGuard(bool);
-
-#[cfg_attr(
-    any(
-        force_bits = "16",
-        target_pointer_width = "16",
-        all(
-            feature = "fma-ntt",
-            any(
-                target_feature = "fma",
-                all(target_arch = "aarch64", target_feature = "neon")
-            )
-        )
-    ),
-    allow(dead_code)
-)]
-impl FftBarGuard {
-    pub(crate) fn new() -> Self {
-        let prev = FFT_BARRED.swap(true, core::sync::atomic::Ordering::Relaxed);
-        FftBarGuard(prev)
-    }
-}
-
-impl Drop for FftBarGuard {
-    fn drop(&mut self) {
-        FFT_BARRED.store(self.0, core::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-/// Whether the current thread is inside an SS computation (see
-/// [`FftBarGuard`]).
-#[cfg_attr(
-    any(
-        force_bits = "16",
-        target_pointer_width = "16",
-        all(
-            feature = "fma-ntt",
-            any(
-                target_feature = "fma",
-                all(target_arch = "aarch64", target_feature = "neon")
-            )
-        )
-    ),
-    allow(dead_code)
-)]
-pub(crate) fn fft_barred() -> bool {
-    FFT_BARRED.load(core::sync::atomic::Ordering::Relaxed)
-}
-
 fn dispatch<'a>(
     c: &mut [Word],
     sign: Sign,
@@ -898,6 +817,8 @@ fn dispatch<'a>(
     allow_fft: bool,
     memory: &mut Memory,
 ) -> SignedWord {
+    #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+    let _ = allow_fft;
     debug_assert!(c.len() == a.len() + b.len());
 
     if a.len() < b.len() {
@@ -911,7 +832,7 @@ fn dispatch<'a>(
     // never to another transform engine. Inside an SS computation the tier
     // is barred entirely (see [`FftBarGuard`]).
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    if allow_fft && !fft_barred() {
+    if allow_fft {
         if let Some(plan) = transform::candidate(a.len(), b.len(), transform::Op::Mul) {
             return transform::execute(c, sign, a, b, &plan, memory);
         }
@@ -923,7 +844,7 @@ fn dispatch<'a>(
         && b.len() <= THRESHOLD_TOOM42_MAX_DEFAULT
         && toom_4_2::in_band(a.len(), b.len())
     {
-        toom_4_2::add_signed_mul(c, sign, a, b, memory)
+        toom_4_2::add_signed_mul(c, sign, a, b, allow_fft, memory)
     } else if b.len() <= threshold::simple() {
         simple::add_signed_mul(c, sign, a, b, memory)
     } else if b.len() <= threshold::karatsuba() {
@@ -951,6 +872,34 @@ pub fn add_signed_mul_same_len(
     b: &[Word],
     memory: &mut Memory,
 ) -> SignedWord {
+    add_signed_mul_same_len_dispatch(c, sign, a, b, true, memory)
+}
+
+/// [`add_signed_mul_same_len`] with the transform tier barred, for the
+/// ladder kernels' recursion children: their closed-form scratch budgets
+/// (`karatsuba::memory_requirement_up_to`, the Toom-3/Toom-4 formulas)
+/// model ladder children only, so a tuned-low SS threshold must never
+/// route one of them back to the SS engine.
+pub(crate) fn add_signed_mul_same_len_below_fft(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    b: &[Word],
+    memory: &mut Memory,
+) -> SignedWord {
+    add_signed_mul_same_len_dispatch(c, sign, a, b, false, memory)
+}
+
+fn add_signed_mul_same_len_dispatch(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    b: &[Word],
+    allow_fft: bool,
+    memory: &mut Memory,
+) -> SignedWord {
+    #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+    let _ = allow_fft;
     let n = a.len();
     debug_assert!(b.len() == n && c.len() == 2 * n);
 
@@ -967,8 +916,10 @@ pub fn add_signed_mul_same_len(
         // window decides; a rejected shape falls through to the ladder
         // below.
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        if let Some(plan) = transform::candidate(n, n, transform::Op::Mul) {
-            return transform::execute(c, sign, a, b, &plan, memory);
+        if allow_fft {
+            if let Some(plan) = transform::candidate(n, n, transform::Op::Mul) {
+                return transform::execute(c, sign, a, b, &plan, memory);
+            }
         }
         toom_4::add_signed_mul_same_len(c, sign, a, b, memory)
     }
@@ -1191,6 +1142,7 @@ mod threshold_tests {
                 &b,
                 ys,
                 &mut mem,
+                true,
                 toom_4::add_signed_mul_same_len,
             );
         }
@@ -1283,6 +1235,7 @@ mod threshold_tests {
                     &b,
                     ys,
                     mem,
+                    true,
                     toom_4::add_signed_mul_same_len,
                 );
             });

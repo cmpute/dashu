@@ -323,11 +323,6 @@ pub(crate) fn add_signed_mul(
         // Either operand is zero: the product contributes nothing.
         return 0;
     }
-    // Every product computed inside this call (pointwise products, chunk
-    // tails, ladder-recursion children) stays off the transform tier: the
-    // scratch budgets are priced with the tier barred, and the ladder's
-    // closed-form child budgets cannot model an SS child.
-    let _bar = crate::mul::FftBarGuard::new();
 
     let same = core::ptr::eq(a, b);
     // By word lengths, as the caller's scratch budget was: the parameters of
@@ -456,9 +451,6 @@ pub(crate) fn add_signed_mul_chunked(
     debug_assert!(a.len() >= b.len() && c.len() == a.len() + b.len());
     debug_assert!(a.len() >= CHUNKING_RATIO * b.len());
 
-    // see the note on the guard in [`add_signed_mul`]
-    let _bar = crate::mul::FftBarGuard::new();
-
     let chunk_len = 2 * b.len();
     let p = Params::select(chunk_len, b.len());
 
@@ -486,6 +478,7 @@ pub(crate) fn add_signed_mul_chunked(
         b,
         chunk_len,
         &mut mem,
+        false,
         |c_slice, sign, a_chunk, _b, mem| mul_with_spectrum(c_slice, sign, a_chunk, b_t, &p, mem),
     )
 }

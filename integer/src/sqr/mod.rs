@@ -266,30 +266,25 @@ pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
 
 /// `sqr` with the transform tier barred, as it is for the SS engine's own
 /// pointwise squares (see [`crate::mul::add_signed_mul_below_fft`]).
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-#[cfg_attr(
-    all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        )
-    ),
-    allow(dead_code)
-)]
+/// `sqr` with the transform tier barred (a no-op bar on 16-bit words and
+/// FMA-NTT targets, where no SS engine is compiled in and the dispatch is
+/// ladder-only anyway).
 pub(crate) fn sqr_below_fft(b: &mut [Word], a: &[Word], memory: &mut Memory) {
     square_dispatch(b, a, false, memory)
 }
 
 /// Scratch for squaring when the dispatcher is barred from the transform
 /// tier (see [`sqr_below_fft`]): the Toom-4 square, at any length.
-#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 #[cfg_attr(
-    all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
+    any(
+        force_bits = "16",
+        target_pointer_width = "16",
+        all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            )
         )
     ),
     allow(dead_code)
@@ -337,7 +332,7 @@ fn square_dispatch(b: &mut [Word], a: &[Word], allow_fft: bool, memory: &mut Mem
         // Toom ladder, shapes beyond the largest transform to the
         // piecewise path.
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        if allow_fft && !crate::mul::fft_barred() {
+        if allow_fft {
             if let Some(plan) = transform::candidate(a.len(), a.len(), transform::Op::Sqr) {
                 debug_assert_zero!(transform::execute_sqr(b, a, &plan, memory));
                 return;

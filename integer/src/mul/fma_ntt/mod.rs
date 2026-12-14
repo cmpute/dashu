@@ -676,6 +676,7 @@ pub(crate) fn add_signed_product_chunked(
         b,
         plan.chunk_words,
         &mut mem,
+        false,
         &mut chunk_loop,
     )
 }
