@@ -325,6 +325,12 @@ mod fma {
                     best = Some((cost, plan));
                 }
             }
+            if let Some(plan) = four_prime_window(a, b) {
+                let cost = pipeline_cost(&plan);
+                if best.map_or(true, |(best_cost, _)| cost < best_cost) {
+                    best = Some((cost, plan));
+                }
+            }
         }
         best.map(|(_, plan)| fma_ntt::FmaPlan::Balanced(plan))
     }
@@ -483,6 +489,29 @@ mod fma {
         Some(plan)
     }
 
+    /// Admission window of the four-prime whole-slice pipeline, `a >= b`
+    /// words: multiplication only (the squaring table is not calibrated),
+    /// not chunked, not in the Toom-4x2 band, from
+    /// `THRESHOLD_FMA_NTT_FOUR_PRIME_DEFAULT` up, with the same 5/8
+    /// power-of-two fill floor as the three-prime window. Whether the
+    /// pipeline takes the shape is the cost model's decision: its widths
+    /// (92-bit digits, `t ~ 1.39 * b` coefficients) halve the transform
+    /// length against both other pipelines exactly past their
+    /// power-of-two length doublings.
+    fn four_prime_window(a: usize, b: usize) -> Option<fma_ntt::Plan> {
+        if is_chunked(a, b) || super::super::toom_4_2::in_band(a, b) {
+            return None;
+        }
+        if b < threshold::fma_ntt_four_prime() {
+            return None;
+        }
+        let plan = fma_ntt::plan_four_prime(a, b, fma_ntt::Op::Mul)?;
+        if !plan.utilized() {
+            return None;
+        }
+        Some(plan)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::super::{candidate as tier_candidate, TransformPlan};
@@ -594,8 +623,23 @@ mod fma {
             assert!(three_prime_window(65_600, 65_600).is_none());
             // Below the window floor, whatever the two-prime planner says.
             assert!(three_prime_window(10_700, 10_700).is_none());
-            // The chunked shapes and the Toom-4x2 band never route to the
-            // balanced pipelines.
+
+            // The four-prime window: from its floor up, wherever the
+            // 92-bit packing fills at least 5/8 of its power-of-two
+            // length — the win bands past both other pipelines' length
+            // doublings (validated end to end in
+            // `crossover_fma_ntt_window`). Past a 131072 boundary the
+            // packing itself drops below 5/8 and the window keeps out.
+            assert!(four_prime_window(32_000, 32_000).is_none()); // below the floor
+            assert!(four_prime_window(36_000, 36_000).is_some());
+            assert!(four_prime_window(40_000, 40_000).is_some());
+            assert!(four_prime_window(45_000, 45_000).is_some());
+            assert!(four_prime_window(47_000, 47_000).is_some());
+            assert!(four_prime_window(49_200, 49_200).is_none()); // util 52% < 5/8
+            assert!(four_prime_window(1_000, 1_000).is_none()); // below the floor
+            assert!(four_prime_window(24_000, 11_000).is_none()); // in band
+                                                                  // The chunked shapes and the Toom-4x2 band never route to the
+                                                                  // balanced pipelines.
             assert!(three_prime_window(52_000, 13_000).is_none()); // 4:1, the chunked hole
             assert!(three_prime_window(24_000, 11_000).is_none()); // 2.18:1, in band
                                                                    // Squares never take this window (its sqr table is not calibrated);
@@ -650,7 +694,7 @@ mod fma {
                 matches!(candidate(65_536, 65_536, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 3)
             );
             assert!(
-                matches!(candidate(65_600, 65_600, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 2)
+                matches!(candidate(65_600, 65_600, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 4)
             );
         }
 

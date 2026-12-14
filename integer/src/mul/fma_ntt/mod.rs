@@ -26,7 +26,9 @@ use alloc::alloc::Layout;
 use core::mem;
 
 use super::helpers;
-use field::banked::{INV_P01_MOD_P2, OMEGA2, OMEGA_INV2, P2};
+use field::banked::{
+    INV_P012_MOD_P3, INV_P01_MOD_P2, OMEGA2, OMEGA3, OMEGA_INV2, OMEGA_INV3, P2, P3,
+};
 use field::{Field, INV_P0_MOD_P1, OMEGA0, OMEGA1, OMEGA_INV0, OMEGA_INV1, P0, P1};
 use wide::f64x8;
 
@@ -229,6 +231,62 @@ fn three_prime_coeff_bound() -> u64 {
         n1 -= 1;
     }
     (n1 / d) as u64
+}
+
+/// Smaller-operand digit bound of the four-prime capacity
+/// `P0 * P1 * P2 * P3 ~ 2^200` at the packing width `b = 92`:
+/// `floor((P0*P1*P2*P3 - 1) / (2^92 - 1)^2)` (computed exactly offline;
+/// `2^184` in the denominator keeps the bound just under `2^16` digits,
+/// `94166` words of the smaller operand — pinned by
+/// `test_four_prime_coeff_bound`).
+const FOUR_PRIME_COEFF_BOUND: u64 = 65_507;
+
+/// `p0 * p1 mod p3` — the residual of the two-prime sub-product on the
+/// fourth prime, the lane constant of [`garner_write_back_4`]'s third
+/// layer (computed offline; pinned by `test_four_prime_coeff_bound`).
+const PM01_MOD_P3: u64 = 655_480_692_792_872;
+
+/// Select the transform parameters for a four-prime plan
+/// (`P0 * P1 * P2 * P3 ~ 2^200`), or `None` when the smaller operand
+/// overflows that capacity.
+///
+/// The packing width is `b = 92`: the widest width whose coefficient bound
+/// still covers the whole target range (`b = 96` caps the smaller operand
+/// at 384 words — useless — while `b = 92` reaches `94166` words). Digits
+/// are 92-bit slices across word boundaries
+/// ([`crate::arch::pack::pack`]'s generic bit-slicing path), transform
+/// lengths are pure powers of two (`P3`'s `p - 1` lacks the factor 3,
+/// like `P2`'s), and `k = 4` triples... quadruples the transform count of
+/// the two-prime pipeline — the dispatch window (see `mul::transform`'s
+/// candidates) only lets the cost model route it where the length halves.
+pub(crate) fn plan_four_prime(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
+    if la_words == 0 || lb_words == 0 {
+        return None;
+    }
+    let bits = u64::from(Word::BITS);
+    // ceil(words * 64 / 92): truncation here would drop the top digits.
+    let m = (la_words as u64 * bits + 91) / 92;
+    let n = (lb_words as u64 * bits + 91) / 92;
+    if m.min(n) > FOUR_PRIME_COEFF_BOUND {
+        return None;
+    }
+    let t = m.checked_add(n)?.checked_sub(1)?;
+    if t > MAX_LEN_POINTS {
+        return None;
+    }
+    let len = t.max(2).checked_next_power_of_two()?;
+    if len > MAX_LEN_POINTS {
+        return None;
+    }
+    Some(Plan {
+        b: 92,
+        m: m as usize,
+        n: n as usize,
+        t: t as usize,
+        len: len as usize,
+        k: 4,
+        op,
+    })
 }
 
 /// Select the transform parameters for a three-prime plan
@@ -801,9 +859,51 @@ pub(crate) fn add_signed_product_chunked(
 fn pack_operand(out: &mut [f64], src: &[Word], b: u32, len: usize, field: Field) {
     if b == 64 {
         pack64(out, src, field);
+    } else if b == 92 {
+        pack92(out, src, field);
     } else {
         crate::arch::pack::pack(out, src, b, len);
     }
+    debug_assert!(out[len..].iter().all(|&x| x == 0.0));
+}
+
+/// Pack 92-bit digits (`b = 92`) into canonical `[0, p)` residues, for
+/// the four-prime capacity. Digit `i` is the bit slice `[92i, 92i + 92)`
+/// of the little-endian operand — spanning two words — split as
+/// `a * 2^50 + b0` (`a < 2^42`, `b0 < 2^50`) and reduced through the
+/// prime's own fold constant: `2^50 ≡ 2^50 - p (mod p)`, so
+/// `digit ≡ a * (2^50 - p) + b0 (mod p)` — one exact `u128` remainder
+/// per digit (the 92-bit slice value itself never passes through `f64`:
+/// it exceeds binary64's exact range). One conditional subtraction
+/// canonicalizes; the tail past the operand's digits is zeroed.
+fn pack92(out: &mut [f64], src: &[Word], field: Field) {
+    let p = field.modulus_u64();
+    let d = u128::from((1u64 << 50) - p); // 2^50 mod p, the fold constant
+    let pu = u128::from(p);
+    let digits = ((src.len() as u64 * u64::from(Word::BITS) + 91) / 92) as usize;
+    let wb = u128::from(u64::from(Word::BITS));
+    for (i, coeff) in out.iter_mut().enumerate().take(digits) {
+        let bit = u128::from(i as u64) * 92;
+        let w = (bit / wb) as usize;
+        let off = (bit % wb) as u32;
+        // The 92-bit slice spans up to three words: 92 = (64 - off) +
+        // 64 + (off - 36) whenever off > 36, so the window over
+        // src[w..w + 3] is gathered and masked to 92 bits (the rest
+        // belongs to the next digit).
+        let s0 = u128::from(src[w]) >> off;
+        let s1 = u128::from(src.get(w + 1).copied().unwrap_or(0)) << (wb - u128::from(off));
+        let s2 = if off > 0 {
+            u128::from(src.get(w + 2).copied().unwrap_or(0)) << (wb * 2 - u128::from(off))
+        } else {
+            0
+        };
+        let digit = (s0 | s1 | s2) & ((u128::from(1u64) << 92) - 1);
+        let a = (digit >> 50) as u64; // < 2^42
+        let b0 = (digit & ((u128::from(1u64) << 50) - 1)) as u64; // < 2^50
+        let r = ((u128::from(a) * d) % pu + u128::from(b0)) as u64;
+        *coeff = if r >= p { (r - p) as f64 } else { r as f64 };
+    }
+    out[digits..].fill(0.0);
 }
 
 /// Pack whole 64-bit words as digits (`b = 64`) into canonical `[0, p)`
@@ -871,9 +971,14 @@ pub(crate) fn add_signed_product(
     let (twiddles, _mem) =
         mem.allocate_slice_fill::<f64>(transform::table_scratch_len(plan.len), 0.0);
 
-    let fields = [Field::P0, Field::P1, Field::P2];
-    let omega_list = [OMEGA0 as f64, OMEGA1 as f64, OMEGA2 as f64];
-    let omega_inv_list = [OMEGA_INV0 as f64, OMEGA_INV1 as f64, OMEGA_INV2 as f64];
+    let fields = [Field::P0, Field::P1, Field::P2, Field::P3];
+    let omega_list = [OMEGA0 as f64, OMEGA1 as f64, OMEGA2 as f64, OMEGA3 as f64];
+    let omega_inv_list = [
+        OMEGA_INV0 as f64,
+        OMEGA_INV1 as f64,
+        OMEGA_INV2 as f64,
+        OMEGA_INV3 as f64,
+    ];
 
     for (pi, field) in fields.into_iter().take(k).enumerate() {
         // Pack low digit first, zero-padding to the full transform length.
@@ -924,9 +1029,14 @@ pub(crate) fn square_into_zeroed(
     let (twiddles, _mem) =
         mem.allocate_slice_fill::<f64>(transform::table_scratch_len(plan.len), 0.0);
 
-    let fields = [Field::P0, Field::P1, Field::P2];
-    let omega_list = [OMEGA0 as f64, OMEGA1 as f64, OMEGA2 as f64];
-    let omega_inv_list = [OMEGA_INV0 as f64, OMEGA_INV1 as f64, OMEGA_INV2 as f64];
+    let fields = [Field::P0, Field::P1, Field::P2, Field::P3];
+    let omega_list = [OMEGA0 as f64, OMEGA1 as f64, OMEGA2 as f64, OMEGA3 as f64];
+    let omega_inv_list = [
+        OMEGA_INV0 as f64,
+        OMEGA_INV1 as f64,
+        OMEGA_INV2 as f64,
+        OMEGA_INV3 as f64,
+    ];
 
     for (pi, field) in fields.into_iter().take(k).enumerate() {
         pack_operand(work_a, a, plan.b, plan.len, field);
@@ -962,6 +1072,7 @@ fn garner_write_back(residues: &[u64], t: usize, k_primes: usize, b: u32, prod: 
     match k_primes {
         2 => garner_write_back_2(residues, t, b, prod),
         3 => garner_write_back_3(residues, t, b, prod),
+        4 => garner_write_back_4(residues, t, b, prod),
         _ => unreachable!("unsupported prime count"),
     }
 }
@@ -1096,6 +1207,142 @@ fn garner_three(r0: u64, r1: u64, r2: u64) -> [u64; 3] {
     };
     let w2 = ((t1 >> 64) as u64) + c1; // mid < 2^64: no carry into limb 2 beyond t1's
     [w0, w1, w2]
+}
+
+/// Four-prime Garner write-back (product below `P0 * P1 * P2 * P3 ~ 2^200`).
+///
+/// Incremental Garner extended by one layer over
+/// [`garner_write_back_3`]: `u3 = (r3 - x012 mod p3) * inv(p0*p1*p2) mod
+/// p3`, `ck = x012 + (p0*p1*p2) * u3`. The mod-`p3` steps run on lanes
+/// through [`Field::P3`], reducing the sub-products by their residuals
+/// `p0 - p3 = 100 * 2^31` and `p0 * p1 mod p3` ([`PM01_MOD_P3`]); the
+/// 200-bit reconstruction stays scalar in four limbs.
+fn garner_write_back_4(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
+    let field1 = Field::P1;
+    let field2 = Field::P2;
+    let field3 = Field::P3;
+    let inv01 = f64x8::splat(INV_P0_MOD_P1 as f64);
+    let pm2 = f64x8::splat((P0 - P2) as f64);
+    let c2 = f64x8::splat(INV_P01_MOD_P2 as f64);
+    let pm3 = f64x8::splat((P0 - P3) as f64);
+    let pm01 = f64x8::splat(PM01_MOD_P3 as f64);
+    let c3 = f64x8::splat(INV_P012_MOD_P3 as f64);
+
+    let mut k = 0;
+    while k + 8 <= t {
+        let r0v = load_residues(&residues[k..k + 8]);
+        let r1v = load_residues(&residues[t + k..t + k + 8]);
+        let r2v = load_residues(&residues[2 * t + k..2 * t + k + 8]);
+        let r3v = load_residues(&residues[3 * t + k..3 * t + k + 8]);
+        // First layer modulo p1.
+        let s1 = field1.addmod_lanes(r0v, f64x8::ZERO);
+        let d1 = field1.submod_lanes(r1v, s1);
+        let u1 = field1.mulmod_lanes(d1, inv01);
+        // Second layer modulo p2 (see `garner_write_back_3`).
+        let s2 = field2.addmod_lanes(r0v, f64x8::ZERO);
+        let u1c = field2.addmod_lanes(u1, f64x8::ZERO);
+        let x2 = field2.addmod_lanes(s2, field2.mulmod_lanes(pm2, u1c));
+        let d2 = field2.submod_lanes(r2v, x2);
+        let u2 = field2.mulmod_lanes(d2, c2);
+        // Third layer modulo p3: x012 = r0 + (p0 - p3) * u1
+        // + (p0 * p1 mod p3) * u2 (mod p3), every input canonicalized
+        // (u1 < p1 and u2 < p2 sit a hair above p3, and p0 < 2 * p3).
+        let s3 = field3.addmod_lanes(r0v, f64x8::ZERO);
+        let u1p = field3.addmod_lanes(u1, f64x8::ZERO);
+        let u2p = field3.addmod_lanes(u2, f64x8::ZERO);
+        let x3 = field3.addmod_lanes(s3, field3.mulmod_lanes(pm3, u1p));
+        let x3 = field3.addmod_lanes(x3, field3.mulmod_lanes(pm01, u2p));
+        let d3 = field3.submod_lanes(r3v, x3);
+        let u3 = field3.mulmod_lanes(d3, c3);
+        let u1_arr: [f64; 8] = u1.into();
+        let u2_arr: [f64; 8] = u2.into();
+        let u3_arr: [f64; 8] = u3.into();
+        for j in 0..8 {
+            write_digit4(
+                prod,
+                k + j,
+                residues[k + j],
+                u1_arr[j] as u64,
+                u2_arr[j] as u64,
+                u3_arr[j] as u64,
+                b,
+            );
+        }
+        k += 8;
+    }
+    for k in k..t {
+        let ck =
+            garner_four(residues[k], residues[t + k], residues[2 * t + k], residues[3 * t + k]);
+        crate::arch::shift_add::add_shifted_bits(prod, &ck, k as u64 * b as u64);
+    }
+}
+
+/// Reconstruct one four-prime coefficient
+/// `ck = r0 + p0 * u1 + (p0 * p1) * u2 + (p0 * p1 * p2) * u3` (`< 2^200`)
+/// into four little-endian limbs. Shared by the lane path's per-digit
+/// builder and the scalar tail.
+fn reconstruct4(r0: u64, u1: u64, u2: u64, u3: u64) -> [u64; 4] {
+    let x01 = u128::from(r0) + u128::from(P0) * u128::from(u1); // < 2^100
+    let p01 = u128::from(P0) * u128::from(P1); // < 2^100
+                                               // x012 = x01 + p01 * u2 (< 2^151), in three limbs.
+    let t0 = u128::from(p01 as u64) * u128::from(u2); // < 2^114
+    let t1 = u128::from((p01 >> 64) as u64) * u128::from(u2); // < 2^87
+    let (l0, c0) = {
+        let (sum, ov) = (x01 as u64).overflowing_add(t0 as u64);
+        (sum, u64::from(ov))
+    };
+    let mid = (x01 >> 64) + (t0 >> 64) + u128::from(c0); // < 2^51
+    let (l1, c1) = {
+        let (sum, ov) = (mid as u64).overflowing_add(t1 as u64);
+        (sum, u64::from(ov))
+    };
+    let l2 = ((mid >> 64) + (t1 >> 64) + u128::from(c1)) as u64; // < 2^24
+                                                                 // p012 = p01 * P2 (< 2^151), in three limbs.
+    let m0 = u128::from(p01 as u64) * u128::from(P2); // < 2^114
+    let m1t = u128::from((p01 >> 64) as u64) * u128::from(P2); // < 2^87
+    let m1w = (m0 >> 64) + m1t; // < 2^88
+    let m1 = m1w as u64;
+    let m2 = (m1w >> 64) as u64; // < 2^24
+                                 // ck = x012 + u3 * p012, accumulated region-wise in u128.
+    let r0v = u128::from(l0) + u128::from(u3) * (m0 & u64::MAX as u128);
+    let w0 = r0v as u64;
+    // u3 * p012 = u3*L0 + (u3*L1) << 64 + (u3*L2) << 128: each product
+    // spans two adjacent regions, and its high part travels through the
+    // previous region's carry — never added explicitly.
+    let r1v = u128::from(l1) + (r0v >> 64) + u128::from(u3) * u128::from(m1);
+    let w1 = r1v as u64;
+    let r2v = u128::from(l2) + (r1v >> 64) + u128::from(u3) * u128::from(m2);
+    let w2 = r2v as u64;
+    let w3 = (r2v >> 64) as u64;
+    [w0, w1, w2, w3]
+}
+
+/// One four-prime coefficient's lane-path write-back: the lane round's
+/// `u1`, `u2`, `u3` are canonical residues (exact in binary64), so the
+/// `as u64` casts recover them exactly.
+fn write_digit4(prod: &mut [Word], k: usize, r0: u64, u1: u64, u2: u64, u3: u64, b: u32) {
+    let limbs = reconstruct4(r0, u1, u2, u3);
+    crate::arch::shift_add::add_shifted_bits(prod, &limbs, k as u64 * b as u64);
+}
+
+/// Scalar four-prime Garner of one coefficient into four little-endian
+/// limbs (the scalar tail of [`garner_write_back_4`]). The mod-`p3`
+/// rounds ride the same residuals as the lane path — `x012 mod p3`
+/// never materializes its 151-bit value.
+fn garner_four(r0: u64, r1: u64, r2: u64, r3: u64) -> [u64; 4] {
+    let s1 = if r0 >= P1 { r0 - P1 } else { r0 };
+    let d1 = if r1 >= s1 { r1 - s1 } else { r1 + P1 - s1 };
+    let u1 = (u128::from(d1) * u128::from(INV_P0_MOD_P1) % u128::from(P1)) as u64;
+    let x2 = ((u128::from(r0) + u128::from(P0 - P2) * u128::from(u1)) % u128::from(P2)) as u64;
+    let d2 = if r2 >= x2 { r2 - x2 } else { r2 + P2 - x2 };
+    let u2 = (u128::from(d2) * u128::from(INV_P01_MOD_P2) % u128::from(P2)) as u64;
+    let x3 = ((u128::from(r0)
+        + u128::from(P0 - P3) * u128::from(u1)
+        + u128::from(PM01_MOD_P3) * u128::from(u2))
+        % u128::from(P3)) as u64;
+    let d3 = if r3 >= x3 { r3 - x3 } else { r3 + P3 - x3 };
+    let u3 = (u128::from(d3) * u128::from(INV_P012_MOD_P3) % u128::from(P3)) as u64;
+    reconstruct4(r0, u1, u2, u3)
 }
 
 /// Load eight little-endian u64 residues (all below 2^50, exact in f64)
@@ -1897,43 +2144,52 @@ mod tests {
             (30_000, 30_000),
             (32_000, 32_000),
             (32_768, 32_768),
+            (36_000, 36_000),
+            (40_000, 40_000),
+            (45_000, 45_000),
+            (47_000, 47_000),
+            (49_200, 49_200),
             (56_000, 56_000),
             (64_000, 64_000),
             (65_536, 65_536),
+            (65_600, 65_600),
         ] {
             let (a, b) = (words(na, 11), words(nb, 17));
             let plan2 = plan(na, nb, Op::Mul).expect("2-prime plan");
             let plan3 = plan_three_prime(na, nb, Op::Mul).expect("3-prime plan");
+            let plan4 = plan_four_prime(na, nb, Op::Mul).expect("4-prime plan");
             let layout = crate::memory::max_layout(
-                memory_requirement_plan(&plan2, na + nb),
-                memory_requirement_plan(&plan3, na + nb),
+                crate::memory::max_layout(
+                    memory_requirement_plan(&plan2, na + nb),
+                    memory_requirement_plan(&plan3, na + nb),
+                ),
+                memory_requirement_plan(&plan4, na + nb),
             );
-            let (mut t2, mut t3) = (f64::MAX, f64::MAX);
+            let mut times = [f64::MAX; 3];
             for round in 0..6 {
-                let mut alloc = MemoryAllocation::new(layout);
-                let mut memory = alloc.memory();
-                let mut c = vec![0 as Word; na + nb];
-                let t = Instant::now();
-                let _ = add_signed_product(&mut c, Positive, &a, &b, &plan2, &mut memory);
-                if round >= 1 {
-                    t2 = t2.min(t.elapsed().as_secs_f64() * 1e3);
-                }
-                let mut alloc = MemoryAllocation::new(layout);
-                let mut memory = alloc.memory();
-                let mut c = vec![0 as Word; na + nb];
-                let t = Instant::now();
-                let _ = add_signed_product(&mut c, Positive, &a, &b, &plan3, &mut memory);
-                if round >= 1 {
-                    t3 = t3.min(t.elapsed().as_secs_f64() * 1e3);
+                for (slot, p) in [&plan2, &plan3, &plan4].into_iter().enumerate() {
+                    let mut alloc = MemoryAllocation::new(layout);
+                    let mut memory = alloc.memory();
+                    let mut c = vec![0 as Word; na + nb];
+                    let t = Instant::now();
+                    let _ = add_signed_product(&mut c, Positive, &a, &b, p, &mut memory);
+                    if round >= 1 {
+                        times[slot] = times[slot].min(t.elapsed().as_secs_f64() * 1e3);
+                    }
                 }
             }
             println!(
-                "{na}x{nb}: 2p k={} L={} {t2:.3} ms | 3p k={} L={} {t3:.3} ms | 3p/2p {:.3}",
-                plan2.k,
+                "{}x{}: 2p L={} {:.3} ms | 3p L={} {:.3} ms ({:.3}x) | 4p L={} {:.3} ms ({:.3}x)",
+                na,
+                nb,
                 plan2.len,
-                plan3.k,
+                times[0],
                 plan3.len,
-                t3 / t2
+                times[1],
+                times[1] / times[0],
+                plan4.len,
+                times[2],
+                times[2] / times[0]
             );
         }
     }
@@ -1987,6 +2243,155 @@ mod tests {
         assert!(plan_three_prime(10, bound as usize, Op::Mul).is_some());
         assert!(plan_three_prime(bound as usize, bound as usize, Op::Mul).is_some());
         assert!(plan_three_prime(bound as usize + 1, bound as usize + 1, Op::Mul).is_none());
+    }
+
+    fn run_mul_4p(a: &[Word], b: &[Word]) -> Vec<Word> {
+        let plan = plan_four_prime(a.len(), b.len(), Op::Mul).expect("4-prime plan feasible");
+        let layout = memory_requirement_plan(&plan, a.len() + b.len());
+        let mut alloc = MemoryAllocation::new(layout);
+        let mut memory = alloc.memory();
+        let mut c = vec![0 as Word; a.len() + b.len()];
+        let carry = add_signed_product(&mut c, Sign::Positive, a, b, &plan, &mut memory);
+        assert_eq!(carry, 0);
+        c
+    }
+
+    #[test]
+    fn test_plan_four_prime_shapes() {
+        // 92-bit digits: digit counts at ceil(words * 64 / 92), pure
+        // power-of-two lengths, k = 4.
+        let p = plan_four_prime(2, 2, Op::Mul).unwrap();
+        assert_eq!((p.b, p.k, p.len), (92, 4, 4));
+        let p = plan_four_prime(1000, 1000, Op::Mul).unwrap();
+        assert_eq!((p.b, p.k, p.m, p.n), (92, 4, 696, 696));
+        assert_eq!(p.t, 1391);
+        assert_eq!(p.len, 2048);
+        // The coefficient bound caps the smaller operand at 65507 digits
+        // (94166 words); one word more overflows the 200-bit capacity.
+        let words_max = (u128::from(FOUR_PRIME_COEFF_BOUND) * 92 / 64) as usize;
+        assert!(
+            plan_four_prime(words_max, words_max, Op::Mul).is_some(),
+            "the bound's word count plans"
+        );
+        assert!(plan_four_prime(words_max + 1, words_max + 1, Op::Mul).is_none());
+        // Zero operands plan to nothing.
+        assert!(plan_four_prime(0, 5, Op::Mul).is_none());
+        assert!(plan_four_prime(5, 0, Op::Mul).is_none());
+    }
+
+    #[test]
+    fn test_four_prime_coeff_bound() {
+        // The hard-coded bound must equal the exact
+        // floor((P0*P1*P2*P3 - 1) / (2^92 - 1)^2), verified in u128 limb
+        // arithmetic: B * d <= C - 1 < (B + 1) * d with d = (2^92 - 1)^2.
+        // d = (2^92 - 1)^2 = 2^184 - 2^93 + 1, four limbs.
+        let d = mul_limbs(&[u64::MAX, (1u64 << 28) - 1], &[u64::MAX, (1u64 << 28) - 1]);
+        // C = P0 * P1 * P2 * P3, built by repeated limbs-times-prime (the
+        // same region pattern as `reconstruct4`).
+        let p01 = u128::from(P0) * u128::from(P1);
+        let m0 = u128::from(p01 as u64) * u128::from(P2);
+        let m1w = (m0 >> 64) + u128::from((p01 >> 64) as u64) * u128::from(P2);
+        let l = [m0 as u64, m1w as u64, (m1w >> 64) as u64];
+        let r0v = u128::from(l[0]) * u128::from(P3);
+        let r1v = u128::from(l[1]) * u128::from(P3) + (r0v >> 64);
+        let r2v = u128::from(l[2]) * u128::from(P3) + (r1v >> 64);
+        let c_limbs = [r0v as u64, r1v as u64, r2v as u64, (r2v >> 64) as u64];
+        let c_minus_1 = sub_one(c_limbs);
+        // B * d, four limbs (B < 2^16, d spans three limbs, d[3] = 0).
+        let p0 = u128::from(FOUR_PRIME_COEFF_BOUND) * u128::from(d[0]);
+        let p1 = u128::from(FOUR_PRIME_COEFF_BOUND) * u128::from(d[1]);
+        let p2 = u128::from(FOUR_PRIME_COEFF_BOUND) * u128::from(d[2]);
+        let r1 = (p0 >> 64) + p1;
+        let r2 = (r1 >> 64) + p2;
+        let bd = [p0 as u64, r1 as u64, r2 as u64, (r2 >> 64) as u64];
+        // compare limb-wise
+        let ge = |a: &[u64], b: &[u64]| -> bool {
+            for i in (0..a.len().max(b.len())).rev() {
+                let av = a.get(i).copied().unwrap_or(0);
+                let bv = b.get(i).copied().unwrap_or(0);
+                if av != bv {
+                    return av > bv;
+                }
+                if av > 0 || bv > 0 {
+                    // keep scanning
+                }
+            }
+            true // equal
+        };
+        println!("d   = {:?}", d);
+        println!("cm1 = {:?}", c_minus_1);
+        println!("bd  = {:?}", bd);
+        println!("bd1 = {:?}", bd);
+        assert!(ge(&c_minus_1, &bd), "B * d <= C - 1 must hold");
+        // (B + 1) * d = bd + d, four-limb addition.
+        let mut bd1 = [0u64; 4];
+        let mut carry = 0u128;
+        for i in 0..4 {
+            let s = u128::from(bd[i]) + u128::from(d[i]) + carry;
+            bd1[i] = s as u64;
+            carry = s >> 64;
+        }
+        assert!(ge(&bd1, &c_minus_1), "(B + 1) * d > C - 1 must hold");
+    }
+
+    /// (2-limb × 2-limb) product into four limbs.
+    fn mul_limbs(a: &[u64; 2], b: &[u64; 2]) -> [u64; 4] {
+        let mut out = [0u64; 4];
+        for i in 0..2 {
+            let mut carry = 0u128;
+            for j in 0..2 {
+                let t = u128::from(a[i]) * u128::from(b[j]) + u128::from(out[i + j]) + carry;
+                out[i + j] = t as u64;
+                carry = t >> 64;
+            }
+            out[i + 2] = carry as u64;
+        }
+        out
+    }
+
+    /// Subtract one from a little-endian limb slice (the value is > 0).
+    fn sub_one(mut v: [u64; 4]) -> [u64; 4] {
+        for limb in v.iter_mut() {
+            if *limb > 0 {
+                *limb -= 1;
+                break;
+            }
+            *limb = u64::MAX;
+        }
+        v
+    }
+
+    #[test]
+    fn test_four_prime_matches_schoolbook() {
+        let mut state = 0x5678_9abc_def0_1234u64;
+        // Length-boundary shapes, unbalanced shapes, and the lane-batch
+        // boundary; all far below the 92-bit capacity.
+        let shapes: &[(usize, usize)] = &[
+            (1, 1),
+            (2, 2),
+            (3, 5),
+            (16, 16),   // t = 21, len 32
+            (17, 17),   // t = 22, len 32
+            (64, 64),   // t = 91, len 128
+            (100, 37),  // unbalanced within one transform
+            (256, 129), // t = 268, len 512
+            (300, 300),
+            (1000, 700),
+            (1300, 900),
+        ];
+        for &(la, lb) in shapes {
+            let a = random_words(la, &mut state);
+            let b = random_words(lb, &mut state);
+            let got = run_mul_4p(&a, &b);
+            let expected = schoolbook_mul(&a, &b);
+            assert_eq!(got, words_from_digits(&expected), "4p mul {la}x{lb}");
+            // leading-zero high words must not matter
+            let mut a_padded = a.clone();
+            a_padded[la - 1] = 0;
+            let got = run_mul_4p(&a_padded, &b);
+            let expected = schoolbook_mul(&a_padded, &b);
+            assert_eq!(got, words_from_digits(&expected), "4p mul {la}x{lb} padded");
+        }
     }
 
     #[test]
