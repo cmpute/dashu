@@ -2006,16 +2006,40 @@ mod tests {
     /// PROTOTYPE measurement: the three-prime whole-word-packing path
     /// against the default dispatch, at the shapes the candidate targets —
     /// short sides over the two-prime limit of ~10.7K words, balanced and
-    /// chunked. Without the window this target's tier runs the two-prime
-    /// engine where its planner claims the shape and the Toom ladder
-    /// elsewhere (`default` names which).
+    /// chunked. The prototype is unwired: this target's tier runs the
+    /// two-prime engine where its window claims the shape and the Toom
+    /// ladder elsewhere (`default` names which).
     ///
     /// Run on the target machine with native codegen:
     /// ```sh
     /// RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
-    ///   --features fma-ntt,tuning --lib crossover_fma_ntt_three_prime \
+    ///   --features fma-ntt,tuning --lib mul::fma_ntt::tests::crossover_fma_ntt_three_prime \
     ///   -- --ignored --nocapture --exact
     /// ```
+    ///
+    /// # Verdict (AMD Ryzen 5 7535U, AVX2 with a fused multiply-add)
+    ///
+    /// | shape | three-prime | default | ratio |
+    /// |---|---:|---|---:|
+    /// | 11500² | 3.27 ms | 7.36 ms, ladder | 2.25x |
+    /// | 13000² | 3.33 ms | 8.43 ms, ladder | 2.53x |
+    /// | 22000² | 6.72 ms | 18.15 ms, ladder | 2.70x |
+    /// | 26000² | 6.82 ms | 21.88 ms, ladder | 3.21x |
+    /// | 49200² | 13.85 ms | 56.56 ms, ladder | 4.08x |
+    /// | 11000² | 3.27 ms | 2.41 ms, two-prime | 0.74x |
+    /// | 16384² | 3.44 ms | 4.68 ms, two-prime | 1.36x |
+    /// | 32800² | 13.51 ms | 9.48 ms, two-prime | 0.70x |
+    /// | 13000×52000 | 7.02 ms | 23.45 ms, chunked | 3.34x |
+    /// | 24576×73728 | 13.98 ms | 12.83 ms, chunked | 0.92x |
+    ///
+    /// Where the two-prime window declines the shape the three-prime engine
+    /// is 2.2-4x faster than the ladder that runs otherwise: a window may
+    /// take every such product whose transform fills at least 5/8. Where the
+    /// two-prime window claims the shape the balance is the machine's — up to
+    /// 43% slower right after a length doubling, up to 27% faster at the
+    /// perfectly filled lengths — so the window must not override it. In the
+    /// chunked band the plain three-prime convolution loses 6-17% on seven of
+    /// nine shapes (two wins: 16384×49152 and the 4:1 hole 13000×52000).
     #[test]
     #[ignore]
     #[allow(clippy::let_underscore_must_use)]
