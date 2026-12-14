@@ -27,7 +27,8 @@ use core::mem;
 
 use super::helpers;
 use field::banked::{
-    INV_P012_MOD_P3, INV_P01_MOD_P2, OMEGA2, OMEGA3, OMEGA_INV2, OMEGA_INV3, P2, P3,
+    INV_P012_MOD_P3, INV_P01_MOD_P2, OMEGA2, OMEGA3, OMEGA4, OMEGA5, OMEGA6, OMEGA7, OMEGA_INV2,
+    OMEGA_INV3, OMEGA_INV4, OMEGA_INV5, OMEGA_INV6, OMEGA_INV7, P2, P3,
 };
 use field::{Field, INV_P0_MOD_P1, OMEGA0, OMEGA1, OMEGA_INV0, OMEGA_INV1, P0, P1};
 use wide::f64x8;
@@ -238,6 +239,29 @@ fn three_prime_coeff_bound() -> u64 {
 /// layer (computed offline; pinned by `test_four_prime_coeff_bound`).
 const PM01_MOD_P3: u64 = 713_719_720_438_668;
 
+/// The fields of every supported pipeline, in prime order; balanced
+/// candidates take the first `k` entries. Never index past a plan's `k`.
+const FIELDS: [Field; 8] = [
+    Field::P0,
+    Field::P1,
+    Field::P2,
+    Field::P3,
+    Field::P4,
+    Field::P5,
+    Field::P6,
+    Field::P7,
+];
+
+/// The order-`2^32` roots of [`FIELDS`] (forward direction).
+const OMEGAS: [u64; 8] = [
+    OMEGA0, OMEGA1, OMEGA2, OMEGA3, OMEGA4, OMEGA5, OMEGA6, OMEGA7,
+];
+
+/// The inverses of [`OMEGAS`].
+const OMEGA_INVS: [u64; 8] = [
+    OMEGA_INV0, OMEGA_INV1, OMEGA_INV2, OMEGA_INV3, OMEGA_INV4, OMEGA_INV5, OMEGA_INV6, OMEGA_INV7,
+];
+
 /// Select the transform parameters for a four-prime plan
 /// (`P0 * P1 * P2 * P3 ~ 2^200`), or `None` when the smaller operand
 /// overflows that capacity.
@@ -313,6 +337,53 @@ fn four_prime_digit_bound(b: u32) -> u64 {
     let r2v = u128::from(l[2]) * u128::from(P3) + (r1v >> 64);
     debug_assert!((168..=184u32).contains(&(2 * b)));
     ((r1v >> (2 * b - 64)) + (r2v >> (2 * b - 128))) as u64
+}
+
+/// The smaller-operand digit bound of the eight-prime capacity
+/// `C = P0*..*P7 ~ 2^400` at the fixed 192-bit packing width: the exact
+/// `floor((C - 1) / (2^192 - 1)^2) = floor(C / 2^384)` (the two agree
+/// here — pinned by `test_eight_prime_coeff_bound`), i.e. 65166 digits =
+/// 195498 words.
+#[allow(dead_code)]
+const EIGHT_PRIME_COEFF_BOUND: u64 = 65_166;
+
+/// Select the transform parameters for an eight-prime plan
+/// (`P0 * .. * P7 ~ 2^400`), or `None` when the smaller operand overflows
+/// that capacity.
+///
+/// Digits are whole 192-bit slices (three 64-bit words): each packs
+/// through four exact 48-bit halves ([`pack192`]), and the 400-bit
+/// coefficient bound (`t < 2^17` digits) is far below `MAX_LEN_POINTS`.
+/// Multiplication only (the squaring table is not calibrated); lengths
+/// come from [`plan_len`], both families available on every prime.
+#[allow(dead_code)]
+pub(crate) fn plan_eight_prime(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
+    if la_words == 0 || lb_words == 0 || op != Op::Mul {
+        return None;
+    }
+    let bits = u64::from(Word::BITS);
+    let m = (la_words as u64 * bits + 191) / 192;
+    let n = (lb_words as u64 * bits + 191) / 192;
+    if m.min(n) > EIGHT_PRIME_COEFF_BOUND {
+        return None;
+    }
+    let t = m.checked_add(n)?.checked_sub(1)?;
+    if t > MAX_LEN_POINTS {
+        return None;
+    }
+    let len = plan_len(t)? as u64;
+    if len > MAX_LEN_POINTS {
+        return None;
+    }
+    Some(Plan {
+        b: 192,
+        m: m as usize,
+        n: n as usize,
+        t: t as usize,
+        len: len as usize,
+        k: 8,
+        op,
+    })
 }
 
 /// Select the transform parameters for a three-prime plan
@@ -887,6 +958,8 @@ fn pack_operand(out: &mut [f64], src: &[Word], b: u32, len: usize, field: Field)
         pack64(out, src, field);
     } else if b == 92 {
         pack92(out, src, field);
+    } else if b == 192 {
+        pack192(out, src, field);
     } else {
         // The two-prime planner's narrow widths (40..45): plain
         // bit-slicing, exact in binary64 well past 53 bits of range.
@@ -928,10 +1001,10 @@ fn pack92(out: &mut [f64], src: &[Word], field: Field) {
         let digit = (s0 | s1 | s2) & ((u128::from(1u64) << 92) - 1);
         let a = (digit >> 50) as u64; // < 2^42
         let mut b0 = (digit & ((u128::from(1u64) << 50) - 1)) as u64; // < 2^50
-        // The low 50 bits can already reach `p` (they are whole words'
-        // worth of bits, and `p < 2^50`), so reduce them before the add:
-        // `(a·d) mod p + b0` without this reaches `~2.06p`, past what one
-        // conditional subtraction canonicalizes.
+                                                                      // The low 50 bits can already reach `p` (they are whole words'
+                                                                      // worth of bits, and `p < 2^50`), so reduce them before the add:
+                                                                      // `(a·d) mod p + b0` without this reaches `~2.06p`, past what one
+                                                                      // conditional subtraction canonicalizes.
         if b0 >= p {
             b0 -= p;
         }
@@ -973,6 +1046,281 @@ fn pack64(out: &mut [f64], words: &[Word], field: Field) {
     out[words.len()..].fill(0.0);
 }
 
+/// The direct-CRT inverses of the eight-prime reconstruction:
+/// `C_i = (P / p_i)^-1 mod p_i` with `P = P0*..*P7` (`test_eight_prime_coeff_bound`
+/// pins the product). The lane round of [`crt_write_back_8`] multiplies each
+/// prime's residues by its own `C_i`.
+#[allow(dead_code)]
+const CRT_CI: [u64; 8] = [
+    690_121_737_192_675,
+    882_359_421_331_524,
+    839_193_379_441_390,
+    1_031_429_211_053_600,
+    430_221_365_331_252,
+    1_037_794_405_160_567,
+    445_927_448_177_665,
+    268_849_088_963_109,
+];
+
+/// `Q_i = P / p_i` in six little-endian limbs (all below `2^400`, so the
+/// mixed-radix products of [`crt_write_back_8`] fit its accumulator).
+#[allow(dead_code)]
+const CRT_Q_LIMBS: [[u64; 6]; 8] = [
+    [
+        7874994335907841,
+        10649889303870402204,
+        13826595049966293343,
+        9602096216639135325,
+        1062247284231985891,
+        1067742634,
+    ],
+    [
+        7875020105711617,
+        17069227852039015590,
+        5062910359711365138,
+        973268260186484129,
+        9563713548263051548,
+        1067767074,
+    ],
+    [
+        7875213379239937,
+        13556712260666414824,
+        9472242822100132859,
+        11665630593585449466,
+        11902872343326125772,
+        1067950413,
+    ],
+    [
+        7875934933745665,
+        25726345333001536,
+        5428902920350486735,
+        2288915436987878953,
+        6656912424213545037,
+        1068635436,
+    ],
+    [
+        7875960703549441,
+        2780178911961625998,
+        15813251837993068065,
+        4884846444117202495,
+        13124898837881604592,
+        1068659917,
+    ],
+    [
+        7876179746881537,
+        5655478217554294656,
+        14253366386369693064,
+        14278372250100723579,
+        9015639174527886701,
+        1068868054,
+    ],
+    [
+        7876257056292865,
+        8233163871762266438,
+        17603977612016909069,
+        11956249882985011725,
+        16346641115869083817,
+        1068941533,
+    ],
+    [
+        7876308595900417,
+        5828450973111554354,
+        1840310207224778302,
+        10955588847538073436,
+        14092565157301229052,
+        1068990525,
+    ],
+];
+
+/// `P = P0*..*P7` in seven little-endian limbs, with `2P` and `4P` — the
+/// reductions of [`crt_write_back_8`]'s accumulator (`S < 8P < 2^403`).
+#[allow(dead_code)]
+const CRT_P_LIMBS: [u64; 7] = [
+    9000838408175617,
+    5381067533490174248,
+    12824593978223759982,
+    16432566759656052169,
+    12593845488370585401,
+    11190953957140457253,
+    65166,
+];
+
+/// `2P` in seven little-endian limbs.
+#[allow(dead_code)]
+const CRT_2P_LIMBS: [u64; 7] = [
+    18001676816351234,
+    10762135066980348496,
+    7202443882737968348,
+    14418389445602552723,
+    6740946903031619187,
+    3935163840571362891,
+    130333,
+];
+
+/// `4P` in seven little-endian limbs.
+#[allow(dead_code)]
+const CRT_4P_LIMBS: [u64; 7] = [
+    36003353632702468,
+    3077526060251145376,
+    14404887765475936697,
+    10390034817495553830,
+    13481893806063238375,
+    7870327681142725782,
+    260666,
+];
+
+/// Pack 192-bit digits (three whole words) into canonical `[0, p)`
+/// residues, for the eight-prime capacity.
+///
+/// Digit `i` is the 192-bit slice `[(192i), (192i + 192))` of the
+/// little-endian operand, split into four 48-bit halves `d0..d3` — all
+/// exact in binary64 and below every prime — reduced as
+/// `d0 + d1 * 2^48 + d2 * 2^96 + d3 * 2^144 (mod p)` through [`Field`]'s
+/// canonical multiply-adds (the full slice value exceeds binary64's exact
+/// range, and the fold constants `2^(48j) mod p` have no small form).
+fn pack192(out: &mut [f64], src: &[Word], field: Field) {
+    // 2^(48j) mod p: computed per call (one 48-bit square-and-multiply
+    // each), off the hot loop.
+    let p = field.modulus_u64();
+    let r1 = pow_mod(1u64 << 48, 1, p);
+    let r2 = pow_mod(1u64 << 48, 2, p);
+    let r3 = pow_mod(1u64 << 48, 3, p);
+    let stride = (192 / u64::from(Word::BITS)) as usize; // 3 at the only supported width
+    debug_assert_eq!(stride, 3);
+    let stride = stride as usize;
+    let digits = (src.len() + stride - 1) / stride;
+    let r1f = r1 as f64;
+    let r2f = r2 as f64;
+    let r3f = r3 as f64;
+    for (i, coeff) in out.iter_mut().enumerate().take(digits) {
+        let w = i * stride;
+        let x0 = u64::from(src[w]);
+        let x1 = u64::from(src.get(w + 1).copied().unwrap_or(0));
+        let x2 = u64::from(src.get(w + 2).copied().unwrap_or(0));
+        let d0 = x0 & ((1u64 << 48) - 1);
+        let d1 = (x0 >> 48) | ((x1 & ((1u64 << 32) - 1)) << 16);
+        let d2 = (x1 >> 32) | ((x2 & ((1u64 << 16) - 1)) << 32);
+        let d3 = x2 >> 16;
+        let mut r = field.addmod(field.mulmod(d1 as f64, r1f), d0 as f64);
+        r = field.addmod(r, field.mulmod(d2 as f64, r2f));
+        r = field.addmod(r, field.mulmod(d3 as f64, r3f));
+        *coeff = field.to_u64(r) as f64;
+    }
+    out[digits..].fill(0.0);
+}
+
+/// `base^e mod p` by square-and-multiply (u128 intermediates), for the
+/// per-call fold constants of [`pack192`].
+fn pow_mod(mut base: u64, mut e: u64, p: u64) -> u64 {
+    let mut acc: u128 = 1;
+    base %= p;
+    while e > 0 {
+        if e & 1 == 1 {
+            acc = acc * u128::from(base) % u128::from(p);
+        }
+        base = (u128::from(base) * u128::from(base) % u128::from(p)) as u64;
+        e >>= 1;
+    }
+    acc as u64
+}
+
+/// Direct eight-prime CRT write-back (product below `P0*..*P7 ~ 2^400`).
+///
+/// The seven serial Garner layers of the smaller pipelines are replaced by
+/// the direct formula: `u_i = r_i * C_i mod p_i` (one lane multiply per
+/// prime over eight consecutive coefficients), then
+/// `S = sum_i u_i * Q_i` in a seven-limb accumulator (`S < 8P < 2^403`),
+/// reduced by the conditional subtractions of `4P`, `2P` and `P`. Under
+/// the capacity bound the result is the coefficient itself (below
+/// `2^192`), shifted into `prod` at its digit bit offset with carry
+/// ripple.
+fn crt_write_back_8(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
+    debug_assert!(residues.len() >= 8 * t);
+    debug_assert_eq!(b, 192);
+    let mut j = 0;
+    while j + 8 <= t {
+        // u_i for the coefficients j..j+8: one lane multiply per prime.
+        let mut u = [[0u64; 8]; 8];
+        for (i, field) in FIELDS.iter().enumerate() {
+            let rv = load_residues(&residues[i * t + j..i * t + j + 8]);
+            let uv = field.mulmod_lanes(rv, f64x8::splat(CRT_CI[i] as f64));
+            let arr: [f64; 8] = uv.into();
+            for (jj, &x) in arr.iter().enumerate() {
+                u[i][jj] = field.to_u64(x);
+            }
+        }
+        for jj in 0..8 {
+            // transpose: coefficient jj's eight per-prime values
+            let mut ui = [0u64; 8];
+            for (i, uprime) in u.iter().enumerate() {
+                ui[i] = uprime[jj];
+            }
+            write_crt8_digit(prod, j + jj, &ui, b);
+        }
+        j += 8;
+    }
+    for j in j..t {
+        let mut u = [0u64; 8];
+        for (i, field) in FIELDS.iter().enumerate() {
+            let uv = field.mulmod(residues[i * t + j] as f64, CRT_CI[i] as f64);
+            u[i] = field.to_u64(uv);
+        }
+        write_crt8_digit(prod, j, &u, b);
+    }
+}
+
+/// Reconstruct one coefficient from its eight `u_i = r_i * C_i mod p_i`
+/// values and shift it into `prod` at digit `k`'s bit offset.
+fn write_crt8_digit(prod: &mut [Word], k: usize, u: &[u64; 8], b: u32) {
+    let mut acc = [0u64; 7];
+    for (qi, &ui) in CRT_Q_LIMBS.iter().zip(u) {
+        // acc += ui * qi (ui < 2^50, qi spans six limbs; the running total
+        // stays below 8P < 2^403, so the top limb never overflows)
+        let mut carry: u128 = 0;
+        for k in 0..6 {
+            let cur = u128::from(acc[k]) + u128::from(ui) * u128::from(qi[k]) + carry;
+            acc[k] = cur as u64;
+            carry = cur >> 64;
+        }
+        let cur = u128::from(acc[6]) + carry;
+        acc[6] = cur as u64;
+        debug_assert_eq!(cur >> 64, 0);
+    }
+    for limbs in [CRT_4P_LIMBS, CRT_2P_LIMBS, CRT_P_LIMBS] {
+        if ge_limbs(&acc, &limbs) {
+            sub_limbs_in_place(&mut acc, &limbs);
+        }
+    }
+    // The coefficient is the raw convolution sum (up to
+    // `min(m, n) * (2^192 - 1)^2`, far past `2^192`): shift in all seven
+    // limbs — the carry ripple past the digit's three words forms the
+    // product's high words, exactly like the other pipelines' write-backs.
+    crate::arch::shift_add::add_shifted_bits(prod, &acc, k as u64 * u64::from(b));
+}
+
+/// Seven-limb little-endian comparison `a >= b`.
+fn ge_limbs(a: &[u64; 7], b: &[u64; 7]) -> bool {
+    for k in (0..7).rev() {
+        if a[k] != b[k] {
+            return a[k] > b[k];
+        }
+    }
+    true
+}
+
+/// Seven-limb little-endian subtraction `a -= b` (requires `a >= b`).
+fn sub_limbs_in_place(a: &mut [u64; 7], b: &[u64; 7]) {
+    let mut borrow = 0u64;
+    for (ak, &bk) in a.iter_mut().zip(b) {
+        let cur = u128::from(*ak)
+            .wrapping_sub(u128::from(bk))
+            .wrapping_sub(u128::from(borrow));
+        *ak = cur as u64;
+        borrow = ((cur >> 64) & 1) as u64;
+    }
+    debug_assert_eq!(borrow, 0);
+}
+
 /// `c += sign * a * b` under the given plan (a and b as presented to
 /// [`plan`]; leading zero words are tolerated and count conservatively).
 ///
@@ -1007,22 +1355,13 @@ pub(crate) fn add_signed_product(
     let (twiddles, _mem) =
         mem.allocate_slice_fill::<f64>(transform::table_scratch_len(plan.len), 0.0);
 
-    let fields = [Field::P0, Field::P1, Field::P2, Field::P3];
-    let omega_list = [OMEGA0 as f64, OMEGA1 as f64, OMEGA2 as f64, OMEGA3 as f64];
-    let omega_inv_list = [
-        OMEGA_INV0 as f64,
-        OMEGA_INV1 as f64,
-        OMEGA_INV2 as f64,
-        OMEGA_INV3 as f64,
-    ];
-
-    for (pi, field) in fields.into_iter().take(k).enumerate() {
+    for (pi, field) in FIELDS.iter().enumerate().take(k) {
         // Pack low digit first, zero-padding to the full transform length.
-        pack_operand(work_a, a, plan.b, plan.len, field);
-        pack_operand(work_b, b, plan.b, plan.len, field);
-        transform::forward_pair(work_a, work_b, plan.len, field, omega_list[pi], twiddles);
-        transform::pointwise_mul(work_a, work_b, plan.len, field);
-        transform::inverse(work_a, plan.len, field, omega_inv_list[pi], twiddles);
+        pack_operand(work_a, a, plan.b, plan.len, *field);
+        pack_operand(work_b, b, plan.b, plan.len, *field);
+        transform::forward_pair(work_a, work_b, plan.len, *field, OMEGAS[pi] as f64, twiddles);
+        transform::pointwise_mul(work_a, work_b, plan.len, *field);
+        transform::inverse(work_a, plan.len, *field, OMEGA_INVS[pi] as f64, twiddles);
         // Cyclic convolution of zero-padded digits: coefficients at or past
         // `t` are exactly zero (i + j <= t - 1 < len never wraps).
         debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
@@ -1065,20 +1404,11 @@ pub(crate) fn square_into_zeroed(
     let (twiddles, _mem) =
         mem.allocate_slice_fill::<f64>(transform::table_scratch_len(plan.len), 0.0);
 
-    let fields = [Field::P0, Field::P1, Field::P2, Field::P3];
-    let omega_list = [OMEGA0 as f64, OMEGA1 as f64, OMEGA2 as f64, OMEGA3 as f64];
-    let omega_inv_list = [
-        OMEGA_INV0 as f64,
-        OMEGA_INV1 as f64,
-        OMEGA_INV2 as f64,
-        OMEGA_INV3 as f64,
-    ];
-
-    for (pi, field) in fields.into_iter().take(k).enumerate() {
-        pack_operand(work_a, a, plan.b, plan.len, field);
-        transform::forward(work_a, plan.len, field, omega_list[pi], twiddles);
-        transform::pointwise_sqr(work_a, plan.len, field);
-        transform::inverse(work_a, plan.len, field, omega_inv_list[pi], twiddles);
+    for (pi, field) in FIELDS.iter().enumerate().take(k) {
+        pack_operand(work_a, a, plan.b, plan.len, *field);
+        transform::forward(work_a, plan.len, *field, OMEGAS[pi] as f64, twiddles);
+        transform::pointwise_sqr(work_a, plan.len, *field);
+        transform::inverse(work_a, plan.len, *field, OMEGA_INVS[pi] as f64, twiddles);
         debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
         for (kk, slot) in residues[pi * plan.t..(pi + 1) * plan.t]
             .iter_mut()
@@ -1109,6 +1439,7 @@ fn garner_write_back(residues: &[u64], t: usize, k_primes: usize, b: u32, prod: 
         2 => garner_write_back_2(residues, t, b, prod),
         3 => garner_write_back_3(residues, t, b, prod),
         4 => garner_write_back_4(residues, t, b, prod),
+        8 => crt_write_back_8(residues, t, b, prod),
         _ => unreachable!("unsupported prime count"),
     }
 }
@@ -1401,6 +1732,7 @@ mod tests {
     use alloc::vec;
     #[cfg(not(feature = "std"))]
     use alloc::vec::Vec;
+    use field::banked::{P4, P5, P6, P7};
 
     /// Reference schoolbook product as little-endian 64-bit digits (each
     /// u128 entry is kept below 2^64, so `words_from_digits` is lossless).
@@ -2582,8 +2914,8 @@ mod tests {
                     if b0 >= p {
                         b0 -= p;
                     }
-                    let want = ((u128::from(a) * u128::from(d) % u128::from(p))
-                        + u128::from(b0)) as u64;
+                    let want =
+                        ((u128::from(a) * u128::from(d) % u128::from(p)) + u128::from(b0)) as u64;
                     let want = if want >= p { want - p } else { want };
                     assert_eq!(r, want as f64, "pack92 digit {i}");
                     assert!(r < p as f64);
@@ -2608,6 +2940,154 @@ mod tests {
                 assert!(out64[0] < p as f64);
             }
         }
+    }
+
+    fn run_mul_8p(a: &[Word], b: &[Word]) -> Vec<Word> {
+        let plan = plan_eight_prime(a.len(), b.len(), Op::Mul).expect("8-prime plan feasible");
+        let layout = memory_requirement_plan(&plan, a.len() + b.len());
+        let mut alloc = MemoryAllocation::new(layout);
+        let mut memory = alloc.memory();
+        let mut c = vec![0 as Word; a.len() + b.len()];
+        let carry = add_signed_product(&mut c, Sign::Positive, a, b, &plan, &mut memory);
+        assert_eq!(carry, 0);
+        c
+    }
+
+    /// Forced eight-prime multiplication against schoolbook: small and
+    /// boundary shapes (every `t % 8` remainder rides the scalar CRT
+    /// tail), unbalanced shapes, all-ones operands, and leading-zero
+    /// high words.
+    #[test]
+    fn test_eight_prime_matches_schoolbook() {
+        let mut state = 0x8bad_f00d_5eed_c0deu64;
+        let shapes: &[(usize, usize)] = &[
+            (1, 1),
+            (2, 2),
+            (3, 5),
+            (6, 6),   // digit boundary: m = n = 2, t = 3
+            (7, 7),   // m = n = 3 (partial top digit)
+            (16, 16), // t = 10
+            (31, 17), // unbalanced within one transform
+            (64, 64),
+            (100, 37),
+            (256, 129),
+            (300, 300),
+            (1000, 700),
+        ];
+        for &(la, lb) in shapes {
+            let a = random_words(la, &mut state);
+            let b = random_words(lb, &mut state);
+            let got = run_mul_8p(&a, &b);
+            let expected = schoolbook_mul(&a, &b);
+            assert_eq!(got, words_from_digits(&expected), "8p mul {la}x{lb}");
+            // leading-zero high words must not matter
+            let mut a_padded = a.clone();
+            a_padded[la - 1] = 0;
+            let got = run_mul_8p(&a_padded, &b);
+            let expected = schoolbook_mul(&a_padded, &b);
+            assert_eq!(got, words_from_digits(&expected), "8p mul {la}x{lb} padded");
+        }
+        // all-ones operands stress the coefficient carry chains
+        for &(la, lb) in &[(6usize, 6usize), (16, 16), (70, 35)] {
+            let a = vec![Word::MAX; la];
+            let b = vec![Word::MAX; lb];
+            let got = run_mul_8p(&a, &b);
+            assert_eq!(got, words_from_digits(&schoolbook_mul(&a, &b)), "8p ones {la}x{lb}");
+        }
+    }
+
+    /// The eight-prime plan's shape arithmetic at fixed widths: whole
+    /// 192-bit digits (three words), the mixed-radix length for small
+    /// shapes, and the capacity boundary.
+    #[test]
+    fn test_plan_eight_prime_shapes() {
+        use field::banked::{P4 as _, P5 as _, P6 as _, P7 as _};
+        let p = plan_eight_prime(3, 3, Op::Mul).unwrap();
+        assert_eq!((p.b, p.k, p.m, p.n, p.t), (192, 8, 1, 1, 1));
+        let p = plan_eight_prime(1000, 1000, Op::Mul).unwrap();
+        assert_eq!((p.b, p.k, p.m, p.n), (192, 8, 334, 334));
+        assert_eq!(p.t, 667);
+        assert_eq!(p.len, 768); // 3 * 256: the mixed length over t = 667
+        let p = plan_eight_prime(100_000, 100_000, Op::Mul).unwrap();
+        assert_eq!((p.m, p.n), (33_334, 33_334)); // ceil(100000/3)
+        assert_eq!(p.t, 66_667);
+        assert_eq!(p.len, 98_304); // 3 * 32768: the mixed length wins here
+                                   // squares are rejected (the squaring table is not calibrated)
+        assert!(plan_eight_prime(100, 100, Op::Sqr).is_none());
+        // capacity boundary: 65166 digits = 195498 words admit, one word
+        // more is refused (the bound is digits-exact here)
+        let words_max = (EIGHT_PRIME_COEFF_BOUND * 192 / 64) as usize;
+        assert_eq!(words_max, 195_498);
+        assert!(plan_eight_prime(words_max, words_max, Op::Mul).is_some());
+        assert!(plan_eight_prime(words_max + 1, words_max + 1, Op::Mul).is_none());
+    }
+
+    /// The 192-bit capacity bound must equal the exact
+    /// `floor((C - 1) / (2^192 - 1)^2)` and `floor(C / 2^384)`: recomputed
+    /// in limb arithmetic, mirroring `test_four_prime_coeff_bound`.
+    #[test]
+    fn test_eight_prime_coeff_bound() {
+        // C = P0 * .. * P7 built by repeated limb-times-prime products
+        // (little-endian; the product spans 401 bits, seven limbs).
+        let primes = [P0, P1, P2, P3, P4, P5, P6, P7];
+        let mut c = [0u64; 7];
+        c[0] = 1;
+        for &prime in &primes {
+            let mut carry: u128 = 0;
+            for limb in c.iter_mut() {
+                let cur = u128::from(*limb) * u128::from(prime) + carry;
+                *limb = cur as u64;
+                carry = cur >> 64;
+            }
+            assert_eq!(carry, 0, "product overflows the 7-limb bound");
+        }
+        // floor(C / 2^384) is the top limb alone.
+        assert_eq!(c[6], EIGHT_PRIME_COEFF_BOUND);
+        assert_eq!(c[6] * 192 / 64, 195_498);
+        // The bound is also the exact floor((C - 1) / (2^192 - 1)^2):
+        // verify B * d <= C - 1 < (B + 1) * d with d = (2^192 - 1)^2 =
+        // 2^384 - 2^65 + 1, in eight limbs.
+        let d = [1u64, 1u64 << 63, 0, 0, 0, 0, 1, 0];
+        let mul_bound = |s: u64| -> [u64; 8] {
+            let mut out = [0u64; 8];
+            for k in 0..7 {
+                let cur = u128::from(out[k]) + u128::from(s) * u128::from(d[k]);
+                out[k] = cur as u64;
+                let mut carry = cur >> 64;
+                let mut m = k + 1;
+                while carry != 0 && m < 8 {
+                    let cur2 = u128::from(out[m]) + carry;
+                    out[m] = cur2 as u64;
+                    carry = cur2 >> 64;
+                    m += 1;
+                }
+                assert!(carry == 0 || m < 8);
+            }
+            out
+        };
+        let ge = |a: &[u64], b: &[u64]| -> bool {
+            for i in (0..a.len().max(b.len())).rev() {
+                let av = a.get(i).copied().unwrap_or(0);
+                let bv = b.get(i).copied().unwrap_or(0);
+                if av != bv {
+                    return av > bv;
+                }
+            }
+            true
+        };
+        let mut c_minus_1 = [0u64; 8];
+        c_minus_1[..7].copy_from_slice(&c);
+        for limb in c_minus_1.iter_mut() {
+            if *limb != 0 {
+                *limb -= 1;
+                break;
+            }
+            *limb = u64::MAX;
+        }
+        let bd = mul_bound(EIGHT_PRIME_COEFF_BOUND);
+        assert!(ge(&c_minus_1, &bd), "B * d exceeds C - 1");
+        let bd1 = mul_bound(EIGHT_PRIME_COEFF_BOUND + 1);
+        assert!(!ge(&c_minus_1, &bd1), "(B + 1) * d fits below C - 1");
     }
 
     #[test]
