@@ -533,6 +533,111 @@ pub(crate) struct ChunkedPlan {
     pub(crate) chunk_words: usize,
 }
 
+impl ChunkedPlan {
+    /// The pipeline's prime count: the 192-bit width is the eight-prime
+    /// plan, every other width the two-prime one.
+    pub(crate) fn primes(&self) -> usize {
+        if self.b == 192 {
+            8
+        } else {
+            2
+        }
+    }
+}
+
+/// Select the transform parameters for an eight-prime chunked
+/// multiplication, or `None` when no whole-divisor chunking fits.
+///
+/// Only chunk widths that divide the long operand are considered (no
+/// tail re-dispatch): the tail's own dispatch cost and the recursive
+/// budget it needs stay on the two-prime planner's side. The candidate
+/// lengths enumerate both families up to the convolution of one
+/// `2 * lb` chunk (a shorter chunk never needs more points); per length
+/// the chunk width is `2 * lb`, the length's full capacity
+/// `3 * (len - n + 1)` words, and the aligned equal split of `la` when
+/// it divides. Scoring is `8 * (1 + 2F) * transform_mulmods(len)` (the
+/// short operand's forward transform once plus a forward/inverse pair
+/// per full chunk, eight primes in total) — no tail term, `R = 0` by
+/// construction. The short side must fit the eight-prime capacity.
+#[allow(dead_code)]
+pub(crate) fn plan_chunked_8(la: usize, lb: usize) -> Option<ChunkedPlan> {
+    if la == 0 || lb == 0 || la < 3 * lb {
+        return None;
+    }
+    let word_bits = u64::from(Word::BITS);
+    let (la64, lb64) = (la as u64, lb as u64);
+    let n = (lb64 * word_bits + 191) / 192;
+    if n > EIGHT_PRIME_COEFF_BOUND {
+        return None;
+    }
+    let m_base = (2 * lb64 * word_bits + 191) / 192;
+    let t_base = m_base.checked_add(n)?.checked_sub(1)?;
+    if t_base > MAX_LEN_POINTS {
+        return None;
+    }
+    let len_max = plan_len(t_base)? as u64;
+
+    let mut best: Option<(u64, ChunkedPlan)> = None;
+    let mut consider = |len: u64, chunk: u64| -> Option<()> {
+        if chunk < lb64 || chunk > la64 || la64 % chunk != 0 {
+            return None; // whole-divisor chunks only
+        }
+        let m = (chunk * word_bits + 191) / 192;
+        let t = m.checked_add(n)?.checked_sub(1)?;
+        if t > len {
+            return None;
+        }
+        let fulls = la64 / chunk;
+        let score = 8u64
+            .saturating_mul(1u64.saturating_add(2u64.saturating_mul(fulls)))
+            .saturating_mul(transform_mulmods(len as usize));
+        let plan = ChunkedPlan {
+            b: 192,
+            m: m as usize,
+            n: n as usize,
+            t: t as usize,
+            len: len as usize,
+            chunk_words: chunk as usize,
+        };
+        let better = match &best {
+            None => true,
+            Some((bs, bp)) => score < *bs || (score == *bs && plan.chunk_words > bp.chunk_words),
+        };
+        if better {
+            best = Some((score, plan));
+        }
+        Some(())
+    };
+
+    let mut p2 = 2u64;
+    let mut p3 = 6u64;
+    loop {
+        let len = p2.min(p3);
+        if len > len_max {
+            break;
+        }
+        if len + 1 >= n {
+            // Maximum words one chunk may hold at this length (three
+            // words per 192-bit digit).
+            let cap = (len + 1 - n) * 3;
+            let _ = consider(len, 2 * lb64);
+            let _ = consider(len, cap);
+            // Aligned split: the chunk count that fits the length's
+            // capacity, rounding UP so the single-chunk split (cap >= la)
+            // is included.
+            let fulls = (la64 + cap - 1) / cap;
+            let _ = consider(len, la64 / fulls);
+        }
+        if p2 == len {
+            p2 *= 2;
+        }
+        if p3 == len {
+            p3 *= 2;
+        }
+    }
+    best.map(|(_, plan)| plan)
+}
+
 /// Select the transform parameters for a chunked multiplication with
 /// operands of `la >= 2 * lb >= lb` words, or `None` when no digit width
 /// fits the two-prime capacity (shapes below `2 * lb` may have no valid
@@ -731,6 +836,9 @@ impl FmaPlan {
     ) -> SignedWord {
         match self {
             FmaPlan::Balanced(plan) => add_signed_product(c, sign, a, b, plan, memory),
+            FmaPlan::Chunked(plan) if plan.b == 192 => {
+                add_signed_product_chunked_8(c, sign, a, b, plan, memory)
+            }
             FmaPlan::Chunked(plan) => add_signed_product_chunked(c, sign, a, b, plan, memory),
         }
     }
@@ -769,11 +877,12 @@ impl FmaPlan {
 pub(crate) fn memory_requirement_chunked_plan(plan: &ChunkedPlan, la: usize, lb: usize) -> Layout {
     // f64 and u64 slices both occupy one Word per element at 64-bit words.
     let lane_words = mem::size_of::<f64>() / mem::size_of::<Word>();
-    // b-hat (2 * len) + stage tables (4 * (len - 1)) + work array (len),
-    // all f64; residues (2 * t) and the per-chunk product (chunk_words +
+    // spectra (k * len) + stage tables (2k * (len - 1)) + work array (len),
+    // all f64; residues (k * t) and the per-chunk product (chunk_words +
     // lb), in Words.
-    let own_words = (2 * plan.len + 4 * (plan.len - 1) + plan.len) * lane_words
-        + 2 * plan.t
+    let k = plan.primes();
+    let own_words = (k * plan.len + 2 * k * (plan.len - 1) + plan.len) * lane_words
+        + k * plan.t
         + plan.chunk_words
         + lb
         + 64;
@@ -934,6 +1043,104 @@ pub(crate) fn add_signed_product_chunked(
         }
         prod.fill(0);
         garner_write_back(residues, plan.t, 2, plan.b, prod);
+        add::add_signed_in_place(c_slice, sign, prod)
+    };
+    helpers::add_signed_mul_split_into_chunks(
+        c,
+        sign,
+        a,
+        b,
+        plan.chunk_words,
+        &mut mem,
+        false,
+        &mut chunk_loop,
+    )
+}
+
+/// `c += sign * a * b` under an eight-prime chunked plan (`a >= 3 * b`
+/// words, whole-divisor chunk widths only — no tail re-dispatch).
+///
+/// [`add_signed_product_chunked`]'s eight-prime twin: the short operand's
+/// spectra are packed at 192 bits and transformed once per prime, every
+/// whole chunk reuses them, and each chunk's convolution reconstructs
+/// through the direct eight-prime CRT ([`crt_write_back_8`]).
+#[must_use]
+#[allow(dead_code)]
+pub(crate) fn add_signed_product_chunked_8(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    b: &[Word],
+    plan: &ChunkedPlan,
+    memory: &mut Memory<'_>,
+) -> SignedWord {
+    debug_assert!(c.len() == a.len() + b.len());
+    debug_assert!(a.len() >= b.len());
+    debug_assert_eq!(plan.b, 192);
+    debug_assert_eq!(coeff_count(plan.chunk_words as u64 * u64::from(Word::BITS), plan.b), plan.m);
+    debug_assert_eq!(coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.b), plan.n);
+    if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
+        return 0;
+    }
+
+    let prod_words = plan.chunk_words + b.len();
+    // Spectra (8 * len) + stage tables (16 * (len - 1)) + work array (len),
+    // f64; residues (8 * t) and the per-chunk product (chunk + lb), Words —
+    // `memory_requirement_chunked_plan`'s k = 8 branch.
+    let (b_hat, mut mem) = memory.allocate_slice_fill::<f64>(8 * plan.len, 0.0);
+    let (fwd_tables, mut mem) = mem.allocate_slice_fill::<f64>(8 * 2 * (plan.len - 1), 0.0);
+    let (residues, mut mem) = mem.allocate_slice_fill::<u64>(8 * plan.t, 0);
+    let (prod, mut mem) = mem.allocate_slice_fill::<Word>(prod_words, 0);
+    let (work_a, mut mem) = mem.allocate_slice_fill::<f64>(plan.len, 0.0);
+
+    // The 16 stage tables live in one allocation: eight forward tables
+    // followed by the eight inverses. Split sequentially per prime and
+    // transform the short operand's spectrum while the table pair is at
+    // hand.
+    let mut rest = &mut fwd_tables[..];
+    for (pi, field) in FIELDS.iter().enumerate() {
+        let (fwd, r) = rest.split_at_mut(plan.len - 1);
+        let (inv, r2) = r.split_at_mut(plan.len - 1);
+        rest = r2;
+        transform::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
+        transform::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
+        let b_hat_pi = &mut b_hat[pi * plan.len..(pi + 1) * plan.len];
+        pack_operand(b_hat_pi, b, plan.b, plan.len, *field);
+        transform::forward_with_table(b_hat_pi, plan.len, *field, fwd);
+    }
+
+    // Each whole chunk reuses the spectra; `la % chunk_words == 0` means
+    // the split helper never produces a tail.
+    let mut chunk_loop = |c_slice: &mut [Word],
+                          sign: Sign,
+                          a_chunk: &[Word],
+                          _b: &[Word],
+                          _mem: &mut Memory|
+     -> SignedWord {
+        if crate::mul::helpers::is_zero(a_chunk) {
+            return 0;
+        }
+        for (pi, field) in FIELDS.iter().enumerate() {
+            pack_operand(work_a, a_chunk, plan.b, plan.len, *field);
+            // The tables are interleaved pairs: forward 2*pi, inverse 2*pi+1.
+            let fwd = &fwd_tables[(2 * pi) * (plan.len - 1)..(2 * pi + 1) * (plan.len - 1)];
+            transform::forward_with_table(work_a, plan.len, *field, fwd);
+            let b_hat_pi = &b_hat[pi * plan.len..(pi + 1) * plan.len];
+            transform::pointwise_mul(work_a, b_hat_pi, plan.len, *field);
+            let inv = &fwd_tables[(2 * pi + 1) * (plan.len - 1)..(2 * pi + 2) * (plan.len - 1)];
+            transform::inverse_with_table(work_a, plan.len, *field, inv);
+            // Cyclic convolution of zero-padded digits: coefficients at or
+            // past `t` are exactly zero.
+            debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
+            for (kk, slot) in residues[pi * plan.t..(pi + 1) * plan.t]
+                .iter_mut()
+                .enumerate()
+            {
+                *slot = field.to_u64(work_a[kk]);
+            }
+        }
+        prod.fill(0);
+        garner_write_back(residues, plan.t, 8, plan.b, prod);
         add::add_signed_in_place(c_slice, sign, prod)
     };
     helpers::add_signed_mul_split_into_chunks(
@@ -3020,6 +3227,77 @@ mod tests {
         assert_eq!(words_max, 195_498);
         assert!(plan_eight_prime(words_max, words_max, Op::Mul).is_some());
         assert!(plan_eight_prime(words_max + 1, words_max + 1, Op::Mul).is_none());
+    }
+
+    fn run_mul_8p_chunked(a: &[Word], b: &[Word]) -> Vec<Word> {
+        let plan = plan_chunked_8(a.len(), b.len()).expect("8-prime chunked plan feasible");
+        assert_eq!(plan.b, 192);
+        assert_eq!(a.len() % plan.chunk_words, 0, "whole-divisor chunks only");
+        let layout = memory_requirement_chunked_plan(&plan, a.len(), b.len());
+        let mut alloc = MemoryAllocation::new(layout);
+        let mut memory = alloc.memory();
+        let mut c = vec![0 as Word; a.len() + b.len()];
+        let carry = add_signed_product_chunked_8(&mut c, Sign::Positive, a, b, &plan, &mut memory);
+        assert_eq!(carry, 0);
+        c
+    }
+
+    /// Forced eight-prime chunked multiplication against schoolbook:
+    /// whole-divisor shapes across the candidate chunkings (the `2 * lb`
+    /// scheme, the length's full capacity, and aligned splits), including
+    /// all-ones operands (coefficient carry chains).
+    #[test]
+    fn test_eight_prime_chunked_matches_schoolbook() {
+        let mut state = 0x0dd_ba11_5d1e_d1e5u64;
+        let shapes: &[(usize, usize)] = &[
+            (12, 3),
+            (24, 6),
+            (48, 12),
+            (96, 24),
+            (1200, 300),
+            (4000, 1000),  // 4:1, two chunks at L = 1024
+            (12000, 4000), // the doc's 3-chunk sample (W = 4000, L = 3072)
+            (16000, 4000), // 4:1, two chunks at L = 4096
+            (48000, 8000), // 6:1, three chunks, no tail
+        ];
+        for &(la, lb) in shapes {
+            let a = random_words(la, &mut state);
+            let b = random_words(lb, &mut state);
+            let got = run_mul_8p_chunked(&a, &b);
+            let expected = schoolbook_mul(&a, &b);
+            assert_eq!(got, words_from_digits(&expected), "8p chunked {la}x{lb}");
+        }
+        let ones = vec![Word::MAX; 4000];
+        let small_ones = vec![Word::MAX; 1000];
+        let got = run_mul_8p_chunked(&ones, &small_ones);
+        assert_eq!(
+            got,
+            words_from_digits(&schoolbook_mul(&ones, &small_ones)),
+            "8p chunked all-ones"
+        );
+    }
+
+    /// The eight-prime chunked planner's shape arithmetic: whole-divisor
+    /// chunk widths, the capacity gate on the short side, and the 3:1
+    /// band gate.
+    #[test]
+    fn test_plan_chunked_8_shapes() {
+        let plan = plan_chunked_8(16_000, 4_000).unwrap();
+        assert_eq!(plan.primes(), 8);
+        assert_eq!(plan.b, 192);
+        assert_eq!(16_000 % plan.chunk_words, 0);
+        assert!(plan.chunk_words >= 4_000);
+        assert_eq!(plan.chunk_words, 8_000); // the doc's two-chunk split
+        let plan = plan_chunked_8(48_000, 8_000).unwrap();
+        assert_eq!(plan.chunk_words, 16_000); // three chunks, no tail
+                                              // below the 3:1 band: not an eight-prime chunked shape
+        assert!(plan_chunked_8(100, 40).is_none());
+        // short side past the eight-prime capacity
+        assert!(plan_chunked_8(600_000, 200_000).is_none());
+        // whole-divisor shape from the aligned candidate family
+        let plan = plan_chunked_8(7000, 1000).expect("7000x1000 has an aligned split");
+        assert_eq!(7000 % plan.chunk_words, 0);
+        assert_eq!(plan.chunk_words, 1750);
     }
 
     /// The 192-bit capacity bound must equal the exact
