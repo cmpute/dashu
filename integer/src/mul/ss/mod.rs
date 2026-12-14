@@ -16,13 +16,13 @@
 //! accumulate them at their word offsets into the two's-complement product.
 //!
 //! The ring arithmetic on the residues (butterflies and rotations) lives in
-//! [`residue`], the two transform sweeps in [`transform`], and the helpers
-//! shared by their unit tests in [`testing`].
+//! the `residue` module, the two transform sweeps in `transform`, and the
+//! helpers shared by their unit tests in `testing`.
 //!
 //! # Parameter constraints
 //!
 //! The transform needs `K | N` (so the root `θ = 2^(N/K)` has an integral
-//! bit exponent). See [`Params::select`].
+//! bit exponent). See [`Params::select`](ss::Params::select).
 
 mod residue;
 #[cfg(test)]
@@ -62,7 +62,7 @@ const BUTTERFLY_WORD_DEN: u64 = 5;
 /// fits the product.
 const MIN_BLOCK_WORDS: u64 = 16;
 /// Words per block of consecutive residues (and per group of strided ones)
-/// of the transforms at most; see [`transform::fuse_levels`]. About half of
+/// of the transforms at most; see `transform::fuse_levels`. About half of
 /// a 1 MiB L2 cache with 64-bit words.
 const BLOCK_WORDS: usize = 1 << 16;
 /// A residue at most this multiple of the narrowest one that covers the

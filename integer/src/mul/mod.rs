@@ -827,7 +827,7 @@ fn ladder_budget(b: usize) -> Layout {
     }
 }
 
-/// Bound on the Toom-4x2 budget ([`toom_4_2::memory_chain_budget`]) of every in-band shape
+/// Bound on the Toom-4x2 budget ([`toom_4_2::memory_chain_budget_with`]) of every in-band shape
 /// with total length `<= total`. It is monotone in `total`.
 ///
 /// An in-band shape `(a, b)` with `a + b = t` splits at `n <= t/5 + 1` (either

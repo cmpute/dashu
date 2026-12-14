@@ -16,6 +16,8 @@
   twice over), which is the prepared pipeline's budget only by chance: that pipeline
   transforms the longer side, under the longer side's parameters. The plain `high::mul_high` /
   `high::mul_low` keep their own, smaller budgets.
+- The intra-doc links of the SS FFT backend's module doc, of the squaring entry's and of the
+  Toom-4x2 budget resolve again, so `cargo doc` passes with `-D warnings`.
 
 ### Add
 - Schönhage–Strassen integer-FFT multiplication backend (`mul::ss`): exact
