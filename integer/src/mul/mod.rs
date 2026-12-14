@@ -181,6 +181,14 @@ const THRESHOLD_FMA_NTT_CHUNKED_DEFAULT: usize = 1000;
 #[allow(dead_code)]
 const THRESHOLD_FMA_NTT_THREE_PRIME_DEFAULT: usize = 11_000;
 
+/// Smaller operand length at or above which the four-prime whole-slice
+/// pipeline (`b = 92`, `k = 4`) joins the candidate table. The cost model
+/// only routes it where its transform length halves against both the
+/// two-prime and three-prime pipelines (the bands past their power-of-two
+/// length doublings); this floor merely keeps its heavier CRT tail out of
+/// the small shapes where the fixed per-digit costs dominate.
+const THRESHOLD_FMA_NTT_FOUR_PRIME_DEFAULT: usize = 33_000;
+
 /// Environment-variable overrides for multiplication thresholds.
 ///
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_MUL`,
@@ -188,7 +196,8 @@ const THRESHOLD_FMA_NTT_THREE_PRIME_DEFAULT: usize = 11_000;
 /// `DASHU_THRESHOLD_TOOM4_MUL`, `DASHU_THRESHOLD_SS_NTT` or, with the
 /// `fma-ntt` feature, `DASHU_THRESHOLD_FMA_NTT_MUL`,
 /// `DASHU_THRESHOLD_FMA_NTT_BALANCED`, `DASHU_THRESHOLD_FMA_NTT_CHUNKED`
-/// and `DASHU_THRESHOLD_FMA_NTT_THREE_PRIME` (the squaring thresholds live
+/// `DASHU_THRESHOLD_FMA_NTT_THREE_PRIME` and
+/// `DASHU_THRESHOLD_FMA_NTT_FOUR_PRIME` (the squaring thresholds live
 /// in `sqr::threshold`) to override the compile-time defaults.
 ///
 /// A tuning value only selects between algorithms, it must never make a product
@@ -403,6 +412,23 @@ pub(crate) mod threshold {
             }
         }
         super::THRESHOLD_FMA_NTT_BALANCED_DEFAULT.max(floor)
+    }
+    /// FMA-NTT four-prime dispatch floor for the whole-slice pipeline
+    /// (`b = 92`): like [`fma_ntt_mul`], any value only skews the dispatch
+    /// (the cost model decides among the admitted pipelines).
+    // unused where the FMA-NTT backend is compiled out (no fused fma)
+    #[allow(dead_code)]
+    #[inline]
+    pub fn fma_ntt_four_prime() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_FOUR_PRIME") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v;
+                }
+            }
+        }
+        super::THRESHOLD_FMA_NTT_FOUR_PRIME_DEFAULT
     }
     /// FMA-NTT chunked dispatch threshold for the smaller operand of
     /// heavily unbalanced products. Only compiled with the `fma-ntt`

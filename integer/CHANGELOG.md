@@ -177,6 +177,30 @@
   `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
+- The FMA-NTT gains a four-prime pipeline (`k = 4`, 92-bit packed digits,
+  capacity `P0*P1*P2*P3 ~ 2^200`): the transform-tier candidate table now
+  sweeps it alongside the two- and three-prime pipelines, and its 92-bit
+  packing halves the transform length exactly past the other pipelines'
+  power-of-two length doublings. Measured 26-32% faster than the routed
+  winner at 45000^2 and 47000^2 words (same-binary A/B probes, Ryzen 5
+  7535U, best of 5; the `crossover_fma_ntt_window` bench pins all three
+  pipelines per shape). The fourth prime and its Garner constants were
+  already banked; the 92-bit digits pack through the prime's own fold
+  constant (one exact u128 remainder per digit — 92 bits exceed binary64's
+  exact range), and the 200-bit CRT reconstruction stays scalar in four
+  limbs.
+- The FMA-NTT's transform tier picks between its two-prime and three-prime
+  pipelines with a cost model (`k * (L/2) * log2(L)`, continuous log: the
+  radix-3 stage of a mixed length counts as one extra level) instead of
+  always preferring the two-prime pipeline. Where both windows admit the
+  shape, the three-prime pipeline's halved transform length now buys back
+  its extra prime: measured 25-26% faster at 16384^2, 32768^2, 64000^2 and
+  65536^2 words and 7-9% faster at 13700^2, 16000^2, 30000^2, 32000^2 and
+  56000^2 (same-binary A/B probes, Ryzen 5 7535U, best of 5; the new
+  `crossover_fma_ntt_window` bench pins the pairs). At the equally-filled
+  same-length shape 11000^2 the second prime still wins and the admission
+  windows (the ladder-facing thresholds and utilization floors) are
+  unchanged — only the choice among admitted pipelines is new.
 - The FMA-NTT's modular product rounds its quotient with one fused
   multiply-add against the binary64 integer boundary `2^52` instead of a
   rounding instruction: `fma(h, 1/p, 2^52) − 2^52` is exactly
