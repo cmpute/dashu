@@ -1,7 +1,7 @@
-//! Exact modular arithmetic over two Proth primes near `2^50`, on `f64` lanes.
+//! Exact modular arithmetic over Proth primes just below `2^50`, on `f64` lanes.
 //!
 //! Every lane value in this module (inputs, outputs, roots) stays in the
-//! canonical range `[0, p)`. Both primes are below `2^50`, so products stay
+//! canonical range `[0, p)`. Every prime is below `2^50`, so products stay
 //! below `2^100` and all intermediate sums/differences below `2p`; every
 //! quantity involved is an integer exactly representable in binary64.
 //!
@@ -43,9 +43,10 @@
 //! *half* scale (`s/(2p)` against the same bias) cannot implement the
 //! canonical correction directly: the nearest integer of `s/(2p)` decides
 //! at `s = p` exactly, and it follows the direction of `fl(1/p)`'s
-//! rounding error — which is *downward* for both primes, so the form
-//! would return `s = p` unchanged. The conditional-add form (`addmod`)
-//! remains the canonical corrector.
+//! rounding error — which is *downward* for every prime except `p1`
+//! (upward there), so the form's verdict at `s = p` flips with the prime
+//! and can be relied on in neither direction. The conditional-add form
+//! (`addmod`) remains the canonical corrector.
 //!
 //! That same closure is what forbids lazy reduction everywhere else:
 //! intermediate values stay canonical (only the DIF butterflies' first
@@ -88,53 +89,174 @@ const PINV0: f64 = 8.882224675977637e-16;
 /// `1.0 / p1` in nearest-even binary64 (verified bit-exact in tests).
 const PINV1: f64 = 8.882427988702696e-16;
 
-/// The three- and four-prime constants (150/200-bit capacity): the
-/// pipelines they serve were benchmarked against the two-prime regime and
-/// rejected for now (analysis in the branch history of PR #159; see also
-/// `plan`), so the whole module is
-/// banked — exercised only by unit tests and carried without pipeline
-/// wiring.
-#[allow(dead_code)]
-pub mod banked {
-    /// The prime `p2 = 262123 * 2^32 + 1`, third of the four banked primes.
-    pub const P2: u64 = 1_125_809_712_529_409;
-    /// The prime `p3 = 262081 * 2^32 + 1`, fourth of the four banked primes.
-    pub const P3: u64 = 1_125_629_323_902_977;
+// Prime selection
+// ---------------
+//
+// The eight moduli were selected by exhaustively searching for primes
+//
+//     p = k * 2^32 + 1,    2^49 < p < 2^50,    3 | k.
+//
+// The constraints serve three purposes:
+//
+// - The 50-bit ceiling leaves three bits of headroom in the binary64
+//   significand for the intermediate values of the FMA-based modular
+//   arithmetic.
+// - The factor 2^32 supports all power-of-two transform lengths up to
+//   the planner's maximum, with a uniform order-2^32 root interface.
+// - The factor 3 allows every modulus to participate in mixed-radix
+//   transforms of length 3 * 2^j, avoiding unnecessary length doublings
+//   in the multi-prime pipelines.
+//
+// Even `k` is allowed: a higher 2-adic valuation of `p - 1` is
+// harmless, an appropriate power of a primitive root gives a root of
+// exactly order 2^32.
+//
+// Candidates were considered in descending order of `p`. Primes close
+// to 2^50 maximize the CRT capacity at a given prime count and make
+// the reduction of packed 64-bit words cheaper through the identity
+//
+//     2^50 = d (mod p),    d = 2^50 - p.
+//
+// Each candidate was additionally screened using the rounding error of
+// its binary64 reciprocal — see `test_reciprocal_error_screen` below
+// for the exact bounds and the pinned values. Five candidates failed
+// the screen. In particular 261963 * 2^32 + 1, the fourth-largest
+// candidate, was skipped because its first bound reached 0.992634 > 0.99.
+//
+// The selected primes and their conservative residual bounds are:
+//
+//       k       v2(p-1)     d                 limit2    limit4
+// P0  262131       32       13 * 2^32 - 1     0.888414  1.276827
+// P1  262125       32       19 * 2^32 - 1     0.813143  1.126287
+// P2  262080       38       64 * 2^32 - 1     0.751007  1.002013
+// P3  261912       35      232 * 2^32 - 1     0.878185  1.256370
+// P4  261906       33      238 * 2^32 - 1     0.910755  1.321510
+// P5  261855       32      289 * 2^32 - 1     0.841991  1.183982
+// P6  261837       32      307 * 2^32 - 1     0.771077  1.042154
+// P7  261825       32      319 * 2^32 - 1     0.928264  1.356527
+//
+// P0 and P1 are shared with the two-prime pipeline. They are the only
+// candidates for which a single 50-bit fold of an arbitrary 64-bit word
+// is guaranteed to produce a value below 3p.
+//
+// P2 is particularly convenient: `p = 2^50 - 2^38 + 1`, so its fold
+// multiplier `2^38 - 1` can be implemented with a shift and a
+// subtraction. It also has an exceptionally small reciprocal error
+// (~4.3e-19 relative). P2 and P3 require `pack64`'s second integer
+// fold when reducing arbitrary 64-bit words; both primes' second fold
+// stays below `2p`, so one conditional subtraction canonicalizes.
+//
+// The resulting CRT capacities support the following maximum shorter
+// operand lengths, in 64-bit words, for unsigned convolution:
+//
+//     3 primes, 64-bit digits:   4_192_768 words
+//     4 primes, 92-bit digits:      94_090 words
+//     8 primes, 192-bit digits:   195_498 words
+//
+// These limits follow from
+//
+//     ceil(64 * n / b) * (2^b - 1)^2 < product(p_i),
+//
+// where `n` is the shorter operand length and `b` is the digit width.
+// Replacing or reordering primes requires recomputing the affected
+// roots, reciprocal constants, CRT constants and capacity bounds.
+//
+// The primes:
+//
+/// The prime `p2 = 262080 * 2^32 + 1 = 2^50 - 2^38 + 1`, third of the
+/// eight primes. `3 | p - 1` (262080 = 3 * 87360), so this prime
+/// carries an order-3 root and supports mixed-radix lengths; its fold
+/// constant `d = 64 * 2^32 - 1 = 2^38 - 1` needs `pack64`'s double
+/// fold.
+pub const P2: u64 = 1_125_625_028_935_681;
+/// The prime `p3 = 261912 * 2^32 + 1`, fourth of the eight primes
+/// (`3 | p - 1`; the larger 261963 * 2^32 + 1 failed the reciprocal
+/// screen).
+pub const P3: u64 = 1_124_903_474_429_953;
+/// The prime `p4 = 261906 * 2^32 + 1`, fifth of the eight primes
+/// (`3 | p - 1`, same selection screen as the rest).
+pub const P4: u64 = 1_124_877_704_626_177;
+/// The prime `p5 = 261855 * 2^32 + 1`, sixth of the eight primes.
+pub const P5: u64 = 1_124_658_661_294_081;
+/// The prime `p6 = 261837 * 2^32 + 1`, seventh of the eight primes.
+pub const P6: u64 = 1_124_581_351_882_753;
+/// The prime `p7 = 261825 * 2^32 + 1`, eighth of the eight primes.
+pub const P7: u64 = 1_124_529_812_275_201;
 
-    /// A root of unity of order `2^32` modulo [`P2`].
-    pub const OMEGA2: u64 = 981_578_757_977_294;
-    /// A root of unity of order `2^32` modulo [`P3`].
-    pub const OMEGA3: u64 = 471_535_527_357_524;
-    /// The inverse of [`P2`] modulo [`P2`]'s field: [`OMEGA_INV2`].
-    pub const OMEGA_INV2: u64 = 456_410_270_743_755;
-    /// The inverse of [`OMEGA3`] modulo [`P3`].
-    pub const OMEGA_INV3: u64 = 264_721_987_668_788;
+/// A root of unity of order `2^32` modulo [`P2`].
+pub const OMEGA2: u64 = 417_876_965_932_711;
+/// A root of unity of order `2^32` modulo [`P3`].
+pub const OMEGA3: u64 = 601_605_979_588_170;
+/// A root of unity of order `2^32` modulo [`P4`].
+pub const OMEGA4: u64 = 511_210_619_017_435;
+/// A root of unity of order `2^32` modulo [`P5`].
+pub const OMEGA5: u64 = 506_231_708_237_329;
+/// A root of unity of order `2^32` modulo [`P6`].
+pub const OMEGA6: u64 = 641_149_848_381_095;
+/// A root of unity of order `2^32` modulo [`P7`].
+pub const OMEGA7: u64 = 278_894_838_275_573;
+/// The inverse of [`OMEGA2`] modulo [`P2`].
+pub const OMEGA_INV2: u64 = 219_278_454_585_613;
+/// The inverse of [`OMEGA3`] modulo [`P3`].
+pub const OMEGA_INV3: u64 = 870_441_388_789_798;
+/// The inverse of [`OMEGA4`] modulo [`P4`].
+pub const OMEGA_INV4: u64 = 377_382_503_184_569;
+/// The inverse of [`OMEGA5`] modulo [`P5`].
+pub const OMEGA_INV5: u64 = 235_802_262_313_206;
+/// The inverse of [`OMEGA6`] modulo [`P6`].
+pub const OMEGA_INV6: u64 = 1_116_986_260_359_250;
+/// The inverse of [`OMEGA7`] modulo [`P7`].
+pub const OMEGA_INV7: u64 = 618_547_803_171_385;
 
-    /// `inv(p0 * p1 mod p2) mod p2`, the incremental CRT constant for the
-    /// third prime.
-    pub const INV_P01_MOD_P2: u64 = 492_546_043_510_812;
-    /// `inv(p0 * p1 * p2 mod p3) mod p3`, the incremental CRT constant for
-    /// the fourth prime.
-    pub const INV_P012_MOD_P3: u64 = 945_540_907_888_640;
+/// `inv(p0 * p1 mod p2) mod p2`, the incremental CRT constant for the
+/// third prime.
+pub const INV_P01_MOD_P2: u64 = 595_919_162_894_457;
+/// `inv(p0 * p1 * p2 mod p3) mod p3`, the incremental CRT constant for
+/// the fourth prime.
+pub const INV_P012_MOD_P3: u64 = 392_834_923_024_942;
 
-    /// [`P2`] as `f64` (exact).
-    pub(super) const P2F: f64 = 1_125_809_712_529_409.0;
-    /// [`P3`] as `f64` (exact).
-    pub(super) const P3F: f64 = 1_125_629_323_902_977.0;
+/// [`P2`] as `f64` (exact).
+const P2F: f64 = 1_125_625_028_935_681.0;
+/// [`P3`] as `f64` (exact).
+const P3F: f64 = 1_124_903_474_429_953.0;
+/// [`P4`] as `f64` (exact).
+const P4F: f64 = 1_124_877_704_626_177.0;
+/// [`P5`] as `f64` (exact).
+const P5F: f64 = 1_124_658_661_294_081.0;
+/// [`P6`] as `f64` (exact).
+const P6F: f64 = 1_124_581_351_882_753.0;
+/// [`P7`] as `f64` (exact).
+const P7F: f64 = 1_124_529_812_275_201.0;
 
-    /// `1.0 / p2` in nearest-even binary64 (verified bit-exact in tests).
-    pub(super) const PINV2: f64 = 8.882495761679418e-16;
-    /// `1.0 / p3` in nearest-even binary64 (verified bit-exact in tests).
-    pub(super) const PINV3: f64 = 8.883919233132865e-16;
-}
+/// `1.0 / p2` in nearest-even binary64 (verified bit-exact in tests).
+const PINV2: f64 = 8.883953130871086e-16;
+/// `1.0 / p3` in nearest-even binary64 (verified bit-exact in tests).
+const PINV3: f64 = 8.889651625502818e-16;
+/// `1.0 / p4` in nearest-even binary64 (verified bit-exact in tests).
+const PINV4: f64 = 8.889855278377335e-16;
+/// `1.0 / p5` in nearest-even binary64 (verified bit-exact in tests).
+const PINV5: f64 = 8.89158670462162e-16;
+/// `1.0 / p6` in nearest-even binary64 (verified bit-exact in tests).
+const PINV6: f64 = 8.892197957273778e-16;
+/// `1.0 / p7` in nearest-even binary64 (verified bit-exact in tests).
+const PINV7: f64 = 8.892605505733578e-16;
 
 /// Order-3 roots of unity (`omega3^3 == 1`, `omega3 != 1`), enabling
-/// mixed-radix transform lengths `3 * 2^k` (both `p - 1` carry the factor
-/// 3; the 3-part of the field lives outside `<omega>`, so this is an
-/// independent constant, `g^((p-1)/3)` for a small generator `g`).
-/// `P2`/`P3` have no factor 3 and are reserved for the multi-prime mode.
+/// mixed-radix transform lengths `3 * 2^k`. Every prime in the set carries
+/// the factor 3 in `p - 1`; the 3-part of the field lives outside
+/// `<omega>`, so this is an independent constant, `g^((p-1)/3)` for a
+/// small generator `g`. Either primitive cube root works: the forward
+/// pairs `w = lenroot * omega3` with the inverse's `lenroot^-1 * omega3^2`
+/// (see `build_stage_table`), so the choice only fixes the output
+/// ordering, consistently in both directions.
 const OMEGA3_0: f64 = 704078952852554.0;
 const OMEGA3_1: f64 = 708130568342567.0;
+const OMEGA3_2: f64 = 690153577997679.0;
+const OMEGA3_3: f64 = 579867654007911.0;
+const OMEGA3_4: f64 = 689365474401581.0;
+const OMEGA3_5: f64 = 590611363218089.0;
+const OMEGA3_6: f64 = 1068779607386065.0;
+const OMEGA3_7: f64 = 949858499311538.0;
 
 /// Fused `x * y + z` with a single rounding (scalar lane).
 ///
@@ -156,8 +278,17 @@ fn fused_mul_add(x: f64, y: f64, z: f64) -> f64 {
 /// whose unit of least precision is 1. Adding it to a value below `2^51`
 /// in one fused multiply-add makes that add's single round-to-nearest-even
 /// an integer rounding (`round_ties_even` of the exact product); see
-/// [`Field::mulmod`].
-const INTEGER_ROUNDING_BIAS: f64 = 4503599627370496.0;
+/// [`Field::mulmod`]. Its bit pattern doubles as the small-integer
+/// conversion bias ([`INTEGER_ROUNDING_BIAS_BITS`]).
+pub(super) const INTEGER_ROUNDING_BIAS: f64 = 4503599627370496.0;
+
+/// The bit pattern of [`INTEGER_ROUNDING_BIAS`] (`2^52`). OR-ing an
+/// integer `x < 2^52` into it yields the binary64 value `2^52 + x` exactly
+/// (the integer lands in the significand), so a lane-wise subtraction of
+/// the bias converts a whole vector of small integers at once — no per-lane
+/// `u64 -> f64` converts — and the reverse (add the bias, read the low
+/// bits) converts the lanes back.
+pub(super) const INTEGER_ROUNDING_BIAS_BITS: u64 = 0x4330_0000_0000_0000;
 
 /// Per-prime constants for exact modular arithmetic on `f64` values.
 ///
@@ -181,17 +312,35 @@ impl Field {
         p: P1F,
         pinv: PINV1,
     };
-    /// The field over [`banked::P2`] (reserved for the multi-prime mode).
-    #[allow(dead_code)]
+    /// The field over [`P2`].
     pub const P2: Field = Field {
-        p: banked::P2F,
-        pinv: banked::PINV2,
+        p: P2F,
+        pinv: PINV2,
     };
-    /// The field over [`banked::P3`] (reserved for the multi-prime mode).
-    #[allow(dead_code)]
+    /// The field over [`P3`].
     pub const P3: Field = Field {
-        p: banked::P3F,
-        pinv: banked::PINV3,
+        p: P3F,
+        pinv: PINV3,
+    };
+    /// The field over [`P4`].
+    pub const P4: Field = Field {
+        p: P4F,
+        pinv: PINV4,
+    };
+    /// The field over [`P5`].
+    pub const P5: Field = Field {
+        p: P5F,
+        pinv: PINV5,
+    };
+    /// The field over [`P6`].
+    pub const P6: Field = Field {
+        p: P6F,
+        pinv: PINV6,
+    };
+    /// The field over [`P7`].
+    pub const P7: Field = Field {
+        p: P7F,
+        pinv: PINV7,
     };
 
     /// The modulus as `f64`.
@@ -207,17 +356,24 @@ impl Field {
             P0
         } else if self.p == P1F {
             P1
-        } else if self.p == banked::P2F {
-            banked::P2
+        } else if self.p == P2F {
+            P2
+        } else if self.p == P3F {
+            P3
+        } else if self.p == P4F {
+            P4
+        } else if self.p == P5F {
+            P5
+        } else if self.p == P6F {
+            P6
         } else {
-            banked::P3
+            P7
         }
     }
 
     /// The order-3 root of unity (`omega3^3 == 1`), for mixed-radix
-    /// transform lengths `3 * 2^k`. `None` for `P2`/`P3`, whose `p - 1`
-    /// lacks the factor 3; the planner only produces such lengths for the
-    /// two-prime fields.
+    /// transform lengths `3 * 2^k`. Every prime in the set carries the
+    /// factor 3 in `p - 1`, so every field returns a root.
     #[inline]
     pub(crate) fn omega3(self) -> Option<f64> {
         // `Field` cannot be matched by const patterns (float members).
@@ -225,8 +381,18 @@ impl Field {
             Some(OMEGA3_0)
         } else if self.p == P1F {
             Some(OMEGA3_1)
+        } else if self.p == P2F {
+            Some(OMEGA3_2)
+        } else if self.p == P3F {
+            Some(OMEGA3_3)
+        } else if self.p == P4F {
+            Some(OMEGA3_4)
+        } else if self.p == P5F {
+            Some(OMEGA3_5)
+        } else if self.p == P6F {
+            Some(OMEGA3_6)
         } else {
-            None
+            Some(OMEGA3_7)
         }
     }
 
@@ -390,18 +556,80 @@ mod tests {
         assert_eq!(P1F.to_bits(), 0x430f_ff68_0000_0008);
         assert_eq!(PINV0.to_bits(), 0x3cd0_0034_00a9_0221);
         assert_eq!(PINV1.to_bits(), 0x3cd0_004c_0169_06af);
-        assert_eq!(banked::P2F.to_bits(), 0x430f_ff58_0000_0008);
-        assert_eq!(banked::P3F.to_bits(), 0x430f_fe08_0000_0008);
-        assert_eq!(banked::PINV2.to_bits(), 0x3cd0_0054_01b9_0907);
-        assert_eq!(banked::PINV3.to_bits(), 0x3cd0_00fc_0f81_f43b);
+        assert_eq!(P2F.to_bits(), 0x430f_fe00_0000_0008);
+        assert_eq!(P3F.to_bits(), 0x430f_f8c0_0000_0008);
+        assert_eq!(P4F.to_bits(), 0x430f_f890_0000_0008);
+        assert_eq!(P5F.to_bits(), 0x430f_f6f8_0000_0008);
+        assert_eq!(P6F.to_bits(), 0x430f_f668_0000_0008);
+        assert_eq!(P7F.to_bits(), 0x430f_f608_0000_0008);
+        assert_eq!(PINV2.to_bits(), 0x3cd0_0100_1001_000c);
+        assert_eq!(PINV3.to_bits(), 0x3cd0_03a0_d26f_ad49);
+        assert_eq!(PINV4.to_bits(), 0x3cd0_03b8_dd77_7941);
+        assert_eq!(PINV5.to_bits(), 0x3cd0_0485_469d_2dd8);
+        assert_eq!(PINV6.to_bits(), 0x3cd0_04cd_7097_8168);
+        assert_eq!(PINV7.to_bits(), 0x3cd0_04fd_8dfc_fb8b);
+    }
+
+    /// The conservative quotient-error screen from the prime-selection
+    /// notes (see the prime-selection notes above). For a prime `p` with
+    /// `r = fl(1/p)`, `e = |fma(p, r, -1)|` and `N = bit_length(p^2)`, the
+    /// reciprocal, product-rounding and quotient-rounding contributions to
+    /// `q = round_ties_even(h * r)` sum up to the conservative residual
+    /// bounds (`p`-multiples), for the two quotient-estimate domains:
+    ///
+    ///     |a*b| < 2p^2:  limit2 = 2*p*e + 2^(N-53)*r + 0.625
+    ///     |a*b| < 4p^2:  limit4 = 4*p*e + 2^(N-52)*r + 0.750
+    ///
+    /// Every prime in the set must pass the screen (`limit2 < 0.99`,
+    /// `limit4 < 1.49`) at the values pinned in the selection notes. A new
+    /// candidate that misses the screen — as 261963 * 2^32 + 1 does, at
+    /// 0.992634 — must not be adopted.
+    #[test]
+    fn test_reciprocal_error_screen() {
+        fn screen(p: u64, pinv: f64) -> (f64, f64) {
+            let pf = p as f64;
+            let e = fused_mul_add(pf, pinv, -1.0).abs();
+            let n = (u128::from(p) * u128::from(p)).leading_zeros();
+            // bit_length(p^2) = 128 - leading_zeros, in [99, 100] here.
+            let l2 = 2.0 * pf * e + 2f64.powi(75 - n as i32) * pinv + 0.625;
+            let l4 = 4.0 * pf * e + 2f64.powi(76 - n as i32) * pinv + 0.750;
+            (l2, l4)
+        }
+        // (prime, reciprocal constant, pinned limit2, pinned limit4).
+        let cases: [(u64, f64, f64, f64); 8] = [
+            (P0, PINV0, 0.888_414, 1.276_827),
+            (P1, PINV1, 0.813_143, 1.126_287),
+            (P2, PINV2, 0.751_007, 1.002_013),
+            (P3, PINV3, 0.878_185, 1.256_370),
+            (P4, PINV4, 0.910_755, 1.321_510),
+            (P5, PINV5, 0.841_991, 1.183_982),
+            (P6, PINV6, 0.771_077, 1.042_154),
+            (P7, PINV7, 0.928_264, 1.356_527),
+        ];
+        for &(p, pinv, want2, want4) in &cases {
+            let (limit2, limit4) = screen(p, pinv);
+            assert!(limit2 < 0.99, "p={p}: limit2={limit2}");
+            assert!(limit4 < 1.49, "p={p}: limit4={limit4}");
+            assert!((limit2 - want2).abs() < 5e-6, "p={p}: limit2={limit2}");
+            assert!((limit4 - want4).abs() < 5e-6, "p={p}: limit4={limit4}");
+        }
+        // The rejected candidate: document why it is not in the set.
+        let rejected = 261_963u64 * (1u64 << 32) + 1;
+        let (limit2, _) = screen(rejected, 1.0 / rejected as f64);
+        assert!(limit2 > 0.99, "rejected candidate now passes: {limit2}");
+        assert!((limit2 - 0.992_634).abs() < 5e-6, "limit2={limit2}");
     }
 
     #[test]
     fn test_modulus_accessors() {
         assert_eq!(Field::P0.modulus_u64(), P0);
         assert_eq!(Field::P1.modulus_u64(), P1);
-        assert_eq!(Field::P2.modulus_u64(), banked::P2);
-        assert_eq!(Field::P3.modulus_u64(), banked::P3);
+        assert_eq!(Field::P2.modulus_u64(), P2);
+        assert_eq!(Field::P3.modulus_u64(), P3);
+        assert_eq!(Field::P4.modulus_u64(), P4);
+        assert_eq!(Field::P5.modulus_u64(), P5);
+        assert_eq!(Field::P6.modulus_u64(), P6);
+        assert_eq!(Field::P7.modulus_u64(), P7);
         assert_eq!(Field::P0.modulus(), P0 as f64);
         assert_eq!(Field::P1.modulus(), P1 as f64);
     }

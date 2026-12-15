@@ -183,11 +183,42 @@ const THRESHOLD_FMA_NTT_THREE_PRIME_DEFAULT: usize = 11_000;
 
 /// Smaller operand length at or above which the four-prime whole-slice
 /// pipeline (`b = 92`, `k = 4`) joins the candidate table. The cost model
-/// only routes it where its transform length halves against both the
-/// two-prime and three-prime pipelines (the bands past their power-of-two
-/// length doublings); this floor merely keeps its heavier CRT tail out of
+/// only routes it where its transform length halves against the other
+/// pipelines (the bands past their length doublings — measured from
+/// 16385^2 words up); this floor merely keeps its heavier CRT tail out of
 /// the small shapes where the fixed per-digit costs dominate.
-const THRESHOLD_FMA_NTT_FOUR_PRIME_DEFAULT: usize = 33_000;
+const THRESHOLD_FMA_NTT_FOUR_PRIME_DEFAULT: usize = 16_000;
+
+/// Smaller operand length at or above which the eight-prime 192-bit pipeline
+/// (`b = 192`, `k = 8`) may take a product: nearly balanced shapes through
+/// its own window, heavily unbalanced ones as a candidate of the chunked
+/// window (see the FMA windows in `transform`). Inside the windows the cost
+/// model decides against the other pipelines; this floor only faces the
+/// kernels the shape otherwise gets — the Toom-4 ladder, the Toom-4x2 band,
+/// the chunked Toom-4 tier — where the pipeline's eight fixed per-digit
+/// costs dominate.
+///
+/// The value is the smallest measured winning shape (Ryzen 5 7535U, AVX2,
+/// native codegen, fused small-stage kernels): at an 800-word smaller
+/// operand the balanced pipeline is 9.5% faster than the Toom-4 ladder and
+/// the chunked one (2400 x 800 up to 4800 x 800) 46-55% faster than the
+/// chunked Toom-4 tier; a 600-word square measured a tie (-2%) and a
+/// 400-word square a 28% loss.
+const THRESHOLD_FMA_NTT_EIGHT_PRIME_DEFAULT: usize = 800;
+
+/// Smaller operand length at or above which the eight-prime 192-bit pipeline
+/// may take a Toom-4x2 band shape (1.5:1 to 2.5:1, up to that kernel's
+/// upper edge) in place of [`THRESHOLD_FMA_NTT_EIGHT_PRIME_DEFAULT`]: the
+/// kernel it faces there is not the Toom-4 ladder but the Toom-4x2 kernel,
+/// which the pipeline pulls away from sooner.
+///
+/// Measured on Ryzen 5 7535U (AVX2, native codegen, fused small-stage
+/// kernels): 17 band shapes with a 600- to 750-word smaller side, ratios
+/// 1.6:1 to 2.4:1, run 19-45% faster on the pipeline (1200x600: 26%,
+/// 1800x750: 43%), where a 600-word square against the ladder is a tie.
+/// Below, the outcome flips with the transform-length steps (at 500 words
+/// 28% faster or level, at 300 words 12% slower), so the floor stays here.
+const THRESHOLD_FMA_NTT_EIGHT_PRIME_BAND_DEFAULT: usize = 600;
 
 /// Environment-variable overrides for multiplication thresholds.
 ///
@@ -196,16 +227,19 @@ const THRESHOLD_FMA_NTT_FOUR_PRIME_DEFAULT: usize = 33_000;
 /// `DASHU_THRESHOLD_TOOM4_MUL`, `DASHU_THRESHOLD_SS_NTT` or, with the
 /// `fma-ntt` feature, `DASHU_THRESHOLD_FMA_NTT_MUL`,
 /// `DASHU_THRESHOLD_FMA_NTT_BALANCED`, `DASHU_THRESHOLD_FMA_NTT_CHUNKED`
-/// `DASHU_THRESHOLD_FMA_NTT_THREE_PRIME` and
-/// `DASHU_THRESHOLD_FMA_NTT_FOUR_PRIME` (the squaring thresholds live
+/// `DASHU_THRESHOLD_FMA_NTT_THREE_PRIME`, `DASHU_THRESHOLD_FMA_NTT_FOUR_PRIME`,
+/// `DASHU_THRESHOLD_FMA_NTT_EIGHT_PRIME` and
+/// `DASHU_THRESHOLD_FMA_NTT_EIGHT_PRIME_BAND` (the squaring thresholds live
 /// in `sqr::threshold`) to override the compile-time defaults.
 ///
 /// A tuning value only selects between algorithms, it must never make a product
 /// fail. Each value is therefore clamped to the range in which the kernel it
 /// gates accepts every operand it is handed: a kernel is never entered below its
 /// `MIN_LEN` (nor the schoolbook kernel above its `MAX_SMALLER_LEN`). The
-/// exceptions taken unclamped are `fma_ntt_mul`, `fma_ntt_chunked` and
-/// `fma_ntt_three_prime`: their uses gate the same value on both sides of
+/// exceptions taken unclamped are `fma_ntt_mul`, `fma_ntt_chunked`,
+/// `fma_ntt_three_prime`, `fma_ntt_four_prime`, `fma_ntt_eight_prime` and
+/// `fma_ntt_eight_prime_band`:
+/// their uses gate the same value on both sides of
 /// the dispatch/budget/envelope trio (the FMA envelope takes the minimum
 /// across its windows), so an out-of-range value only skews the dispatch,
 /// it cannot overflow or underflow a budget.
@@ -306,8 +340,10 @@ pub(crate) mod threshold {
     /// with a shorter smaller operand are the kernel's, longer ones are not.
     /// Where the SS FFT is the transform tier's engine the edge is its
     /// threshold (the tier decides first, so the band only ever sees what
-    /// it leaves); on the FMA-NTT's targets, where the engine's windows
-    /// reject band shapes at any length, it is the fixed
+    /// it leaves); on the FMA-NTT's targets, where the three- and four-prime
+    /// windows reject band shapes at any length (the two-prime window takes
+    /// them from its balanced floor, the eight-prime one from its own, and
+    /// the tier decides first just the same), it is the fixed
     /// `THRESHOLD_TOOM42_MAX_DEFAULT`; on 16-bit words there is no
     /// transform tier, and the edge (never reached) is `usize::MAX`.
     #[inline]
@@ -429,6 +465,39 @@ pub(crate) mod threshold {
             }
         }
         super::THRESHOLD_FMA_NTT_FOUR_PRIME_DEFAULT
+    }
+    /// FMA-NTT eight-prime dispatch floor for the 192-bit pipeline
+    /// (`b = 192`): like [`fma_ntt_four_prime`], any value only skews the
+    /// dispatch (the cost model decides against the other pipelines).
+    // unused where the FMA-NTT backend is compiled out (no fused fma)
+    #[allow(dead_code)]
+    #[inline]
+    pub fn fma_ntt_eight_prime() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_EIGHT_PRIME") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v;
+                }
+            }
+        }
+        super::THRESHOLD_FMA_NTT_EIGHT_PRIME_DEFAULT
+    }
+    /// FMA-NTT eight-prime floor for the Toom-4x2 band shapes (in place of
+    /// [`fma_ntt_eight_prime`]): like it, any value only skews the dispatch.
+    // unused where the FMA-NTT backend is compiled out (no fused fma)
+    #[allow(dead_code)]
+    #[inline]
+    pub fn fma_ntt_eight_prime_band() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_EIGHT_PRIME_BAND") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v;
+                }
+            }
+        }
+        super::THRESHOLD_FMA_NTT_EIGHT_PRIME_BAND_DEFAULT
     }
     /// FMA-NTT chunked dispatch threshold for the smaller operand of
     /// heavily unbalanced products. Only compiled with the `fma-ntt`

@@ -1,6 +1,6 @@
 //! FMA-NTT multiplication backend.
 //!
-//! Exact integer multiplication/squaring via NTTs over two or three Proth
+//! Exact integer multiplication/squaring via NTTs over two to eight Proth
 //! primes near `2^50`, with the modular arithmetic performed on `f64` lanes
 //! using fused multiply-add. Eight butterflies run at once through
 //! `wide::f64x8`.
@@ -26,10 +26,12 @@ use alloc::alloc::Layout;
 use core::mem;
 
 use super::helpers;
-use field::banked::{
-    INV_P012_MOD_P3, INV_P01_MOD_P2, OMEGA2, OMEGA3, OMEGA_INV2, OMEGA_INV3, P2, P3,
+use field::{
+    Field, INTEGER_ROUNDING_BIAS, INTEGER_ROUNDING_BIAS_BITS, INV_P012_MOD_P3, INV_P01_MOD_P2,
+    INV_P0_MOD_P1, OMEGA0, OMEGA1, OMEGA2, OMEGA3, OMEGA4, OMEGA5, OMEGA6, OMEGA7, OMEGA_INV0,
+    OMEGA_INV1, OMEGA_INV2, OMEGA_INV3, OMEGA_INV4, OMEGA_INV5, OMEGA_INV6, OMEGA_INV7, P0, P1, P2,
+    P3,
 };
-use field::{Field, INV_P0_MOD_P1, OMEGA0, OMEGA1, OMEGA_INV0, OMEGA_INV1, P0, P1};
 use wide::f64x8;
 
 /// Digit width bounds of the planner, in bits. Digits must be canonical
@@ -75,7 +77,7 @@ pub(crate) struct Plan {
     pub(crate) t: usize,
     /// Transform length from `{2^j} ∪ {3·2^j}`, `>= max(t, 2)`.
     pub(crate) len: usize,
-    /// Number of primes the convolution runs over (2 or 3).
+    /// Number of primes the convolution runs over (2 to 8).
     pub(crate) k: usize,
     pub(crate) op: Op,
 }
@@ -233,18 +235,33 @@ fn three_prime_coeff_bound() -> u64 {
     (n1 / d) as u64
 }
 
-/// Smaller-operand digit bound of the four-prime capacity
-/// `P0 * P1 * P2 * P3 ~ 2^200` at the packing width `b = 92`:
-/// `floor((P0*P1*P2*P3 - 1) / (2^92 - 1)^2)` (computed exactly offline;
-/// `2^184` in the denominator keeps the bound just under `2^16` digits,
-/// `94166` words of the smaller operand — pinned by
-/// `test_four_prime_coeff_bound`).
-const FOUR_PRIME_COEFF_BOUND: u64 = 65_507;
-
 /// `p0 * p1 mod p3` — the residual of the two-prime sub-product on the
 /// fourth prime, the lane constant of [`garner_write_back_4`]'s third
 /// layer (computed offline; pinned by `test_four_prime_coeff_bound`).
-const PM01_MOD_P3: u64 = 655_480_692_792_872;
+const PM01_MOD_P3: u64 = 713_719_720_438_668;
+
+/// The fields of every supported pipeline, in prime order; balanced
+/// candidates take the first `k` entries. Never index past a plan's `k`.
+const FIELDS: [Field; 8] = [
+    Field::P0,
+    Field::P1,
+    Field::P2,
+    Field::P3,
+    Field::P4,
+    Field::P5,
+    Field::P6,
+    Field::P7,
+];
+
+/// The order-`2^32` roots of [`FIELDS`] (forward direction).
+const OMEGAS: [u64; 8] = [
+    OMEGA0, OMEGA1, OMEGA2, OMEGA3, OMEGA4, OMEGA5, OMEGA6, OMEGA7,
+];
+
+/// The inverses of [`OMEGAS`].
+const OMEGA_INVS: [u64; 8] = [
+    OMEGA_INV0, OMEGA_INV1, OMEGA_INV2, OMEGA_INV3, OMEGA_INV4, OMEGA_INV5, OMEGA_INV6, OMEGA_INV7,
+];
 
 /// Select the transform parameters for a four-prime plan
 /// (`P0 * P1 * P2 * P3 ~ 2^200`), or `None` when the smaller operand
@@ -252,39 +269,118 @@ const PM01_MOD_P3: u64 = 655_480_692_792_872;
 ///
 /// The packing width is `b = 92`: the widest width whose coefficient bound
 /// still covers the whole target range (`b = 96` caps the smaller operand
-/// at 384 words — useless — while `b = 92` reaches `94166` words). Digits
-/// are 92-bit slices across word boundaries
-/// ([`crate::arch::pack::pack`]'s generic bit-slicing path), transform
-/// lengths are pure powers of two (`P3`'s `p - 1` lacks the factor 3,
-/// like `P2`'s), and `k = 4` triples... quadruples the transform count of
-/// the two-prime pipeline — the dispatch window (see `mul::transform`'s
-/// candidates) only lets the cost model route it where the length halves.
+/// at 384 words — useless — while `b = 92` reaches 94090 words, the exact
+/// bound `floor((C - 1) / (2^92 - 1)^2) = 65454` digits; pinned by
+/// `test_four_prime_coeff_bound`). Digits are 92-bit slices across word
+/// boundaries ([`crate::arch::pack::pack`]'s generic bit-slicing path),
+/// and `k = 4` quadruples the transform count of the two-prime pipeline —
+/// the dispatch window (see `mul::transform`'s candidates) only lets the
+/// cost model route it where the length rewards the extra primes.
 pub(crate) fn plan_four_prime(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
     if la_words == 0 || lb_words == 0 {
         return None;
     }
     let bits = u64::from(Word::BITS);
-    // ceil(words * 64 / 92): truncation here would drop the top digits.
-    let m = (la_words as u64 * bits + 91) / 92;
-    let n = (lb_words as u64 * bits + 91) / 92;
-    if m.min(n) > FOUR_PRIME_COEFF_BOUND {
+    // Two fixed widths: 92-bit slices for the measured win band (operand
+    // words up to 94090, the 92-bit capacity at the current primes), then
+    // whole 64-bit words as the capacity fallback — whole words reuse
+    // `pack64` as-is, and the 200-bit coefficient bound (`t < 2^72`)
+    // never binds below `MAX_LEN_POINTS`. The fallback exists for shapes
+    // past the three-prime capacity ceiling (4192768 words), where the
+    // alternative is the Toom-4 ladder; within the three-prime range the
+    // (k = 3, b = 64) pipeline is strictly cheaper and the cost model
+    // keeps it.
+    let (b, m, n) = {
+        let m92 = (la_words as u64 * bits + 91) / 92;
+        let n92 = (lb_words as u64 * bits + 91) / 92;
+        // The 92-bit width while its capacity bound admits; the
+        // whole-word fallback beyond (unlimited at these sizes).
+        if m92.min(n92) <= four_prime_digit_bound(92) {
+            (92u32, m92, n92)
+        } else {
+            (64u32, la_words as u64, lb_words as u64)
+        }
+    };
+    let t = m.checked_add(n)?.checked_sub(1)?;
+    if t > MAX_LEN_POINTS {
+        return None;
+    }
+    // Every prime carries an order-3 root, so the mixed-radix lengths
+    // `3 * 2^j` are available alongside pure powers of two.
+    let len = plan_len(t)? as u64;
+    if len > MAX_LEN_POINTS {
+        return None;
+    }
+    Some(Plan {
+        b,
+        m: m as usize,
+        n: n as usize,
+        t: t as usize,
+        len: len as usize,
+        k: 4,
+        op,
+    })
+}
+
+/// Smaller-operand digit bound of the four-prime capacity `C =
+/// P0*P1*P2*P3 ~ 2^200` at packing width `b`: a safe lower bound of
+/// `floor((C - 1) / (2^b - 1)^2)` — namely `floor(C / 2^(2b))`, short by
+/// only the `2^(1-b)` sliver of the `(1 - 2^-b)^-2` factor. `C` lives in
+/// four limbs; `2b` is in `[168, 184]`, so the shifted bound keeps the
+/// top two.
+fn four_prime_digit_bound(b: u32) -> u64 {
+    let p01 = u128::from(P0) * u128::from(P1);
+    let m0 = u128::from(p01 as u64) * u128::from(P2);
+    let m1w = (m0 >> 64) + u128::from((p01 >> 64) as u64) * u128::from(P2);
+    let l = [m0 as u64, m1w as u64, (m1w >> 64) as u64]; // p012's three limbs
+    let r0v = u128::from(l[0]) * u128::from(P3);
+    let r1v = u128::from(l[1]) * u128::from(P3) + (r0v >> 64);
+    let r2v = u128::from(l[2]) * u128::from(P3) + (r1v >> 64);
+    debug_assert!((168..=184u32).contains(&(2 * b)));
+    ((r1v >> (2 * b - 64)) + (r2v >> (2 * b - 128))) as u64
+}
+
+/// The smaller-operand digit bound of the eight-prime capacity
+/// `C = P0*..*P7 ~ 2^400` at the fixed 192-bit packing width: the exact
+/// `floor((C - 1) / (2^192 - 1)^2) = floor(C / 2^384)` (the two agree
+/// here — pinned by `test_eight_prime_coeff_bound`), i.e. 65166 digits =
+/// 195498 words.
+const EIGHT_PRIME_COEFF_BOUND: u64 = 65_166;
+
+/// Select the transform parameters for an eight-prime plan
+/// (`P0 * .. * P7 ~ 2^400`), or `None` when the smaller operand overflows
+/// that capacity.
+///
+/// Digits are whole 192-bit slices (three 64-bit words): each packs
+/// through four exact 48-bit halves ([`pack192`]), and the 400-bit
+/// coefficient bound (`t < 2^17` digits) is far below `MAX_LEN_POINTS`.
+/// Multiplication only (the squaring table is not calibrated); lengths
+/// come from [`plan_len`], both families available on every prime.
+pub(crate) fn plan_eight_prime(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
+    if la_words == 0 || lb_words == 0 || op != Op::Mul {
+        return None;
+    }
+    let bits = u64::from(Word::BITS);
+    let m = (la_words as u64 * bits + 191) / 192;
+    let n = (lb_words as u64 * bits + 191) / 192;
+    if m.min(n) > EIGHT_PRIME_COEFF_BOUND {
         return None;
     }
     let t = m.checked_add(n)?.checked_sub(1)?;
     if t > MAX_LEN_POINTS {
         return None;
     }
-    let len = t.max(2).checked_next_power_of_two()?;
+    let len = plan_len(t)? as u64;
     if len > MAX_LEN_POINTS {
         return None;
     }
     Some(Plan {
-        b: 92,
+        b: 192,
         m: m as usize,
         n: n as usize,
         t: t as usize,
         len: len as usize,
-        k: 4,
+        k: 8,
         op,
     })
 }
@@ -301,10 +397,8 @@ pub(crate) fn plan_four_prime(la_words: usize, lb_words: usize, op: Op) -> Optio
 ///
 /// Whole-word digits exceed the `2^49` auto-canonical bound, so
 /// [`pack64`] folds each word into `[0, p)` through the `p = 2^50 - d`
-/// packing. Transform lengths are pure powers of two: `P2`'s `p - 1` lacks
-/// the factor 3, so the mixed-radix lengths `3 * 2^j` have no third prime
-/// to run on — one reason the dispatch window for these plans (see
-/// `mul::transform`'s candidates) is measured before it admits a shape.
+/// packing. All three primes carry an order-3 root, so the mixed-radix
+/// lengths `3 * 2^j` are available alongside pure powers of two.
 pub(crate) fn plan_three_prime(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
     if la_words == 0 || lb_words == 0 {
         return None;
@@ -318,7 +412,9 @@ pub(crate) fn plan_three_prime(la_words: usize, lb_words: usize, op: Op) -> Opti
     if t > MAX_LEN_POINTS {
         return None;
     }
-    let len = t.max(2).checked_next_power_of_two()?;
+    // All three primes carry an order-3 root, so the mixed-radix lengths
+    // `3 * 2^j` are available alongside pure powers of two.
+    let len = plan_len(t)? as u64;
     if len > MAX_LEN_POINTS {
         return None;
     }
@@ -396,10 +492,14 @@ pub(crate) fn memory_requirement_plan(plan: &Plan, total_words: usize) -> Layout
 /// the next power of two above `t` (an actual plan may pick the shorter
 /// mixed-radix length, which this bound safely overestimates), capped like
 /// any plan. The bound is sized for the two-prime layout the planner
-/// selects. Monotone in `total_cap`, so it also
-/// bounds the tail shapes that recursive chunked callers may re-dispatch
-/// into this backend. A square needs strictly less than the multiplication
-/// layout, so the bound covers both operations.
+/// selects; the wider pipelines carry more residues per coefficient but
+/// fewer coefficients (at most `3/64`, `4/92` and `8/192` of the input bits
+/// in residues against the bound's `2/40`), so their residue
+/// arrays fit `2 * t_cap` too (down to a 15-word total; below that the
+/// slack covers the few words of difference). Monotone in `total_cap`, so
+/// it also bounds the tail shapes that recursive chunked callers may
+/// re-dispatch into this backend. A square needs strictly less than the
+/// multiplication layout, so the bound covers both operations.
 pub(crate) fn memory_requirement_envelope(total_cap: usize) -> Layout {
     // u128 so that even a `usize::MAX` cap cannot overflow the bit count;
     // the saturating conversion happens before the clamp, never after it.
@@ -436,6 +536,109 @@ pub(crate) struct ChunkedPlan {
     pub(crate) chunk_words: usize,
 }
 
+impl ChunkedPlan {
+    /// The pipeline's prime count: the 192-bit width is the eight-prime
+    /// plan, the 64-bit width the three-prime one, every other width the
+    /// two-prime one.
+    pub(crate) fn primes(&self) -> usize {
+        match self.b {
+            192 => 8,
+            92 => 4,
+            64 => 3,
+            _ => 2,
+        }
+    }
+}
+
+/// Select the transform parameters for an eight-prime chunked
+/// multiplication, or `None` when no whole-divisor chunking fits.
+///
+/// Only chunk widths that divide the long operand are considered (no
+/// tail re-dispatch): the tail's own dispatch cost and the recursive
+/// budget it needs stay on the two-prime planner's side. The candidate
+/// lengths enumerate both families up to the convolution of one
+/// `2 * lb` chunk (a shorter chunk never needs more points); per length
+/// the chunk width is `2 * lb`, the length's full capacity
+/// `3 * (len - n + 1)` words, and the aligned equal split of `la` when
+/// it divides. Scoring is `8 * (1 + 2F) * transform_mulmods(len)` (the
+/// short operand's forward transform once plus a forward/inverse pair
+/// per full chunk, eight primes in total) — no tail term, `R = 0` by
+/// construction. The short side must fit the eight-prime capacity.
+pub(crate) fn plan_chunked_8(la: usize, lb: usize) -> Option<ChunkedPlan> {
+    if la == 0 || lb == 0 || la < 3 * lb {
+        return None;
+    }
+    let word_bits = u64::from(Word::BITS);
+    let (la64, lb64) = (la as u64, lb as u64);
+    let n = (lb64 * word_bits + 191) / 192;
+    if n > EIGHT_PRIME_COEFF_BOUND {
+        return None;
+    }
+    let m_base = (2 * lb64 * word_bits + 191) / 192;
+    let t_base = m_base.checked_add(n)?.checked_sub(1)?;
+    if t_base > MAX_LEN_POINTS {
+        return None;
+    }
+    let len_max = plan_len(t_base)? as u64;
+
+    let mut best: Option<(u64, ChunkedPlan)> = None;
+    let mut consider = |len: u64, chunk: u64| -> Option<()> {
+        if chunk < lb64 || chunk > la64 || la64 % chunk != 0 {
+            return None; // whole-divisor chunks only
+        }
+        let m = (chunk * word_bits + 191) / 192;
+        let t = m.checked_add(n)?.checked_sub(1)?;
+        if t > len {
+            return None;
+        }
+        let plan = ChunkedPlan {
+            b: 192,
+            m: m as usize,
+            n: n as usize,
+            t: t as usize,
+            len: len as usize,
+            chunk_words: chunk as usize,
+        };
+        let score = chunked_cost(la, lb, &plan);
+        let better = match &best {
+            None => true,
+            Some((bs, bp)) => score < *bs || (score == *bs && plan.chunk_words > bp.chunk_words),
+        };
+        if better {
+            best = Some((score, plan));
+        }
+        Some(())
+    };
+
+    let mut p2 = 2u64;
+    let mut p3 = 6u64;
+    loop {
+        let len = p2.min(p3);
+        if len > len_max {
+            break;
+        }
+        if len + 1 > n {
+            // Maximum words one chunk may hold at this length (three
+            // words per 192-bit digit).
+            let cap = (len + 1 - n) * 3;
+            let _ = consider(len, 2 * lb64);
+            let _ = consider(len, cap);
+            // Aligned split: the chunk count that fits the length's
+            // capacity, rounding UP so the single-chunk split (cap >= la)
+            // is included.
+            let fulls = (la64 + cap - 1) / cap;
+            let _ = consider(len, la64 / fulls);
+        }
+        if p2 == len {
+            p2 *= 2;
+        }
+        if p3 == len {
+            p3 *= 2;
+        }
+    }
+    best.map(|(_, plan)| plan)
+}
+
 /// Select the transform parameters for a chunked multiplication with
 /// operands of `la >= 2 * lb >= lb` words, or `None` when no digit width
 /// fits the two-prime capacity (shapes below `2 * lb` may have no valid
@@ -450,8 +653,7 @@ pub(crate) struct ChunkedPlan {
 /// measured 1.38x slower than the adaptive choice). A chunk of `w` words
 /// at digit width `b` needs `ceil(64w/b) + n - 1` convolution points, so a
 /// length `len` holds at most `(len - n + 1) * b / 64` words per chunk;
-/// candidates are scored by [`chunk_transform_butterflies`] plus the
-/// calibrated [`tail_dispatch_cost`].
+/// candidates are scored by [`chunked_cost`].
 pub(crate) fn plan_chunked(la: usize, lb: usize) -> Option<ChunkedPlan> {
     if la == 0 || lb == 0 {
         return None;
@@ -477,25 +679,45 @@ pub(crate) fn plan_chunked(la: usize, lb: usize) -> Option<ChunkedPlan> {
     None
 }
 
-/// Butterfly count of one plan's chunk transforms: per prime, the short
-/// operand's forward transform once plus a forward/inverse pair per full
-/// chunk, two primes in total; a transform of `len` points costs
-/// `(len / 2) * log2(len)` radix-2 butterflies.
-fn chunk_transform_butterflies(la: usize, chunk_words: usize, len: usize) -> u64 {
-    let fulls = (la / chunk_words) as u64;
-    2u64.saturating_mul(1 + 2 * fulls)
-        .saturating_mul(transform_mulmods(len))
+/// Cost of one chunked plan on the planner's scale — the modular multiplies
+/// of its chunk transforms: per prime, the short operand's forward transform
+/// once plus a forward/inverse pair per full chunk, a transform of `len`
+/// points costing [`transform_mulmods`] — plus the relative cost of the
+/// tail re-dispatch ([`tail_dispatch_cost`]) when the chunking leaves a
+/// tail. Every prime count scores on this one scale, so the plans of
+/// different pipelines compare directly (the transform tier's chunked
+/// candidate does exactly that).
+pub(crate) fn chunked_cost(la: usize, lb: usize, plan: &ChunkedPlan) -> u64 {
+    let fulls = (la / plan.chunk_words) as u64;
+    let mut cost = (plan.primes() as u64)
+        .saturating_mul(1 + 2 * fulls)
+        .saturating_mul(transform_mulmods(plan.len));
+    let tail = la % plan.chunk_words;
+    if tail > 0 {
+        let (ta, tb) = if tail >= lb { (tail, lb) } else { (lb, tail) };
+        cost = cost.saturating_add(tail_dispatch_cost(ta, tb));
+    }
+    cost
 }
 
-/// Relative cost of a plan's tail re-dispatch, on the butterfly scale of
-/// [`chunk_transform_butterflies`]. The tail `(ta, tb)` re-enters the
+/// Relative cost of a plan's tail re-dispatch, on the scale of
+/// [`chunked_cost`]. The tail `(ta, tb)` re-enters the
 /// dispatcher as a fresh multiply; the estimate prices it as a
 /// transform-based multiply at the integer NTT's 48-bit packing over two
-/// primes, weighted by 5/2 for the per-butterfly work a one-shot multiply
-/// pays and the chunk loop amortizes (pack, pointwise, CRT, write-back).
-/// The 48-bit width and the 5/2 weight are calibrated against measured
-/// plans (best-of-5 timings against the default dispatch), which they
-/// rank correctly.
+/// primes, weighted by the per-butterfly work a one-shot multiply pays
+/// and the chunk loop amortizes (pack, pointwise, CRT, write-back) plus
+/// the tail's own dispatch overhead.
+///
+/// The weight is two-tier, measured on tail-sized multiplies: a tail at
+/// or above the transform threshold re-enters as a full transform-tier
+/// multiply whose fixed costs the chunk loop does not amortize — those
+/// measured 1.5-3.5x above the flat 5/2 estimate (which steered large
+/// shapes toward chunk+tail splits that whole-divisor alignments beat end
+/// to end, by up to 52% at 108000x24000), so they carry 7/2. A smaller
+/// tail re-enters the sub-transform ladder, which the flat 5/2 estimate
+/// ranks correctly (the calibrated reference shape 600x100 measures 14%
+/// faster with its chunk+tail plan than with the whole-divisor
+/// alternative).
 fn tail_dispatch_cost(ta: usize, tb: usize) -> u64 {
     let (ta, tb) = if ta >= tb { (ta, tb) } else { (tb, ta) };
     if ta == 0 {
@@ -510,7 +732,16 @@ fn tail_dispatch_cost(ta: usize, tb: usize) -> u64 {
     } else {
         return 0;
     };
-    5u64.saturating_mul(len / 2)
+    // A tail at or past the transform tier's floor pays a full
+    // transform-tier multiply (see the doc above); a smaller one re-enters
+    // the ladder, whose cost the flat 5/2 weight ranks correctly. The
+    // floor is whichever transform engine is the tier's gate on this
+    // build (the FMA-NTT where built, the SS FFT elsewhere; usize::MAX
+    // where the tier is compiled out).
+    let transform_floor = super::threshold::fma_ntt_mul().min(super::threshold::ss());
+    let weight: u64 = if ta >= transform_floor { 7 } else { 5 };
+    weight
+        .saturating_mul(len / 2)
         .saturating_mul(u64::from(len.trailing_zeros()))
 }
 
@@ -520,7 +751,7 @@ fn tail_dispatch_cost(ta: usize, tb: usize) -> u64 {
 /// For each candidate length, three chunkings are considered: the integer
 /// scheme's `2 * lb`, the length's full chunk capacity `(len - n + 1) * b /
 /// 64` words, and an aligned equal-chunk split of `la` (no tail). Scoring
-/// is by [`chunk_transform_butterflies`]; exact ties prefer the larger
+/// is by [`chunked_cost`]; exact ties prefer the larger
 /// chunk (fewer fixed per-chunk costs).
 fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedPlan> {
     let word_bits = u64::from(Word::BITS);
@@ -546,16 +777,6 @@ fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedP
         if t > len {
             return;
         }
-        let mut score = chunk_transform_butterflies(la, chunk as usize, len as usize);
-        let tail = la64 % chunk;
-        if tail > 0 {
-            let (ta, tb) = if tail >= lb64 {
-                (tail, lb64)
-            } else {
-                (lb64, tail)
-            };
-            score = score.saturating_add(tail_dispatch_cost(ta as usize, tb as usize));
-        }
         let plan = ChunkedPlan {
             b,
             m: m as usize,
@@ -564,6 +785,7 @@ fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedP
             len: len as usize,
             chunk_words: chunk as usize,
         };
+        let score = chunked_cost(la, lb, &plan);
         let better = match &best {
             None => true,
             Some((bs, bp)) => score < *bs || (score == *bs && plan.chunk_words > bp.chunk_words),
@@ -634,6 +856,9 @@ impl FmaPlan {
     ) -> SignedWord {
         match self {
             FmaPlan::Balanced(plan) => add_signed_product(c, sign, a, b, plan, memory),
+            FmaPlan::Chunked(plan) if plan.b == 192 => {
+                add_signed_product_chunked_8(c, sign, a, b, plan, memory)
+            }
             FmaPlan::Chunked(plan) => add_signed_product_chunked(c, sign, a, b, plan, memory),
         }
     }
@@ -672,11 +897,12 @@ impl FmaPlan {
 pub(crate) fn memory_requirement_chunked_plan(plan: &ChunkedPlan, la: usize, lb: usize) -> Layout {
     // f64 and u64 slices both occupy one Word per element at 64-bit words.
     let lane_words = mem::size_of::<f64>() / mem::size_of::<Word>();
-    // b-hat (2 * len) + stage tables (4 * (len - 1)) + work array (len),
-    // all f64; residues (2 * t) and the per-chunk product (chunk_words +
+    // spectra (k * len) + stage tables (2k * (len - 1)) + work array (len),
+    // all f64; residues (k * t) and the per-chunk product (chunk_words +
     // lb), in Words.
-    let own_words = (2 * plan.len + 4 * (plan.len - 1) + plan.len) * lane_words
-        + 2 * plan.t
+    let k = plan.primes();
+    let own_words = (k * plan.len + 2 * k * (plan.len - 1) + plan.len) * lane_words
+        + k * plan.t
         + plan.chunk_words
         + lb
         + 64;
@@ -716,15 +942,28 @@ pub(crate) fn memory_requirement_chunked_plan(plan: &ChunkedPlan, la: usize, lb:
 /// at least one full chunk). One nested plan's own budget plus the
 /// chunk-free envelope therefore dominates either case, and level 0's own
 /// budget is alive through both, giving `own + (own + plain)`.
+///
+/// The eight-prime chunked plans (192-bit digits, whole-divisor chunks, no
+/// tail) are bounded alongside: their candidate lengths stop at the plan
+/// length of the `2 * smaller` chunk's convolution — at most
+/// `ceil(2 * smaller / 3) + ceil(smaller / 3)` digits, three words each —
+/// and their own budget is `25 * len - 16` lanes (spectra, stage tables
+/// and the work array over eight primes) plus `8 * t` residues and the
+/// chunk product (`chunk + smaller`, with `chunk <= 3 * len`), so the
+/// larger of the two pipelines' bounds covers every plan. Such a plan
+/// leaves no tail, so it can only ever be the last level: a two-prime
+/// plan's tail (bounded as above) may re-enter as an eight-prime plan, never
+/// the reverse.
 pub(crate) fn memory_requirement_chunked_envelope(smaller_cap: usize) -> Layout {
-    let bits_cap = smaller_cap as u128 * 3 * u128::from(Word::BITS);
+    let word_bits = u64::from(Word::BITS);
+    let bits_cap = smaller_cap as u128 * 3 * u128::from(word_bits);
     let t_cap = u64::try_from((bits_cap + 39) / 40)
         .unwrap_or(u64::MAX)
         .min(MAX_LEN_POINTS);
     let len_cap = t_cap.max(2).next_power_of_two().min(MAX_LEN_POINTS);
     let cc = u64::try_from(
         u128::from(len_cap.saturating_add(1)) * u128::from(MAX_DIGIT_BITS_TWO_PRIME)
-            / u128::from(Word::BITS),
+            / u128::from(word_bits),
     )
     .unwrap_or(u64::MAX);
     let lane_words = mem::size_of::<f64>() / mem::size_of::<Word>();
@@ -735,6 +974,17 @@ pub(crate) fn memory_requirement_chunked_envelope(smaller_cap: usize) -> Layout 
         + (cc.saturating_add(smaller_cap as u64)) as usize
         + 64;
     let own = memory::array_layout::<Word>(own_words);
+    // The eight-prime plans' own budget under the length bound above
+    // (`8 * t + 3 * len <= 11 * len`: `t <= len`). The saturating
+    // conversions keep a `usize::MAX` cap from overflowing.
+    let short_bits = smaller_cap as u128 * u128::from(word_bits);
+    let t8_cap = u64::try_from((2 * short_bits + 191) / 192 + (short_bits + 191) / 192)
+        .unwrap_or(u64::MAX)
+        .min(MAX_LEN_POINTS);
+    let len8_cap = plan_len(t8_cap).map_or(MAX_LEN_POINTS, |len| len as u64);
+    let own8_words =
+        (25 * len8_cap.saturating_sub(16) + 11 * len8_cap) as usize * lane_words + smaller_cap + 64;
+    let own = memory::max_layout(own, memory::array_layout::<Word>(own8_words));
     let plain = super::memory_chain_budget_envelope_without_chunked(
         usize::try_from(cc.saturating_add(smaller_cap as u64)).unwrap_or(usize::MAX),
         smaller_cap,
@@ -851,6 +1101,103 @@ pub(crate) fn add_signed_product_chunked(
     )
 }
 
+/// `c += sign * a * b` under an eight-prime chunked plan (`a >= 3 * b`
+/// words, whole-divisor chunk widths only — no tail re-dispatch).
+///
+/// [`add_signed_product_chunked`]'s eight-prime twin: the short operand's
+/// spectra are packed at 192 bits and transformed once per prime, every
+/// whole chunk reuses them, and each chunk's convolution reconstructs
+/// through the direct eight-prime CRT ([`crt_write_back_8`]).
+#[must_use]
+pub(crate) fn add_signed_product_chunked_8(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    b: &[Word],
+    plan: &ChunkedPlan,
+    memory: &mut Memory<'_>,
+) -> SignedWord {
+    debug_assert!(c.len() == a.len() + b.len());
+    debug_assert!(a.len() >= b.len());
+    debug_assert_eq!(plan.b, 192);
+    debug_assert_eq!(coeff_count(plan.chunk_words as u64 * u64::from(Word::BITS), plan.b), plan.m);
+    debug_assert_eq!(coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.b), plan.n);
+    if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
+        return 0;
+    }
+
+    let prod_words = plan.chunk_words + b.len();
+    // Spectra (8 * len) + stage tables (16 * (len - 1)) + work array (len),
+    // f64; residues (8 * t) and the per-chunk product (chunk + lb), Words —
+    // `memory_requirement_chunked_plan`'s k = 8 branch.
+    let (b_hat, mut mem) = memory.allocate_slice_fill::<f64>(8 * plan.len, 0.0);
+    let (fwd_tables, mut mem) = mem.allocate_slice_fill::<f64>(8 * 2 * (plan.len - 1), 0.0);
+    let (residues, mut mem) = mem.allocate_slice_fill::<u64>(8 * plan.t, 0);
+    let (prod, mut mem) = mem.allocate_slice_fill::<Word>(prod_words, 0);
+    let (work_a, mut mem) = mem.allocate_slice_fill::<f64>(plan.len, 0.0);
+
+    // The 16 stage tables live in one allocation: eight forward tables
+    // followed by the eight inverses. Split sequentially per prime and
+    // transform the short operand's spectrum while the table pair is at
+    // hand.
+    let mut rest = &mut fwd_tables[..];
+    for (pi, field) in FIELDS.iter().enumerate() {
+        let (fwd, r) = rest.split_at_mut(plan.len - 1);
+        let (inv, r2) = r.split_at_mut(plan.len - 1);
+        rest = r2;
+        transform::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
+        transform::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
+        let b_hat_pi = &mut b_hat[pi * plan.len..(pi + 1) * plan.len];
+        pack_operand(b_hat_pi, b, plan.b, plan.len, *field);
+        transform::forward_with_table(b_hat_pi, plan.len, *field, fwd);
+    }
+
+    // Each whole chunk reuses the spectra; `la % chunk_words == 0` means
+    // the split helper never produces a tail.
+    let mut chunk_loop = |c_slice: &mut [Word],
+                          sign: Sign,
+                          a_chunk: &[Word],
+                          _b: &[Word],
+                          _mem: &mut Memory|
+     -> SignedWord {
+        if crate::mul::helpers::is_zero(a_chunk) {
+            return 0;
+        }
+        for (pi, field) in FIELDS.iter().enumerate() {
+            pack_operand(work_a, a_chunk, plan.b, plan.len, *field);
+            // The tables are interleaved pairs: forward 2*pi, inverse 2*pi+1.
+            let fwd = &fwd_tables[(2 * pi) * (plan.len - 1)..(2 * pi + 1) * (plan.len - 1)];
+            transform::forward_with_table(work_a, plan.len, *field, fwd);
+            let b_hat_pi = &b_hat[pi * plan.len..(pi + 1) * plan.len];
+            transform::pointwise_mul(work_a, b_hat_pi, plan.len, *field);
+            let inv = &fwd_tables[(2 * pi + 1) * (plan.len - 1)..(2 * pi + 2) * (plan.len - 1)];
+            transform::inverse_with_table(work_a, plan.len, *field, inv);
+            // Cyclic convolution of zero-padded digits: coefficients at or
+            // past `t` are exactly zero.
+            debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
+            export_crt_residues(
+                &work_a[..plan.t],
+                &mut residues[pi * plan.t..(pi + 1) * plan.t],
+                *field,
+                CRT_CI[pi],
+            );
+        }
+        // The direct CRT writes every word of the product region.
+        crt_write_back_8(residues, plan.t, prod);
+        add::add_signed_in_place(c_slice, sign, prod)
+    };
+    helpers::add_signed_mul_split_into_chunks(
+        c,
+        sign,
+        a,
+        b,
+        plan.chunk_words,
+        &mut mem,
+        false,
+        &mut chunk_loop,
+    )
+}
+
 /// Pack one operand under the plan's digit width: plain bit-slicing for
 /// widths whose digits are canonical residues as-is (all primes exceed
 /// `2^49`), whole-word packing with per-prime reduction for the
@@ -861,15 +1208,19 @@ fn pack_operand(out: &mut [f64], src: &[Word], b: u32, len: usize, field: Field)
         pack64(out, src, field);
     } else if b == 92 {
         pack92(out, src, field);
+    } else if b == 192 {
+        pack192(out, src, field);
     } else {
+        // The two-prime planner's narrow widths (40..45): plain
+        // bit-slicing, exact in binary64 well past 53 bits of range.
         crate::arch::pack::pack(out, src, b, len);
     }
     debug_assert!(out[len..].iter().all(|&x| x == 0.0));
 }
 
-/// Pack 92-bit digits (`b = 92`) into canonical `[0, p)` residues, for
-/// the four-prime capacity. Digit `i` is the bit slice `[92i, 92i + 92)`
-/// of the little-endian operand — spanning two words — split as
+/// Pack 92-bit digits into canonical `[0, p)` residues, for the
+/// four-prime win band. Digit `i` is the bit slice `[92i, 92i + 92)` of
+/// the little-endian operand — spanning up to three words — split as
 /// `a * 2^50 + b0` (`a < 2^42`, `b0 < 2^50`) and reduced through the
 /// prime's own fold constant: `2^50 ≡ 2^50 - p (mod p)`, so
 /// `digit ≡ a * (2^50 - p) + b0 (mod p)` — one exact `u128` remainder
@@ -899,7 +1250,14 @@ fn pack92(out: &mut [f64], src: &[Word], field: Field) {
         };
         let digit = (s0 | s1 | s2) & ((u128::from(1u64) << 92) - 1);
         let a = (digit >> 50) as u64; // < 2^42
-        let b0 = (digit & ((u128::from(1u64) << 50) - 1)) as u64; // < 2^50
+        let mut b0 = (digit & ((u128::from(1u64) << 50) - 1)) as u64; // < 2^50
+                                                                      // The low 50 bits can already reach `p` (they are whole words'
+                                                                      // worth of bits, and `p < 2^50`), so reduce them before the add:
+                                                                      // `(a·d) mod p + b0` without this reaches `~2.06p`, past what one
+                                                                      // conditional subtraction canonicalizes.
+        if b0 >= p {
+            b0 -= p;
+        }
         let r = ((u128::from(a) * d) % pu + u128::from(b0)) as u64;
         *coeff = if r >= p { (r - p) as f64 } else { r as f64 };
     }
@@ -907,34 +1265,395 @@ fn pack92(out: &mut [f64], src: &[Word], field: Field) {
 }
 
 /// Pack whole 64-bit words as digits (`b = 64`) into canonical `[0, p)`
-/// residues, for the three-prime capacity.
+/// residues, for the multi-prime pipelines.
 ///
 /// Each word satisfies `x ≡ lo + (x >> 50) * d (mod p)` with
-/// `lo = x & (2^50 - 1)` and `d = 2^50 - p`: all primes have the form
-/// `p = 2^50 - d` with `d < 2^37`, so the folded value stays below
-/// `3p < 2^52` and exact in binary64; two conditional subtractions bring it
-/// back into `[0, p)`.
+/// `lo = x & (2^50 - 1)` and `d = 2^50 - p` (see the prime-selection
+/// notes in `field`): the identity is applied twice — the first fold's
+/// value `hi14 * d + lo` overflows 53 bits for the widest fold constants,
+/// so both passes run in `u64` — and the second fold's result is below
+/// `2p` for every prime in the set, canonicalized by one conditional
+/// subtraction (matching `pack92`'s `[0, 2p)` reducer).
 // The widening cast is a no-op where this module compiles (64-bit words).
 #[allow(clippy::unnecessary_cast)]
 fn pack64(out: &mut [f64], words: &[Word], field: Field) {
-    let p = field.modulus();
-    let d = (1u64 << 50) - field.modulus_u64();
+    let p = field.modulus_u64();
+    let d = (1u64 << 50) - p;
     let lo_mask = (1u64 << 50) - 1;
     for (i, &w) in words.iter().enumerate() {
         let x = w as u64;
-        let v = (x & lo_mask) + (x >> 50) * d; // < 3p < 2^52
-        debug_assert!(v < 3 * (p as u64));
-        let mut r = v as f64;
-        if r >= p {
-            r -= p;
-        }
-        if r >= p {
-            r -= p;
-        }
-        debug_assert!((0.0..p).contains(&r));
-        out[i] = r;
+        // First pass: `v1 = lo50 + hi14 * d`, at most ~1.75 * 2^53 for the
+        // widest fold constant (`d = 232 * 2^32 - 1`), exact in u64.
+        // Second pass on `v1` with the same identity: its high half `h`
+        // shrinks as the window fills, keeping `v2 < 2p` (the lo50-only
+        // words `h = 0` cap at `2^50 - 1 < 2p` as well).
+        let v1 = (x & lo_mask) + (x >> 50) * d;
+        let v = (v1 & lo_mask) + (v1 >> 50) * d;
+        let v = if v >= p { v - p } else { v };
+        debug_assert!(v < p);
+        out[i] = v as f64;
     }
     out[words.len()..].fill(0.0);
+}
+
+/// The direct-CRT inverses of the eight-prime reconstruction:
+/// `C_i = (P / p_i)^-1 mod p_i` with `P = P0*..*P7` (`test_eight_prime_coeff_bound`
+/// pins the product). The export pass ([`export_crt_residues`]) multiplies each
+/// prime's residues by its own `C_i`, so [`crt_write_back_8`] starts from
+/// `u_i = r_i * C_i mod p_i` directly.
+const CRT_CI: [u64; 8] = [
+    690_121_737_192_675,
+    882_359_421_331_524,
+    839_193_379_441_390,
+    1_031_429_211_053_600,
+    430_221_365_331_252,
+    1_037_794_405_160_567,
+    445_927_448_177_665,
+    268_849_088_963_109,
+];
+
+/// `Q_i = P / p_i` in six little-endian limbs (all below `2^352`, so the
+/// column sums of [`crt_write_back_8`] fit their `u128` accumulators).
+const CRT_Q_LIMBS: [[u64; 6]; 8] = [
+    [
+        7874994335907841,
+        10649889303870402204,
+        13826595049966293343,
+        9602096216639135325,
+        1062247284231985891,
+        1067742634,
+    ],
+    [
+        7875020105711617,
+        17069227852039015590,
+        5062910359711365138,
+        973268260186484129,
+        9563713548263051548,
+        1067767074,
+    ],
+    [
+        7875213379239937,
+        13556712260666414824,
+        9472242822100132859,
+        11665630593585449466,
+        11902872343326125772,
+        1067950413,
+    ],
+    [
+        7875934933745665,
+        25726345333001536,
+        5428902920350486735,
+        2288915436987878953,
+        6656912424213545037,
+        1068635436,
+    ],
+    [
+        7875960703549441,
+        2780178911961625998,
+        15813251837993068065,
+        4884846444117202495,
+        13124898837881604592,
+        1068659917,
+    ],
+    [
+        7876179746881537,
+        5655478217554294656,
+        14253366386369693064,
+        14278372250100723579,
+        9015639174527886701,
+        1068868054,
+    ],
+    [
+        7876257056292865,
+        8233163871762266438,
+        17603977612016909069,
+        11956249882985011725,
+        16346641115869083817,
+        1068941533,
+    ],
+    [
+        7876308595900417,
+        5828450973111554354,
+        1840310207224778302,
+        10955588847538073436,
+        14092565157301229052,
+        1068990525,
+    ],
+];
+
+/// `P = P0*..*P7` in seven little-endian limbs. Its top limb is the
+/// quotient estimator `H` of [`crt_write_back_8`] (`H + 1` exceeds
+/// `floor(P / 2^384)`, so `q = floor(floor(S / 2^384) / (H + 1))` never
+/// overshoots `floor(S / P)`).
+const CRT_P_LIMBS: [u64; 7] = [
+    9000838408175617,
+    5381067533490174248,
+    12824593978223759982,
+    16432566759656052169,
+    12593845488370585401,
+    11190953957140457253,
+    65166,
+];
+
+/// `2P` in seven little-endian limbs (the reference reduction's first step).
+#[cfg(test)]
+const CRT_2P_LIMBS: [u64; 7] = [
+    18001676816351234,
+    10762135066980348496,
+    7202443882737968348,
+    14418389445602552723,
+    6740946903031619187,
+    3935163840571362891,
+    130333,
+];
+
+/// `4P` in seven little-endian limbs (the reference reduction's first step).
+#[cfg(test)]
+const CRT_4P_LIMBS: [u64; 7] = [
+    36003353632702468,
+    3077526060251145376,
+    14404887765475936697,
+    10390034817495553830,
+    13481893806063238375,
+    7870327681142725782,
+    260666,
+];
+
+/// Pack 192-bit digits (three whole words) into canonical `[0, p)`
+/// residues, for the eight-prime capacity.
+///
+/// Digit `i` is the 192-bit slice `[192i, 192i + 192)` of the
+/// little-endian operand, split into four 48-bit halves `d0..d3` — all
+/// exact in binary64 and below every prime — and reduced as
+/// `d0 + d1 * 2^48 + d2 * 2^96 + d3 * 2^144 (mod p)`. Eight digits go
+/// through the lanes as one group ([`pack192_block`]); a trailing partial
+/// group is padded with zero words and only its valid digits are stored.
+/// The tail past the operand's digits is zeroed.
+fn pack192(out: &mut [f64], src: &[Word], field: Field) {
+    // 2^48 < p for every prime in the set, so the first fold constant is
+    // `2^48` itself; the other two are its square and cube mod p (two
+    // exact lane products, off the hot loop).
+    let r1 = (1u64 << 48) as f64;
+    let r2 = field.mulmod(r1, r1);
+    let r3 = field.mulmod(r2, r1);
+    let folds = [f64x8::splat(r1), f64x8::splat(r2), f64x8::splat(r3)];
+    let stride = (192 / u64::from(Word::BITS)) as usize; // 3 at the only supported width
+    debug_assert_eq!(stride, 3);
+    // Groups are counted in words, not digits: a last group of eight
+    // digits may lack the words of its partial top digit.
+    let groups = src.len() / (8 * stride);
+    let digits = (src.len() + stride - 1) / stride;
+    for (blk, dst) in src
+        .chunks_exact(8 * stride)
+        .zip(out[..groups * 8].chunks_exact_mut(8))
+    {
+        let blk: &[Word; 8 * 3] = blk.try_into().expect("eight whole digits");
+        let v: [f64; 8] = pack192_block(blk, field, &folds).into();
+        dst.copy_from_slice(&v);
+    }
+    debug_assert!(digits - groups * 8 <= 8);
+    let rest = digits - groups * 8;
+    if rest != 0 {
+        // The last group: fewer than eight digits, the last of them
+        // possibly a partial one (operand length not a multiple of the
+        // stride).
+        let mut tail = [0 as Word; 8 * 3];
+        let tail_src = &src[groups * 8 * stride..];
+        tail[..tail_src.len()].copy_from_slice(tail_src);
+        let v: [f64; 8] = pack192_block(&tail, field, &folds).into();
+        out[groups * 8..digits].copy_from_slice(&v[..rest]);
+    }
+    out[digits..].fill(0.0);
+}
+
+/// Eight consecutive 192-bit digits (24 words) as one lane vector of
+/// canonical residues, for [`pack192`].
+///
+/// The four 48-bit halves of the eight digits are bit-sliced, each OR-ed
+/// into the `2^52` bit pattern — exactly the value `2^52 + d` — so one
+/// vector subtraction converts eight halves at once. The three fold
+/// products are lane `mulmod`s, and the four terms are summed *without*
+/// intermediate reductions: `d0 + y + z + w < 2^48 + 3p < 4p` is an exact
+/// integer, so the canonical form costs two conditional subtractions
+/// (`2p`, then `p`) instead of three `addmod`s. Nothing here widens a
+/// `mulmod`'s operand domain: every product's operands are canonical.
+#[inline]
+fn pack192_block(blk: &[Word; 8 * 3], field: Field, folds: &[f64x8; 3]) -> f64x8 {
+    const MASK48: u64 = (1 << 48) - 1;
+    let mut d = [[0f64; 8]; 4];
+    for i in 0..8 {
+        // 64-bit words only: the backend is not built elsewhere.
+        let w = |k: usize| -> u64 { blk[3 * i + k] };
+        let (x0, x1, x2) = (w(0), w(1), w(2));
+        // 192 = 48 + (16 | 32) + (32 | 16) + 48 across the three words.
+        d[0][i] = biased_f64(x0 & MASK48);
+        d[1][i] = biased_f64((x0 >> 48) | ((x1 << 16) & MASK48));
+        d[2][i] = biased_f64((x1 >> 32) | ((x2 << 32) & MASK48));
+        d[3][i] = biased_f64(x2 >> 16);
+    }
+    let base = f64x8::splat(INTEGER_ROUNDING_BIAS);
+    let d0 = f64x8::from(d[0]) - base;
+    let d1 = f64x8::from(d[1]) - base;
+    let d2 = f64x8::from(d[2]) - base;
+    let d3 = f64x8::from(d[3]) - base;
+    let s = (d0 + field.mulmod_lanes(d1, folds[0]))
+        + (field.mulmod_lanes(d2, folds[1]) + field.mulmod_lanes(d3, folds[2]));
+    let p = f64x8::splat(field.modulus());
+    let p2 = p + p;
+    let s = s.simd_ge(p2).select(s - p2, s);
+    s.simd_ge(p).select(s - p, s)
+}
+
+/// `x < 2^52` as an `f64` lane value biased by `2^52` (see
+/// [`INTEGER_ROUNDING_BIAS_BITS`]); the caller's vector subtraction of
+/// [`INTEGER_ROUNDING_BIAS`] yields `x` itself.
+#[inline]
+fn biased_f64(x: u64) -> f64 {
+    f64::from_bits(x | INTEGER_ROUNDING_BIAS_BITS)
+}
+
+/// Export one prime's inverse-transform results as its direct-CRT inputs
+/// `u = r * C mod p` (eight lanes at a time), for [`crt_write_back_8`].
+/// The `2^52` bias converts the lanes back to integers: a scalar
+/// `f64 as u64` would pay a saturating convert sequence per coefficient.
+fn export_crt_residues(src: &[f64], out: &mut [u64], field: Field, c: u64) {
+    debug_assert!(src.len() >= out.len());
+    let cv = f64x8::splat(c as f64);
+    let bias = f64x8::splat(INTEGER_ROUNDING_BIAS);
+    let mut i = 0;
+    while i + 8 <= out.len() {
+        let u = field.mulmod_lanes(load8(src, i), cv) + bias;
+        let arr: [f64; 8] = u.into();
+        for (o, &x) in out[i..i + 8].iter_mut().zip(&arr) {
+            *o = x.to_bits().wrapping_sub(INTEGER_ROUNDING_BIAS_BITS);
+        }
+        i += 8;
+    }
+    for (o, &x) in out[i..].iter_mut().zip(&src[i..]) {
+        *o = field.to_u64(field.mulmod(x, c as f64));
+    }
+}
+
+/// Load eight consecutive lane values starting at element `i`.
+#[inline]
+fn load8(buf: &[f64], i: usize) -> f64x8 {
+    let mut arr = [0.0f64; 8];
+    arr.copy_from_slice(&buf[i..i + 8]);
+    f64x8::from(arr)
+}
+
+/// Direct eight-prime CRT write-back (product below `P = P0*..*P7`).
+///
+/// The seven serial Garner layers of the smaller pipelines give way to
+/// the direct formula. [`export_crt_residues`] has already produced every
+/// prime's inputs `u_i = r_i * C_i mod p_i`, so for coefficient `j` the
+/// six limb columns of `S = sum_i u_i * Q_i` accumulate independently in
+/// `u128` (`sum_i u_i * Q_i[k] < 8 * 2^50 * 2^64 = 2^117`) — six chains
+/// the out-of-order window overlaps freely, in place of eight serial
+/// carry ripples — and resolve into the seven limbs of `S < 8P`.
+///
+/// Reduction uses the product's top limb, `H = floor(P / 2^384)`:
+/// `q = floor(floor(S / 2^384) / (H + 1))` never exceeds `floor(S / P)`
+/// (as `P < (H + 1) * 2^384`) and, with `S < 8P`, falls short of it by at
+/// most one — so `S - q * P` lies in `[0, 2P)` and one conditional
+/// subtraction of `P` lands exactly on the coefficient, which the
+/// capacity bound keeps below `P` itself.
+///
+/// A 192-bit coefficient is three whole words, so the write-back is a
+/// rolling carry: each coefficient's low three words are committed to
+/// `prod` and its upper four (`acc[3..7]`, below `2^256`) carry into the
+/// next coefficient; what remains after the last one is the product's top
+/// words (`prod` holds at most three words past `3 * t`). Every word of
+/// `prod` is written (the coefficient is the raw convolution sum, far
+/// past `2^192`, so the carry ripple is what forms the high words).
+fn crt_write_back_8(residues: &[u64], t: usize, prod: &mut [Word]) {
+    debug_assert!(residues.len() >= 8 * t);
+    debug_assert!(prod.len() <= 3 * t + 3);
+    let rows = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| &residues[i * t..(i + 1) * t]);
+    let mut carry = [0u64; 4];
+    for j in 0..t {
+        let mut sums = [0u128; 6];
+        for (row, qi) in rows.iter().zip(&CRT_Q_LIMBS) {
+            let x = u128::from(row[j]);
+            for (s, &q) in sums.iter_mut().zip(qi) {
+                *s += x * u128::from(q);
+            }
+        }
+        let mut acc = [0u64; 7];
+        let mut top: u128 = 0;
+        for (a, &s) in acc.iter_mut().zip(&sums) {
+            top += s;
+            *a = top as u64;
+            top >>= 64;
+        }
+        acc[6] = top as u64;
+        debug_assert_eq!(top >> 64, 0);
+
+        // `S -= q * P`, limb by limb with borrow (`q` is at most 7).
+        let q = i128::from(acc[6] / (CRT_P_LIMBS[6] + 1));
+        let mut borrow: i128 = 0;
+        for (a, &pl) in acc.iter_mut().zip(&CRT_P_LIMBS) {
+            let cur = i128::from(*a) - i128::from(pl) * q - borrow;
+            *a = cur as u64;
+            borrow = -(cur >> 64);
+        }
+        debug_assert_eq!(borrow, 0);
+        if ge_limbs(&acc, &CRT_P_LIMBS) {
+            sub_limbs_in_place(&mut acc, &CRT_P_LIMBS);
+        }
+
+        // Ripple in the previous coefficient's carry (four limbs), commit
+        // the low three words, keep the upper four for the next one.
+        let mut c: u128 = 0;
+        for (a, &k) in acc[..4].iter_mut().zip(&carry) {
+            c += u128::from(*a) + u128::from(k);
+            *a = c as u64;
+            c >>= 64;
+        }
+        for a in &mut acc[4..] {
+            c += u128::from(*a);
+            *a = c as u64;
+            c >>= 64;
+        }
+        debug_assert_eq!(c, 0);
+        let lo = 3 * j;
+        let hi = (lo + 3).min(prod.len());
+        if lo < hi {
+            for (o, &a) in prod[lo..hi].iter_mut().zip(&acc) {
+                *o = a;
+            }
+        }
+        carry.copy_from_slice(&acc[3..]);
+    }
+    // `3 * t` already covers all but the last three words of the product
+    // (and may lie one past its end: `prod.len() >= 3 * t - 1`).
+    let start = (3 * t).min(prod.len());
+    for (o, &a) in prod[start..].iter_mut().zip(&carry) {
+        *o = a;
+    }
+}
+
+/// Seven-limb little-endian comparison `a >= b`.
+fn ge_limbs(a: &[u64; 7], b: &[u64; 7]) -> bool {
+    for k in (0..7).rev() {
+        if a[k] != b[k] {
+            return a[k] > b[k];
+        }
+    }
+    true
+}
+
+/// Seven-limb little-endian subtraction `a -= b` (requires `a >= b`).
+fn sub_limbs_in_place(a: &mut [u64; 7], b: &[u64; 7]) {
+    let mut borrow = 0u64;
+    for (ak, &bk) in a.iter_mut().zip(b) {
+        let cur = u128::from(*ak)
+            .wrapping_sub(u128::from(bk))
+            .wrapping_sub(u128::from(borrow));
+        *ak = cur as u64;
+        borrow = ((cur >> 64) & 1) as u64;
+    }
+    debug_assert_eq!(borrow, 0);
 }
 
 /// `c += sign * a * b` under the given plan (a and b as presented to
@@ -971,34 +1690,29 @@ pub(crate) fn add_signed_product(
     let (twiddles, _mem) =
         mem.allocate_slice_fill::<f64>(transform::table_scratch_len(plan.len), 0.0);
 
-    let fields = [Field::P0, Field::P1, Field::P2, Field::P3];
-    let omega_list = [OMEGA0 as f64, OMEGA1 as f64, OMEGA2 as f64, OMEGA3 as f64];
-    let omega_inv_list = [
-        OMEGA_INV0 as f64,
-        OMEGA_INV1 as f64,
-        OMEGA_INV2 as f64,
-        OMEGA_INV3 as f64,
-    ];
-
-    for (pi, field) in fields.into_iter().take(k).enumerate() {
+    for (pi, field) in FIELDS.iter().enumerate().take(k) {
         // Pack low digit first, zero-padding to the full transform length.
-        pack_operand(work_a, a, plan.b, plan.len, field);
-        pack_operand(work_b, b, plan.b, plan.len, field);
-        transform::forward_pair(work_a, work_b, plan.len, field, omega_list[pi], twiddles);
-        transform::pointwise_mul(work_a, work_b, plan.len, field);
-        transform::inverse(work_a, plan.len, field, omega_inv_list[pi], twiddles);
+        pack_operand(work_a, a, plan.b, plan.len, *field);
+        pack_operand(work_b, b, plan.b, plan.len, *field);
+        transform::forward_pair(work_a, work_b, plan.len, *field, OMEGAS[pi] as f64, twiddles);
+        transform::pointwise_mul(work_a, work_b, plan.len, *field);
+        transform::inverse(work_a, plan.len, *field, OMEGA_INVS[pi] as f64, twiddles);
         // Cyclic convolution of zero-padded digits: coefficients at or past
         // `t` are exactly zero (i + j <= t - 1 < len never wraps).
         debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
-        for (kk, slot) in residues[pi * plan.t..(pi + 1) * plan.t]
-            .iter_mut()
-            .enumerate()
-        {
-            *slot = field.to_u64(work_a[kk]);
+        let out = &mut residues[pi * plan.t..(pi + 1) * plan.t];
+        if k == 8 {
+            // The direct CRT consumes `r * C_i mod p_i`: fold the constant
+            // into the export pass.
+            export_crt_residues(&work_a[..plan.t], out, *field, CRT_CI[pi]);
+        } else {
+            for (slot, &x) in out.iter_mut().zip(&work_a[..plan.t]) {
+                *slot = field.to_u64(x);
+            }
         }
     }
 
-    // Multi-prime Garner reconstruction, written back at digit bit offsets.
+    // Multi-prime reconstruction, written back at digit bit offsets.
     garner_write_back(residues, plan.t, k, plan.b, prod);
 
     add::add_signed_in_place(c, sign, prod)
@@ -1029,20 +1743,11 @@ pub(crate) fn square_into_zeroed(
     let (twiddles, _mem) =
         mem.allocate_slice_fill::<f64>(transform::table_scratch_len(plan.len), 0.0);
 
-    let fields = [Field::P0, Field::P1, Field::P2, Field::P3];
-    let omega_list = [OMEGA0 as f64, OMEGA1 as f64, OMEGA2 as f64, OMEGA3 as f64];
-    let omega_inv_list = [
-        OMEGA_INV0 as f64,
-        OMEGA_INV1 as f64,
-        OMEGA_INV2 as f64,
-        OMEGA_INV3 as f64,
-    ];
-
-    for (pi, field) in fields.into_iter().take(k).enumerate() {
-        pack_operand(work_a, a, plan.b, plan.len, field);
-        transform::forward(work_a, plan.len, field, omega_list[pi], twiddles);
-        transform::pointwise_sqr(work_a, plan.len, field);
-        transform::inverse(work_a, plan.len, field, omega_inv_list[pi], twiddles);
+    for (pi, field) in FIELDS.iter().enumerate().take(k) {
+        pack_operand(work_a, a, plan.b, plan.len, *field);
+        transform::forward(work_a, plan.len, *field, OMEGAS[pi] as f64, twiddles);
+        transform::pointwise_sqr(work_a, plan.len, *field);
+        transform::inverse(work_a, plan.len, *field, OMEGA_INVS[pi] as f64, twiddles);
         debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
         for (kk, slot) in residues[pi * plan.t..(pi + 1) * plan.t]
             .iter_mut()
@@ -1073,6 +1778,10 @@ fn garner_write_back(residues: &[u64], t: usize, k_primes: usize, b: u32, prod: 
         2 => garner_write_back_2(residues, t, b, prod),
         3 => garner_write_back_3(residues, t, b, prod),
         4 => garner_write_back_4(residues, t, b, prod),
+        8 => {
+            debug_assert_eq!(b, 192);
+            crt_write_back_8(residues, t, prod);
+        }
         _ => unreachable!("unsupported prime count"),
     }
 }
@@ -1215,7 +1924,7 @@ fn garner_three(r0: u64, r1: u64, r2: u64) -> [u64; 3] {
 /// [`garner_write_back_3`]: `u3 = (r3 - x012 mod p3) * inv(p0*p1*p2) mod
 /// p3`, `ck = x012 + (p0*p1*p2) * u3`. The mod-`p3` steps run on lanes
 /// through [`Field::P3`], reducing the sub-products by their residuals
-/// `p0 - p3 = 100 * 2^31` and `p0 * p1 mod p3` ([`PM01_MOD_P3`]); the
+/// `p0 - p3 = 219 * 2^32` and `p0 * p1 mod p3` ([`PM01_MOD_P3`]); the
 /// 200-bit reconstruction stays scalar in four limbs.
 fn garner_write_back_4(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
     let field1 = Field::P1;
@@ -1365,6 +2074,7 @@ mod tests {
     use alloc::vec;
     #[cfg(not(feature = "std"))]
     use alloc::vec::Vec;
+    use field::{P4, P5, P6, P7};
 
     /// Reference schoolbook product as little-endian 64-bit digits (each
     /// u128 entry is kept below 2^64, so `words_from_digits` is lossless).
@@ -1485,7 +2195,7 @@ mod tests {
 
     #[test]
     fn test_garner_three_congruences() {
-        // The banked three-prime Garner must satisfy ck = r_i (mod p_i) for
+        // The three-prime Garner must satisfy ck = r_i (mod p_i) for
         // every prime, stay below 2^150, and agree between random and
         // adversarial residues (values that exercise the conditional
         // subtracts in all three layers).
@@ -1879,6 +2589,62 @@ mod tests {
         }
     }
 
+    /// The two envelopes must dominate the eight-prime plans' exact budgets
+    /// as they do the two-prime ones: a routed shape is budgeted through
+    /// `candidate` at the top level, but division and GCD recursions reach
+    /// the same shapes through envelopes. Fixed shapes around the short
+    /// side's length cliffs, where the eight-prime plan's chunk capacity
+    /// (`3 * len` words) exceeds the two-prime bound the envelope was
+    /// originally sized for.
+    #[test]
+    fn test_eight_prime_envelope_covers_exact_budget() {
+        for &lb in &[
+            1usize, 2, 3, 5, 7, 13, 50, 100, 266, 267, 300, 410, 411, 512, 683, 684, 800, 1_000,
+            1_365, 1_366, 2_000, 4_096, 5_000, 8_192, 10_000, 16_384, 20_000,
+        ] {
+            for &la in &[lb, lb + 1, 2 * lb, 3 * lb - 1] {
+                if let Some(plan) = plan_eight_prime(la, lb, Op::Mul) {
+                    let exact = memory_requirement_plan(&plan, la + lb);
+                    let env = memory_requirement_envelope(la + lb);
+                    assert!(
+                        exact.size() <= env.size(),
+                        "balanced: exact {exact:?} > envelope {env:?} at {la}x{lb} (L {})",
+                        plan.len
+                    );
+                }
+            }
+            for &la in &[
+                3 * lb,
+                3 * lb + 1,
+                4 * lb,
+                5 * lb,
+                6 * lb + 7,
+                7 * lb,
+                9 * lb + 3,
+                12 * lb,
+                17 * lb + 1,
+                25 * lb,
+                40 * lb + 13,
+            ] {
+                if let Some(plan) = plan_chunked_8(la, lb) {
+                    let exact = memory_requirement_chunked_plan(&plan, la, lb);
+                    let env = memory_requirement_chunked_envelope(lb);
+                    assert!(
+                        exact.size() <= env.size(),
+                        "chunked: exact {exact:?} > envelope {env:?} at {la}x{lb} (W {}, L {})",
+                        plan.chunk_words,
+                        plan.len
+                    );
+                }
+            }
+        }
+        // The sweep reached both planners' whole-divisor plans and the
+        // eight-prime plans at the tiny caps the tuning feature can route.
+        assert!(plan_chunked_8(120, 40).is_some());
+        assert!(plan_chunked_8(3 * 410, 410).is_some());
+        assert!(plan_eight_prime(2, 1, Op::Mul).is_some());
+    }
+
     /// Benchmark the forced FMA-NTT backend against the kernels it would
     /// replace (Toom-4, the integer NTT) and against the default dispatch
     /// (which has the backend disabled by default), for balanced shapes and
@@ -2141,6 +2907,8 @@ mod tests {
             (13_700, 13_700),
             (16_000, 16_000),
             (16_384, 16_384),
+            (16_385, 16_385),
+            (32_800, 32_800),
             (30_000, 30_000),
             (32_000, 32_000),
             (32_768, 32_768),
@@ -2194,6 +2962,1022 @@ mod tests {
         }
     }
 
+    /// One timed pipeline of [`crossover_fma_ntt_8x192`].
+    #[cfg(feature = "std")]
+    enum Probe {
+        Balanced(Plan),
+        Chunked(ChunkedPlan),
+    }
+
+    /// The eight-prime pipelines' measured crossover against the routed
+    /// dispatch: same binary, interleaved rounds in rotating order,
+    /// per-pipeline exact scratch budgets, and every timed run checked
+    /// word-by-word against the first output. Reports the median and P90
+    /// of the timed rounds (`ROUNDS`, default 15, after 3 warmups).
+    ///
+    /// `SHAPES` lists shapes in 64-bit words — `la` for two equal-length
+    /// (but distinct) operands, `laxlb` for a long x short pair; `FRESH=1`
+    /// moves the scratch allocation and the output zero-fill into the
+    /// timed region (production semantics). The default columns are the
+    /// routed plan and the eight-prime plan; unbalanced shapes add the
+    /// forced three- and four-prime chunked candidates.
+    ///
+    /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::crossover_fma_ntt_8x192 -- --ignored --nocapture --exact`
+    #[test]
+    #[ignore]
+    #[allow(clippy::let_underscore_must_use)]
+    #[cfg(feature = "std")]
+    fn crossover_fma_ntt_8x192() {
+        use crate::memory::MemoryAllocation;
+        use crate::mul::transform::TransformPlan;
+        use crate::Sign::Positive;
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let shapes: Vec<String> = std::env::var("SHAPES")
+            .unwrap_or_else(|_| {
+                "12000,16000,18000,24000,36000,48000,72000,4000x1000,8000x2000,16000x4000,\
+                 48000x12000,48000x8000"
+                    .into()
+            })
+            .split(',')
+            .map(String::from)
+            .collect();
+        let rounds: usize = std::env::var("ROUNDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(15);
+        let fresh = std::env::var_os("FRESH").is_some();
+
+        let mut state = 0xAB_CD_12_34u64;
+        let mut words = |n: usize, salt: u64| -> Vec<Word> {
+            (0..n)
+                .map(|i| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(salt);
+                    (state >> 11) ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                })
+                .collect()
+        };
+
+        for shape in &shapes {
+            let (la, lb) = match shape.split_once('x') {
+                Some((x, y)) => (x.parse().unwrap(), y.parse().unwrap()),
+                None => {
+                    let n = shape.parse().unwrap();
+                    (n, n)
+                }
+            };
+            let (a, b) = (words(la, 23), words(lb, 29));
+            // (label, plan, layout) in output order.
+            let mut pipelines: Vec<(&str, Probe, alloc::alloc::Layout)> = Vec::new();
+            let mut desc: Vec<String> = Vec::new();
+            if la == lb {
+                let routed =
+                    match crate::mul::transform::candidate(la, lb, crate::mul::transform::Op::Mul)
+                        .expect("routed plan")
+                    {
+                        TransformPlan::Fma(FmaPlan::Balanced(p)) => p,
+                        other => panic!("routed to the wrong engine: {other:?}"),
+                    };
+                desc.push(format!("routed k={} L={}", routed.k, routed.len));
+                pipelines.push((
+                    "routed",
+                    Probe::Balanced(routed),
+                    memory_requirement_plan(&routed, la + lb),
+                ));
+                match plan_eight_prime(la, lb, Op::Mul) {
+                    Some(p8) => {
+                        desc.push(format!("8p L={}", p8.len));
+                        pipelines.push((
+                            "8p",
+                            Probe::Balanced(p8),
+                            memory_requirement_plan(&p8, la + lb),
+                        ));
+                    }
+                    None => eprintln!("{shape}: no eight-prime plan"),
+                }
+            } else {
+                let p2 = plan_chunked(la, lb).expect("2p chunked plan");
+                desc.push(format!("routed2p W={} L={}", p2.chunk_words, p2.len));
+                pipelines.push((
+                    "routed2p",
+                    Probe::Chunked(p2),
+                    memory_requirement_chunked_plan(&p2, la, lb),
+                ));
+                if let Some(p8) = plan_chunked_8(la, lb) {
+                    desc.push(format!("8p W={} L={}", p8.chunk_words, p8.len));
+                    pipelines.push((
+                        "8p",
+                        Probe::Chunked(p8),
+                        memory_requirement_chunked_plan(&p8, la, lb),
+                    ));
+                } else {
+                    eprintln!("{shape}: no whole-divisor 8p plan");
+                }
+                if let Some(p3) = plan_chunked_3_probe(la, lb) {
+                    desc.push(format!("3p64 W={} L={}", p3.chunk_words, p3.len));
+                    pipelines.push((
+                        "3p64",
+                        Probe::Chunked(p3),
+                        memory_requirement_chunked_plan(&p3, la, lb),
+                    ));
+                }
+                if let Some(p4) = plan_chunked_4_probe(la, lb) {
+                    desc.push(format!("4p92 W={} L={}", p4.chunk_words, p4.len));
+                    pipelines.push((
+                        "4p92",
+                        Probe::Chunked(p4),
+                        memory_requirement_chunked_plan(&p4, la, lb),
+                    ));
+                }
+            }
+            let count = pipelines.len();
+            let layouts: Vec<_> = pipelines.iter().map(|p| p.2).collect();
+            // Per-pipeline exact budgets: production allocates each call's
+            // own requirement, and a shared max-layout arena would tax the
+            // smaller pipelines' timed region with a bigger zero-fill.
+            let mut allocs: Vec<MemoryAllocation> =
+                layouts.iter().map(|&l| MemoryAllocation::new(l)).collect();
+            let mut times: Vec<Vec<u64>> = vec![vec![]; count];
+            let mut expected: Vec<Word> = Vec::new();
+            let mut c = vec![0 as Word; la + lb];
+            // The frequency governor ramps with utilization: warm every
+            // pipeline for a fixed *time* before timing, so short shapes
+            // do not run inside the ramp-up.
+            let warm_until = Instant::now() + std::time::Duration::from_millis(700);
+            let mut round = 0usize;
+            let mut timed = 0usize;
+            while timed < rounds {
+                for v in 0..count {
+                    let i = (round + v) % count;
+                    let mut scratch;
+                    let mut fresh_out;
+                    let start = Instant::now();
+                    let (mut memory, cout): (Memory, &mut [Word]) = if fresh {
+                        scratch = MemoryAllocation::new(layouts[i]);
+                        fresh_out = vec![0 as Word; la + lb];
+                        (scratch.memory(), &mut fresh_out)
+                    } else {
+                        c.fill(0);
+                        (allocs[i].memory(), &mut c)
+                    };
+                    let st = if fresh { start } else { Instant::now() };
+                    let carry = match (&pipelines[i].1, pipelines[i].0) {
+                        (Probe::Balanced(p), _) => {
+                            add_signed_product(cout, Positive, &a, &b, p, &mut memory)
+                        }
+                        (Probe::Chunked(p), "routed2p") => {
+                            add_signed_product_chunked(cout, Positive, &a, &b, p, &mut memory)
+                        }
+                        (Probe::Chunked(p), "8p") => {
+                            add_signed_product_chunked_8(cout, Positive, &a, &b, p, &mut memory)
+                        }
+                        (Probe::Chunked(p), "3p64") => add_signed_product_chunked_3_probe(
+                            cout,
+                            Positive,
+                            &a,
+                            &b,
+                            p,
+                            &mut memory,
+                        ),
+                        (Probe::Chunked(p), _) => add_signed_product_chunked_4_probe(
+                            cout,
+                            Positive,
+                            &a,
+                            &b,
+                            p,
+                            &mut memory,
+                        ),
+                    };
+                    let dt = st.elapsed().as_nanos() as u64;
+                    assert_eq!(carry, 0);
+                    black_box(&*cout);
+                    if expected.is_empty() {
+                        expected = cout.to_vec();
+                    }
+                    assert!(*cout == expected, "mismatch {} {shape}", pipelines[i].0);
+                    if Instant::now() >= warm_until && round >= 3 {
+                        times[i].push(dt);
+                    }
+                }
+                round += 1;
+                if Instant::now() >= warm_until && round >= 3 {
+                    timed += 1;
+                }
+            }
+            let medians: Vec<f64> = times
+                .iter()
+                .map(|t| {
+                    let mut t = t.clone();
+                    t.sort_unstable();
+                    t[rounds / 2] as f64 / 1e6
+                })
+                .collect();
+            let p90s: Vec<f64> = times
+                .iter()
+                .map(|t| {
+                    let mut t = t.clone();
+                    t.sort_unstable();
+                    t[(rounds * 9 - 1) / 10] as f64 / 1e6
+                })
+                .collect();
+            let cells: Vec<String> = pipelines
+                .iter()
+                .zip(&desc)
+                .zip(&medians)
+                .zip(&p90s)
+                .map(|(((_, d), m), p90)| {
+                    format!(
+                        "{} {:.3} ms (p90 {:.3}){:.1}%",
+                        d,
+                        m,
+                        p90,
+                        100.0 * (m / medians[0] - 1.0)
+                    )
+                })
+                .collect();
+            println!("{shape} [{}]: {}", if fresh { "fresh" } else { "reuse" }, cells.join(" | "));
+        }
+    }
+
+    /// Micro-benchmarks of the eight-prime kernels on L2-resident inputs
+    /// (diagnostic): the direct CRT per coefficient and the lane pack per
+    /// digit, medians of `ROUNDS` (default 15) timed calls after a 0.7 s
+    /// warm-up. For `perf stat`: cycles and instructions per coefficient
+    /// tell memory stalls from arithmetic.
+    ///
+    /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::bench_eight_prime_kernels -- --ignored --nocapture --exact`
+    #[test]
+    #[ignore]
+    #[cfg(feature = "std")]
+    fn bench_eight_prime_kernels() {
+        use std::hint::black_box;
+        use std::time::{Duration, Instant};
+
+        let rounds: usize = std::env::var("ROUNDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(15);
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let median = |times: &mut [u64]| {
+            times.sort_unstable();
+            times[rounds / 2] as f64 / 1e6
+        };
+
+        // Direct CRT: `t` coefficients, eight residue rows; the product
+        // region's length in words decides whether its stores stream
+        // through L3 (`prod_words`).
+        for &(t, prod_words) in &[
+            (1024usize, 3 * 1024 + 3),
+            (16384, 3 * 16384 + 3),
+            (24000, 72_000),
+            (24000, 3 * 24000 + 3),
+            (8000, 48_000),
+            (16000, 96_000),
+        ] {
+            let residues: Vec<u64> = (0..8 * t).map(|_| lcg(&mut state)).collect();
+            let mut prod = vec![0 as Word; prod_words];
+            let mut times = Vec::new();
+            let warm_until = Instant::now() + Duration::from_millis(700);
+            while times.len() < rounds {
+                let start = Instant::now();
+                crt_write_back_8(black_box(&residues), t, black_box(&mut prod));
+                let dt = start.elapsed().as_nanos() as u64;
+                if Instant::now() >= warm_until {
+                    times.push(dt);
+                }
+            }
+            let ms = median(&mut times);
+            println!(
+                "crt8 t={t} prod={prod_words}: {ms:.3} ms -> {:.2} ns per coefficient",
+                ms * 1e6 / t as f64
+            );
+        }
+
+        // Lane pack: whole 192-bit digits per operand, all eight primes.
+        for &n in &[3072usize, 12288, 49152] {
+            let src = random_words(n, &mut state);
+            let mut out = vec![0f64; (n + 2) / 3 + 16];
+            let mut times = Vec::new();
+            let warm_until = Instant::now() + Duration::from_millis(700);
+            while times.len() < rounds {
+                let start = Instant::now();
+                for field in FIELDS {
+                    pack192(black_box(&mut out), black_box(&src), field);
+                }
+                let dt = start.elapsed().as_nanos() as u64;
+                if Instant::now() >= warm_until {
+                    times.push(dt);
+                }
+            }
+            let ms = median(&mut times);
+            let digits = 8 * ((n + 2) / 3);
+            println!(
+                "pack192 n={n}: {ms:.3} ms (8 primes) -> {:.3} ns per digit",
+                ms * 1e6 / digits as f64
+            );
+        }
+    }
+
+    /// Micro-benchmark of the transform kernels on cache-resident lengths
+    /// (diagnostic): a forward pair and an inverse per round, medians of
+    /// `ROUNDS` (default 11) rounds after a 0.7 s warm-up, as nanoseconds
+    /// per point per prime. A depth-proportional kernel grows with the
+    /// length family's depth; a flat profile means the passes themselves
+    /// get cheaper as the length grows. For `perf stat` / IBS runs.
+    ///
+    /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::bench_transform_kernels -- --ignored --nocapture --exact`
+    #[test]
+    #[ignore]
+    #[cfg(feature = "std")]
+    fn bench_transform_kernels() {
+        use std::hint::black_box;
+        use std::time::{Duration, Instant};
+
+        let lens: Vec<usize> = std::env::var("SHAPES")
+            .unwrap_or_else(|_| "1024,2048,3072,4096,8192,12288,16384,24576".into())
+            .split(',')
+            .map(|s| s.parse().unwrap())
+            .collect();
+        let rounds: usize = std::env::var("ROUNDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(11);
+        let mut state = 0xfeed_face_1234_5678u64;
+        let field = Field::P0;
+        let (omega, omega_inv) = (OMEGA0 as f64, OMEGA_INV0 as f64);
+        for &len in &lens {
+            let p = field.modulus_u64();
+            let mut a: Vec<f64> = (0..len).map(|_| (lcg(&mut state) % p) as f64).collect();
+            let mut b: Vec<f64> = (0..len).map(|_| (lcg(&mut state) % p) as f64).collect();
+            let mut w = vec![0f64; transform::table_scratch_len(len)];
+            let mut pair = Vec::new();
+            let mut inv = Vec::new();
+            let warm_until = Instant::now() + Duration::from_millis(700);
+            while pair.len() < rounds {
+                let start = Instant::now();
+                transform::forward_pair(
+                    black_box(&mut a),
+                    black_box(&mut b),
+                    len,
+                    field,
+                    omega,
+                    black_box(&mut w),
+                );
+                let dt = start.elapsed().as_nanos() as u64;
+                let start2 = Instant::now();
+                transform::inverse(black_box(&mut a), len, field, omega_inv, black_box(&mut w));
+                let dt2 = start2.elapsed().as_nanos() as u64;
+                if Instant::now() >= warm_until {
+                    pair.push(dt);
+                    inv.push(dt2);
+                }
+            }
+            let med = |v: &mut Vec<u64>| {
+                v.sort_unstable();
+                v[rounds / 2] as f64 / 1e6
+            };
+            let (mp, mi) = (med(&mut pair), med(&mut inv));
+            println!(
+                "L={len} ({:.1} KiB/operand): forward pair {:.3} ms, inverse {:.3} ms -> {:.2} / {:.2} ns per point per prime",
+                len * 8 / 1024,
+                mp,
+                mi,
+                mp * 1e6 / (2 * len) as f64,
+                mi * 1e6 / len as f64
+            );
+        }
+    }
+
+    /// End-to-end effect of routing a shape to the eight-prime pipelines
+    /// against today's dispatch (diagnostic): the timed regions are the
+    /// production calls themselves — `crate::mul::multiply` under its own
+    /// exact budget against the forced eight-prime plan under its exact
+    /// budget, allocation and zero-fill included — interleaved in rotating
+    /// order, median of `ROUNDS` (default 15) after a 0.7 s warm-up, and
+    /// every output checked against the dispatcher's. `SHAPES` as in
+    /// [`crossover_fma_ntt_8x192`].
+    ///
+    /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::crossover_fma_ntt_8x192_dispatch -- --ignored --nocapture --exact`
+    #[test]
+    #[ignore]
+    #[allow(clippy::let_underscore_must_use)]
+    #[cfg(feature = "std")]
+    fn crossover_fma_ntt_8x192_dispatch() {
+        use crate::memory::MemoryAllocation;
+        use crate::Sign::Positive;
+        use std::hint::black_box;
+        use std::time::{Duration, Instant};
+
+        let shapes: Vec<String> = std::env::var("SHAPES")
+            .unwrap_or_else(|_| "2000,3000,4000,5000,6000,7000,8000,9000,10000,11000".into())
+            .split(',')
+            .map(String::from)
+            .collect();
+        let rounds: usize = std::env::var("ROUNDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(15);
+        let mut state = 0xAB_CD_12_34u64;
+        let mut words = |n: usize, salt: u64| -> Vec<Word> {
+            (0..n)
+                .map(|i| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(salt);
+                    (state >> 11) ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                })
+                .collect()
+        };
+        for shape in &shapes {
+            let (la, lb) = match shape.split_once('x') {
+                Some((x, y)) => (x.parse().unwrap(), y.parse().unwrap()),
+                None => {
+                    let n = shape.parse().unwrap();
+                    (n, n)
+                }
+            };
+            let (a, b) = (words(la, 23), words(lb, 29));
+            let routed = crate::mul::transform::candidate(la, lb, crate::mul::transform::Op::Mul);
+            let routed_desc = match &routed {
+                None => "ladder".to_string(),
+                Some(crate::mul::transform::TransformPlan::Fma(p)) => match p {
+                    FmaPlan::Balanced(p) => format!("fma k={} b={} L={}", p.k, p.b, p.len),
+                    FmaPlan::Chunked(p) => {
+                        format!("fma chunked b={} W={} L={}", p.b, p.chunk_words, p.len)
+                    }
+                },
+                Some(_) => "ss".to_string(),
+            };
+            // The forced pipelines under their exact budgets: the two-prime
+            // planner's (chunked where the shape is) and the eight-prime's.
+            let chunked = crate::mul::transform::is_chunked(la, lb);
+            let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+            let two = if chunked {
+                plan_chunked(hi, lo)
+                    .map(|p| (Probe::Chunked(p), memory_requirement_chunked_plan(&p, hi, lo)))
+            } else {
+                plan(hi, lo, Op::Mul)
+                    .map(|p| (Probe::Balanced(p), memory_requirement_plan(&p, la + lb)))
+            };
+            let eight = if chunked {
+                plan_chunked_8(hi, lo)
+                    .map(|p| (Probe::Chunked(p), memory_requirement_chunked_plan(&p, hi, lo)))
+            } else {
+                plan_eight_prime(hi, lo, Op::Mul)
+                    .map(|p| (Probe::Balanced(p), memory_requirement_plan(&p, la + lb)))
+            };
+            if eight.is_none() {
+                println!("{shape}: no eight-prime plan");
+                continue;
+            }
+            let describe = |probe: &Probe| match probe {
+                Probe::Balanced(p) => format!("k={} b={} L={}", p.k, p.b, p.len),
+                Probe::Chunked(p) => format!("b={} W={} L={}", p.b, p.chunk_words, p.len),
+            };
+            let mut probes: Vec<(&str, (Probe, Layout))> = vec![("8p", eight.unwrap())];
+            if let Some(two) = two {
+                probes.insert(0, ("2p", two));
+            }
+            let dispatch_layout = crate::mul::memory_requirement_exact(la + lb, lb.min(la));
+            let variants = 1 + probes.len();
+            let mut times: Vec<Vec<u64>> = vec![vec![]; variants];
+            let mut expected: Vec<Word> = Vec::new();
+            let mut round = 0usize;
+            let warm_until = Instant::now() + Duration::from_millis(700);
+            while times[0].len() < rounds {
+                for v in 0..variants {
+                    let i = (round + v) % variants;
+                    let mut c = vec![0 as Word; la + lb];
+                    let start = Instant::now();
+                    if i == 0 {
+                        let mut alloc = MemoryAllocation::new(dispatch_layout);
+                        crate::mul::multiply(&mut c, &a, &b, &mut alloc.memory());
+                    } else {
+                        let (_, (probe, layout)) = &probes[i - 1];
+                        let mut alloc = MemoryAllocation::new(*layout);
+                        let memory = &mut alloc.memory();
+                        let _ = match probe {
+                            Probe::Balanced(p) => {
+                                add_signed_product(&mut c, Positive, &a, &b, p, memory)
+                            }
+                            Probe::Chunked(p) if p.b == 192 => {
+                                add_signed_product_chunked_8(&mut c, Positive, &a, &b, p, memory)
+                            }
+                            Probe::Chunked(p) => {
+                                add_signed_product_chunked(&mut c, Positive, &a, &b, p, memory)
+                            }
+                        };
+                    }
+                    let dt = start.elapsed().as_nanos() as u64;
+                    black_box(&c);
+                    if expected.is_empty() {
+                        expected = c.clone();
+                    }
+                    let name = if i == 0 { "dispatch" } else { probes[i - 1].0 };
+                    assert!(c == expected, "mismatch {name} {shape}");
+                    if Instant::now() >= warm_until {
+                        times[i].push(dt);
+                    }
+                }
+                round += 1;
+            }
+            let med = |t: &mut Vec<u64>| {
+                t.sort_unstable();
+                t[rounds / 2] as f64 / 1e6
+            };
+            let td = med(&mut times[0]);
+            let mut line = format!("{shape}: dispatch [{routed_desc}] {td:.3} ms");
+            for (i, (name, (probe, _))) in probes.iter().enumerate() {
+                let t = med(&mut times[i + 1]);
+                line.push_str(&format!(
+                    " | {name} [{}] {t:.3} ms ({:.1}%)",
+                    describe(probe),
+                    100.0 * (t / td - 1.0)
+                ));
+            }
+            println!("{line}");
+        }
+    }
+
+    /// Stage costs of the balanced pipelines (diagnostic): per prime, the
+    /// packing of both operands; the forward pair, pointwise product and
+    /// inverse (tables included); the residue export; then the
+    /// reconstruction over all primes. Medians of `ROUNDS` (default 11)
+    /// runs after 3 warmups, excluding the allocation and the final
+    /// accumulate; the product is checked against its first value. Not a
+    /// routing input — the whole-kernel probe above is.
+    ///
+    /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::crossover_fma_ntt_8x192_stages -- --ignored --nocapture --exact`
+    #[test]
+    #[ignore]
+    #[cfg(feature = "std")]
+    fn crossover_fma_ntt_8x192_stages() {
+        use crate::mul::transform::TransformPlan;
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let sides: Vec<usize> = std::env::var("SHAPES")
+            .unwrap_or_else(|_| "12000,18000,24000,36000,48000,72000".into())
+            .split(',')
+            .map(|s| s.parse().unwrap())
+            .collect();
+        let rounds: usize = std::env::var("ROUNDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(11);
+        let mut state = 0x5EED_8080_8080_8080u64;
+        let mut words = |n: usize| -> Vec<Word> {
+            (0..n)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(11);
+                    state
+                })
+                .collect()
+        };
+        for &n in &sides {
+            let (a, b) = (words(n), words(n));
+            let routed =
+                match crate::mul::transform::candidate(n, n, crate::mul::transform::Op::Mul)
+                    .unwrap()
+                {
+                    TransformPlan::Fma(FmaPlan::Balanced(p)) => p,
+                    _ => panic!("routed to the wrong engine"),
+                };
+            let p8 = plan_eight_prime(n, n, Op::Mul).unwrap();
+            for (name, plan) in [("default", routed), ("8p", p8)] {
+                let (k, t, l) = (plan.k, plan.t, plan.len);
+                let mut x = vec![0.; l];
+                let mut y = vec![0.; l];
+                let mut w = vec![0.; transform::table_scratch_len(l)];
+                let mut res = vec![0u64; k * t];
+                let mut prod = vec![0 as Word; 2 * n];
+                let mut data: [Vec<u64>; 4] = Default::default();
+                let mut expected: Vec<Word> = Vec::new();
+                let warm_until = Instant::now() + std::time::Duration::from_millis(700);
+                let mut rep = 0usize;
+                let mut timed = 0usize;
+                while timed < rounds {
+                    prod.fill(0);
+                    let mut ts = [0u64; 4];
+                    for pi in 0..k {
+                        let f = FIELDS[pi];
+                        let st = Instant::now();
+                        pack_operand(&mut x, &a, plan.b, l, f);
+                        pack_operand(&mut y, &b, plan.b, l, f);
+                        ts[0] += st.elapsed().as_nanos() as u64;
+                        let st = Instant::now();
+                        transform::forward_pair(&mut x, &mut y, l, f, OMEGAS[pi] as f64, &mut w);
+                        transform::pointwise_mul(&mut x, &y, l, f);
+                        transform::inverse(&mut x, l, f, OMEGA_INVS[pi] as f64, &mut w);
+                        ts[1] += st.elapsed().as_nanos() as u64;
+                        let st = Instant::now();
+                        let out = &mut res[pi * t..(pi + 1) * t];
+                        if k == 8 {
+                            export_crt_residues(&x[..t], out, f, CRT_CI[pi]);
+                        } else {
+                            for (slot, &v) in out.iter_mut().zip(&x[..t]) {
+                                *slot = f.to_u64(v);
+                            }
+                        }
+                        ts[2] += st.elapsed().as_nanos() as u64;
+                    }
+                    let st = Instant::now();
+                    garner_write_back(&res, t, k, plan.b, &mut prod);
+                    ts[3] += st.elapsed().as_nanos() as u64;
+                    black_box(&prod);
+                    if expected.is_empty() {
+                        expected = prod.clone();
+                    }
+                    assert!(prod == expected);
+                    if Instant::now() >= warm_until && rep >= 3 {
+                        for i in 0..4 {
+                            data[i].push(ts[i]);
+                        }
+                        timed += 1;
+                    }
+                    rep += 1;
+                }
+                let medians: Vec<f64> = data
+                    .iter()
+                    .map(|v| {
+                        let mut v = v.clone();
+                        v.sort_unstable();
+                        v[rounds / 2] as f64 / 1e6
+                    })
+                    .collect();
+                let total: f64 = medians.iter().sum();
+                println!(
+                    "stages {n} {name} k={k} L={l} [pack, conv, export, crt] = {:.3?} ms (sum {total:.3})",
+                    medians
+                );
+            }
+        }
+    }
+
+    /// The four-prime 92-bit chunked candidate (probe-only): whole-
+    /// divisor chunks, scoring 4*(1+2F)*transform_mulmods, capacity
+    /// 65166 digits.
+    fn plan_chunked_4_probe(la: usize, lb: usize) -> Option<ChunkedPlan> {
+        if la == 0 || lb == 0 || la < 3 * lb {
+            return None;
+        }
+        let (la64, lb64) = (la as u64, lb as u64);
+        let n = (lb64 * 64 + 91) / 92;
+        if n > four_prime_digit_bound(92) {
+            return None;
+        }
+        let m_base = (2 * lb64 * 64 + 91) / 92;
+        let t_base = m_base.checked_add(n)?.checked_sub(1)?;
+        if t_base > MAX_LEN_POINTS {
+            return None;
+        }
+        let len_max = plan_len(t_base)? as u64;
+        let mut best: Option<(u64, ChunkedPlan)> = None;
+        let mut consider = |len: u64, chunk: u64| -> Option<()> {
+            if chunk < lb64 || chunk > la64 || la64 % chunk != 0 {
+                return None;
+            }
+            let m = (chunk * 64 + 91) / 92;
+            let t = m.checked_add(n)?.checked_sub(1)?;
+            if t > len {
+                return None;
+            }
+            let fulls = la64 / chunk;
+            let score = 4u64
+                .saturating_mul(1u64.saturating_add(2u64.saturating_mul(fulls)))
+                .saturating_mul(transform_mulmods(len as usize));
+            let plan = ChunkedPlan {
+                b: 92,
+                m: m as usize,
+                n: n as usize,
+                t: t as usize,
+                len: len as usize,
+                chunk_words: chunk as usize,
+            };
+            let better = match &best {
+                None => true,
+                Some((bs, bp)) => {
+                    score < *bs || (score == *bs && plan.chunk_words > bp.chunk_words)
+                }
+            };
+            if better {
+                best = Some((score, plan));
+            }
+            Some(())
+        };
+        let mut p2 = 2u64;
+        let mut p3 = 6u64;
+        loop {
+            let len = p2.min(p3);
+            if len > len_max {
+                break;
+            }
+            if len + 1 > n {
+                // Maximum words one chunk may hold at this length:
+                // `ceil(64 * W / 92) <= len + 1 - n` iff
+                // `W <= floor((len + 1 - n) * 92 / 64)`.
+                let cap = (len + 1 - n) * 92 / 64;
+                let _ = consider(len, 2 * lb64);
+                let _ = consider(len, cap);
+                let fulls = (la64 + cap - 1) / cap;
+                let _ = consider(len, la64 / fulls);
+            }
+            if p2 == len {
+                p2 *= 2;
+            }
+            if p3 == len {
+                p3 *= 2;
+            }
+        }
+        best.map(|(_, plan)| plan)
+    }
+
+    /// The four-prime chunked executor (probe-only): 92-bit packing, the
+    /// four-prime lane Garner.
+    fn add_signed_product_chunked_4_probe(
+        c: &mut [Word],
+        sign: Sign,
+        a: &[Word],
+        b: &[Word],
+        plan: &ChunkedPlan,
+        memory: &mut Memory<'_>,
+    ) -> SignedWord {
+        debug_assert_eq!(plan.b, 92);
+        if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
+            return 0;
+        }
+        let k = 4usize;
+        let prod_words = plan.chunk_words + b.len();
+        let (b_hat, mut mem) = memory.allocate_slice_fill::<f64>(k * plan.len, 0.0);
+        let (tables, mut mem) = mem.allocate_slice_fill::<f64>(k * 2 * (plan.len - 1), 0.0);
+        let (residues, mut mem) = mem.allocate_slice_fill::<u64>(k * plan.t, 0);
+        let (prod, mut mem) = mem.allocate_slice_fill::<Word>(prod_words, 0);
+        let (work_a, mut mem) = mem.allocate_slice_fill::<f64>(plan.len, 0.0);
+        let mut rest = &mut tables[..];
+        for (pi, field) in FIELDS.iter().enumerate().take(k) {
+            let (fwd, r) = rest.split_at_mut(plan.len - 1);
+            let (inv, r2) = r.split_at_mut(plan.len - 1);
+            rest = r2;
+            transform::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
+            transform::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
+            let b_hat_pi = &mut b_hat[pi * plan.len..(pi + 1) * plan.len];
+            pack_operand(b_hat_pi, b, plan.b, plan.len, *field);
+            transform::forward_with_table(b_hat_pi, plan.len, *field, fwd);
+        }
+        let mut chunk_loop = |c_slice: &mut [Word],
+                              sign: Sign,
+                              a_chunk: &[Word],
+                              _b: &[Word],
+                              _mem: &mut Memory|
+         -> SignedWord {
+            if crate::mul::helpers::is_zero(a_chunk) {
+                return 0;
+            }
+            for (pi, field) in FIELDS.iter().enumerate().take(k) {
+                pack_operand(work_a, a_chunk, plan.b, plan.len, *field);
+                let fwd = &tables[(2 * pi) * (plan.len - 1)..(2 * pi + 1) * (plan.len - 1)];
+                transform::forward_with_table(work_a, plan.len, *field, fwd);
+                let b_hat_pi = &b_hat[pi * plan.len..(pi + 1) * plan.len];
+                transform::pointwise_mul(work_a, b_hat_pi, plan.len, *field);
+                let inv = &tables[(2 * pi + 1) * (plan.len - 1)..(2 * pi + 2) * (plan.len - 1)];
+                transform::inverse_with_table(work_a, plan.len, *field, inv);
+                debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
+                for (kk, slot) in residues[pi * plan.t..(pi + 1) * plan.t]
+                    .iter_mut()
+                    .enumerate()
+                {
+                    *slot = field.to_u64(work_a[kk]);
+                }
+            }
+            prod.fill(0);
+            garner_write_back(residues, plan.t, k, plan.b, prod);
+            add::add_signed_in_place(c_slice, sign, prod)
+        };
+        helpers::add_signed_mul_split_into_chunks(
+            c,
+            sign,
+            a,
+            b,
+            plan.chunk_words,
+            &mut mem,
+            false,
+            &mut chunk_loop,
+        )
+    }
+
+    /// Correctness gate for the probe executor: forced three-prime
+    /// chunked multiplies against schoolbook.
+    #[test]
+    fn test_chunked_3_probe_matches_schoolbook() {
+        let mut state = 0x3c_04_9e_5f_u64.wrapping_mul(3);
+        let mut words = |n: usize| -> Vec<Word> {
+            (0..n)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(7);
+                    state >> 16
+                })
+                .collect()
+        };
+        for &(la, lb) in &[
+            (12usize, 3usize),
+            (24, 6),
+            (600, 100),
+            (1200, 300),
+            (4000, 1000),
+            (12000, 3000),
+            (12000, 4000),
+        ] {
+            let (a, b) = (words(la), words(lb));
+            let plan = plan_chunked_3_probe(la, lb).expect("3p chunked plan");
+            let layout = memory_requirement_chunked_plan(&plan, la, lb);
+            let mut alloc = MemoryAllocation::new(layout);
+            let mut mem = alloc.memory();
+            let mut c = vec![0 as Word; la + lb];
+            let carry =
+                add_signed_product_chunked_3_probe(&mut c, Sign::Positive, &a, &b, &plan, &mut mem);
+            assert_eq!(carry, 0, "3p chunked {la}x{lb}");
+            let expected = schoolbook_mul(&a, &b);
+            assert_eq!(c, words_from_digits(&expected), "3p chunked {la}x{lb}");
+        }
+        // four-prime chunked (92-bit) correctness
+        for &(la, lb) in &[(12usize, 3usize), (600, 100), (4000, 1000), (12000, 4000)] {
+            let (a, b) = (words(la), words(lb));
+            let plan = plan_chunked_4_probe(la, lb).expect("4p chunked plan");
+            let layout = memory_requirement_chunked_plan(&plan, la, lb);
+            let mut alloc = MemoryAllocation::new(layout);
+            let mut mem = alloc.memory();
+            let mut c = vec![0 as Word; la + lb];
+            let carry =
+                add_signed_product_chunked_4_probe(&mut c, Sign::Positive, &a, &b, &plan, &mut mem);
+            assert_eq!(carry, 0, "4p chunked {la}x{lb}");
+            assert_eq!(c, words_from_digits(&schoolbook_mul(&a, &b)), "4p chunked {la}x{lb}");
+        }
+        // all-ones operands (coefficient carry chains)
+        let ones = vec![Word::MAX; 1200];
+        let small_ones = vec![Word::MAX; 300];
+        let plan = plan_chunked_3_probe(1200, 300).expect("plan");
+        let layout = memory_requirement_chunked_plan(&plan, 1200, 300);
+        let mut alloc = MemoryAllocation::new(layout);
+        let mut mem = alloc.memory();
+        let mut c = vec![0 as Word; 1500];
+        let _ = add_signed_product_chunked_3_probe(
+            &mut c,
+            Sign::Positive,
+            &ones,
+            &small_ones,
+            &plan,
+            &mut mem,
+        );
+        assert_eq!(c, words_from_digits(&schoolbook_mul(&ones, &small_ones)));
+    }
+
+    /// The three-prime whole-word chunked candidate (probe-only): the
+    /// 8x192 chunked planner's twin at b = 64 — whole-divisor chunks,
+    /// scoring 3*(1+2F)*transform_mulmods, capacity ~2^150.
+    fn plan_chunked_3_probe(la: usize, lb: usize) -> Option<ChunkedPlan> {
+        if la == 0 || lb == 0 || la < 3 * lb {
+            return None;
+        }
+        let (la64, lb64) = (la as u64, lb as u64);
+        let n = lb64;
+        if n > three_prime_coeff_bound() {
+            return None;
+        }
+        let m_base = 2 * lb64;
+        let t_base = m_base.checked_add(n)?.checked_sub(1)?;
+        if t_base > MAX_LEN_POINTS {
+            return None;
+        }
+        let len_max = plan_len(t_base)? as u64;
+        let mut best: Option<(u64, ChunkedPlan)> = None;
+        let mut consider = |len: u64, chunk: u64| -> Option<()> {
+            if chunk < lb64 || chunk > la64 || la64 % chunk != 0 {
+                return None;
+            }
+            let m = chunk;
+            let t = m.checked_add(n)?.checked_sub(1)?;
+            if t > len {
+                return None;
+            }
+            let fulls = la64 / chunk;
+            let score = 3u64
+                .saturating_mul(1u64.saturating_add(2u64.saturating_mul(fulls)))
+                .saturating_mul(transform_mulmods(len as usize));
+            let plan = ChunkedPlan {
+                b: 64,
+                m: m as usize,
+                n: n as usize,
+                t: t as usize,
+                len: len as usize,
+                chunk_words: chunk as usize,
+            };
+            let better = match &best {
+                None => true,
+                Some((bs, bp)) => {
+                    score < *bs || (score == *bs && plan.chunk_words > bp.chunk_words)
+                }
+            };
+            if better {
+                best = Some((score, plan));
+            }
+            Some(())
+        };
+        let mut p2 = 2u64;
+        let mut p3 = 6u64;
+        loop {
+            let len = p2.min(p3);
+            if len > len_max {
+                break;
+            }
+            if len + 1 > n {
+                let cap = len + 1 - n;
+                let _ = consider(len, 2 * lb64);
+                let _ = consider(len, cap);
+                let fulls = (la64 + cap - 1) / cap;
+                let _ = consider(len, la64 / fulls);
+            }
+            if p2 == len {
+                p2 *= 2;
+            }
+            if p3 == len {
+                p3 *= 2;
+            }
+        }
+        best.map(|(_, plan)| plan)
+    }
+
+    /// The three-prime chunked executor (probe-only): the eight-prime
+    /// one's twin at k = 3 with whole-word packing and the lane Garner.
+    fn add_signed_product_chunked_3_probe(
+        c: &mut [Word],
+        sign: Sign,
+        a: &[Word],
+        b: &[Word],
+        plan: &ChunkedPlan,
+        memory: &mut Memory<'_>,
+    ) -> SignedWord {
+        debug_assert_eq!(plan.b, 64);
+        if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
+            return 0;
+        }
+        let k = 3usize;
+        let prod_words = plan.chunk_words + b.len();
+        let (b_hat, mut mem) = memory.allocate_slice_fill::<f64>(k * plan.len, 0.0);
+        let (tables, mut mem) = mem.allocate_slice_fill::<f64>(k * 2 * (plan.len - 1), 0.0);
+        let (residues, mut mem) = mem.allocate_slice_fill::<u64>(k * plan.t, 0);
+        let (prod, mut mem) = mem.allocate_slice_fill::<Word>(prod_words, 0);
+        let (work_a, mut mem) = mem.allocate_slice_fill::<f64>(plan.len, 0.0);
+        let mut rest = &mut tables[..];
+        for (pi, field) in FIELDS.iter().enumerate().take(k) {
+            let (fwd, r) = rest.split_at_mut(plan.len - 1);
+            let (inv, r2) = r.split_at_mut(plan.len - 1);
+            rest = r2;
+            transform::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
+            transform::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
+            let b_hat_pi = &mut b_hat[pi * plan.len..(pi + 1) * plan.len];
+            pack_operand(b_hat_pi, b, plan.b, plan.len, *field);
+            transform::forward_with_table(b_hat_pi, plan.len, *field, fwd);
+        }
+        let mut chunk_loop = |c_slice: &mut [Word],
+                              sign: Sign,
+                              a_chunk: &[Word],
+                              _b: &[Word],
+                              _mem: &mut Memory|
+         -> SignedWord {
+            if crate::mul::helpers::is_zero(a_chunk) {
+                return 0;
+            }
+            for (pi, field) in FIELDS.iter().enumerate().take(k) {
+                pack_operand(work_a, a_chunk, plan.b, plan.len, *field);
+                let fwd = &tables[(2 * pi) * (plan.len - 1)..(2 * pi + 1) * (plan.len - 1)];
+                transform::forward_with_table(work_a, plan.len, *field, fwd);
+                let b_hat_pi = &b_hat[pi * plan.len..(pi + 1) * plan.len];
+                transform::pointwise_mul(work_a, b_hat_pi, plan.len, *field);
+                let inv = &tables[(2 * pi + 1) * (plan.len - 1)..(2 * pi + 2) * (plan.len - 1)];
+                transform::inverse_with_table(work_a, plan.len, *field, inv);
+                debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
+                for (kk, slot) in residues[pi * plan.t..(pi + 1) * plan.t]
+                    .iter_mut()
+                    .enumerate()
+                {
+                    *slot = field.to_u64(work_a[kk]);
+                }
+            }
+            prod.fill(0);
+            garner_write_back(residues, plan.t, k, plan.b, prod);
+            add::add_signed_in_place(c_slice, sign, prod)
+        };
+        helpers::add_signed_mul_split_into_chunks(
+            c,
+            sign,
+            a,
+            b,
+            plan.chunk_words,
+            &mut mem,
+            false,
+            &mut chunk_loop,
+        )
+    }
+
     fn run_mul_3p(a: &[Word], b: &[Word]) -> Vec<Word> {
         let plan = plan_three_prime(a.len(), b.len(), Op::Mul).expect("3-prime plan feasible");
         let layout = memory_requirement_plan(&plan, a.len() + b.len());
@@ -2223,11 +4007,13 @@ mod tests {
         let p = plan_three_prime(2, 2, Op::Mul).unwrap();
         assert_eq!((p.b, p.m, p.n, p.t, p.len, p.k), (64, 2, 2, 3, 4, 3));
 
-        // Just below / above the len-32768 boundary (t = 2n - 1).
+        // Just below / above the len-32768 boundary (t = 2n - 1): past
+        // it the mixed length 3 * 2^14 = 49152 covers t with a far
+        // better fill than the doubled power of two.
         let p = plan_three_prime(16_384, 16_384, Op::Mul).unwrap();
         assert_eq!((p.t, p.len), (32_767, 32_768));
         let p = plan_three_prime(16_385, 16_385, Op::Mul).unwrap();
-        assert_eq!((p.t, p.len), (32_769, 65_536));
+        assert_eq!((p.t, p.len), (32_769, 49_152));
 
         // Zero operands plan to nothing.
         assert!(plan_three_prime(0, 5, Op::Mul).is_none());
@@ -2258,22 +4044,27 @@ mod tests {
 
     #[test]
     fn test_plan_four_prime_shapes() {
-        // 92-bit digits: digit counts at ceil(words * 64 / 92), pure
-        // power-of-two lengths, k = 4.
+        // 92-bit digits: digit counts at ceil(words * 64 / 92), lengths
+        // from the mixed lattice {2^j} ∪ {3·2^j} (every prime carries an
+        // order-3 root), k = 4.
         let p = plan_four_prime(2, 2, Op::Mul).unwrap();
         assert_eq!((p.b, p.k, p.len), (92, 4, 4));
         let p = plan_four_prime(1000, 1000, Op::Mul).unwrap();
         assert_eq!((p.b, p.k, p.m, p.n), (92, 4, 696, 696));
         assert_eq!(p.t, 1391);
-        assert_eq!(p.len, 2048);
-        // The coefficient bound caps the smaller operand at 65507 digits
-        // (94166 words); one word more overflows the 200-bit capacity.
-        let words_max = (u128::from(FOUR_PRIME_COEFF_BOUND) * 92 / 64) as usize;
-        assert!(
-            plan_four_prime(words_max, words_max, Op::Mul).is_some(),
-            "the bound's word count plans"
-        );
-        assert!(plan_four_prime(words_max + 1, words_max + 1, Op::Mul).is_none());
+        assert_eq!(p.len, 1536); // 3 * 512: mixed length under 2048
+                                 // The 92-bit width caps the smaller operand at 65454 digits
+                                 // (94090 words); one word more narrows the packing to whole
+                                 // 64-bit words, whose capacity (t < 2^72) covers every
+                                 // allocatable shape — the ceiling is `MAX_LEN_POINTS` instead.
+        let words_max = (u128::from(four_prime_digit_bound(92)) * 92 / 64) as usize;
+        let p = plan_four_prime(words_max, words_max, Op::Mul).unwrap();
+        assert_eq!(p.b, 92, "the bound's word count keeps the 92-bit width");
+        let p = plan_four_prime(words_max + 1, words_max + 1, Op::Mul).unwrap();
+        assert_eq!(p.b, 64, "one word more narrows to whole-word digits");
+        // Past `MAX_LEN_POINTS` (t = m + n - 1 over ~2^31-word operands)
+        // no plan exists; the alternative there is the Toom-4 ladder.
+        assert!(plan_four_prime(1 << 33, 1 << 33, Op::Mul).is_none());
         // Zero operands plan to nothing.
         assert!(plan_four_prime(0, 5, Op::Mul).is_none());
         assert!(plan_four_prime(5, 0, Op::Mul).is_none());
@@ -2281,10 +4072,11 @@ mod tests {
 
     #[test]
     fn test_four_prime_coeff_bound() {
-        // The hard-coded bound must equal the exact
-        // floor((P0*P1*P2*P3 - 1) / (2^92 - 1)^2), verified in u128 limb
-        // arithmetic: B * d <= C - 1 < (B + 1) * d with d = (2^92 - 1)^2.
+        // The per-width bound must equal the safe floor(C / 2^(2b)), a
+        // shade under the exact floor((C - 1) / (2^92 - 1)^2); verified in
+        // u128 limb arithmetic: B * d <= C - 1 < (B + 1) * d with
         // d = (2^92 - 1)^2 = 2^184 - 2^93 + 1, four limbs.
+        let b92 = four_prime_digit_bound(92);
         let d = mul_limbs(&[u64::MAX, (1u64 << 28) - 1], &[u64::MAX, (1u64 << 28) - 1]);
         // C = P0 * P1 * P2 * P3, built by repeated limbs-times-prime (the
         // same region pattern as `reconstruct4`).
@@ -2298,9 +4090,9 @@ mod tests {
         let c_limbs = [r0v as u64, r1v as u64, r2v as u64, (r2v >> 64) as u64];
         let c_minus_1 = sub_one(c_limbs);
         // B * d, four limbs (B < 2^16, d spans three limbs, d[3] = 0).
-        let p0 = u128::from(FOUR_PRIME_COEFF_BOUND) * u128::from(d[0]);
-        let p1 = u128::from(FOUR_PRIME_COEFF_BOUND) * u128::from(d[1]);
-        let p2 = u128::from(FOUR_PRIME_COEFF_BOUND) * u128::from(d[2]);
+        let p0 = u128::from(b92) * u128::from(d[0]);
+        let p1 = u128::from(b92) * u128::from(d[1]);
+        let p2 = u128::from(b92) * u128::from(d[2]);
         let r1 = (p0 >> 64) + p1;
         let r2 = (r1 >> 64) + p2;
         let bd = [p0 as u64, r1 as u64, r2 as u64, (r2 >> 64) as u64];
@@ -2318,10 +4110,6 @@ mod tests {
             }
             true // equal
         };
-        println!("d   = {:?}", d);
-        println!("cm1 = {:?}", c_minus_1);
-        println!("bd  = {:?}", bd);
-        println!("bd1 = {:?}", bd);
         assert!(ge(&c_minus_1, &bd), "B * d <= C - 1 must hold");
         // (B + 1) * d = bd + d, four-limb addition.
         let mut bd1 = [0u64; 4];
@@ -2359,6 +4147,53 @@ mod tests {
             *limb = u64::MAX;
         }
         v
+    }
+
+    #[test]
+    fn test_four_prime_fallback_width_pipeline() {
+        // The b = 64 capacity fallback only triggers past the 92-bit
+        // capacity; run its pipeline directly against the schoolbook at
+        // shapes small enough for a fast reference.
+        for &(la, lb) in &[
+            (8usize, 8),
+            (8, 17),
+            (17, 17),
+            (23, 17),
+            (40, 17),
+            (23, 40),
+            (40, 40),
+            (64, 64),
+            (100, 37),
+        ] {
+            let plan = Plan {
+                b: 64,
+                m: la,
+                n: lb,
+                t: la + lb - 1,
+                len: (la + lb - 1).max(2).next_power_of_two(),
+                k: 4,
+                op: Op::Mul,
+            };
+            let mut state = 0x4b1d_5eafu64;
+            let mut random_words = |count: usize| -> Vec<Word> {
+                (0..count)
+                    .map(|_| {
+                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        state
+                    })
+                    .collect()
+            };
+            let a = random_words(la);
+            let bw = random_words(lb);
+            let layout = memory_requirement_plan(&plan, la + lb);
+            let mut alloc = MemoryAllocation::new(layout);
+            let mut memory = alloc.memory();
+            let mut got = vec![0 as Word; la + lb];
+            let carry = add_signed_product(&mut got, Sign::Positive, &a, &bw, &plan, &mut memory);
+            assert_eq!(carry, 0, "4p b=64 {la}x{lb}");
+            let expected = schoolbook_mul(&a, &bw);
+            assert_eq!(got, words_from_digits(&expected), "4p b=64 {la}x{lb}");
+        }
     }
 
     #[test]
@@ -2442,6 +4277,519 @@ mod tests {
         }
         let ones = vec![Word::MAX; 70];
         assert_eq!(run_sqr_3p(&ones), words_from_digits(&schoolbook_sqr(&ones)));
+    }
+
+    /// `pack92`/`pack64` must emit canonical residues for every word:
+    /// the low 50 bits of a 92-bit slice can already reach `p`, and the
+    /// folded combinations can land in `[p, 2p)` — one conditional
+    /// subtraction past the pre-reduced parts has to suffice. The first
+    /// case per field is the deterministic counterexample of the old
+    /// single-subtraction form (high half `p / d`, low half `2^50 - 1`).
+    #[test]
+    fn test_pack92_pack64_canonical() {
+        for field in [Field::P0, Field::P1, Field::P2, Field::P3] {
+            let p = field.modulus_u64();
+            let d = (1u64 << 50) - p;
+            let a = p / d;
+            let lo = (1u64 << 50) - 1;
+            // digit 0 = a * 2^50 + lo, spread over two words
+            let words = vec![lo | ((a & ((1 << 14) - 1)) << 50), a >> 14];
+            let mut out = [0.0f64; 4];
+            pack_operand(&mut out, &words, 92, 4, field);
+            let want = ((u128::from(a) << 50 | u128::from(lo)) % u128::from(p)) as f64;
+            assert_eq!(out[0], want, "pack92 counterexample high={a}");
+            assert!(out[0] < p as f64);
+
+            // random full-slice sweep against the per-digit oracle
+            // (a * d + b0) mod p with the u128 intermediate the
+            // implementation itself uses.
+            let mut state = 0x1234_5678_9abc_def0u64;
+            for _ in 0..20_000 {
+                let w0 = random_words(1, &mut state)[0];
+                let w1 = random_words(1, &mut state)[0];
+                let w2 = random_words(1, &mut state)[0];
+                let words = vec![w0, w1, w2];
+                pack_operand(&mut out, &words, 92, 4, field);
+                for (i, &r) in out.iter().enumerate().take(2) {
+                    // digit i covers bits [92i, 92i + 92) — both digits
+                    // are complete within the three words
+                    let digit = if i == 0 {
+                        (u128::from(w0) | (u128::from(w1) << 64)) & ((1u128 << 92) - 1)
+                    } else {
+                        ((u128::from(w0) | (u128::from(w1) << 64)) >> 92)
+                            | ((u128::from(w2) & ((1u128 << 56) - 1)) << 36)
+                    };
+                    let a = (digit >> 50) as u64;
+                    let mut b0 = (digit & ((1u128 << 50) - 1)) as u64;
+                    if b0 >= p {
+                        b0 -= p;
+                    }
+                    let want =
+                        ((u128::from(a) * u128::from(d) % u128::from(p)) + u128::from(b0)) as u64;
+                    let want = if want >= p { want - p } else { want };
+                    assert_eq!(r, want as f64, "pack92 digit {i}");
+                    assert!(r < p as f64);
+                }
+            }
+
+            // pack64 corners: u64::MAX and values straddling p
+            for &x in &[
+                u64::MAX,
+                (1 << 50) - 1,
+                1 << 50,
+                p - 1,
+                p,
+                p + 1,
+                u64::MAX - 1,
+                13 * (1 << 32),
+                (1 << 63) + (1 << 49),
+            ] {
+                let mut out64 = [0.0f64; 1];
+                pack_operand(&mut out64, &[x], 64, 1, field);
+                assert_eq!(out64[0], (x % p) as f64, "pack64 x={x:#x}");
+                assert!(out64[0] < p as f64);
+            }
+        }
+    }
+
+    fn run_mul_8p(a: &[Word], b: &[Word]) -> Vec<Word> {
+        let plan = plan_eight_prime(a.len(), b.len(), Op::Mul).expect("8-prime plan feasible");
+        let layout = memory_requirement_plan(&plan, a.len() + b.len());
+        let mut alloc = MemoryAllocation::new(layout);
+        let mut memory = alloc.memory();
+        let mut c = vec![0 as Word; a.len() + b.len()];
+        let carry = add_signed_product(&mut c, Sign::Positive, a, b, &plan, &mut memory);
+        assert_eq!(carry, 0);
+        c
+    }
+
+    /// Forced eight-prime multiplication against schoolbook: small and
+    /// boundary shapes (every `t % 8` remainder rides the scalar CRT
+    /// tail), unbalanced shapes, all-ones operands, and leading-zero
+    /// high words.
+    #[test]
+    fn test_eight_prime_matches_schoolbook() {
+        let mut state = 0x8bad_f00d_5eed_c0deu64;
+        let shapes: &[(usize, usize)] = &[
+            (1, 1),
+            (2, 2),
+            (3, 5),
+            (6, 6),   // digit boundary: m = n = 2, t = 3
+            (7, 7),   // m = n = 3 (partial top digit)
+            (16, 16), // t = 10
+            (31, 17), // unbalanced within one transform
+            (64, 64),
+            (100, 37),
+            (256, 129),
+            (300, 300),
+            (1000, 700),
+        ];
+        for &(la, lb) in shapes {
+            let a = random_words(la, &mut state);
+            let b = random_words(lb, &mut state);
+            let got = run_mul_8p(&a, &b);
+            let expected = schoolbook_mul(&a, &b);
+            assert_eq!(got, words_from_digits(&expected), "8p mul {la}x{lb}");
+            // leading-zero high words must not matter
+            let mut a_padded = a.clone();
+            a_padded[la - 1] = 0;
+            let got = run_mul_8p(&a_padded, &b);
+            let expected = schoolbook_mul(&a_padded, &b);
+            assert_eq!(got, words_from_digits(&expected), "8p mul {la}x{lb} padded");
+        }
+        // all-ones operands stress the coefficient carry chains
+        for &(la, lb) in &[(6usize, 6usize), (16, 16), (70, 35)] {
+            let a = vec![Word::MAX; la];
+            let b = vec![Word::MAX; lb];
+            let got = run_mul_8p(&a, &b);
+            assert_eq!(got, words_from_digits(&schoolbook_mul(&a, &b)), "8p ones {la}x{lb}");
+        }
+        // A dense sweep over the small shapes: every `len % 3` (partial
+        // top digits), every pack-group boundary (`len % 24`), every
+        // product length against the `3 * t` commit boundary (`prod.len()`
+        // runs from `3t - 1` to `3t + 3`, i.e. every flush width and the
+        // straddling coefficient), and the `t % 8` remainders of the
+        // export's lane tail — random and all-ones operands both.
+        for la in 1..=76usize {
+            for lb in [1usize, 2, 3, 4, 5, 8, 13, 21, la] {
+                let a = random_words(la, &mut state);
+                let b = random_words(lb, &mut state);
+                let got = run_mul_8p(&a, &b);
+                assert_eq!(got, words_from_digits(&schoolbook_mul(&a, &b)), "8p mul {la}x{lb}");
+                let ones_a = vec![Word::MAX; la];
+                let ones_b = vec![Word::MAX; lb];
+                let got = run_mul_8p(&ones_a, &ones_b);
+                assert_eq!(
+                    got,
+                    words_from_digits(&schoolbook_mul(&ones_a, &ones_b)),
+                    "8p ones {la}x{lb}"
+                );
+            }
+        }
+        // Larger shapes: pack-group tails inside long operands, every
+        // transform family, and unbalanced pairs.
+        for &(la, lb) in &[
+            (125usize, 125usize),
+            (191, 500),
+            (1200, 3001),
+            (3001, 1200),
+            (2048, 2047),
+            (4095, 4096),
+        ] {
+            let a = random_words(la, &mut state);
+            let b = random_words(lb, &mut state);
+            let got = run_mul_8p(&a, &b);
+            assert_eq!(got, words_from_digits(&schoolbook_mul(&a, &b)), "8p mul {la}x{lb}");
+        }
+    }
+
+    /// `base^e mod p` by square-and-multiply (u128 intermediates): the
+    /// exact-integer oracle for `pack192`'s fold constants.
+    fn pow_mod(mut base: u64, mut e: u64, p: u64) -> u64 {
+        let mut acc: u128 = 1;
+        base %= p;
+        while e > 0 {
+            if e & 1 == 1 {
+                acc = acc * u128::from(base) % u128::from(p);
+            }
+            base = (u128::from(base) * u128::from(base) % u128::from(p)) as u64;
+            e >>= 1;
+        }
+        acc as u64
+    }
+
+    /// Exact-integer oracle for `pack192`: every 192-bit digit's residue
+    /// from its four 48-bit halves and `pow_mod` fold constants.
+    fn pack192_reference(src: &[Word], p: u64) -> Vec<u64> {
+        let mask48 = (1u64 << 48) - 1;
+        let folds: Vec<u64> = (1..=3).map(|j| pow_mod(1 << 48, j, p)).collect();
+        (0..(src.len() + 2) / 3)
+            .map(|i| {
+                let w = |k: usize| -> u64 { src.get(3 * i + k).copied().unwrap_or(0) };
+                let (x0, x1, x2) = (w(0), w(1), w(2));
+                let mut acc = u128::from(x0 & mask48);
+                for (j, &d) in [
+                    (x0 >> 48) | ((x1 << 16) & mask48),
+                    (x1 >> 32) | ((x2 << 32) & mask48),
+                    x2 >> 16,
+                ]
+                .iter()
+                .enumerate()
+                {
+                    acc = (acc + u128::from(d) * u128::from(folds[j])) % u128::from(p);
+                }
+                acc as u64
+            })
+            .collect()
+    }
+
+    /// The lane form of `pack192` must be bit-exact against the integer
+    /// oracle on every prime — across the eight-digit group boundary
+    /// (`len % 24`), the partial top digit (`len % 3`) and all-ones words
+    /// (every half at its maximum) — with the fold constants themselves
+    /// pinned against independently computed values.
+    #[test]
+    fn test_pack192_matches_reference() {
+        // `2^(48j) mod p` for j = 2, 3 on the eight primes, in field
+        // order: 2^96 and 2^144 mod p.
+        const R2: [u64; 8] = [
+            585_383_372_741_624,
+            824_551_310_777_318,
+            211_089_048_468_480,
+            162_699_748_458_827,
+            11_919_013_061_147,
+            424_982_364_916_553,
+            703_600_640_500_219,
+            199_552_934_611_986,
+        ];
+        const R3: [u64; 8] = [
+            59_350_062_683_154,
+            991_919_767_792_564,
+            1_072_839_879_819_265,
+            21_274_001_298_052,
+            610_888_624_647_144,
+            933_032_119_844_877,
+            488_075_932_133_466,
+            252_936_372_648_633,
+        ];
+        let mut state = 0x1921_9219_2192_0192u64;
+        for (pi, field) in FIELDS.iter().enumerate() {
+            let p = field.modulus_u64();
+            assert_eq!(pow_mod(1 << 48, 2, p), R2[pi], "2^96 mod p{pi}");
+            assert_eq!(pow_mod(1 << 48, 3, p), R3[pi], "2^144 mod p{pi}");
+            // the production fold constants are two lane products off 2^48
+            let r1 = (1u64 << 48) as f64;
+            assert_eq!(field.to_u64(field.mulmod(r1, r1)), R2[pi]);
+            assert_eq!(field.to_u64(field.mulmod(R2[pi] as f64, r1)), R3[pi]);
+
+            for n in 1..=100usize {
+                let mut operand = random_words(n, &mut state);
+                // every all-ones length up to and past the group boundaries
+                let ones = vec![Word::MAX; n];
+                for src in [&operand, &ones] {
+                    let mut out = [1.0f64; 104];
+                    pack192(&mut out, src, *field);
+                    let want = pack192_reference(src, p);
+                    let digits = (n + 2) / 3;
+                    for (i, (&got, &w)) in out[..digits].iter().zip(&want).enumerate() {
+                        assert_eq!(got, w as f64, "pack192 p{pi} len {n} digit {i}");
+                        assert!(got < p as f64 && got >= 0.0);
+                    }
+                    assert!(out[digits..].iter().all(|&x| x == 0.0), "zero tail p{pi} len {n}");
+                }
+                operand[0] = 0; // a zero low word exercises the bias's exact zero
+                operand[n - 1] = 0;
+                let mut out = [1.0f64; 104];
+                pack192(&mut out, &operand, *field);
+                let want = pack192_reference(&operand, p);
+                for (i, (&got, &w)) in out[..(n + 2) / 3].iter().zip(&want).enumerate() {
+                    assert_eq!(got, w as f64, "pack192 p{pi} len {n} digit {i} (zeroed)");
+                }
+            }
+        }
+    }
+
+    /// The pre-optimization direct CRT — serial limb ripple per prime,
+    /// `4P`/`2P`/`P` conditional subtractions, generic shifted add — as the
+    /// oracle for the column-accumulating, rolling-carry `crt_write_back_8`.
+    fn crt_write_back_8_reference(residues: &[u64], t: usize, prod: &mut [Word]) {
+        for j in 0..t {
+            let u: [u64; 8] = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| residues[i * t + j]);
+            let mut acc = [0u64; 7];
+            for (qi, &ui) in CRT_Q_LIMBS.iter().zip(&u) {
+                let mut carry: u128 = 0;
+                for k in 0..6 {
+                    let cur = u128::from(acc[k]) + u128::from(ui) * u128::from(qi[k]) + carry;
+                    acc[k] = cur as u64;
+                    carry = cur >> 64;
+                }
+                let cur = u128::from(acc[6]) + carry;
+                acc[6] = cur as u64;
+                assert_eq!(cur >> 64, 0);
+            }
+            for limbs in [CRT_4P_LIMBS, CRT_2P_LIMBS, CRT_P_LIMBS] {
+                if ge_limbs(&acc, &limbs) {
+                    sub_limbs_in_place(&mut acc, &limbs);
+                }
+            }
+            crate::arch::shift_add::add_shifted_bits(prod, &acc, j as u64 * 192);
+        }
+    }
+
+    /// The rolling-carry CRT must agree with the shifted-add reference on
+    /// the words a real product can occupy (`3 * t + 3`): every flush
+    /// width and the straddling coefficient, lane-tail remainders, and
+    /// residue patterns at both ends of the residue range (where the
+    /// quotient estimate's two outcomes and the final conditional
+    /// subtraction fall).
+    #[test]
+    fn test_crt_write_back_8_matches_reference() {
+        let mut state = 0x0c17_8c17_0c17_8c17u64;
+        let primes: Vec<u64> = FIELDS.iter().map(|f| f.modulus_u64()).collect();
+        for t in [1usize, 2, 3, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 100] {
+            let mut patterns: Vec<Vec<u64>> = Vec::new();
+            // structured: constants, range ends, alternating extremes
+            for r in [0u64, 1, 2, 3, 5, 7, 11, 19, 31_111] {
+                let mut v = vec![0u64; 8 * t];
+                for i in 0..8 {
+                    for j in 0..t {
+                        v[i * t + j] = match j % 4 {
+                            0 => r,
+                            1 => primes[i] - 1 - r,
+                            2 => lcg(&mut state) % primes[i],
+                            _ => primes[i] - 1,
+                        };
+                    }
+                }
+                patterns.push(v);
+            }
+            for _ in 0..12 {
+                patterns.push(
+                    (0..8 * t)
+                        .map(|i| lcg(&mut state) % primes[i / t])
+                        .collect(),
+                );
+            }
+            for residues in &patterns {
+                for len in [3 * t + 3, 3 * t, (3 * t).saturating_sub(1)] {
+                    // the poison in `got` must be overwritten everywhere:
+                    // unlike the reference's shifted adds, the rolling
+                    // carry writes every word
+                    let mut got = vec![0xdead_beefu64; len];
+                    crt_write_back_8(residues, t, &mut got);
+                    let mut want = vec![0u64; 3 * t + 7];
+                    crt_write_back_8_reference(residues, t, &mut want);
+                    // a real product leaves nothing past `3 * t + 3`
+                    // words; only the reference's dropped high words may
+                    // differ, and only when the input is not such a product
+                    assert_eq!(got[..], want[..len], "crt t={t} len={len}");
+                }
+            }
+        }
+    }
+
+    /// The eight-prime plan's shape arithmetic at fixed widths: whole
+    /// 192-bit digits (three words), the mixed-radix length for small
+    /// shapes, and the capacity boundary.
+    #[test]
+    fn test_plan_eight_prime_shapes() {
+        let p = plan_eight_prime(3, 3, Op::Mul).unwrap();
+        assert_eq!((p.b, p.k, p.m, p.n, p.t), (192, 8, 1, 1, 1));
+        let p = plan_eight_prime(1000, 1000, Op::Mul).unwrap();
+        assert_eq!((p.b, p.k, p.m, p.n), (192, 8, 334, 334));
+        assert_eq!(p.t, 667);
+        assert_eq!(p.len, 768); // 3 * 256: the mixed length over t = 667
+        let p = plan_eight_prime(100_000, 100_000, Op::Mul).unwrap();
+        assert_eq!((p.m, p.n), (33_334, 33_334)); // ceil(100000/3)
+        assert_eq!(p.t, 66_667);
+        assert_eq!(p.len, 98_304); // 3 * 32768: the mixed length wins here
+                                   // squares are rejected (the squaring table is not calibrated)
+        assert!(plan_eight_prime(100, 100, Op::Sqr).is_none());
+        // capacity boundary: 65166 digits = 195498 words admit, one word
+        // more is refused (the bound is digits-exact here)
+        let words_max = (EIGHT_PRIME_COEFF_BOUND * 192 / 64) as usize;
+        assert_eq!(words_max, 195_498);
+        assert!(plan_eight_prime(words_max, words_max, Op::Mul).is_some());
+        assert!(plan_eight_prime(words_max + 1, words_max + 1, Op::Mul).is_none());
+    }
+
+    fn run_mul_8p_chunked(a: &[Word], b: &[Word]) -> Vec<Word> {
+        let plan = plan_chunked_8(a.len(), b.len()).expect("8-prime chunked plan feasible");
+        assert_eq!(plan.b, 192);
+        assert_eq!(a.len() % plan.chunk_words, 0, "whole-divisor chunks only");
+        let layout = memory_requirement_chunked_plan(&plan, a.len(), b.len());
+        let mut alloc = MemoryAllocation::new(layout);
+        let mut memory = alloc.memory();
+        let mut c = vec![0 as Word; a.len() + b.len()];
+        let carry = add_signed_product_chunked_8(&mut c, Sign::Positive, a, b, &plan, &mut memory);
+        assert_eq!(carry, 0);
+        c
+    }
+
+    /// Forced eight-prime chunked multiplication against schoolbook:
+    /// whole-divisor shapes across the candidate chunkings (the `2 * lb`
+    /// scheme, the length's full capacity, and aligned splits), including
+    /// all-ones operands (coefficient carry chains).
+    #[test]
+    fn test_eight_prime_chunked_matches_schoolbook() {
+        let mut state = 0x0dd_ba11_5d1e_d1e5u64;
+        let shapes: &[(usize, usize)] = &[
+            (12, 3),
+            (24, 6),
+            (48, 12),
+            (96, 24),
+            (1200, 300),
+            (4000, 1000),  // 4:1, two chunks at L = 1024
+            (12000, 4000), // the doc's 3-chunk sample (W = 4000, L = 3072)
+            (16000, 4000), // 4:1, two chunks at L = 4096
+            (48000, 8000), // 6:1, three chunks, no tail
+        ];
+        for &(la, lb) in shapes {
+            let a = random_words(la, &mut state);
+            let b = random_words(lb, &mut state);
+            let got = run_mul_8p_chunked(&a, &b);
+            let expected = schoolbook_mul(&a, &b);
+            assert_eq!(got, words_from_digits(&expected), "8p chunked {la}x{lb}");
+        }
+        let ones = vec![Word::MAX; 4000];
+        let small_ones = vec![Word::MAX; 1000];
+        let got = run_mul_8p_chunked(&ones, &small_ones);
+        assert_eq!(
+            got,
+            words_from_digits(&schoolbook_mul(&ones, &small_ones)),
+            "8p chunked all-ones"
+        );
+    }
+
+    /// The eight-prime chunked planner's shape arithmetic: whole-divisor
+    /// chunk widths, the capacity gate on the short side, and the 3:1
+    /// band gate.
+    #[test]
+    fn test_plan_chunked_8_shapes() {
+        let plan = plan_chunked_8(16_000, 4_000).unwrap();
+        assert_eq!(plan.primes(), 8);
+        assert_eq!(plan.b, 192);
+        assert_eq!(16_000 % plan.chunk_words, 0);
+        assert!(plan.chunk_words >= 4_000);
+        assert_eq!(plan.chunk_words, 8_000); // the doc's two-chunk split
+        let plan = plan_chunked_8(48_000, 8_000).unwrap();
+        assert_eq!(plan.chunk_words, 16_000); // three chunks, no tail
+                                              // below the 3:1 band: not an eight-prime chunked shape
+        assert!(plan_chunked_8(100, 40).is_none());
+        // short side past the eight-prime capacity
+        assert!(plan_chunked_8(600_000, 200_000).is_none());
+        // whole-divisor shape from the aligned candidate family
+        let plan = plan_chunked_8(7000, 1000).expect("7000x1000 has an aligned split");
+        assert_eq!(7000 % plan.chunk_words, 0);
+        assert_eq!(plan.chunk_words, 1750);
+    }
+
+    /// The 192-bit capacity bound must equal the exact
+    /// `floor((C - 1) / (2^192 - 1)^2)` and `floor(C / 2^384)`: recomputed
+    /// in limb arithmetic, mirroring `test_four_prime_coeff_bound`.
+    #[test]
+    fn test_eight_prime_coeff_bound() {
+        // C = P0 * .. * P7 built by repeated limb-times-prime products
+        // (little-endian; the product spans 401 bits, seven limbs).
+        let primes = [P0, P1, P2, P3, P4, P5, P6, P7];
+        let mut c = [0u64; 7];
+        c[0] = 1;
+        for &prime in &primes {
+            let mut carry: u128 = 0;
+            for limb in c.iter_mut() {
+                let cur = u128::from(*limb) * u128::from(prime) + carry;
+                *limb = cur as u64;
+                carry = cur >> 64;
+            }
+            assert_eq!(carry, 0, "product overflows the 7-limb bound");
+        }
+        // floor(C / 2^384) is the top limb alone.
+        assert_eq!(c[6], EIGHT_PRIME_COEFF_BOUND);
+        assert_eq!(c[6] * 192 / 64, 195_498);
+        // The bound is also the exact floor((C - 1) / (2^192 - 1)^2):
+        // verify B * d <= C - 1 < (B + 1) * d with d = (2^192 - 1)^2 =
+        // 2^384 - 2^65 + 1, in eight limbs.
+        let d = [1u64, 1u64 << 63, 0, 0, 0, 0, 1, 0];
+        let mul_bound = |s: u64| -> [u64; 8] {
+            let mut out = [0u64; 8];
+            for k in 0..7 {
+                let cur = u128::from(out[k]) + u128::from(s) * u128::from(d[k]);
+                out[k] = cur as u64;
+                let mut carry = cur >> 64;
+                let mut m = k + 1;
+                while carry != 0 && m < 8 {
+                    let cur2 = u128::from(out[m]) + carry;
+                    out[m] = cur2 as u64;
+                    carry = cur2 >> 64;
+                    m += 1;
+                }
+                assert!(carry == 0 || m < 8);
+            }
+            out
+        };
+        let ge = |a: &[u64], b: &[u64]| -> bool {
+            for i in (0..a.len().max(b.len())).rev() {
+                let av = a.get(i).copied().unwrap_or(0);
+                let bv = b.get(i).copied().unwrap_or(0);
+                if av != bv {
+                    return av > bv;
+                }
+            }
+            true
+        };
+        let mut c_minus_1 = [0u64; 8];
+        c_minus_1[..7].copy_from_slice(&c);
+        for limb in c_minus_1.iter_mut() {
+            if *limb != 0 {
+                *limb -= 1;
+                break;
+            }
+            *limb = u64::MAX;
+        }
+        let bd = mul_bound(EIGHT_PRIME_COEFF_BOUND);
+        assert!(ge(&c_minus_1, &bd), "B * d exceeds C - 1");
+        let bd1 = mul_bound(EIGHT_PRIME_COEFF_BOUND + 1);
+        assert!(!ge(&c_minus_1, &bd1), "(B + 1) * d fits below C - 1");
     }
 
     #[test]

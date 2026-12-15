@@ -3,6 +3,37 @@
 ## Unreleased
 
 ### Fixed
+- The two-prime chunked pipeline's tail re-dispatch estimate weighted a
+  tail's fresh multiply at a flat 5/2 per-butterfly surcharge, which is
+  right for tails that re-enter the sub-transform ladder but underpriced
+  transform-tier tails 1.5-3.5x (measured directly on tail-sized
+  multiplies). Large heavily-unbalanced shapes consequently planned one
+  oversized chunk plus a misaligned tail where whole-divisor alignments
+  were far faster: 108000x24000 words measured 42.5 ms through a
+  62016-word chunk plus a 45984-word tail against 20.3 ms through three
+  aligned 36000-word chunks (-52%), and 96000x24000 (-30%),
+  84000x12000 (-36%) and 48000x12000 (-21%) similar. The weight is now
+  two-tier: tails at or above the transform tier's floor (whichever of
+  the FMA-NTT/SS thresholds gates the build) carry 7/2, ladder tails
+  keep 5/2 (the calibrated 600x100 reference shape still prefers its
+  chunk+tail plan, by 14%). The calibrated 20-shape chunked matrix
+  plans are unchanged.
+- The FMA-NTT's `pack92` could emit non-canonical residues: the low 50
+  bits of a 92-bit slice are whole-word-sourced and can already reach `p`
+  (up to ~2.4e-4 of digits on the second prime), and the sum with the
+  unreduced high-half remainder reaches `~2.06p` — past what the single
+  trailing conditional subtraction canonicalizes. The low half is reduced
+  first, keeping the post-add sum under `2p`; the deterministic
+  counterexample (high half `p / d`, low half `2^50 - 1`) is pinned by a
+  unit test alongside a random sweep against the per-digit oracle.
+- The FMA-NTT's `pack64` could emit non-canonical residues: the double
+  fold's second pass lands in `[p, 2p)` for a sliver of words — the high
+  half at the top of a length window, or a whole-word digit whose low 50
+  bits already reach `p` (measured rate ~1e-5 per word on the second
+  prime) — and the DIF butterflies' biased difference then goes negative
+  on such an input. The second fold's result now takes one conditional
+  subtraction (its `[0, 2p)` bound covers every prime in the set),
+  matching `pack92`'s reducer.
 - `to_string` in base 10 extracts two digits per division via a pair table in
   the medium/large formatting paths (was one serial division per digit), and
   the schoolbook division's multiply-subtract kernel uses a wrap-around
@@ -18,6 +49,12 @@
   `high::mul_low` keep their own, smaller budgets.
 - The intra-doc links of the SS FFT backend's module doc, of the squaring entry's and of the
   Toom-4x2 budget resolve again, so `cargo doc` passes with `-D warnings`.
+- The `no_std` FMA-NTT test build (`--no-default-features --features fma-ntt
+  --tests`, the aarch64 cross-check) compiles again: a coefficient-bound
+  test carried a stray debug `println!`, and four probe-only helpers of
+  the `#[ignore]`d `std`-gated crossover tests turned into dead-code
+  errors there. The print is removed and the helpers are gated on `std`
+  like the tests that use them.
 
 ### Add
 - Schönhage–Strassen integer-FFT multiplication backend (`mul::ss`): exact
@@ -177,18 +214,118 @@
   `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
-- The FMA-NTT gains a four-prime pipeline (`k = 4`, 92-bit packed digits,
-  capacity `P0*P1*P2*P3 ~ 2^200`): the transform-tier candidate table now
-  sweeps it alongside the two- and three-prime pipelines, and its 92-bit
-  packing halves the transform length exactly past the other pipelines'
-  power-of-two length doublings. Measured 26-32% faster than the routed
-  winner at 45000^2 and 47000^2 words (same-binary A/B probes, Ryzen 5
-  7535U, best of 5; the `crossover_fma_ntt_window` bench pins all three
-  pipelines per shape). The fourth prime and its Garner constants were
-  already banked; the 92-bit digits pack through the prime's own fold
-  constant (one exact u128 remainder per digit — 92 bits exceed binary64's
-  exact range), and the 200-bit CRT reconstruction stays scalar in four
-  limbs.
+- The FMA-NTT's `banked` constants module is flattened into `field`: all
+  eight primes are routed pipelines now, so `P2..P7`, their roots,
+  inverses and CRT constants live beside `P0`/`P1` and the module no
+  longer carries `#[allow(dead_code)]`.
+- An eight-prime 8x192 FMA-NTT pipeline joins the default dispatch. The
+  primes `p4..p7` = (261906/261855/261837/261825)·2³² + 1 extend the
+  screened set (all carry `3 | p − 1`, screen-pinned like the rest;
+  selection notes and bit patterns in `mul::fma_ntt::field`). 192-bit
+  digits (three whole words) pack through four exact 48-bit halves; the
+  400-bit capacity (65166 digits = 195498-word short side) covers every
+  allocatable shape. The pack runs eight digits per block through the
+  `f64` lanes (the fold constants computed once per call, the
+  integer-to-lane conversion by bit pattern, one unreduced sum `< 4p`
+  and two conditional subtractions); the reconstruction is a direct CRT
+  with the per-prime constants folded into the vector residue export, a
+  column-wise `u128` accumulation of `Σ u_i·Q_i`, a quotient estimate
+  that never overestimates and is at most one short (one conditional
+  subtraction of `P`), and a rolling three-word carry; the chunked
+  variant takes whole-divisor chunk widths only. Routing is by a cost
+  model, not a size threshold: the pipeline is admitted from
+  `THRESHOLD_FMA_NTT_EIGHT_PRIME_DEFAULT` (800 words on the smaller side,
+  tunable via `DASHU_THRESHOLD_FMA_NTT_EIGHT_PRIME`), multiplication only,
+  and takes a shape from another pipeline only where its whole-pipeline
+  time estimate (transforms, pack, export and reconstruction, calibrated
+  on the kernel micro-benchmarks) comes out 5% below; chunked shapes
+  score the two-prime and eight-prime plans on the planner's one scale
+  under the same margin. Measured end to end on Ryzen 5 7535U (AVX2,
+  96 shapes with the routing off and on): 86 move to the pipeline and
+  none regresses (worst +1.8%, a tie) — 7-34% faster than the two-, three-
+  and four-prime pipelines at their shapes, 34-75% than the Toom-4 ladder
+  where that stood in (9.5% at the 800-word floor), 46-67% than the
+  chunked Toom-4 tier for short sides below the two-prime chunked window.
+  The window admits the Toom-4x2 band (1.5:1 to 2.5:1) as well, from a
+  lower floor there (`THRESHOLD_FMA_NTT_EIGHT_PRIME_BAND_DEFAULT`, 600
+  words, `DASHU_THRESHOLD_FMA_NTT_EIGHT_PRIME_BAND`): 17 band shapes at
+  600-750 words measured 19-45% faster than that kernel, 18 shapes from
+  800 words up 39-70%, and the band shapes past the kernel's edge 78-91%.
+  The two-prime window admits the band too, from its balanced floor with
+  the fill floors unchanged (22-62% faster than the kernel from an
+  800-word smaller side); on the calibration machine the eight-prime
+  pipeline still takes every such shape through the cost model. The band
+  admissions are untested on other targets.
+- The FMA-NTT's last three transform stages (8, 4 and 2 points) run fused
+  SIMD kernels: one pass takes two adjacent 8-point blocks through all
+  three stages in registers, regathering the lanes before each stage. As
+  scalar kernels those stages were the bottleneck of every pipeline on
+  x86: each scalar butterfly's data-dependent corrections compile to
+  branches that mispredict about half the time (8.8 ns per butterfly
+  against 0.4 for the vectorized stages), and the three stages were about
+  85% of a convolution's time. The fused kernels are bit-identical to the
+  scalar stages (pinned over both directions and every length family) and
+  cut a 36000²-word multiplication from 12.1 to 5.3 ms on the four-prime
+  pipeline and from 8.6 to 3.8 ms on the eight-prime one (Ryzen 5 7535U,
+  AVX2); the dispatch thresholds calibrated before the change are
+  conservative on x86. Three- and four-prime chunked variants (b = 64 /
+  b = 92, whole-divisor) measured at parity with the two-prime plan or
+  behind before the fused kernels; they stay unrouted.
+- The FMA-NTT's third and fourth primes are re-selected by an exhaustive
+  screen (`p = k * 2^32 + 1`, `2^49 < p < 2^50`, `3 | k`, candidates in
+  descending `p`, each screened by the rounding error of its binary64
+  reciprocal — the conservative quotient-error bounds are pinned in a unit
+  test, and the selection notes live with the constants in
+  `mul::fma_ntt::field`). The fourth prime moves from `261963 * 2^32 + 1`
+  (fails the screen at 0.9926) to `261912 * 2^32 + 1`; the third prime
+  keeps `262080 * 2^32 + 1 = 2^50 - 2^38 + 1`. All four primes now carry
+  the factor 3 in `p - 1`, so the three- and four-prime pipelines plan the
+  mixed-radix lengths `3 * 2^j` alongside pure powers of two (the length
+  families the two-prime pipeline already runs), with an order-3 root per
+  prime for the radix-3 stage.
+- The FMA-NTT's radix-3 butterflies fold their two internal `omega3`
+  multiplies into one via `omega3^2 = -1 - omega3`: with
+  `t = omega3 * (x1 - x2)` the triad outputs `x0 + x1 + x2`, `x0 - x2 + t`,
+  `x0 - x1 - t` — the same field elements as the textbook form (bit-exact,
+  pinned by a probe test), at one `mulmod` per triad instead of four. The
+  mixed-length DIF stage drops from six to three multiplies per triad
+  including the fractional twiddles, the DIT combine from seven to four.
+  Same-binary A/B on the stage kernels: 24-29% faster end to end on mixed
+  lengths (1536 and 49152 points, both new primes); the shared `t`'s
+  dependency chain does not offset the saved multiplies.
+- The FMA-NTT's transform-tier cost model charges mixed-radix lengths a
+  1.1x surcharge on top of the continuous log (the radix-3 stage and the
+  fractional-twiddle table cost more per point than the depth credit; the
+  crossover matrix ranks identically anywhere in the 1.03..1.2 range the
+  probes bracket), and the four-prime window's smaller-operand floor drops
+  from 33000 to 16000 words — with mixed lengths available to every
+  pipeline, the four-prime win bands start at 16385^2 (measured 21-26%
+  faster than the three-prime route at 16385^2, 32800^2 and 65600^2, the
+  shapes where the 92-bit digits halve the length the others cannot),
+  while the three-prime pipeline keeps the shapes whose pure lengths hold
+  (16384^2, 32768^2, 64000^2, 65536^2: 27% over the two-prime route;
+  56000^2: 3%).
+- The FMA-NTT gains a four-prime pipeline (`k = 4`) with two packing
+  widths: 92-bit slices for the win band (operand words up to 94090, the
+  92-bit capacity), and whole 64-bit words as the capacity fallback past
+  it — the 200-bit capacity `P0*P1*P2*P3` then covers every allocatable
+  shape, removing the 33.5 MB operand ceiling where multiplication fell
+  to the Toom-4 ladder. The transform-tier candidate table sweeps the
+  four-prime pipeline alongside the two- and three-prime ones; its widths
+  halve the transform length past the other pipelines' length doublings
+  (26-32% faster than the previous routed winner at 45000^2 and 47000^2
+  words — a tie against the three-prime pipeline since its mixed lengths
+  landed, see above; same-binary A/B probes, Ryzen 5 7535U, best of 5; the
+  `crossover_fma_ntt_window` bench pins all three pipelines per shape).
+  The fourth prime and its Garner constants were already banked; the
+  92-bit digits pack through the prime's own fold constant (one exact u128
+  remainder per digit — 92 bits exceed binary64's exact range), and the
+  200-bit CRT reconstruction stays scalar in four limbs. Note `pack64` now
+  folds twice (`v = lo50 + hi14 * d`, then the same fold on the folded
+  value): the fourth prime's fold constant is `~2^40`, so the single-fold
+  value reaches `~15p` — beyond what conditional subtractions can
+  canonicalize; the second fold brings every prime's residue under `2p`,
+  and one conditional subtraction canonicalizes (see the `Fixed` entry).
 - The FMA-NTT's transform tier picks between its two-prime and three-prime
   pipelines with a cost model (`k * (L/2) * log2(L)`, continuous log: the
   radix-3 stage of a mixed length counts as one extra level) instead of
