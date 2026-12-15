@@ -287,8 +287,17 @@ fn fused_mul_add(x: f64, y: f64, z: f64) -> f64 {
 /// whose unit of least precision is 1. Adding it to a value below `2^51`
 /// in one fused multiply-add makes that add's single round-to-nearest-even
 /// an integer rounding (`round_ties_even` of the exact product); see
-/// [`Field::mulmod`].
-const INTEGER_ROUNDING_BIAS: f64 = 4503599627370496.0;
+/// [`Field::mulmod`]. Its bit pattern doubles as the small-integer
+/// conversion bias ([`INTEGER_ROUNDING_BIAS_BITS`]).
+pub(super) const INTEGER_ROUNDING_BIAS: f64 = 4503599627370496.0;
+
+/// The bit pattern of [`INTEGER_ROUNDING_BIAS`] (`2^52`). OR-ing an
+/// integer `x < 2^52` into it yields the binary64 value `2^52 + x` exactly
+/// (the integer lands in the significand), so a lane-wise subtraction of
+/// the bias converts a whole vector of small integers at once — no per-lane
+/// `u64 -> f64` converts — and the reverse (add the bias, read the low
+/// bits) converts the lanes back.
+pub(super) const INTEGER_ROUNDING_BIAS_BITS: u64 = 0x4330_0000_0000_0000;
 
 /// Per-prime constants for exact modular arithmetic on `f64` values.
 ///
