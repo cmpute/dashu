@@ -26,13 +26,11 @@ use alloc::alloc::Layout;
 use core::mem;
 
 use super::helpers;
-use field::banked::{
-    INV_P012_MOD_P3, INV_P01_MOD_P2, OMEGA2, OMEGA3, OMEGA4, OMEGA5, OMEGA6, OMEGA7, OMEGA_INV2,
-    OMEGA_INV3, OMEGA_INV4, OMEGA_INV5, OMEGA_INV6, OMEGA_INV7, P2, P3,
-};
 use field::{
-    Field, INTEGER_ROUNDING_BIAS, INTEGER_ROUNDING_BIAS_BITS, INV_P0_MOD_P1, OMEGA0, OMEGA1,
-    OMEGA_INV0, OMEGA_INV1, P0, P1,
+    Field, INTEGER_ROUNDING_BIAS, INTEGER_ROUNDING_BIAS_BITS, INV_P012_MOD_P3, INV_P01_MOD_P2,
+    INV_P0_MOD_P1, OMEGA0, OMEGA1, OMEGA2, OMEGA3, OMEGA4, OMEGA5, OMEGA6, OMEGA7, OMEGA_INV0,
+    OMEGA_INV1, OMEGA_INV2, OMEGA_INV3, OMEGA_INV4, OMEGA_INV5, OMEGA_INV6, OMEGA_INV7, P0, P1, P2,
+    P3,
 };
 use wide::f64x8;
 
@@ -1270,7 +1268,7 @@ fn pack92(out: &mut [f64], src: &[Word], field: Field) {
 /// residues, for the multi-prime pipelines.
 ///
 /// Each word satisfies `x ≡ lo + (x >> 50) * d (mod p)` with
-/// `lo = x & (2^50 - 1)` and `d = 2^50 - p` (see the `banked` selection
+/// `lo = x & (2^50 - 1)` and `d = 2^50 - p` (see the prime-selection
 /// notes in `field`): the identity is applied twice — the first fold's
 /// value `hi14 * d + lo` overflows 53 bits for the widest fold constants,
 /// so both passes run in `u64` — and the second fold's result is below
@@ -2076,7 +2074,7 @@ mod tests {
     use alloc::vec;
     #[cfg(not(feature = "std"))]
     use alloc::vec::Vec;
-    use field::banked::{P4, P5, P6, P7};
+    use field::{P4, P5, P6, P7};
 
     /// Reference schoolbook product as little-endian 64-bit digits (each
     /// u128 entry is kept below 2^64, so `words_from_digits` is lossless).
@@ -2197,7 +2195,7 @@ mod tests {
 
     #[test]
     fn test_garner_three_congruences() {
-        // The banked three-prime Garner must satisfy ck = r_i (mod p_i) for
+        // The three-prime Garner must satisfy ck = r_i (mod p_i) for
         // every prime, stay below 2^150, and agree between random and
         // adversarial residues (values that exercise the conditional
         // subtracts in all three layers).
@@ -2965,6 +2963,7 @@ mod tests {
     }
 
     /// One timed pipeline of [`crossover_fma_ntt_8x192`].
+    #[cfg(feature = "std")]
     enum Probe {
         Balanced(Plan),
         Chunked(ChunkedPlan),
@@ -4111,10 +4110,6 @@ mod tests {
             }
             true // equal
         };
-        println!("d   = {:?}", d);
-        println!("cm1 = {:?}", c_minus_1);
-        println!("bd  = {:?}", bd);
-        println!("bd1 = {:?}", bd);
         assert!(ge(&c_minus_1, &bd), "B * d <= C - 1 must hold");
         // (B + 1) * d = bd + d, four-limb addition.
         let mut bd1 = [0u64; 4];

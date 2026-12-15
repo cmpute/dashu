@@ -1203,6 +1203,7 @@ mod tests {
 
     /// The direct (textbook) radix-3 DIF butterfly: four internal
     /// multiplies per triad. Kept only for the A/B probe below.
+    #[cfg(feature = "std")]
     fn r3_dif_stage_direct(
         a: &mut [f64],
         s: usize,
@@ -1252,6 +1253,7 @@ mod tests {
 
     /// The direct (textbook) radix-3 DIT combine: four internal
     /// multiplies per triad. Kept only for the A/B probe below.
+    #[cfg(feature = "std")]
     fn r3_dit_combine_direct(
         a: &mut [f64],
         s: usize,
@@ -1363,16 +1365,15 @@ mod tests {
         }
     }
 
-    /// The order-2^32 root for the banked fields (the two-prime helper
+    /// The order-2^32 root for the multi-prime fields (the two-prime helper
     /// above only knows P0/P1).
+    #[cfg(feature = "std")]
     fn omega_of2(field: Field) -> f64 {
         match field.modulus_u64() {
             P0 => OMEGA0 as f64,
             crate::mul::fma_ntt::field::P1 => OMEGA1 as f64,
-            crate::mul::fma_ntt::field::banked::P2 => {
-                crate::mul::fma_ntt::field::banked::OMEGA2 as f64
-            }
-            _ => crate::mul::fma_ntt::field::banked::OMEGA3 as f64,
+            crate::mul::fma_ntt::field::P2 => crate::mul::fma_ntt::field::OMEGA2 as f64,
+            _ => crate::mul::fma_ntt::field::OMEGA3 as f64,
         }
     }
 

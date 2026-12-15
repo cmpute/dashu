@@ -49,6 +49,12 @@
   `high::mul_low` keep their own, smaller budgets.
 - The intra-doc links of the SS FFT backend's module doc, of the squaring entry's and of the
   Toom-4x2 budget resolve again, so `cargo doc` passes with `-D warnings`.
+- The `no_std` FMA-NTT test build (`--no-default-features --features fma-ntt
+  --tests`, the aarch64 cross-check) compiles again: a coefficient-bound
+  test carried a stray debug `println!`, and four probe-only helpers of
+  the `#[ignore]`d `std`-gated crossover tests turned into dead-code
+  errors there. The print is removed and the helpers are gated on `std`
+  like the tests that use them.
 
 ### Add
 - Schönhage–Strassen integer-FFT multiplication backend (`mul::ss`): exact
@@ -208,6 +214,10 @@
   `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
+- The FMA-NTT's `banked` constants module is flattened into `field`: all
+  eight primes are routed pipelines now, so `P2..P7`, their roots,
+  inverses and CRT constants live beside `P0`/`P1` and the module no
+  longer carries `#[allow(dead_code)]`.
 - An eight-prime 8x192 FMA-NTT pipeline joins the default dispatch. The
   primes `p4..p7` = (261906/261855/261837/261825)·2³² + 1 extend the
   screened set (all carry `3 | p − 1`, screen-pinned like the rest;
