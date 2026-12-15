@@ -251,6 +251,11 @@ fn scale_by_inverse_len(a: &mut [f64], len: usize, field: Field) {
 /// order in, bit-reversed order out.
 fn dif_prebuilt(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
     for stage in (1..=len.trailing_zeros()).rev() {
+        if stage == 3 && len >= 16 {
+            // covers the 16-, 8- and 4-point stages together
+            tail_dif(a, len, table, field);
+            break;
+        }
         let m = 1usize << stage;
         let h = m / 2;
         let w = &table[h - 1..2 * h - 1];
@@ -266,6 +271,14 @@ fn dif_prebuilt(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
 /// order in, natural order out, **unscaled**.
 fn dit_prebuilt(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
     for stage in 1..=len.trailing_zeros() {
+        if stage == 3 && len >= 16 {
+            // covers the 4-, 8- and 16-point stages together
+            tail_dit(a, len, table, field);
+            continue;
+        }
+        if stage < 3 && len >= 16 {
+            continue;
+        }
         let m = 1usize << stage;
         let h = m / 2;
         let w = &table[h - 1..2 * h - 1];
@@ -510,6 +523,17 @@ fn dif_sweep_pair_impl(
     let roots = stage_roots(field, omega, log_len);
 
     for (stage, &root) in roots[..=log_len as usize].iter().enumerate().skip(1).rev() {
+        if stage == 3 && len >= 16 {
+            // The three smallest stages run fused; their twiddles go to
+            // the prebuilt layout the fused kernel reads.
+            gen_twiddles(&mut scratch[3..], 4, roots[3], field);
+            gen_twiddles(&mut scratch[1..], 2, roots[2], field);
+            tail_dif(a, len, scratch, field);
+            if let Some(b) = b.as_deref_mut() {
+                tail_dif(b, len, scratch, field);
+            }
+            break;
+        }
         let m = 1 << stage;
         let h = m / 2;
         gen_twiddles(scratch, h, root, field);
@@ -546,6 +570,17 @@ fn dit_sweep(a: &mut [f64], len: usize, field: Field, omega_inv: f64, scratch: &
     let roots = stage_roots(field, omega_inv, log_len);
 
     for (stage, &root) in roots[..=log_len as usize].iter().enumerate().skip(1) {
+        if stage == 3 && len >= 16 {
+            // The three smallest stages run fused; their twiddles go to
+            // the prebuilt layout the fused kernel reads.
+            gen_twiddles(&mut scratch[3..], 4, roots[3], field);
+            gen_twiddles(&mut scratch[1..], 2, roots[2], field);
+            tail_dit(a, len, scratch, field);
+            continue;
+        }
+        if stage < 3 && len >= 16 {
+            continue;
+        }
         let m = 1 << stage;
         let h = m / 2;
         gen_twiddles(scratch, h, root, field);
@@ -554,6 +589,118 @@ fn dit_sweep(a: &mut [f64], len: usize, field: Field, omega_inv: f64, scratch: &
         } else {
             simd_stage_dit(a, len, m, h, field, scratch);
         }
+    }
+}
+
+/// The three smallest stages of a GS-DIF sweep — the 16-, 8- and 4-point
+/// ones — over `a[..len]` (`len` a multiple of 16) in one pass, eight lanes
+/// at a time.
+///
+/// Each pass takes two adjacent 8-point blocks (two lane vectors) through
+/// all three stages in registers. The lanes are regathered before each
+/// stage so that every butterfly is lane-aligned:
+/// * the 16-point stage pairs element `j` with `j + 4`: one vector holds
+///   the low halves of both blocks, the other the high halves;
+/// * the 8-point stage pairs `j` with `j + 2`, at twiddles `1, w, 1, w`:
+///   the vectors interleave the two blocks' low and high pair members;
+/// * the 4-point stage pairs neighbours at the unit twiddle: one vector
+///   holds the even elements, the other the odd ones.
+///
+/// The results go back in natural order. `table[..7]` is [`build_stage_table`]'s
+/// layout for these stages: the 4-point stage's unit twiddle at 0, the
+/// 8-point stage's two at `1..3`, the 16-point stage's four at `3..7`.
+///
+/// The butterflies themselves are the scalar kernels' ([`butterfly_dif`]),
+/// eight at a time. As scalar kernels these three stages cost more than all
+/// the vectorized stages of a transform together on x86: each scalar
+/// butterfly's data-dependent corrections compile to branches that
+/// mispredict about half the time, and every mispredict discards the
+/// independent butterflies the out-of-order window had started.
+fn tail_dif(a: &mut [f64], len: usize, table: &[f64], field: Field) {
+    debug_assert!(len % 16 == 0 && a.len() >= len && table.len() >= 7);
+    let w8: [f64; 4] = table[3..7].try_into().expect("four 16-point twiddles");
+    let big = f64x8::from([w8[0], w8[1], w8[2], w8[3], w8[0], w8[1], w8[2], w8[3]]);
+    let w = table[2];
+    let half = f64x8::from([1.0, w, 1.0, w, 1.0, w, 1.0, w]);
+    let pv = f64x8::splat(field.modulus());
+    for blk in a[..len].chunks_exact_mut(16) {
+        let x: [f64; 8] = load8(blk, 0).into();
+        let y: [f64; 8] = load8(blk, 8).into();
+        // 16-point stage: low halves against high halves.
+        let lo = f64x8::from([x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3]]);
+        let hi = f64x8::from([x[4], x[5], x[6], x[7], y[4], y[5], y[6], y[7]]);
+        let s = field.addmod_lanes(lo, hi);
+        let d = field.mulmod_lanes(lo - hi + pv, big);
+        let (s, d): ([f64; 8], [f64; 8]) = (s.into(), d.into());
+        // 8-point stage: `s` holds the blocks' elements 0..4, `d` 4..8;
+        // pair members (0, 2), (1, 3), (4, 6), (5, 7) of each block.
+        let lo = f64x8::from([s[0], s[1], d[0], d[1], s[4], s[5], d[4], d[5]]);
+        let hi = f64x8::from([s[2], s[3], d[2], d[3], s[6], s[7], d[6], d[7]]);
+        let e = field.addmod_lanes(lo, hi);
+        let f = field.mulmod_lanes(lo - hi + pv, half);
+        let (e, f): ([f64; 8], [f64; 8]) = (e.into(), f.into());
+        // 4-point stage: `e` holds elements 0, 1, 4, 5, `f` 2, 3, 6, 7 of
+        // each block; the pairs are neighbours.
+        let lo = f64x8::from([e[0], f[0], e[2], f[2], e[4], f[4], e[6], f[6]]);
+        let hi = f64x8::from([e[1], f[1], e[3], f[3], e[5], f[5], e[7], f[7]]);
+        let r = field.addmod_lanes(lo, hi);
+        let dif = lo - hi + pv;
+        let s = dif.simd_ge(pv).select(dif - pv, dif);
+        let (r, s): ([f64; 8], [f64; 8]) = (r.into(), s.into());
+        store8(blk, 0, f64x8::from([r[0], s[0], r[1], s[1], r[2], s[2], r[3], s[3]]));
+        store8(blk, 8, f64x8::from([r[4], s[4], r[5], s[5], r[6], s[6], r[7], s[7]]));
+    }
+}
+
+/// The three smallest stages of a CT-DIT sweep — the 4-, 8- and 16-point
+/// ones — over `a[..len]` (`len` a multiple of 16) in one pass, eight lanes
+/// at a time; the decimation-in-time twin of [`tail_dif`], with the same
+/// pairings in the opposite order and the butterflies of [`butterfly_dit`].
+fn tail_dit(a: &mut [f64], len: usize, table: &[f64], field: Field) {
+    debug_assert!(len % 16 == 0 && a.len() >= len && table.len() >= 7);
+    let w8: [f64; 4] = table[3..7].try_into().expect("four 16-point twiddles");
+    let big = f64x8::from([w8[0], w8[1], w8[2], w8[3], w8[0], w8[1], w8[2], w8[3]]);
+    let w = table[2];
+    let half = f64x8::from([1.0, w, 1.0, w, 1.0, w, 1.0, w]);
+    for blk in a[..len].chunks_exact_mut(16) {
+        let x: [f64; 8] = load8(blk, 0).into();
+        let y: [f64; 8] = load8(blk, 8).into();
+        // 4-point stage: even elements against odd ones (unit twiddle).
+        let lo = f64x8::from([x[0], x[2], x[4], x[6], y[0], y[2], y[4], y[6]]);
+        let hi = f64x8::from([x[1], x[3], x[5], x[7], y[1], y[3], y[5], y[7]]);
+        let e = field.addmod_lanes(lo, hi);
+        let f = field.submod_lanes(lo, hi);
+        let (e, f): ([f64; 8], [f64; 8]) = (e.into(), f.into());
+        // 8-point stage: `e` holds elements 0, 2, 4, 6, `f` 1, 3, 5, 7 of
+        // each block; pairs (0, 2), (1, 3), (4, 6), (5, 7).
+        let lo = f64x8::from([e[0], f[0], e[2], f[2], e[4], f[4], e[6], f[6]]);
+        let hi =
+            field.mulmod_lanes(f64x8::from([e[1], f[1], e[3], f[3], e[5], f[5], e[7], f[7]]), half);
+        let s = field.addmod_lanes(lo, hi);
+        let d = field.submod_lanes(lo, hi);
+        let (s, d): ([f64; 8], [f64; 8]) = (s.into(), d.into());
+        // 16-point stage: `s` holds elements 0, 1, 4, 5, `d` 2, 3, 6, 7 of
+        // each block; pairs (j, j + 4).
+        let lo = f64x8::from([s[0], s[1], d[0], d[1], s[4], s[5], d[4], d[5]]);
+        let hi =
+            field.mulmod_lanes(f64x8::from([s[2], s[3], d[2], d[3], s[6], s[7], d[6], d[7]]), big);
+        let sum = field.addmod_lanes(lo, hi);
+        let dif = field.submod_lanes(lo, hi);
+        let (sum, dif): ([f64; 8], [f64; 8]) = (sum.into(), dif.into());
+        store8(
+            blk,
+            0,
+            f64x8::from([
+                sum[0], sum[1], sum[2], sum[3], dif[0], dif[1], dif[2], dif[3],
+            ]),
+        );
+        store8(
+            blk,
+            8,
+            f64x8::from([
+                sum[4], sum[5], sum[6], sum[7], dif[4], dif[5], dif[6], dif[7],
+            ]),
+        );
     }
 }
 
@@ -797,6 +944,197 @@ mod tests {
             e >>= 1;
         }
         acc as u64
+    }
+
+    /// The fused small stages must be bit-identical to the three scalar
+    /// stages they replace, on real stage tables of both directions, for
+    /// every length from the first the fused form covers up.
+    #[test]
+    fn test_fused_tail_matches_scalar_stages() {
+        let mut state = 0x0dd_ba11_5eed_f00du64;
+        let mut residue = |p: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 16) % p) as f64
+        };
+        for field in [Field::P0, Field::P1] {
+            let (omega, omega_inv) = omega_of(field);
+            let p = field.modulus_u64();
+            for log_len in 4..=10 {
+                let len = 1usize << log_len;
+                let input: Vec<f64> = (0..len).map(|_| residue(p)).collect();
+                for inverse in [false, true] {
+                    let mut table = vec![0.0; len - 1];
+                    build_stage_table(
+                        &mut table,
+                        len,
+                        field,
+                        if inverse { omega_inv } else { omega },
+                        inverse,
+                    );
+                    let mut fused = input.clone();
+                    let mut scalar = input.clone();
+                    if inverse {
+                        tail_dit(&mut fused, len, &table, field);
+                        for (m, h) in [(2usize, 1usize), (4, 2), (8, 4)] {
+                            scalar_stage_dit(
+                                &mut scalar,
+                                len,
+                                m,
+                                h,
+                                field,
+                                &table[h - 1..2 * h - 1],
+                            );
+                        }
+                    } else {
+                        tail_dif(&mut fused, len, &table, field);
+                        for (m, h) in [(8usize, 4usize), (4, 2), (2, 1)] {
+                            scalar_stage_dif(
+                                &mut scalar,
+                                None,
+                                len,
+                                m,
+                                h,
+                                field,
+                                &table[h - 1..2 * h - 1],
+                            );
+                        }
+                    }
+                    assert_eq!(fused, scalar, "len {len} inverse {inverse}");
+                    assert!(fused.iter().all(|&v| (0.0..field.modulus()).contains(&v)));
+                }
+            }
+        }
+    }
+
+    /// Throughput of the stage kernels on L1-resident blocks (diagnostic):
+    /// four independent blocks in round-robin, so nothing chains across
+    /// calls; the median nanoseconds per butterfly over 15 batches of
+    /// 2000 calls after a 0.7 s warm-up.
+    ///
+    /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::transform::tests::bench_stage_kernels -- --ignored --nocapture --exact`
+    #[test]
+    #[ignore]
+    #[cfg(feature = "std")]
+    fn bench_stage_kernels() {
+        use std::hint::black_box;
+        use std::time::{Duration, Instant};
+
+        fn time(label: String, butterflies: f64, mut call: impl FnMut()) {
+            let mut times = Vec::new();
+            let warm_until = Instant::now() + Duration::from_millis(700);
+            while times.len() < 15 {
+                let start = Instant::now();
+                for _ in 0..2000 {
+                    call();
+                }
+                let dt = start.elapsed().as_nanos() as f64 / 2000.0;
+                if Instant::now() >= warm_until {
+                    times.push(dt);
+                }
+            }
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let ns = times[7];
+            println!("{label}: {ns:.2} ns per call, {:.3} ns per butterfly", ns / butterflies);
+        }
+
+        let field = Field::P0;
+        let p = field.modulus_u64();
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let mut residue = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 16) % p) as f64
+        };
+        // Eight iterations of eight butterflies fit one 64-element slice;
+        // four slices keep the calls independent.
+        const N: usize = 64;
+        let mut lo: Vec<f64> = (0..4 * N).map(|_| residue()).collect();
+        let mut hi: Vec<f64> = (0..4 * N).map(|_| residue()).collect();
+        let w: Vec<f64> = (0..N).map(|_| residue()).collect();
+        let pv = f64x8::splat(field.modulus());
+        for h in [8usize, 64] {
+            let (l, r, ww) = (&mut lo, &mut hi, &w);
+            time(format!("simd_block_dif h={h}"), (4 * h) as f64, move || {
+                for b in 0..4 {
+                    simd_block_dif(
+                        &mut l[b * N..b * N + h],
+                        &mut r[b * N..b * N + h],
+                        &ww[..h],
+                        h,
+                        field,
+                        pv,
+                    );
+                }
+                black_box((&l[..8], &r[..8]));
+            });
+        }
+        for h in [8usize, 64] {
+            let (l, r, ww) = (&mut lo, &mut hi, &w);
+            time(format!("simd_block_dit h={h}"), (4 * h) as f64, move || {
+                for b in 0..4 {
+                    simd_block_dit(
+                        &mut l[b * N..b * N + h],
+                        &mut r[b * N..b * N + h],
+                        &ww[..h],
+                        h,
+                        field,
+                    );
+                }
+                black_box((&l[..8], &r[..8]));
+            });
+        }
+        // The scalar stages of a 64-point transform (m = 8, 4, 2), the
+        // DIF ones over two operands as the sweep interleaves them.
+        for (m, h) in [(8usize, 4usize), (4, 2), (2, 1)] {
+            let (l, r, ww) = (&mut lo, &mut hi, &w);
+            time(format!("scalar_stage_dif m={m} (pair)"), 4.0 * 64.0, move || {
+                for b in 0..4 {
+                    scalar_stage_dif(
+                        &mut l[b * N..b * N + N],
+                        Some(&mut r[b * N..b * N + N]),
+                        N,
+                        m,
+                        h,
+                        field,
+                        &ww[..h],
+                    );
+                }
+                black_box((&l[..8], &r[..8]));
+            });
+        }
+        for (m, h) in [(8usize, 4usize), (4, 2), (2, 1)] {
+            let l = &mut lo;
+            let ww = &w;
+            time(format!("scalar_stage_dit m={m}"), 2.0 * 64.0, move || {
+                for b in 0..4 {
+                    scalar_stage_dit(&mut l[b * N..b * N + N], N, m, h, field, &ww[..h]);
+                }
+                black_box(&l[..8]);
+            });
+        }
+        // The fused small stages against the three scalar stages they
+        // replace, on a real stage table.
+        for h in [16usize, 64] {
+            let (l, ww) = (&mut lo, &w);
+            time(format!("tail_dif len={} (vs scalar)", 4 * h), 4.0 * 1.5 * h as f64, move || {
+                for b in 0..4 {
+                    tail_dif(&mut l[b * N..b * N + h], h, &ww[..7], field);
+                }
+                black_box(&l[..8]);
+            });
+        }
+        for h in [16usize, 64] {
+            let (r, ww) = (&mut hi, &w);
+            time(format!("tail_dit len={} (vs scalar)", 4 * h), 4.0 * 1.5 * h as f64, move || {
+                for b in 0..4 {
+                    tail_dit(&mut r[b * N..b * N + h], h, &ww[..7], field);
+                }
+                black_box(&r[..8]);
+            });
+        }
     }
 
     /// Naive integer DFT with the same length-L root the transform uses.

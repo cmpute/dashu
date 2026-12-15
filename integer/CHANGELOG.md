@@ -232,6 +232,21 @@
   window gate, so nothing is routed. The capacity (65166 digits =
   195498-word short side) roughly doubles the four-prime 92-bit band's
   ceiling if a use for it appears.
+- The FMA-NTT's last three transform stages (8, 4 and 2 points) run fused
+  SIMD kernels: one pass takes two adjacent 8-point blocks through all
+  three stages in registers, regathering the lanes before each stage. As
+  scalar kernels those stages were the bottleneck of every pipeline on
+  x86: each scalar butterfly's data-dependent corrections compile to
+  branches that mispredict about half the time (8.8 ns per butterfly
+  against 0.4 for the vectorized stages), and the three stages were about
+  85% of a convolution's time. The fused kernels are bit-identical to the
+  scalar stages (pinned over both directions and every length family) and
+  cut a 36000²-word multiplication from 12.1 to 5.3 ms on the four-prime
+  pipeline and from 8.6 to 3.8 ms on the eight-prime one (Ryzen 5 7535U,
+  AVX2); the dispatch thresholds calibrated before the change are
+  conservative on x86. Three- and four-prime chunked variants (b = 64 /
+  b = 92, whole-divisor) measured at parity with the two-prime plan or
+  behind before the fused kernels; they stay unrouted.
 - The FMA-NTT's third and fourth primes are re-selected by an exhaustive
   screen (`p = k * 2^32 + 1`, `2^49 < p < 2^50`, `3 | k`, candidates in
   descending `p`, each screened by the rounding error of its binary64
