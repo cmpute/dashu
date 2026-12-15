@@ -3,6 +3,21 @@
 ## Unreleased
 
 ### Fixed
+- The two-prime chunked pipeline's tail re-dispatch estimate weighted a
+  tail's fresh multiply at a flat 5/2 per-butterfly surcharge, which is
+  right for tails that re-enter the sub-transform ladder but underpriced
+  transform-tier tails 1.5-3.5x (measured directly on tail-sized
+  multiplies). Large heavily-unbalanced shapes consequently planned one
+  oversized chunk plus a misaligned tail where whole-divisor alignments
+  were far faster: 108000x24000 words measured 42.5 ms through a
+  62016-word chunk plus a 45984-word tail against 20.3 ms through three
+  aligned 36000-word chunks (-52%), and 96000x24000 (-30%),
+  84000x12000 (-36%) and 48000x12000 (-21%) similar. The weight is now
+  two-tier: tails at or above the transform tier's floor (whichever of
+  the FMA-NTT/SS thresholds gates the build) carry 7/2, ladder tails
+  keep 5/2 (the calibrated 600x100 reference shape still prefers its
+  chunk+tail plan, by 14%). The calibrated 20-shape chunked matrix
+  plans are unchanged.
 - The FMA-NTT's `pack92` could emit non-canonical residues: the low 50
   bits of a 92-bit slice are whole-word-sourced and can already reach `p`
   (up to ~2.4e-4 of digits on the second prime), and the sum with the

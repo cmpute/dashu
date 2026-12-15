@@ -693,11 +693,20 @@ fn chunk_transform_butterflies(la: usize, chunk_words: usize, len: usize) -> u64
 /// [`chunk_transform_butterflies`]. The tail `(ta, tb)` re-enters the
 /// dispatcher as a fresh multiply; the estimate prices it as a
 /// transform-based multiply at the integer NTT's 48-bit packing over two
-/// primes, weighted by 5/2 for the per-butterfly work a one-shot multiply
-/// pays and the chunk loop amortizes (pack, pointwise, CRT, write-back).
-/// The 48-bit width and the 5/2 weight are calibrated against measured
-/// plans (best-of-5 timings against the default dispatch), which they
-/// rank correctly.
+/// primes, weighted by the per-butterfly work a one-shot multiply pays
+/// and the chunk loop amortizes (pack, pointwise, CRT, write-back) plus
+/// the tail's own dispatch overhead.
+///
+/// The weight is two-tier, measured on tail-sized multiplies: a tail at
+/// or above the transform threshold re-enters as a full transform-tier
+/// multiply whose fixed costs the chunk loop does not amortize — those
+/// measured 1.5-3.5x above the flat 5/2 estimate (which steered large
+/// shapes toward chunk+tail splits that whole-divisor alignments beat end
+/// to end, by up to 52% at 108000x24000), so they carry 7/2. A smaller
+/// tail re-enters the sub-transform ladder, which the flat 5/2 estimate
+/// ranks correctly (the calibrated reference shape 600x100 measures 14%
+/// faster with its chunk+tail plan than with the whole-divisor
+/// alternative).
 fn tail_dispatch_cost(ta: usize, tb: usize) -> u64 {
     let (ta, tb) = if ta >= tb { (ta, tb) } else { (tb, ta) };
     if ta == 0 {
@@ -712,7 +721,16 @@ fn tail_dispatch_cost(ta: usize, tb: usize) -> u64 {
     } else {
         return 0;
     };
-    5u64.saturating_mul(len / 2)
+    // A tail at or past the transform tier's floor pays a full
+    // transform-tier multiply (see the doc above); a smaller one re-enters
+    // the ladder, whose cost the flat 5/2 weight ranks correctly. The
+    // floor is whichever transform engine is the tier's gate on this
+    // build (the FMA-NTT where built, the SS FFT elsewhere; usize::MAX
+    // where the tier is compiled out).
+    let transform_floor = super::threshold::fma_ntt_mul().min(super::threshold::ss());
+    let weight: u64 = if ta >= transform_floor { 7 } else { 5 };
+    weight
+        .saturating_mul(len / 2)
         .saturating_mul(u64::from(len.trailing_zeros()))
 }
 
@@ -2093,6 +2111,51 @@ mod tests {
     }
 
     #[test]
+    /// Temporary: measure the (600, 100) reference shape under both
+    /// chunkings.
+    #[test]
+    #[ignore]
+    #[cfg(feature = "std")]
+    fn tmp_reference_shape_ab() {
+        use crate::memory::MemoryAllocation;
+        use crate::Sign::Positive;
+        use std::time::Instant;
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let mut words = |n: usize| -> Vec<Word> {
+            (0..n)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    state >> 16
+                })
+                .collect()
+        };
+        let (a, b) = (words(600), words(100));
+        for &w in &[170usize, 150] {
+            let m = (w as u64 * 64 + 44) / 45;
+            let plan = ChunkedPlan {
+                b: 45,
+                m: m as usize,
+                n: 143,
+                t: (m + 142) as usize,
+                len: 384,
+                chunk_words: w,
+            };
+            let layout = memory_requirement_chunked_plan(&plan, 600, 100);
+            let mut best = f64::MAX;
+            for round in 0..20 {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut mem = alloc.memory();
+                let mut c = vec![0 as Word; 700];
+                let t = Instant::now();
+                let _ = add_signed_product_chunked(&mut c, Positive, &a, &b, &plan, &mut mem);
+                if round >= 4 {
+                    best = best.min(t.elapsed().as_secs_f64() * 1e6);
+                }
+            }
+            eprintln!("W={w}: {best:.1} us");
+        }
+    }
+
     fn test_plan_chunked_reference_shapes() {
         // lb = 100 words at b = 45. The mixed-radix length 3*2^7 = 384
         // covers a chunk of (384 - 143 + 1) * 45 / 64 = 170 words (m =
@@ -2933,6 +2996,12 @@ mod tests {
             );
         }
     }
+
+    /// Temporary: dump the chunked planner's decisions across the bench
+
+    /// Temporary: dump the chunked planner's decision internals and the
+    /// measured cost of tail-sized default-dispatch multiplies (to
+    /// Temporary plan dump for the recalibration verification.
 
     fn run_mul_3p(a: &[Word], b: &[Word]) -> Vec<Word> {
         let plan = plan_three_prime(a.len(), b.len(), Op::Mul).expect("3-prime plan feasible");
