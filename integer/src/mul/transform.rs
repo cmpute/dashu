@@ -4,7 +4,7 @@
 //! Position in the ladder: `simple → karatsuba → toom3 → toom4 →
 //! [this tier]`. The engines are substitutes, not complements: exactly one
 //! owns the tier on a given target, chosen by availability — the FMA-NTT
-//! (exact modular arithmetic on `f64` lanes over two primes, feature
+//! (exact modular arithmetic on `f64` lanes over two to eight primes, feature
 //! `fma-ntt`, 64-bit words with a fused multiply-add) where it is
 //! available, the portable SS FFT (negacyclic convolution over
 //! `Z/(2^N+1)`, word-width agnostic) everywhere else. The target's engine
@@ -303,36 +303,69 @@ mod fma {
     /// balanced pipelines under the cost model.
     ///
     /// The candidate table holds the two-prime planner's widest feasible
-    /// width, the three-prime whole-word width and the four-prime 92-bit
-    /// width; each is admitted by its own window (the ladder-facing
-    /// thresholds and utilization floors stay the admission policy), and
-    /// the transform cost of [`pipeline_cost`] picks between the admitted
-    /// ones. Where several windows co-admit a shape the model routes by
-    /// the transform lengths (the extra primes pay wherever they halve the
-    /// length); where none admits, the shape falls to the Toom-4x2 band or
-    /// the ladder as before.
+    /// width, the three-prime whole-word width, the four-prime 92-bit
+    /// width and the eight-prime 192-bit width; each is admitted by its own
+    /// window (the ladder-facing thresholds and utilization floors stay the
+    /// admission policy), and the transform cost of [`pipeline_cost`] picks
+    /// between the first three of the admitted ones. Where several windows
+    /// co-admit a shape the model routes by the transform lengths (the
+    /// extra primes pay wherever they halve the length); where none admits,
+    /// the shape falls to the Toom-4x2 band or the ladder as before. The
+    /// eight-prime pipeline is the exception to the transform-only pricing:
+    /// it takes a shape only where its whole-pipeline time
+    /// ([`pipeline_time`]) undercuts the pipeline picked above by a margin.
     pub(super) fn candidate(a: usize, b: usize, op: Op) -> Option<fma_ntt::FmaPlan> {
         if let Some(plan) = chunked_candidate(a, b) {
             return Some(fma_ntt::FmaPlan::Chunked(plan));
         }
-        let mut best: Option<(f64, fma_ntt::Plan)> =
-            two_prime_window(a, b, op).map(|plan| (pipeline_cost(&plan), plan));
+        let mut best = balanced_candidate(a, b, op);
+        // Multiplication only: the squaring table is not calibrated for it.
         if op == Op::Mul {
-            if let Some(plan) = three_prime_window(a, b) {
-                let cost = pipeline_cost(&plan);
-                if best.map_or(true, |(best_cost, _)| cost < best_cost) {
-                    best = Some((cost, plan));
-                }
-            }
-            if let Some(plan) = four_prime_window(a, b) {
-                let cost = pipeline_cost(&plan);
-                if best.map_or(true, |(best_cost, _)| cost < best_cost) {
-                    best = Some((cost, plan));
+            if let Some(plan) = eight_prime_window(a, b) {
+                // Against the pipeline picked above, on the whole-pipeline
+                // time; with no such pipeline (`best` is `None`) the ladder
+                // or the band kernel is the alternative, and the window's
+                // floor was measured against those.
+                let takes = best.as_ref().map_or(true, |other| {
+                    pipeline_time(&plan) <= EIGHT_PRIME_MARGIN * pipeline_time(other)
+                });
+                if takes {
+                    best = Some(plan);
                 }
             }
         }
-        best.map(|(_, plan)| fma_ntt::FmaPlan::Balanced(plan))
+        best.map(fma_ntt::FmaPlan::Balanced)
     }
+
+    /// The cheapest balanced pipeline of the two-, three- and four-prime
+    /// windows under [`pipeline_cost`], or `None` when none of them admits
+    /// the shape.
+    fn balanced_candidate(a: usize, b: usize, op: Op) -> Option<fma_ntt::Plan> {
+        let mut best = two_prime_window(a, b, op);
+        if op == Op::Mul {
+            for plan in [three_prime_window(a, b), four_prime_window(a, b)]
+                .into_iter()
+                .flatten()
+            {
+                if best.map_or(true, |other| pipeline_cost(&plan) < pipeline_cost(&other)) {
+                    best = Some(plan);
+                }
+            }
+        }
+        best
+    }
+
+    /// The fraction of another admitted pipeline's whole-pipeline time that
+    /// the eight-prime pipeline's may not exceed if it is to take the shape
+    /// (5% below): the margin the calibrated [`pipeline_time`] needs to
+    /// separate the measured wins from the ties. On Ryzen 5 7535U every
+    /// shape the model routes by it won end to end (7-34% against the
+    /// two-, three- and four-prime pipelines, 70-90% against the ladder
+    /// past the Toom-4x2 edge), and the shapes it declines — the
+    /// three-prime pipeline's full power-of-two lengths — measured within
+    /// 5% either way. The same margin ranks the chunked plans (see
+    /// [`chunked_candidate`]).
+    const EIGHT_PRIME_MARGIN: f64 = 0.95;
 
     /// Transform cost of one balanced pipeline plan: butterflies across the
     /// `k` primes' three `L`-point transforms each (`k * (L/2) * log2 L`,
@@ -362,6 +395,53 @@ mod fma {
         plan.k as f64 * (len as f64 / 2.0) * depth * if mixed { MIXED_SURCHARGE } else { 1.0 }
     }
 
+    /// Whole-pipeline time of one balanced plan, in nanoseconds of the
+    /// calibration machine: [`pipeline_cost`] at [`TRANSFORM_NS_PER_COST`]
+    /// plus the size-proportional tail the candidate choice leaves out —
+    /// packing the operands, exporting the residues and the reconstruction.
+    ///
+    /// The eight-prime pipeline is priced on all of it (see [`candidate`]):
+    /// its narrow 192-bit digits often make the eight transforms cheaper
+    /// than the pipeline the transform-only model picks, while its
+    /// eight-fold pack and export and the 400-bit reconstruction eat the
+    /// difference. Only the ratio between two pipelines matters, so the
+    /// absolute scale is free; the shape of each term was measured on the
+    /// kernel micro-benchmarks (Ryzen 5 7535U, AVX2, native codegen, fused
+    /// small-stage kernels): a pack costs per digit and prime, an export
+    /// per coefficient and prime, a reconstruction per coefficient.
+    fn pipeline_time(plan: &fma_ntt::Plan) -> f64 {
+        /// Nanoseconds per unit of [`pipeline_cost`] (three `L`-point
+        /// transforms per prime).
+        const TRANSFORM_NS_PER_COST: f64 = 1.6;
+        // Pack, nanoseconds per digit and prime, by digit width: the
+        // 192-bit pack folds four 48-bit halves through three multiplies,
+        // the 92-bit one runs the generic bit-slicing pack (five times the
+        // others per digit), and the two-prime widths share one value.
+        let pack_ns = match plan.b {
+            192 => 1.87,
+            92 => 5.4,
+            64 => 0.91,
+            _ => 1.0,
+        };
+        // Residue export, nanoseconds per coefficient and prime: the
+        // eight-prime plan folds its reconstruction constant into the
+        // vector round-trip, the others round each lane one by one.
+        let export_ns = if plan.k == 8 { 0.26 } else { 1.0 };
+        // Reconstruction, nanoseconds per coefficient: the more primes,
+        // the wider the limbs and the more of them.
+        let reconstruct_ns = match plan.k {
+            8 => 32.3,
+            4 => 13.2,
+            3 => 7.9,
+            _ => 6.0,
+        };
+        let (k, digits, t) = (plan.k as f64, (plan.m + plan.n) as f64, plan.t as f64);
+        TRANSFORM_NS_PER_COST * pipeline_cost(plan)
+            + pack_ns * k * digits
+            + export_ns * k * t
+            + reconstruct_ns * t
+    }
+
     /// Scratch envelope of the engine over every product shape with total
     /// length `<= total_cap` and smaller side `<= cap`.
     pub(super) fn envelope(total_cap: usize, cap: usize, include_chunked: bool) -> Layout {
@@ -372,14 +452,16 @@ mod fma {
         // re-dispatched by the other wrappers. Its budget bound is
         // monotone in the total cap, so it dominates every such outcome;
         // below the lowest threshold no window can claim a shape, so the
-        // gate takes the minimum across the four (the three-prime window's
-        // plans are covered by the same envelope: its digit count at whole
-        // words stays below the narrowest-digit bound the envelope sizes
-        // for): tuning any one threshold up must not strand a routed shape
-        // without budget.
+        // gate takes the minimum across the six (the three-, four- and
+        // eight-prime windows' plans are covered by the same envelope:
+        // their residue count per input bit stays below the narrowest-digit
+        // bound the envelope sizes for): tuning any one threshold up must
+        // not strand a routed shape without budget.
         let fma_min = threshold::fma_ntt_mul()
             .min(threshold::fma_ntt_balanced())
             .min(threshold::fma_ntt_three_prime())
+            .min(threshold::fma_ntt_four_prime())
+            .min(threshold::fma_ntt_eight_prime())
             .min(crate::sqr::threshold::fma_ntt_sqr());
         let mut best = memory::zero_layout();
         if cap >= fma_min {
@@ -387,8 +469,12 @@ mod fma {
         }
         // Chunked shapes are top-level-only and chain-budgeted, but
         // division and GCD recursions can reach them through envelopes
-        // too.
-        if include_chunked && cap >= threshold::fma_ntt_chunked() {
+        // too. The chunked window opens at the lower of its two floors:
+        // the eight-prime candidate stands alone against the ladder below
+        // the two-prime pipeline's.
+        if include_chunked
+            && cap >= threshold::fma_ntt_chunked().min(threshold::fma_ntt_eight_prime())
+        {
             best = memory::max_layout(best, fma_ntt::memory_requirement_chunked_envelope(cap));
         }
         best
@@ -453,13 +539,82 @@ mod fma {
 
     /// Window predicate of the chunked FMA-NTT pipeline for `a >= b` words
     /// under the current thresholds, mirroring [`two_prime_window`] for
-    /// the heavily unbalanced products (ratio >= 3).
+    /// the heavily unbalanced products (ratio >= 3), and the choice between
+    /// its two pipelines: the two-prime planner's adaptive plan (chunks of
+    /// narrow digits, a tail re-dispatched through the ladder) or the
+    /// eight-prime whole-divisor plan (`fma_ntt::plan_chunked_8`, no tail).
+    ///
+    /// The two score on the planner's one scale (`fma_ntt::chunked_cost`:
+    /// the chunk transforms' modular multiplies plus the tail's relative
+    /// cost), and the eight-prime plan takes the shape when it comes out
+    /// [`EIGHT_PRIME_MARGIN`] below — measured on Ryzen 5 7535U over 42
+    /// chunked shapes: every routed plan won (4-44%) or tied (three ties
+    /// within 2%), and the margin kept out the shapes where the two are
+    /// level. Below the two-prime window's floor the eight-prime plan
+    /// stands alone against the chunked Toom-4 tier, from its own floor up
+    /// (46-55% faster at an 800-word short side).
     fn chunked_candidate(a: usize, b: usize) -> Option<fma_ntt::ChunkedPlan> {
-        if is_chunked(a, b) && b >= threshold::fma_ntt_chunked() {
-            fma_ntt::plan_chunked(a, b)
+        if !is_chunked(a, b) {
+            return None;
+        }
+        let eight = if b >= threshold::fma_ntt_eight_prime() {
+            fma_ntt::plan_chunked_8(a, b)
         } else {
             None
+        };
+        if b < threshold::fma_ntt_chunked() {
+            // Below the two-prime window's floor: the ladder is the
+            // alternative, and the eight-prime floor was measured against it.
+            return eight;
         }
+        let Some(two) = fma_ntt::plan_chunked(a, b) else {
+            // Past the two-prime capacity: nothing to compare against.
+            return eight;
+        };
+        match eight {
+            None => Some(two),
+            Some(eight) => {
+                let cost_two = u128::from(fma_ntt::chunked_cost(a, b, &two));
+                let cost_eight = u128::from(fma_ntt::chunked_cost(a, b, &eight));
+                // `cost_eight <= EIGHT_PRIME_MARGIN * cost_two`, exactly.
+                Some(if cost_eight * 20 <= 19 * cost_two {
+                    eight
+                } else {
+                    two
+                })
+            }
+        }
+    }
+
+    /// Admission window of the eight-prime 192-bit pipeline, `a >= b`
+    /// words: multiplication only (the squaring table is not calibrated),
+    /// not chunked, from `THRESHOLD_FMA_NTT_EIGHT_PRIME_DEFAULT` up.
+    ///
+    /// Digits are whole 192-bit slices (`fma_ntt::plan_eight_prime`), a
+    /// third of the three-prime pipeline's coefficient count, so the
+    /// lengths halve against every other pipeline's exactly past their
+    /// length doublings — at the price of eight transforms, an eight-fold
+    /// pack and export and a 400-bit reconstruction. Whether the pipeline
+    /// takes a shape another window admits is the cost model's decision on
+    /// the whole-pipeline time (see [`candidate`]); where no other window
+    /// admits, this window's floor alone decides, against whatever kernel
+    /// the shape otherwise gets. Measured on Ryzen 5 7535U, end to end:
+    /// 9.5-74% faster than the Toom-4 ladder from the floor up, at every
+    /// length family's minimum fill included (`plan_len` never fills a
+    /// transform below 2/3) — so there is no fill floor.
+    ///
+    /// The Toom-4x2 band (1.5:1 to 2.5:1) is not exempt as it is from the
+    /// other windows: at the kernel's upper edge and from an 800-word
+    /// smaller operand, 18 band shapes (ratios 2:1 and 2.4:1) measured
+    /// 39-70% faster on this pipeline than on that kernel (1600x800: 39%,
+    /// 4000x2000: 64%, 8000x4000: 69%), the margin growing with the size
+    /// as a transform's should. The window's floor is the same as ever:
+    /// below it the band stays on its kernel.
+    fn eight_prime_window(a: usize, b: usize) -> Option<fma_ntt::Plan> {
+        if is_chunked(a, b) || b < threshold::fma_ntt_eight_prime() {
+            return None;
+        }
+        fma_ntt::plan_eight_prime(a, b, fma_ntt::Op::Mul)
     }
 
     /// Admission window of the three-prime whole-word pipeline, `a >= b`
@@ -679,7 +834,7 @@ mod fma {
             assert!(fma_ntt::plan_three_prime(13_000, 13_000, fma_ntt::Op::Sqr).is_some());
             assert!(candidate(13_000, 13_000, Op::Sqr).is_some());
 
-            // Where several windows admit, the cost model
+            // Where several of those windows admit, the cost model
             // `k * (L/2) * log2(L) * (1.1 if L mixed)` picks the pipeline,
             // matching the same-binary crossover probes (Ryzen 5 7535U,
             // best of 6): the three-prime pipeline wins wherever a pure
@@ -688,43 +843,169 @@ mod fma {
             // the four-prime pipeline wins wherever its 92-bit digits halve
             // the length the others cannot (16385^2, 32800^2, 65600^2:
             // -25%), and the second prime keeps the equally-filled
-            // small shape 11000^2.
+            // small shape 11000^2 against those two. (The eight-prime
+            // pipeline is priced apart, on the whole pipeline, and takes
+            // several of these shapes — `test_eight_prime_routing` pins
+            // which; `balanced_candidate` is the pick without it.)
+            assert!(matches!(
+                balanced_candidate(11_000, 11_000, Op::Mul),
+                Some(ref p) if p.k == 2
+            ));
+            assert!(matches!(
+                balanced_candidate(13_700, 13_700, Op::Mul),
+                Some(ref p) if p.k == 3
+            ));
+            assert!(matches!(
+                balanced_candidate(16_000, 16_000, Op::Mul),
+                Some(ref p) if p.k == 3
+            ));
+            assert!(matches!(
+                balanced_candidate(16_384, 16_384, Op::Mul),
+                Some(ref p) if p.k == 3
+            ));
+            assert!(matches!(
+                balanced_candidate(30_000, 30_000, Op::Mul),
+                Some(ref p) if p.k == 3
+            ));
+            assert!(matches!(
+                balanced_candidate(32_000, 32_000, Op::Mul),
+                Some(ref p) if p.k == 3
+            ));
+            assert!(matches!(
+                balanced_candidate(32_768, 32_768, Op::Mul),
+                Some(ref p) if p.k == 3
+            ));
+            assert!(matches!(
+                balanced_candidate(32_800, 32_800, Op::Mul),
+                Some(ref p) if p.k == 4
+            ));
+            assert!(matches!(
+                balanced_candidate(56_000, 56_000, Op::Mul),
+                Some(ref p) if p.k == 3
+            ));
+            assert!(matches!(
+                balanced_candidate(64_000, 64_000, Op::Mul),
+                Some(ref p) if p.k == 3
+            ));
+            assert!(matches!(
+                balanced_candidate(65_536, 65_536, Op::Mul),
+                Some(ref p) if p.k == 3
+            ));
+            assert!(matches!(
+                balanced_candidate(65_600, 65_600, Op::Mul),
+                Some(ref p) if p.k == 4
+            ));
+        }
+
+        /// The eight-prime window, and the whole-pipeline cost rule that
+        /// lets it take a shape from the other pipelines, at the default
+        /// thresholds. Every routing case is a measured shape of
+        /// `crossover_fma_ntt_8x192_dispatch` (Ryzen 5 7535U, AVX2, native
+        /// codegen, end to end against the dispatch without the pipeline):
+        /// the routed ones won by the quoted margin, the declined ones
+        /// measured level.
+        #[test]
+        fn test_eight_prime_routing() {
+            // Admission: multiplication only, not chunked, from the floor
+            // up, with no fill floor of its own (`plan_len` never fills a
+            // transform below 2/3, and the minimum-fill lengths measured
+            // winning: 1537^2, 31% ahead of the ladder).
+            let p = eight_prime_window(800, 800).unwrap();
+            assert_eq!((p.k, p.b, p.m, p.n, p.t, p.len), (8, 192, 267, 267, 533, 768));
+            assert!(eight_prime_window(799, 799).is_none()); // below the floor
+            assert!(eight_prime_window(10_000, 1_000).is_none()); // 10:1, chunked
+            assert!(eight_prime_window(1_000, 10_000).is_some()); // order-insensitive
+            assert!(fma_ntt::plan_eight_prime(10_000, 1_000, fma_ntt::Op::Mul).is_some());
+            assert_eq!(eight_prime_window(1537, 1537).map(|p| (p.t, p.len)), Some((1025, 1536)));
+            // The Toom-4x2 band is admitted, unlike from the other windows
+            // (1600x800 and 4000x2000 are band shapes the two-prime window
+            // exempts); 8000x3000 at 2.67:1 is out of the band.
+            assert!(eight_prime_window(1600, 800).is_some());
+            assert!(eight_prime_window(8000, 3000).is_some());
+            assert!(two_prime_window(4000, 2000, Op::Mul).is_none());
+            assert!(fma_ntt::plan(4000, 2000, fma_ntt::Op::Mul).is_some());
+            // Facing the kernel the shape otherwise gets — the Toom-4
+            // ladder, or the band's Toom-4x2 — no other window admits and
+            // the window alone routes. 800^2: -9.5%; 6000^2 (69% mixed,
+            // under the two-prime floor): -71%; 1600x800 (band): -39%.
+            for (a, b) in [(800, 800), (6000, 6000), (1600, 800)] {
+                assert!(balanced_candidate(a, b, Op::Mul).is_none(), "({a}, {b})");
+                assert!(
+                    matches!(candidate(a, b, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 8),
+                    "({a}, {b})"
+                );
+            }
+            // Against an admitted pipeline, the whole-pipeline time must
+            // come out 5% below. Routed: the two-prime pipeline's shapes
+            // (11000^2: -8%; 5000x4000: -26%) and the three-/four-prime
+            // ones at their length doublings (12000^2: -15%, 18000^2:
+            // -29%, 45000x30000: -18%, 32800^2: -21%).
+            for (a, b) in [
+                (11_000, 11_000),
+                (5000, 4000),
+                (12_000, 12_000),
+                (18_000, 18_000),
+                (45_000, 30_000),
+                (32_800, 32_800),
+            ] {
+                let other = balanced_candidate(a, b, Op::Mul).unwrap();
+                assert!(other.k < 8, "({a}, {b}) is another pipeline's shape");
+                assert!(
+                    matches!(candidate(a, b, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 8),
+                    "({a}, {b})"
+                );
+            }
+            // Declined (level within 5%: the three-prime pipeline's full
+            // power-of-two lengths): 13700^2, 16000^2, 24577^2, 56000^2,
+            // 64000^2 keep their pipeline.
+            for (a, b, k) in [
+                (13_700, 13_700, 3),
+                (16_000, 16_000, 3),
+                (24_577, 24_577, 3),
+                (56_000, 56_000, 3),
+                (64_000, 64_000, 3),
+            ] {
+                assert!(eight_prime_window(a, b).is_some(), "({a}, {b}) is admitted");
+                assert!(
+                    matches!(candidate(a, b, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == k),
+                    "({a}, {b})"
+                );
+            }
+            // Squares never take the pipeline.
+            assert!(fma_ntt::plan_eight_prime(8000, 8000, fma_ntt::Op::Sqr).is_none());
+            assert!(!matches!(
+                candidate(6000, 6000, Op::Sqr),
+                Some(FmaPlan::Balanced(ref p)) if p.k == 8
+            ));
+
+            // Chunked shapes: the two plans score on the planner's one
+            // scale and the eight-prime plan must come out 5% below.
+            // Routed: 4000x1000 (-35% against the two-prime plan),
+            // 48000x12000 (-35%), 30000x10000 (-20%); and from its own
+            // floor up below the two-prime window's (2400x800: -46%).
+            for (a, b) in [(4000, 1000), (48000, 12000), (30000, 10000), (2400, 800)] {
+                assert!(
+                    matches!(candidate(a, b, Op::Mul), Some(FmaPlan::Chunked(ref p)) if p.b == 192),
+                    "({a}, {b})"
+                );
+            }
+            assert!(fma_ntt::plan_chunked(2400, 800).is_some());
+            // The same scale, where it comes out level or against: the
+            // two-prime plan stays. 96000x32000 (one 96k-word chunk against
+            // a six-chunk eight-prime plan) measured within 6%.
+            let two = fma_ntt::plan_chunked(96_000, 32_000).unwrap();
+            let eight = fma_ntt::plan_chunked_8(96_000, 32_000).unwrap();
             assert!(
-                matches!(candidate(11_000, 11_000, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 2)
+                20 * u128::from(fma_ntt::chunked_cost(96_000, 32_000, &eight))
+                    > 19 * u128::from(fma_ntt::chunked_cost(96_000, 32_000, &two))
             );
-            assert!(
-                matches!(candidate(13_700, 13_700, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 3)
-            );
-            assert!(
-                matches!(candidate(16_000, 16_000, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 3)
-            );
-            assert!(
-                matches!(candidate(16_384, 16_384, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 3)
-            );
-            assert!(
-                matches!(candidate(30_000, 30_000, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 3)
-            );
-            assert!(
-                matches!(candidate(32_000, 32_000, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 3)
-            );
-            assert!(
-                matches!(candidate(32_768, 32_768, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 3)
-            );
-            assert!(
-                matches!(candidate(32_800, 32_800, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 4)
-            );
-            assert!(
-                matches!(candidate(56_000, 56_000, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 3)
-            );
-            assert!(
-                matches!(candidate(64_000, 64_000, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 3)
-            );
-            assert!(
-                matches!(candidate(65_536, 65_536, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 3)
-            );
-            assert!(
-                matches!(candidate(65_600, 65_600, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 4)
-            );
+            assert!(matches!(
+                candidate(96_000, 32_000, Op::Mul),
+                Some(FmaPlan::Chunked(ref p)) if p.primes() == 2
+            ));
+            // Below every window: the ladder keeps the shape.
+            assert!(candidate(2000, 500, Op::Mul).is_none());
+            assert!(candidate(799, 799, Op::Mul).is_none());
         }
 
         /// The full tier routes each shape to the engine its windows claim:
@@ -750,11 +1031,13 @@ mod fma {
                 ),
                 "the balanced window claims the shape"
             );
-            // 6000 words: 69% mixed utilization, under the 13/16 mixed
-            // floor — the ladder keeps it (the engines are substitutes, so
-            // a shape the target's engine rejects falls through to the
-            // ladder, never to another transform engine).
-            assert!(tier_candidate(6000, 6000, Op::Mul).is_none());
+            // 6000 words: 69% mixed utilization, under the two-prime
+            // window's 13/16 mixed floor — the eight-prime window takes the
+            // shape instead (71% faster than the ladder that kept it).
+            assert!(matches!(
+                tier_candidate(6000, 6000, Op::Mul),
+                Some(TransformPlan::Fma(FmaPlan::Balanced(plan))) if plan.k == 8
+            ));
             // Squares route through the same two balanced arms: the FMA
             // engine inside its measured window (1400 words, 99%-full pure
             // len-4096 transform; 6000 words fills 73% of the mixed
@@ -786,9 +1069,16 @@ mod fma {
                 tier_candidate(12_300, 12_300, Op::Mul),
                 Some(TransformPlan::Fma(FmaPlan::Balanced(plan))) if plan.k == 3
             ));
-            // Below every window: the ladder keeps the shape.
+            // Below every window: the ladder keeps the shape. (3000x800,
+            // at 800 words on the short side, is the eight-prime chunked
+            // plan's from its floor up — below the two-prime window's own
+            // floor; its neighbors 2400x800 and 2700x800 measured 46-55%
+            // faster than the chunked Toom-4 tier.)
             assert!(tier_candidate(2000, 500, Op::Mul).is_none());
-            assert!(tier_candidate(3000, 800, Op::Mul).is_none());
+            assert!(matches!(
+                tier_candidate(3000, 800, Op::Mul),
+                Some(TransformPlan::Fma(FmaPlan::Chunked(ref p))) if p.b == 192
+            ));
             assert!(tier_candidate(2, 2, Op::Mul).is_none());
             assert!(tier_candidate(2000, 500, Op::Sqr).is_none());
         }

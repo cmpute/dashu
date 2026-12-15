@@ -1,6 +1,6 @@
 //! FMA-NTT multiplication backend.
 //!
-//! Exact integer multiplication/squaring via NTTs over two or three Proth
+//! Exact integer multiplication/squaring via NTTs over two to eight Proth
 //! primes near `2^50`, with the modular arithmetic performed on `f64` lanes
 //! using fused multiply-add. Eight butterflies run at once through
 //! `wide::f64x8`.
@@ -79,7 +79,7 @@ pub(crate) struct Plan {
     pub(crate) t: usize,
     /// Transform length from `{2^j} ∪ {3·2^j}`, `>= max(t, 2)`.
     pub(crate) len: usize,
-    /// Number of primes the convolution runs over (2 or 3).
+    /// Number of primes the convolution runs over (2 to 8).
     pub(crate) k: usize,
     pub(crate) op: Op,
 }
@@ -347,7 +347,6 @@ fn four_prime_digit_bound(b: u32) -> u64 {
 /// `floor((C - 1) / (2^192 - 1)^2) = floor(C / 2^384)` (the two agree
 /// here — pinned by `test_eight_prime_coeff_bound`), i.e. 65166 digits =
 /// 195498 words.
-#[allow(dead_code)]
 const EIGHT_PRIME_COEFF_BOUND: u64 = 65_166;
 
 /// Select the transform parameters for an eight-prime plan
@@ -359,7 +358,6 @@ const EIGHT_PRIME_COEFF_BOUND: u64 = 65_166;
 /// coefficient bound (`t < 2^17` digits) is far below `MAX_LEN_POINTS`.
 /// Multiplication only (the squaring table is not calibrated); lengths
 /// come from [`plan_len`], both families available on every prime.
-#[allow(dead_code)]
 pub(crate) fn plan_eight_prime(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
     if la_words == 0 || lb_words == 0 || op != Op::Mul {
         return None;
@@ -496,10 +494,14 @@ pub(crate) fn memory_requirement_plan(plan: &Plan, total_words: usize) -> Layout
 /// the next power of two above `t` (an actual plan may pick the shorter
 /// mixed-radix length, which this bound safely overestimates), capped like
 /// any plan. The bound is sized for the two-prime layout the planner
-/// selects. Monotone in `total_cap`, so it also
-/// bounds the tail shapes that recursive chunked callers may re-dispatch
-/// into this backend. A square needs strictly less than the multiplication
-/// layout, so the bound covers both operations.
+/// selects; the wider pipelines carry more residues per coefficient but
+/// fewer coefficients (at most `3/64`, `4/92` and `8/192` of the input bits
+/// in residues against the bound's `2/40`), so their residue
+/// arrays fit `2 * t_cap` too (down to a 15-word total; below that the
+/// slack covers the few words of difference). Monotone in `total_cap`, so
+/// it also bounds the tail shapes that recursive chunked callers may
+/// re-dispatch into this backend. A square needs strictly less than the
+/// multiplication layout, so the bound covers both operations.
 pub(crate) fn memory_requirement_envelope(total_cap: usize) -> Layout {
     // u128 so that even a `usize::MAX` cap cannot overflow the bit count;
     // the saturating conversion happens before the clamp, never after it.
@@ -564,7 +566,6 @@ impl ChunkedPlan {
 /// short operand's forward transform once plus a forward/inverse pair
 /// per full chunk, eight primes in total) — no tail term, `R = 0` by
 /// construction. The short side must fit the eight-prime capacity.
-#[allow(dead_code)]
 pub(crate) fn plan_chunked_8(la: usize, lb: usize) -> Option<ChunkedPlan> {
     if la == 0 || lb == 0 || la < 3 * lb {
         return None;
@@ -592,10 +593,6 @@ pub(crate) fn plan_chunked_8(la: usize, lb: usize) -> Option<ChunkedPlan> {
         if t > len {
             return None;
         }
-        let fulls = la64 / chunk;
-        let score = 8u64
-            .saturating_mul(1u64.saturating_add(2u64.saturating_mul(fulls)))
-            .saturating_mul(transform_mulmods(len as usize));
         let plan = ChunkedPlan {
             b: 192,
             m: m as usize,
@@ -604,6 +601,7 @@ pub(crate) fn plan_chunked_8(la: usize, lb: usize) -> Option<ChunkedPlan> {
             len: len as usize,
             chunk_words: chunk as usize,
         };
+        let score = chunked_cost(la, lb, &plan);
         let better = match &best {
             None => true,
             Some((bs, bp)) => score < *bs || (score == *bs && plan.chunk_words > bp.chunk_words),
@@ -657,8 +655,7 @@ pub(crate) fn plan_chunked_8(la: usize, lb: usize) -> Option<ChunkedPlan> {
 /// measured 1.38x slower than the adaptive choice). A chunk of `w` words
 /// at digit width `b` needs `ceil(64w/b) + n - 1` convolution points, so a
 /// length `len` holds at most `(len - n + 1) * b / 64` words per chunk;
-/// candidates are scored by [`chunk_transform_butterflies`] plus the
-/// calibrated [`tail_dispatch_cost`].
+/// candidates are scored by [`chunked_cost`].
 pub(crate) fn plan_chunked(la: usize, lb: usize) -> Option<ChunkedPlan> {
     if la == 0 || lb == 0 {
         return None;
@@ -684,18 +681,29 @@ pub(crate) fn plan_chunked(la: usize, lb: usize) -> Option<ChunkedPlan> {
     None
 }
 
-/// Butterfly count of one plan's chunk transforms: per prime, the short
-/// operand's forward transform once plus a forward/inverse pair per full
-/// chunk, two primes in total; a transform of `len` points costs
-/// `(len / 2) * log2(len)` radix-2 butterflies.
-fn chunk_transform_butterflies(la: usize, chunk_words: usize, len: usize) -> u64 {
-    let fulls = (la / chunk_words) as u64;
-    2u64.saturating_mul(1 + 2 * fulls)
-        .saturating_mul(transform_mulmods(len))
+/// Cost of one chunked plan on the planner's scale — the modular multiplies
+/// of its chunk transforms: per prime, the short operand's forward transform
+/// once plus a forward/inverse pair per full chunk, a transform of `len`
+/// points costing [`transform_mulmods`] — plus the relative cost of the
+/// tail re-dispatch ([`tail_dispatch_cost`]) when the chunking leaves a
+/// tail. Every prime count scores on this one scale, so the plans of
+/// different pipelines compare directly (the transform tier's chunked
+/// candidate does exactly that).
+pub(crate) fn chunked_cost(la: usize, lb: usize, plan: &ChunkedPlan) -> u64 {
+    let fulls = (la / plan.chunk_words) as u64;
+    let mut cost = (plan.primes() as u64)
+        .saturating_mul(1 + 2 * fulls)
+        .saturating_mul(transform_mulmods(plan.len));
+    let tail = la % plan.chunk_words;
+    if tail > 0 {
+        let (ta, tb) = if tail >= lb { (tail, lb) } else { (lb, tail) };
+        cost = cost.saturating_add(tail_dispatch_cost(ta, tb));
+    }
+    cost
 }
 
-/// Relative cost of a plan's tail re-dispatch, on the butterfly scale of
-/// [`chunk_transform_butterflies`]. The tail `(ta, tb)` re-enters the
+/// Relative cost of a plan's tail re-dispatch, on the scale of
+/// [`chunked_cost`]. The tail `(ta, tb)` re-enters the
 /// dispatcher as a fresh multiply; the estimate prices it as a
 /// transform-based multiply at the integer NTT's 48-bit packing over two
 /// primes, weighted by the per-butterfly work a one-shot multiply pays
@@ -745,7 +753,7 @@ fn tail_dispatch_cost(ta: usize, tb: usize) -> u64 {
 /// For each candidate length, three chunkings are considered: the integer
 /// scheme's `2 * lb`, the length's full chunk capacity `(len - n + 1) * b /
 /// 64` words, and an aligned equal-chunk split of `la` (no tail). Scoring
-/// is by [`chunk_transform_butterflies`]; exact ties prefer the larger
+/// is by [`chunked_cost`]; exact ties prefer the larger
 /// chunk (fewer fixed per-chunk costs).
 fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedPlan> {
     let word_bits = u64::from(Word::BITS);
@@ -771,16 +779,6 @@ fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedP
         if t > len {
             return;
         }
-        let mut score = chunk_transform_butterflies(la, chunk as usize, len as usize);
-        let tail = la64 % chunk;
-        if tail > 0 {
-            let (ta, tb) = if tail >= lb64 {
-                (tail, lb64)
-            } else {
-                (lb64, tail)
-            };
-            score = score.saturating_add(tail_dispatch_cost(ta as usize, tb as usize));
-        }
         let plan = ChunkedPlan {
             b,
             m: m as usize,
@@ -789,6 +787,7 @@ fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedP
             len: len as usize,
             chunk_words: chunk as usize,
         };
+        let score = chunked_cost(la, lb, &plan);
         let better = match &best {
             None => true,
             Some((bs, bp)) => score < *bs || (score == *bs && plan.chunk_words > bp.chunk_words),
@@ -945,15 +944,28 @@ pub(crate) fn memory_requirement_chunked_plan(plan: &ChunkedPlan, la: usize, lb:
 /// at least one full chunk). One nested plan's own budget plus the
 /// chunk-free envelope therefore dominates either case, and level 0's own
 /// budget is alive through both, giving `own + (own + plain)`.
+///
+/// The eight-prime chunked plans (192-bit digits, whole-divisor chunks, no
+/// tail) are bounded alongside: their candidate lengths stop at the plan
+/// length of the `2 * smaller` chunk's convolution — at most
+/// `ceil(2 * smaller / 3) + ceil(smaller / 3)` digits, three words each —
+/// and their own budget is `25 * len - 16` lanes (spectra, stage tables
+/// and the work array over eight primes) plus `8 * t` residues and the
+/// chunk product (`chunk + smaller`, with `chunk <= 3 * len`), so the
+/// larger of the two pipelines' bounds covers every plan. Such a plan
+/// leaves no tail, so it can only ever be the last level: a two-prime
+/// plan's tail (bounded as above) may re-enter as an eight-prime plan, never
+/// the reverse.
 pub(crate) fn memory_requirement_chunked_envelope(smaller_cap: usize) -> Layout {
-    let bits_cap = smaller_cap as u128 * 3 * u128::from(Word::BITS);
+    let word_bits = u64::from(Word::BITS);
+    let bits_cap = smaller_cap as u128 * 3 * u128::from(word_bits);
     let t_cap = u64::try_from((bits_cap + 39) / 40)
         .unwrap_or(u64::MAX)
         .min(MAX_LEN_POINTS);
     let len_cap = t_cap.max(2).next_power_of_two().min(MAX_LEN_POINTS);
     let cc = u64::try_from(
         u128::from(len_cap.saturating_add(1)) * u128::from(MAX_DIGIT_BITS_TWO_PRIME)
-            / u128::from(Word::BITS),
+            / u128::from(word_bits),
     )
     .unwrap_or(u64::MAX);
     let lane_words = mem::size_of::<f64>() / mem::size_of::<Word>();
@@ -964,6 +976,17 @@ pub(crate) fn memory_requirement_chunked_envelope(smaller_cap: usize) -> Layout 
         + (cc.saturating_add(smaller_cap as u64)) as usize
         + 64;
     let own = memory::array_layout::<Word>(own_words);
+    // The eight-prime plans' own budget under the length bound above
+    // (`8 * t + 3 * len <= 11 * len`: `t <= len`). The saturating
+    // conversions keep a `usize::MAX` cap from overflowing.
+    let short_bits = smaller_cap as u128 * u128::from(word_bits);
+    let t8_cap = u64::try_from((2 * short_bits + 191) / 192 + (short_bits + 191) / 192)
+        .unwrap_or(u64::MAX)
+        .min(MAX_LEN_POINTS);
+    let len8_cap = plan_len(t8_cap).map_or(MAX_LEN_POINTS, |len| len as u64);
+    let own8_words =
+        (25 * len8_cap.saturating_sub(16) + 11 * len8_cap) as usize * lane_words + smaller_cap + 64;
+    let own = memory::max_layout(own, memory::array_layout::<Word>(own8_words));
     let plain = super::memory_chain_budget_envelope_without_chunked(
         usize::try_from(cc.saturating_add(smaller_cap as u64)).unwrap_or(usize::MAX),
         smaller_cap,
@@ -1088,7 +1111,6 @@ pub(crate) fn add_signed_product_chunked(
 /// whole chunk reuses them, and each chunk's convolution reconstructs
 /// through the direct eight-prime CRT ([`crt_write_back_8`]).
 #[must_use]
-#[allow(dead_code)]
 pub(crate) fn add_signed_product_chunked_8(
     c: &mut [Word],
     sign: Sign,
@@ -2569,6 +2591,62 @@ mod tests {
         }
     }
 
+    /// The two envelopes must dominate the eight-prime plans' exact budgets
+    /// as they do the two-prime ones: a routed shape is budgeted through
+    /// `candidate` at the top level, but division and GCD recursions reach
+    /// the same shapes through envelopes. Fixed shapes around the short
+    /// side's length cliffs, where the eight-prime plan's chunk capacity
+    /// (`3 * len` words) exceeds the two-prime bound the envelope was
+    /// originally sized for.
+    #[test]
+    fn test_eight_prime_envelope_covers_exact_budget() {
+        for &lb in &[
+            1usize, 2, 3, 5, 7, 13, 50, 100, 266, 267, 300, 410, 411, 512, 683, 684, 800, 1_000,
+            1_365, 1_366, 2_000, 4_096, 5_000, 8_192, 10_000, 16_384, 20_000,
+        ] {
+            for &la in &[lb, lb + 1, 2 * lb, 3 * lb - 1] {
+                if let Some(plan) = plan_eight_prime(la, lb, Op::Mul) {
+                    let exact = memory_requirement_plan(&plan, la + lb);
+                    let env = memory_requirement_envelope(la + lb);
+                    assert!(
+                        exact.size() <= env.size(),
+                        "balanced: exact {exact:?} > envelope {env:?} at {la}x{lb} (L {})",
+                        plan.len
+                    );
+                }
+            }
+            for &la in &[
+                3 * lb,
+                3 * lb + 1,
+                4 * lb,
+                5 * lb,
+                6 * lb + 7,
+                7 * lb,
+                9 * lb + 3,
+                12 * lb,
+                17 * lb + 1,
+                25 * lb,
+                40 * lb + 13,
+            ] {
+                if let Some(plan) = plan_chunked_8(la, lb) {
+                    let exact = memory_requirement_chunked_plan(&plan, la, lb);
+                    let env = memory_requirement_chunked_envelope(lb);
+                    assert!(
+                        exact.size() <= env.size(),
+                        "chunked: exact {exact:?} > envelope {env:?} at {la}x{lb} (W {}, L {})",
+                        plan.chunk_words,
+                        plan.len
+                    );
+                }
+            }
+        }
+        // The sweep reached both planners' whole-divisor plans and the
+        // eight-prime plans at the tiny caps the tuning feature can route.
+        assert!(plan_chunked_8(120, 40).is_some());
+        assert!(plan_chunked_8(3 * 410, 410).is_some());
+        assert!(plan_eight_prime(2, 1, Op::Mul).is_some());
+    }
+
     /// Benchmark the forced FMA-NTT backend against the kernels it would
     /// replace (Toom-4, the integer NTT) and against the default dispatch
     /// (which has the backend disabled by default), for balanced shapes and
@@ -2886,9 +2964,24 @@ mod tests {
         }
     }
 
-    /// The eight-prime candidates' measured crossover against the routed
-    /// dispatch, same binary, interleaved rounds (best of the timed
-    /// rounds; Ryzen 5 7535U class machine):
+    /// One timed pipeline of [`crossover_fma_ntt_8x192`].
+    enum Probe {
+        Balanced(Plan),
+        Chunked(ChunkedPlan),
+    }
+
+    /// The eight-prime pipelines' measured crossover against the routed
+    /// dispatch: same binary, interleaved rounds in rotating order,
+    /// per-pipeline exact scratch budgets, and every timed run checked
+    /// word-by-word against the first output. Reports the median and P90
+    /// of the timed rounds (`ROUNDS`, default 15, after 3 warmups).
+    ///
+    /// `SHAPES` lists shapes in 64-bit words — `la` for two equal-length
+    /// (but distinct) operands, `laxlb` for a long x short pair; `FRESH=1`
+    /// moves the scratch allocation and the output zero-fill into the
+    /// timed region (production semantics). The default columns are the
+    /// routed plan and the eight-prime plan; unbalanced shapes add the
+    /// forced three- and four-prime chunked candidates.
     ///
     /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::crossover_fma_ntt_8x192 -- --ignored --nocapture --exact`
     #[test]
@@ -2899,7 +2992,23 @@ mod tests {
         use crate::memory::MemoryAllocation;
         use crate::mul::transform::TransformPlan;
         use crate::Sign::Positive;
+        use std::hint::black_box;
         use std::time::Instant;
+
+        let shapes: Vec<String> = std::env::var("SHAPES")
+            .unwrap_or_else(|_| {
+                "12000,16000,18000,24000,36000,48000,72000,4000x1000,8000x2000,16000x4000,\
+                 48000x12000,48000x8000"
+                    .into()
+            })
+            .split(',')
+            .map(String::from)
+            .collect();
+        let rounds: usize = std::env::var("ROUNDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(15);
+        let fresh = std::env::var_os("FRESH").is_some();
 
         let mut state = 0xAB_CD_12_34u64;
         let mut words = |n: usize, salt: u64| -> Vec<Word> {
@@ -2910,203 +3019,601 @@ mod tests {
                 })
                 .collect()
         };
-        eprintln!("--- chunked (8p whole-divisor vs routed 2p chunked) ---");
-        // The measured sample set: the doc's chunked rows, the win
-        // points' neighbors, and the 4:1 band at increasing short sides.
-        for &(la, lb) in &[
-            (12_000usize, 4_000usize),
-            (4_000, 1_000),
-            (8_000, 2_000),
-            (12_000, 3_000),
-            (16_000, 4_000),
-            (40_000, 4_000),
-            (48_000, 8_000),
-            (160_000, 8_000),
-            (48_000, 12_000),
-            (84_000, 12_000),
-            (72_000, 12_000),
-            (36_000, 9_000),
-            (96_000, 24_000),
-            (84_000, 24_000),
-            (108_000, 24_000),
-            (120_000, 24_000),
-            (96_000, 16_000),
-            (96_000, 32_000),
-            (80_000, 20_000),
-        ] {
-            let (a, b) = (words(la, 11), words(lb, 17));
-            let plan8 = match plan_chunked_8(la, lb) {
-                Some(p) => p,
+
+        for shape in &shapes {
+            let (la, lb) = match shape.split_once('x') {
+                Some((x, y)) => (x.parse().unwrap(), y.parse().unwrap()),
                 None => {
-                    eprintln!("{}x{}: no whole-divisor 8p plan", la, lb);
-                    continue;
+                    let n = shape.parse().unwrap();
+                    (n, n)
                 }
             };
-            let plan2 = plan_chunked(la, lb).expect("2p chunked plan");
-            let plan3 = plan_chunked_3_probe(la, lb);
-            let plan4 = plan_chunked_4_probe(la, lb);
+            let (a, b) = (words(la, 23), words(lb, 29));
+            // (label, plan, layout) in output order.
+            let mut pipelines: Vec<(&str, Probe, alloc::alloc::Layout)> = Vec::new();
+            let mut desc: Vec<String> = Vec::new();
+            if la == lb {
+                let routed =
+                    match crate::mul::transform::candidate(la, lb, crate::mul::transform::Op::Mul)
+                        .expect("routed plan")
+                    {
+                        TransformPlan::Fma(FmaPlan::Balanced(p)) => p,
+                        other => panic!("routed to the wrong engine: {other:?}"),
+                    };
+                desc.push(format!("routed k={} L={}", routed.k, routed.len));
+                pipelines.push((
+                    "routed",
+                    Probe::Balanced(routed),
+                    memory_requirement_plan(&routed, la + lb),
+                ));
+                match plan_eight_prime(la, lb, Op::Mul) {
+                    Some(p8) => {
+                        desc.push(format!("8p L={}", p8.len));
+                        pipelines.push((
+                            "8p",
+                            Probe::Balanced(p8),
+                            memory_requirement_plan(&p8, la + lb),
+                        ));
+                    }
+                    None => eprintln!("{shape}: no eight-prime plan"),
+                }
+            } else {
+                let p2 = plan_chunked(la, lb).expect("2p chunked plan");
+                desc.push(format!("routed2p W={} L={}", p2.chunk_words, p2.len));
+                pipelines.push((
+                    "routed2p",
+                    Probe::Chunked(p2),
+                    memory_requirement_chunked_plan(&p2, la, lb),
+                ));
+                if let Some(p8) = plan_chunked_8(la, lb) {
+                    desc.push(format!("8p W={} L={}", p8.chunk_words, p8.len));
+                    pipelines.push((
+                        "8p",
+                        Probe::Chunked(p8),
+                        memory_requirement_chunked_plan(&p8, la, lb),
+                    ));
+                } else {
+                    eprintln!("{shape}: no whole-divisor 8p plan");
+                }
+                if let Some(p3) = plan_chunked_3_probe(la, lb) {
+                    desc.push(format!("3p64 W={} L={}", p3.chunk_words, p3.len));
+                    pipelines.push((
+                        "3p64",
+                        Probe::Chunked(p3),
+                        memory_requirement_chunked_plan(&p3, la, lb),
+                    ));
+                }
+                if let Some(p4) = plan_chunked_4_probe(la, lb) {
+                    desc.push(format!("4p92 W={} L={}", p4.chunk_words, p4.len));
+                    pipelines.push((
+                        "4p92",
+                        Probe::Chunked(p4),
+                        memory_requirement_chunked_plan(&p4, la, lb),
+                    ));
+                }
+            }
+            let count = pipelines.len();
+            let layouts: Vec<_> = pipelines.iter().map(|p| p.2).collect();
             // Per-pipeline exact budgets: production allocates each call's
             // own requirement, and a shared max-layout arena would tax the
             // smaller pipelines' timed region with a bigger zero-fill.
-            let mut t2 = f64::MAX;
-            let mut t8 = f64::MAX;
-            let mut t3 = f64::MAX;
-            let mut t4 = f64::MAX;
-            let layout2 = memory_requirement_chunked_plan(&plan2, la, lb);
-            let layout8 = memory_requirement_chunked_plan(&plan8, la, lb);
-            let layout3 = plan3.map(|p| memory_requirement_chunked_plan(&p, la, lb));
-            let layout4 = plan4.map(|p| memory_requirement_chunked_plan(&p, la, lb));
-            let mut run = |plan: &ChunkedPlan,
-                           k: u32,
-                           layout: alloc::alloc::Layout,
-                           best: &mut f64,
-                           round: usize| {
-                let mut alloc = MemoryAllocation::new(layout);
-                let mut memory = alloc.memory();
-                let mut c = vec![0 as Word; la + lb];
-                let t = Instant::now();
-                let _ = match k {
-                    8 => add_signed_product_chunked_8(&mut c, Positive, &a, &b, plan, &mut memory),
-                    3 => add_signed_product_chunked_3_probe(
-                        &mut c,
-                        Positive,
-                        &a,
-                        &b,
-                        plan,
-                        &mut memory,
-                    ),
-                    4 => add_signed_product_chunked_4_probe(
-                        &mut c,
-                        Positive,
-                        &a,
-                        &b,
-                        plan,
-                        &mut memory,
-                    ),
-                    _ => add_signed_product_chunked(&mut c, Positive, &a, &b, plan, &mut memory),
-                };
-                let dt = t.elapsed().as_secs_f64() * 1e3;
-                if round >= 2 {
-                    *best = (*best).min(dt);
+            let mut allocs: Vec<MemoryAllocation> =
+                layouts.iter().map(|&l| MemoryAllocation::new(l)).collect();
+            let mut times: Vec<Vec<u64>> = vec![vec![]; count];
+            let mut expected: Vec<Word> = Vec::new();
+            let mut c = vec![0 as Word; la + lb];
+            // The frequency governor ramps with utilization: warm every
+            // pipeline for a fixed *time* before timing, so short shapes
+            // do not run inside the ramp-up.
+            let warm_until = Instant::now() + std::time::Duration::from_millis(700);
+            let mut round = 0usize;
+            let mut timed = 0usize;
+            while timed < rounds {
+                for v in 0..count {
+                    let i = (round + v) % count;
+                    let mut scratch;
+                    let mut fresh_out;
+                    let start = Instant::now();
+                    let (mut memory, cout): (Memory, &mut [Word]) = if fresh {
+                        scratch = MemoryAllocation::new(layouts[i]);
+                        fresh_out = vec![0 as Word; la + lb];
+                        (scratch.memory(), &mut fresh_out)
+                    } else {
+                        c.fill(0);
+                        (allocs[i].memory(), &mut c)
+                    };
+                    let st = if fresh { start } else { Instant::now() };
+                    let carry = match (&pipelines[i].1, pipelines[i].0) {
+                        (Probe::Balanced(p), _) => {
+                            add_signed_product(cout, Positive, &a, &b, p, &mut memory)
+                        }
+                        (Probe::Chunked(p), "routed2p") => {
+                            add_signed_product_chunked(cout, Positive, &a, &b, p, &mut memory)
+                        }
+                        (Probe::Chunked(p), "8p") => {
+                            add_signed_product_chunked_8(cout, Positive, &a, &b, p, &mut memory)
+                        }
+                        (Probe::Chunked(p), "3p64") => add_signed_product_chunked_3_probe(
+                            cout,
+                            Positive,
+                            &a,
+                            &b,
+                            p,
+                            &mut memory,
+                        ),
+                        (Probe::Chunked(p), _) => add_signed_product_chunked_4_probe(
+                            cout,
+                            Positive,
+                            &a,
+                            &b,
+                            p,
+                            &mut memory,
+                        ),
+                    };
+                    let dt = st.elapsed().as_nanos() as u64;
+                    assert_eq!(carry, 0);
+                    black_box(&*cout);
+                    if expected.is_empty() {
+                        expected = cout.to_vec();
+                    }
+                    assert!(*cout == expected, "mismatch {} {shape}", pipelines[i].0);
+                    if Instant::now() >= warm_until && round >= 3 {
+                        times[i].push(dt);
+                    }
                 }
-            };
-            for round in 0..10 {
-                run(&plan2, 2, layout2, &mut t2, round);
-                run(&plan8, 8, layout8, &mut t8, round);
-                if let (Some(p3), Some(l3)) = (&plan3, layout3) {
-                    run(p3, 3, l3, &mut t3, round);
-                }
-                if let (Some(p4), Some(l4)) = (&plan4, layout4) {
-                    run(p4, 4, l4, &mut t4, round);
+                round += 1;
+                if Instant::now() >= warm_until && round >= 3 {
+                    timed += 1;
                 }
             }
-            let note3 = plan3
-                .map(|p| {
+            let medians: Vec<f64> = times
+                .iter()
+                .map(|t| {
+                    let mut t = t.clone();
+                    t.sort_unstable();
+                    t[rounds / 2] as f64 / 1e6
+                })
+                .collect();
+            let p90s: Vec<f64> = times
+                .iter()
+                .map(|t| {
+                    let mut t = t.clone();
+                    t.sort_unstable();
+                    t[(rounds * 9 - 1) / 10] as f64 / 1e6
+                })
+                .collect();
+            let cells: Vec<String> = pipelines
+                .iter()
+                .zip(&desc)
+                .zip(&medians)
+                .zip(&p90s)
+                .map(|(((_, d), m), p90)| {
                     format!(
-                        " | 3p64 W={} L={} {:.1} ms ({:.3}x)",
-                        p.chunk_words,
-                        p.len,
-                        t3,
-                        t3 / t2
+                        "{} {:.3} ms (p90 {:.3}){:.1}%",
+                        d,
+                        m,
+                        p90,
+                        100.0 * (m / medians[0] - 1.0)
                     )
                 })
-                .unwrap_or_default();
-            let note4 = plan4
-                .map(|p| {
-                    format!(
-                        " | 4p92 W={} L={} {:.1} ms ({:.3}x)",
-                        p.chunk_words,
-                        p.len,
-                        t4,
-                        t4 / t2
-                    )
-                })
-                .unwrap_or_default();
+                .collect();
+            println!("{shape} [{}]: {}", if fresh { "fresh" } else { "reuse" }, cells.join(" | "));
+        }
+    }
+
+    /// Micro-benchmarks of the eight-prime kernels on L2-resident inputs
+    /// (diagnostic): the direct CRT per coefficient and the lane pack per
+    /// digit, medians of `ROUNDS` (default 15) timed calls after a 0.7 s
+    /// warm-up. For `perf stat`: cycles and instructions per coefficient
+    /// tell memory stalls from arithmetic.
+    ///
+    /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::bench_eight_prime_kernels -- --ignored --nocapture --exact`
+    #[test]
+    #[ignore]
+    #[cfg(feature = "std")]
+    fn bench_eight_prime_kernels() {
+        use std::hint::black_box;
+        use std::time::{Duration, Instant};
+
+        let rounds: usize = std::env::var("ROUNDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(15);
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let median = |times: &mut [u64]| {
+            times.sort_unstable();
+            times[rounds / 2] as f64 / 1e6
+        };
+
+        // Direct CRT: `t` coefficients, eight residue rows; the product
+        // region's length in words decides whether its stores stream
+        // through L3 (`prod_words`).
+        for &(t, prod_words) in &[
+            (1024usize, 3 * 1024 + 3),
+            (16384, 3 * 16384 + 3),
+            (24000, 72_000),
+            (24000, 3 * 24000 + 3),
+            (8000, 48_000),
+            (16000, 96_000),
+        ] {
+            let residues: Vec<u64> = (0..8 * t).map(|_| lcg(&mut state)).collect();
+            let mut prod = vec![0 as Word; prod_words];
+            let mut times = Vec::new();
+            let warm_until = Instant::now() + Duration::from_millis(700);
+            while times.len() < rounds {
+                let start = Instant::now();
+                crt_write_back_8(black_box(&residues), t, black_box(&mut prod));
+                let dt = start.elapsed().as_nanos() as u64;
+                if Instant::now() >= warm_until {
+                    times.push(dt);
+                }
+            }
+            let ms = median(&mut times);
             println!(
-                "{}x{}: 2p W={} L={} {:.1} ms | 8p W={} L={} {:.1} ms ({:.3}x){}{}",
-                la,
-                lb,
-                plan2.chunk_words,
-                plan2.len,
-                t2,
-                plan8.chunk_words,
-                plan8.len,
-                t8,
-                t8 / t2,
-                note3,
-                note4
+                "crt8 t={t} prod={prod_words}: {ms:.3} ms -> {:.2} ns per coefficient",
+                ms * 1e6 / t as f64
             );
         }
 
-        eprintln!("--- balanced (forced 8p vs routed winner) ---");
-        for &side in &[
-            12_000usize,
-            16_000,
-            18_000,
-            24_000,
-            36_000,
-            45_000,
-            47_000,
-            48_000,
-            72_000,
-            96_000,
-            130_000,
-            180_000,
-        ] {
-            let (a, b) = (words(side, 23), words(side, 29));
-            let plan8 = plan_eight_prime(side, side, Op::Mul).expect("8p balanced feasible");
-            let routed =
-                crate::mul::transform::candidate(side, side, crate::mul::transform::Op::Mul)
-                    .expect("routed plan");
-            let routed = match routed {
-                TransformPlan::Fma(crate::mul::fma_ntt::FmaPlan::Balanced(p)) => p,
-                other => panic!("routed to the wrong engine: {other:?}"),
-            };
-            let layout = crate::memory::max_layout(
-                memory_requirement_plan(&routed, 2 * side),
-                memory_requirement_plan(&plan8, 2 * side),
-            );
-            let mut t_routed = f64::MAX;
-            let mut t8 = f64::MAX;
-            for round in 0..10 {
-                for slot in 0..2 {
-                    let mut alloc = MemoryAllocation::new(layout);
-                    let mut memory = alloc.memory();
-                    let mut c = vec![0 as Word; 2 * side];
-                    let t = Instant::now();
-                    if slot == 0 {
-                        let _ = add_signed_product(&mut c, Positive, &a, &b, &routed, &mut memory);
-                    } else {
-                        let _ = add_signed_product(&mut c, Positive, &a, &b, &plan8, &mut memory);
-                    }
-                    let dt = t.elapsed().as_secs_f64() * 1e3;
-                    if round >= 2 {
-                        if slot == 0 {
-                            t_routed = t_routed.min(dt);
-                        } else {
-                            t8 = t8.min(dt);
-                        }
-                    }
+        // Lane pack: whole 192-bit digits per operand, all eight primes.
+        for &n in &[3072usize, 12288, 49152] {
+            let src = random_words(n, &mut state);
+            let mut out = vec![0f64; (n + 2) / 3 + 16];
+            let mut times = Vec::new();
+            let warm_until = Instant::now() + Duration::from_millis(700);
+            while times.len() < rounds {
+                let start = Instant::now();
+                for field in FIELDS {
+                    pack192(black_box(&mut out), black_box(&src), field);
+                }
+                let dt = start.elapsed().as_nanos() as u64;
+                if Instant::now() >= warm_until {
+                    times.push(dt);
                 }
             }
+            let ms = median(&mut times);
+            let digits = 8 * ((n + 2) / 3);
             println!(
-                "{}x{}: routed k={} L={} {:.1} ms | 8p L={} {:.1} ms ({:.3}x)",
-                side,
-                side,
-                routed.k,
-                routed.len,
-                t_routed,
-                plan8.len,
-                t8,
-                t8 / t_routed
+                "pack192 n={n}: {ms:.3} ms (8 primes) -> {:.3} ns per digit",
+                ms * 1e6 / digits as f64
             );
         }
     }
 
-    /// Temporary: dump the chunked planner's decisions across the bench
+    /// Micro-benchmark of the transform kernels on cache-resident lengths
+    /// (diagnostic): a forward pair and an inverse per round, medians of
+    /// `ROUNDS` (default 11) rounds after a 0.7 s warm-up, as nanoseconds
+    /// per point per prime. A depth-proportional kernel grows with the
+    /// length family's depth; a flat profile means the passes themselves
+    /// get cheaper as the length grows. For `perf stat` / IBS runs.
+    ///
+    /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::bench_transform_kernels -- --ignored --nocapture --exact`
+    #[test]
+    #[ignore]
+    #[cfg(feature = "std")]
+    fn bench_transform_kernels() {
+        use std::hint::black_box;
+        use std::time::{Duration, Instant};
 
-    /// Temporary: dump the chunked planner's decision internals and the
-    /// measured cost of tail-sized default-dispatch multiplies (to
+        let lens: Vec<usize> = std::env::var("SHAPES")
+            .unwrap_or_else(|_| "1024,2048,3072,4096,8192,12288,16384,24576".into())
+            .split(',')
+            .map(|s| s.parse().unwrap())
+            .collect();
+        let rounds: usize = std::env::var("ROUNDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(11);
+        let mut state = 0xfeed_face_1234_5678u64;
+        let field = Field::P0;
+        let (omega, omega_inv) = (OMEGA0 as f64, OMEGA_INV0 as f64);
+        for &len in &lens {
+            let p = field.modulus_u64();
+            let mut a: Vec<f64> = (0..len).map(|_| (lcg(&mut state) % p) as f64).collect();
+            let mut b: Vec<f64> = (0..len).map(|_| (lcg(&mut state) % p) as f64).collect();
+            let mut w = vec![0f64; transform::table_scratch_len(len)];
+            let mut pair = Vec::new();
+            let mut inv = Vec::new();
+            let warm_until = Instant::now() + Duration::from_millis(700);
+            while pair.len() < rounds {
+                let start = Instant::now();
+                transform::forward_pair(
+                    black_box(&mut a),
+                    black_box(&mut b),
+                    len,
+                    field,
+                    omega,
+                    black_box(&mut w),
+                );
+                let dt = start.elapsed().as_nanos() as u64;
+                let start2 = Instant::now();
+                transform::inverse(black_box(&mut a), len, field, omega_inv, black_box(&mut w));
+                let dt2 = start2.elapsed().as_nanos() as u64;
+                if Instant::now() >= warm_until {
+                    pair.push(dt);
+                    inv.push(dt2);
+                }
+            }
+            let med = |v: &mut Vec<u64>| {
+                v.sort_unstable();
+                v[rounds / 2] as f64 / 1e6
+            };
+            let (mp, mi) = (med(&mut pair), med(&mut inv));
+            println!(
+                "L={len} ({:.1} KiB/operand): forward pair {:.3} ms, inverse {:.3} ms -> {:.2} / {:.2} ns per point per prime",
+                len * 8 / 1024,
+                mp,
+                mi,
+                mp * 1e6 / (2 * len) as f64,
+                mi * 1e6 / len as f64
+            );
+        }
+    }
+
+    /// End-to-end effect of routing a shape to the eight-prime pipelines
+    /// against today's dispatch (diagnostic): the timed regions are the
+    /// production calls themselves — `crate::mul::multiply` under its own
+    /// exact budget against the forced eight-prime plan under its exact
+    /// budget, allocation and zero-fill included — interleaved in rotating
+    /// order, median of `ROUNDS` (default 15) after a 0.7 s warm-up, and
+    /// every output checked against the dispatcher's. `SHAPES` as in
+    /// [`crossover_fma_ntt_8x192`].
+    ///
+    /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::crossover_fma_ntt_8x192_dispatch -- --ignored --nocapture --exact`
+    #[test]
+    #[ignore]
+    #[allow(clippy::let_underscore_must_use)]
+    #[cfg(feature = "std")]
+    fn crossover_fma_ntt_8x192_dispatch() {
+        use crate::memory::MemoryAllocation;
+        use crate::Sign::Positive;
+        use std::hint::black_box;
+        use std::time::{Duration, Instant};
+
+        let shapes: Vec<String> = std::env::var("SHAPES")
+            .unwrap_or_else(|_| "2000,3000,4000,5000,6000,7000,8000,9000,10000,11000".into())
+            .split(',')
+            .map(String::from)
+            .collect();
+        let rounds: usize = std::env::var("ROUNDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(15);
+        let mut state = 0xAB_CD_12_34u64;
+        let mut words = |n: usize, salt: u64| -> Vec<Word> {
+            (0..n)
+                .map(|i| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(salt);
+                    (state >> 11) ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                })
+                .collect()
+        };
+        for shape in &shapes {
+            let (la, lb) = match shape.split_once('x') {
+                Some((x, y)) => (x.parse().unwrap(), y.parse().unwrap()),
+                None => {
+                    let n = shape.parse().unwrap();
+                    (n, n)
+                }
+            };
+            let (a, b) = (words(la, 23), words(lb, 29));
+            let routed = crate::mul::transform::candidate(la, lb, crate::mul::transform::Op::Mul);
+            let routed_desc = match &routed {
+                None => "ladder".to_string(),
+                Some(crate::mul::transform::TransformPlan::Fma(p)) => match p {
+                    FmaPlan::Balanced(p) => format!("fma k={} b={} L={}", p.k, p.b, p.len),
+                    FmaPlan::Chunked(p) => {
+                        format!("fma chunked b={} W={} L={}", p.b, p.chunk_words, p.len)
+                    }
+                },
+                Some(_) => "ss".to_string(),
+            };
+            // The forced pipelines under their exact budgets: the two-prime
+            // planner's (chunked where the shape is) and the eight-prime's.
+            let chunked = crate::mul::transform::is_chunked(la, lb);
+            let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+            let two = if chunked {
+                plan_chunked(hi, lo)
+                    .map(|p| (Probe::Chunked(p), memory_requirement_chunked_plan(&p, hi, lo)))
+            } else {
+                plan(hi, lo, Op::Mul)
+                    .map(|p| (Probe::Balanced(p), memory_requirement_plan(&p, la + lb)))
+            };
+            let eight = if chunked {
+                plan_chunked_8(hi, lo)
+                    .map(|p| (Probe::Chunked(p), memory_requirement_chunked_plan(&p, hi, lo)))
+            } else {
+                plan_eight_prime(hi, lo, Op::Mul)
+                    .map(|p| (Probe::Balanced(p), memory_requirement_plan(&p, la + lb)))
+            };
+            if eight.is_none() {
+                println!("{shape}: no eight-prime plan");
+                continue;
+            }
+            let describe = |probe: &Probe| match probe {
+                Probe::Balanced(p) => format!("k={} b={} L={}", p.k, p.b, p.len),
+                Probe::Chunked(p) => format!("b={} W={} L={}", p.b, p.chunk_words, p.len),
+            };
+            let mut probes: Vec<(&str, (Probe, Layout))> = vec![("8p", eight.unwrap())];
+            if let Some(two) = two {
+                probes.insert(0, ("2p", two));
+            }
+            let dispatch_layout = crate::mul::memory_requirement_exact(la + lb, lb.min(la));
+            let variants = 1 + probes.len();
+            let mut times: Vec<Vec<u64>> = vec![vec![]; variants];
+            let mut expected: Vec<Word> = Vec::new();
+            let mut round = 0usize;
+            let warm_until = Instant::now() + Duration::from_millis(700);
+            while times[0].len() < rounds {
+                for v in 0..variants {
+                    let i = (round + v) % variants;
+                    let mut c = vec![0 as Word; la + lb];
+                    let start = Instant::now();
+                    if i == 0 {
+                        let mut alloc = MemoryAllocation::new(dispatch_layout);
+                        crate::mul::multiply(&mut c, &a, &b, &mut alloc.memory());
+                    } else {
+                        let (_, (probe, layout)) = &probes[i - 1];
+                        let mut alloc = MemoryAllocation::new(*layout);
+                        let memory = &mut alloc.memory();
+                        let _ = match probe {
+                            Probe::Balanced(p) => {
+                                add_signed_product(&mut c, Positive, &a, &b, p, memory)
+                            }
+                            Probe::Chunked(p) if p.b == 192 => {
+                                add_signed_product_chunked_8(&mut c, Positive, &a, &b, p, memory)
+                            }
+                            Probe::Chunked(p) => {
+                                add_signed_product_chunked(&mut c, Positive, &a, &b, p, memory)
+                            }
+                        };
+                    }
+                    let dt = start.elapsed().as_nanos() as u64;
+                    black_box(&c);
+                    if expected.is_empty() {
+                        expected = c.clone();
+                    }
+                    let name = if i == 0 { "dispatch" } else { probes[i - 1].0 };
+                    assert!(c == expected, "mismatch {name} {shape}");
+                    if Instant::now() >= warm_until {
+                        times[i].push(dt);
+                    }
+                }
+                round += 1;
+            }
+            let med = |t: &mut Vec<u64>| {
+                t.sort_unstable();
+                t[rounds / 2] as f64 / 1e6
+            };
+            let td = med(&mut times[0]);
+            let mut line = format!("{shape}: dispatch [{routed_desc}] {td:.3} ms");
+            for (i, (name, (probe, _))) in probes.iter().enumerate() {
+                let t = med(&mut times[i + 1]);
+                line.push_str(&format!(
+                    " | {name} [{}] {t:.3} ms ({:.1}%)",
+                    describe(probe),
+                    100.0 * (t / td - 1.0)
+                ));
+            }
+            println!("{line}");
+        }
+    }
+
+    /// Stage costs of the balanced pipelines (diagnostic): per prime, the
+    /// packing of both operands; the forward pair, pointwise product and
+    /// inverse (tables included); the residue export; then the
+    /// reconstruction over all primes. Medians of `ROUNDS` (default 11)
+    /// runs after 3 warmups, excluding the allocation and the final
+    /// accumulate; the product is checked against its first value. Not a
+    /// routing input — the whole-kernel probe above is.
+    ///
+    /// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::crossover_fma_ntt_8x192_stages -- --ignored --nocapture --exact`
+    #[test]
+    #[ignore]
+    #[cfg(feature = "std")]
+    fn crossover_fma_ntt_8x192_stages() {
+        use crate::mul::transform::TransformPlan;
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let sides: Vec<usize> = std::env::var("SHAPES")
+            .unwrap_or_else(|_| "12000,18000,24000,36000,48000,72000".into())
+            .split(',')
+            .map(|s| s.parse().unwrap())
+            .collect();
+        let rounds: usize = std::env::var("ROUNDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(11);
+        let mut state = 0x5EED_8080_8080_8080u64;
+        let mut words = |n: usize| -> Vec<Word> {
+            (0..n)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(11);
+                    state
+                })
+                .collect()
+        };
+        for &n in &sides {
+            let (a, b) = (words(n), words(n));
+            let routed =
+                match crate::mul::transform::candidate(n, n, crate::mul::transform::Op::Mul)
+                    .unwrap()
+                {
+                    TransformPlan::Fma(FmaPlan::Balanced(p)) => p,
+                    _ => panic!("routed to the wrong engine"),
+                };
+            let p8 = plan_eight_prime(n, n, Op::Mul).unwrap();
+            for (name, plan) in [("default", routed), ("8p", p8)] {
+                let (k, t, l) = (plan.k, plan.t, plan.len);
+                let mut x = vec![0.; l];
+                let mut y = vec![0.; l];
+                let mut w = vec![0.; transform::table_scratch_len(l)];
+                let mut res = vec![0u64; k * t];
+                let mut prod = vec![0 as Word; 2 * n];
+                let mut data: [Vec<u64>; 4] = Default::default();
+                let mut expected: Vec<Word> = Vec::new();
+                let warm_until = Instant::now() + std::time::Duration::from_millis(700);
+                let mut rep = 0usize;
+                let mut timed = 0usize;
+                while timed < rounds {
+                    prod.fill(0);
+                    let mut ts = [0u64; 4];
+                    for pi in 0..k {
+                        let f = FIELDS[pi];
+                        let st = Instant::now();
+                        pack_operand(&mut x, &a, plan.b, l, f);
+                        pack_operand(&mut y, &b, plan.b, l, f);
+                        ts[0] += st.elapsed().as_nanos() as u64;
+                        let st = Instant::now();
+                        transform::forward_pair(&mut x, &mut y, l, f, OMEGAS[pi] as f64, &mut w);
+                        transform::pointwise_mul(&mut x, &y, l, f);
+                        transform::inverse(&mut x, l, f, OMEGA_INVS[pi] as f64, &mut w);
+                        ts[1] += st.elapsed().as_nanos() as u64;
+                        let st = Instant::now();
+                        let out = &mut res[pi * t..(pi + 1) * t];
+                        if k == 8 {
+                            export_crt_residues(&x[..t], out, f, CRT_CI[pi]);
+                        } else {
+                            for (slot, &v) in out.iter_mut().zip(&x[..t]) {
+                                *slot = f.to_u64(v);
+                            }
+                        }
+                        ts[2] += st.elapsed().as_nanos() as u64;
+                    }
+                    let st = Instant::now();
+                    garner_write_back(&res, t, k, plan.b, &mut prod);
+                    ts[3] += st.elapsed().as_nanos() as u64;
+                    black_box(&prod);
+                    if expected.is_empty() {
+                        expected = prod.clone();
+                    }
+                    assert!(prod == expected);
+                    if Instant::now() >= warm_until && rep >= 3 {
+                        for i in 0..4 {
+                            data[i].push(ts[i]);
+                        }
+                        timed += 1;
+                    }
+                    rep += 1;
+                }
+                let medians: Vec<f64> = data
+                    .iter()
+                    .map(|v| {
+                        let mut v = v.clone();
+                        v.sort_unstable();
+                        v[rounds / 2] as f64 / 1e6
+                    })
+                    .collect();
+                let total: f64 = medians.iter().sum();
+                println!(
+                    "stages {n} {name} k={k} L={l} [pack, conv, export, crt] = {:.3?} ms (sum {total:.3})",
+                    medians
+                );
+            }
+        }
+    }
+
     /// The four-prime 92-bit chunked candidate (probe-only): whole-
     /// divisor chunks, scoring 4*(1+2F)*transform_mulmods, capacity
     /// 65166 digits.
@@ -3166,7 +3673,10 @@ mod tests {
                 break;
             }
             if len + 1 > n {
-                let cap = (len + 1 - n) * 3;
+                // Maximum words one chunk may hold at this length:
+                // `ceil(64 * W / 92) <= len + 1 - n` iff
+                // `W <= floor((len + 1 - n) * 92 / 64)`.
+                let cap = (len + 1 - n) * 92 / 64;
                 let _ = consider(len, 2 * lb64);
                 let _ = consider(len, cap);
                 let fulls = (la64 + cap - 1) / cap;
@@ -3468,8 +3978,6 @@ mod tests {
             &mut chunk_loop,
         )
     }
-
-    /// Temporary plan dump for the recalibration verification.
 
     fn run_mul_3p(a: &[Word], b: &[Word]) -> Vec<Word> {
         let plan = plan_three_prime(a.len(), b.len(), Op::Mul).expect("3-prime plan feasible");

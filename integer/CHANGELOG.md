@@ -208,30 +208,37 @@
   `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
-- An eight-prime 8x192 FMA-NTT pipeline is implemented behind the forced
-  planners (no default-dispatch routing): the primes `p4..p7` =
-  (261906/261855/261837/261825)·2³² + 1 extend the screened set (all
-  carry `3 | p − 1`, screen-pinned like the rest; selection notes and
-  bit patterns in `mul::fma_ntt::field`). 192-bit digits (three whole
-  words) pack through four exact 48-bit halves; the reconstruction is a
-  direct CRT (`u_i = r_i·C_i mod p_i` lanes, a seven-limb `Σ u_i·Q_i`
-  accumulator under `8P < 2^403`, reduced by 4P/2P/P); the chunked
-  variant accepts whole-divisor chunk widths only. Measured
-  (same-binary A/B, Ryzen 5 7535U, best of 8; the
-  `crossover_fma_ntt_8x192` probe pins 31 shapes across balanced and
-  chunked regimes): the balanced 8x192 pipeline loses to the routed
-  winner everywhere measured (best cases −2..−3% behind at
-  18000²/36000²/72000², −16..−37% at the other eight shapes), and the
-  chunked 8x192 variant loses to the two-prime chunked plan on every
-  shape once the planner's tail estimate was corrected (see the tail
-  entry below — the eight-prime chunked wins seen before that fix were
-  artifacts of the underestimated tails). Three- and four-prime chunked
-  probe variants (b = 64 / b = 92, whole-divisor) measure at parity
-  with the two-prime plan (a −20% sub-band at four shapes within
-  run-to-run noise) or behind; nothing meets the three-sample ≥5%
-  window gate, so nothing is routed. The capacity (65166 digits =
-  195498-word short side) roughly doubles the four-prime 92-bit band's
-  ceiling if a use for it appears.
+- An eight-prime 8x192 FMA-NTT pipeline joins the default dispatch. The
+  primes `p4..p7` = (261906/261855/261837/261825)·2³² + 1 extend the
+  screened set (all carry `3 | p − 1`, screen-pinned like the rest;
+  selection notes and bit patterns in `mul::fma_ntt::field`). 192-bit
+  digits (three whole words) pack through four exact 48-bit halves; the
+  400-bit capacity (65166 digits = 195498-word short side) covers every
+  allocatable shape. The pack runs eight digits per block through the
+  `f64` lanes (the fold constants computed once per call, the
+  integer-to-lane conversion by bit pattern, one unreduced sum `< 4p`
+  and two conditional subtractions); the reconstruction is a direct CRT
+  with the per-prime constants folded into the vector residue export, a
+  column-wise `u128` accumulation of `Σ u_i·Q_i`, a quotient estimate
+  that never overestimates and is at most one short (one conditional
+  subtraction of `P`), and a rolling three-word carry; the chunked
+  variant takes whole-divisor chunk widths only. Routing is by a cost
+  model, not a size threshold: the pipeline is admitted from
+  `THRESHOLD_FMA_NTT_EIGHT_PRIME_DEFAULT` (800 words on the smaller side,
+  tunable via `DASHU_THRESHOLD_FMA_NTT_EIGHT_PRIME`), multiplication only,
+  and takes a shape from another pipeline only where its whole-pipeline
+  time estimate (transforms, pack, export and reconstruction, calibrated
+  on the kernel micro-benchmarks) comes out 5% below; chunked shapes
+  score the two-prime and eight-prime plans on the planner's one scale
+  under the same margin. Measured end to end on Ryzen 5 7535U (AVX2,
+  96 shapes with the routing off and on): 86 move to the pipeline and
+  none regresses (worst +1.8%, a tie) — 7-34% faster than the two-, three-
+  and four-prime pipelines at their shapes, 34-75% than the Toom-4 ladder
+  where that stood in (9.5% at the 800-word floor), 46-67% than the
+  chunked Toom-4 tier for short sides below the two-prime chunked window.
+  The window admits the Toom-4x2 band (1.5:1 to 2.5:1) as well, where 18
+  shapes measured 39-70% faster than that kernel and the band shapes past
+  its edge 78-91%; this part is untested on other targets.
 - The FMA-NTT's last three transform stages (8, 4 and 2 points) run fused
   SIMD kernels: one pass takes two adjacent 8-point blocks through all
   three stages in registers, regathering the lanes before each stage. As
