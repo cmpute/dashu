@@ -2113,51 +2113,6 @@ mod tests {
     }
 
     #[test]
-    /// Temporary: measure the (600, 100) reference shape under both
-    /// chunkings.
-    #[test]
-    #[ignore]
-    #[cfg(feature = "std")]
-    fn tmp_reference_shape_ab() {
-        use crate::memory::MemoryAllocation;
-        use crate::Sign::Positive;
-        use std::time::Instant;
-        let mut state = 0x1234_5678_9abc_def0u64;
-        let mut words = |n: usize| -> Vec<Word> {
-            (0..n)
-                .map(|_| {
-                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-                    state >> 16
-                })
-                .collect()
-        };
-        let (a, b) = (words(600), words(100));
-        for &w in &[170usize, 150] {
-            let m = (w as u64 * 64 + 44) / 45;
-            let plan = ChunkedPlan {
-                b: 45,
-                m: m as usize,
-                n: 143,
-                t: (m + 142) as usize,
-                len: 384,
-                chunk_words: w,
-            };
-            let layout = memory_requirement_chunked_plan(&plan, 600, 100);
-            let mut best = f64::MAX;
-            for round in 0..20 {
-                let mut alloc = MemoryAllocation::new(layout);
-                let mut mem = alloc.memory();
-                let mut c = vec![0 as Word; 700];
-                let t = Instant::now();
-                let _ = add_signed_product_chunked(&mut c, Positive, &a, &b, &plan, &mut mem);
-                if round >= 4 {
-                    best = best.min(t.elapsed().as_secs_f64() * 1e6);
-                }
-            }
-            eprintln!("W={w}: {best:.1} us");
-        }
-    }
-
     fn test_plan_chunked_reference_shapes() {
         // lb = 100 words at b = 45. The mixed-radix length 3*2^7 = 384
         // covers a chunk of (384 - 143 + 1) * 45 / 64 = 170 words (m =
