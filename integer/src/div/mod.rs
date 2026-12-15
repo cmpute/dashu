@@ -14,6 +14,7 @@ use crate::{
 use alloc::alloc::Layout;
 use static_assertions::const_assert;
 
+pub(crate) mod barrett;
 mod divide_conquer;
 pub(crate) mod preinv;
 mod simple;
@@ -23,12 +24,54 @@ pub(crate) use simple::div_rem_highest_word;
 const THRESHOLD_SIMPLE_DEFAULT: usize = 32;
 const_assert!(THRESHOLD_SIMPLE_DEFAULT >= simple::MIN_LEN);
 
-/// Environment-variable override for the division threshold.
+/// Smallest power of the radix, in words, that the formatter divides through
+/// a prepared reciprocal ([`barrett`]); shorter powers keep the regular
+/// division.
+///
+/// The reciprocal costs one regular division of half its power's length,
+/// which the divisions through the power repay: twice per chunk of the
+/// level above, four times of the one above that — and once through the top
+/// power, whose single division still comes out ahead (5 % of a conversion
+/// on its own, from the 16158-word power up). The powers of the radix
+/// double in length (1010, 2020, 4040, ... words in base 10 with 64-bit
+/// words), so every floor from 1011 to 2020 words selects the same ones.
+///
+/// Measured on a Ryzen 5 7535U (64-bit words, the decimal conversion of
+/// random numbers, three seeds each) against the regular division, default
+/// build and `fma-ntt` build: 4100 words 0 / -6 %, 8300 words -6 / -13 %,
+/// 16600 words -12 / -20 %, 33300 words -19 / -26 %, 133000 words
+/// -31 / -39 %, 266000 words -36 / -43 %, `fib(10^8)` -43 / -47 %. With
+/// the 1010-word power included as well, the gains grow by at most 1.4
+/// points and a 2050-word number converts 4–6 % slower; with the powers
+/// down to the 253-word one, a 4100-word number converts 24 % slower
+/// (default build).
+#[cfg(not(any(
+    force_bits = "16",
+    force_bits = "32",
+    target_pointer_width = "16",
+    target_pointer_width = "32"
+)))]
+const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = 2_000;
+/// Not calibrated below 64-bit words: the formatter keeps every split on the
+/// regular division path there.
+#[cfg(any(
+    force_bits = "16",
+    force_bits = "32",
+    target_pointer_width = "16",
+    target_pointer_width = "32"
+))]
+const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = usize::MAX;
+
+/// Environment-variable overrides for the division thresholds.
 ///
 /// When the `tuning` feature is active the user may set
 /// `DASHU_THRESHOLD_SIMPLE_DIV` to override the compile-time default. Values
 /// below [`simple::MIN_LEN`] are clamped to that constant.
-mod threshold {
+///
+/// `DASHU_THRESHOLD_BARRETT_SPLIT` sets the formatter's reciprocal floor:
+/// `0` keeps every split on the regular division path, other values are
+/// clamped to [`barrett::MIN_WORDS`].
+pub(crate) mod threshold {
     #[inline]
     pub fn simple() -> usize {
         #[cfg(feature = "tuning")]
@@ -40,6 +83,24 @@ mod threshold {
             }
         }
         super::THRESHOLD_SIMPLE_DEFAULT
+    }
+
+    /// The formatter's reciprocal floor, or `0` for no reciprocal splits.
+    #[inline]
+    pub fn barrett_split() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_BARRETT_SPLIT") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return if v == 0 {
+                        0
+                    } else {
+                        v.max(super::barrett::MIN_WORDS)
+                    };
+                }
+            }
+        }
+        super::THRESHOLD_BARRETT_SPLIT_DEFAULT
     }
 }
 

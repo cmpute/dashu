@@ -4,10 +4,11 @@ use super::{digit_writer::DigitWriter, DoubleEnd, InRadixWriter, PreparedForForm
 use crate::{
     arch::word::{DoubleWord, Word},
     buffer::Buffer,
-    div,
+    div::{self, barrett},
     helper_macros::debug_assert_zero,
     log,
     math::{bit_len, shl_dword},
+    memory::{self, Memory, MemoryAllocation},
     ops::DivRem,
     primitive::{double_word, shrink_dword, split_dword},
     radix::{self, Digit},
@@ -17,7 +18,7 @@ use crate::{
     },
     shift,
 };
-use alloc::vec::Vec;
+use alloc::{alloc::Layout, vec::Vec};
 use core::{
     fmt::{self, Formatter},
     mem,
@@ -347,6 +348,11 @@ struct PreparedLarge {
     top_chunk: PreparedMedium,
     // radix^((digits_per_word * CHUNK_LEN) << i)
     radix_powers: Vec<Repr>,
+    // a reciprocal per power for the splits (see `div::barrett`), aligned
+    // with radix_powers: `None` below the reciprocal floor
+    reciprocals: Vec<Option<barrett::PreparedDivisor>>,
+    // scratch of a split through the largest of them
+    split_layout: Layout,
     // little endian chunks: (i, (digits_per_word * CHUNK_LEN)<<i digit number)
     // decreasing in size, so there is a logarithmic number of them
     big_chunks: Vec<(usize, Repr)>,
@@ -366,6 +372,8 @@ impl PreparedLarge {
             return PreparedLarge {
                 top_chunk: PreparedMedium::new(number, radix),
                 radix_powers: Vec::new(),
+                reciprocals: Vec::new(),
+                split_layout: memory::zero_layout(),
                 big_chunks: Vec::new(),
                 radix,
             };
@@ -410,22 +418,57 @@ impl PreparedLarge {
             }
         }
 
+        // A reciprocal for every power the chunks are divided by, from the
+        // floor up (see `dividing_powers`), the top power included: it faces
+        // a single division, the largest of them all, which repays it.
+        let floor = div::threshold::barrett_split();
+        let dividing = dividing_powers(&big_chunks, &radix_powers);
+        let reciprocals: Vec<Option<barrett::PreparedDivisor>> = radix_powers
+            .iter()
+            .enumerate()
+            .map(|(j, p)| {
+                let words = p.as_slice();
+                (floor != 0 && words.len() >= floor && matches!(dividing, Some(top) if j <= top))
+                    .then(|| barrett::PreparedDivisor::new(words, 2 * words.len()))
+            })
+            .collect();
+        let split_layout = reciprocals
+            .iter()
+            .flatten()
+            .map(|reciprocal| reciprocal.memory_requirement())
+            .fold(memory::zero_layout(), memory::max_layout);
+
         PreparedLarge {
             top_chunk: PreparedMedium::new(x.as_typed(), radix),
             radix_powers,
+            reciprocals,
+            split_layout,
             big_chunks,
             radix,
         }
     }
 
     /// Write (digits_per_word * CHUNK_LEN) << i digits.
-    fn write_big_chunk(&self, digit_writer: &mut DigitWriter, i: usize, x: Repr) -> fmt::Result {
+    ///
+    /// `memory` is the scratch of the reciprocal splits, shared by the
+    /// whole tree below (the splits run one at a time).
+    fn write_big_chunk(
+        &self,
+        digit_writer: &mut DigitWriter,
+        i: usize,
+        x: Repr,
+        memory: &mut Memory<'_>,
+    ) -> fmt::Result {
         if i == 0 {
             self.write_chunk(digit_writer, x)
+        } else if let Some(reciprocal) = &self.reciprocals[i - 1] {
+            let (q, r) = barrett::div_rem_power(x.as_slice(), reciprocal, memory);
+            self.write_big_chunk(digit_writer, i - 1, q, memory)?;
+            self.write_big_chunk(digit_writer, i - 1, r, memory)
         } else {
             let (q, r) = x.into_typed().div_rem(self.radix_powers[i - 1].as_typed());
-            self.write_big_chunk(digit_writer, i - 1, q)?;
-            self.write_big_chunk(digit_writer, i - 1, r)
+            self.write_big_chunk(digit_writer, i - 1, q, memory)?;
+            self.write_big_chunk(digit_writer, i - 1, r, memory)
         }
     }
 
@@ -478,12 +521,34 @@ impl PreparedForFormatting for PreparedLarge {
     fn write(&mut self, digit_writer: &mut DigitWriter) -> fmt::Result {
         self.top_chunk.write(digit_writer)?;
 
+        // Nothing is allocated when no power has a reciprocal.
+        let mut allocation = MemoryAllocation::new(self.split_layout);
+        let mut memory = allocation.memory();
         let mut big_chunks = mem::take(&mut self.big_chunks);
         for (i, val) in big_chunks.drain(..).rev() {
-            self.write_big_chunk(digit_writer, i, val)?;
+            self.write_big_chunk(digit_writer, i, val, &mut memory)?;
         }
         Ok(())
     }
+}
+
+/// The largest of the radix powers that the chunks are divided by when they
+/// are written, or `None` when every chunk is below the smallest power, so
+/// that none of them divides.
+///
+/// A chunk at level `i` is below `radix_powers[i]`. It is written by dividing
+/// it by the largest power not above it, and each of the two parts by the
+/// power below that, down to the smallest: the powers that divide run from
+/// the smallest up to that largest one, and none above it ever does.
+fn dividing_powers(big_chunks: &[(usize, Repr)], radix_powers: &[Repr]) -> Option<usize> {
+    big_chunks
+        .iter()
+        .filter_map(|&(level, ref chunk)| {
+            (0..level)
+                .rev()
+                .find(|&j| chunk.as_typed() >= radix_powers[j].as_typed())
+        })
+        .max()
 }
 
 fn repr_to_chunk_buffer(x: TypedReprRef<'_>) -> ([Word; CHUNK_LEN], usize) {
@@ -514,4 +579,41 @@ pub fn write_usize_decimals(f: &mut fmt::Formatter, u: usize) -> fmt::Result {
     let mut writer = DigitWriter::new(f, radix::DigitCase::NoLetters);
     prepared.write(&mut writer)?;
     writer.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    /// `β^n`, so that powers compare by their exponents.
+    fn power(n: usize) -> Repr {
+        let mut words = vec![0 as Word; n + 1];
+        words[n] = 1;
+        Repr::from_buffer(Buffer::from(&words[..]))
+    }
+
+    #[test]
+    fn test_dividing_powers() {
+        // radix^(16·2^i) words: 16, 32, 64, 128
+        let radix_powers: Vec<Repr> = (0..4).map(|i| power(16 << i)).collect();
+        let chunk = |n: usize, level: usize| (level, power(n));
+
+        // between the 32-word and the 64-word power: divided by the 32-,
+        // 16-word and smallest powers
+        assert_eq!(dividing_powers(&[chunk(33, 2)], &radix_powers), Some(1));
+        assert_eq!(dividing_powers(&[chunk(63, 3)], &radix_powers), Some(1));
+        // at the power itself it counts; the power of its own level does not
+        assert_eq!(dividing_powers(&[chunk(32, 2)], &radix_powers), Some(1));
+        assert_eq!(dividing_powers(&[chunk(64, 2)], &radix_powers), Some(1));
+        // a top chunk below every power leaves the lower chunks to decide
+        assert_eq!(dividing_powers(&[chunk(1, 3), chunk(40, 2)], &radix_powers), Some(1));
+        assert_eq!(
+            dividing_powers(&[chunk(1, 3), chunk(70, 2), chunk(20, 1)], &radix_powers),
+            Some(1)
+        );
+        // every chunk below the smallest power: none divides
+        assert_eq!(dividing_powers(&[chunk(1, 3), chunk(0, 1)], &radix_powers), None);
+        assert_eq!(dividing_powers(&[], &radix_powers), None);
+    }
 }

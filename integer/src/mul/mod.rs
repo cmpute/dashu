@@ -707,6 +707,24 @@ pub(crate) mod ss {
         unreachable!("the SS FFT is compiled out on this target")
     }
 
+    /// The engine is compiled out: no wrapped product is available.
+    pub const WRAPPED_PRODUCTS: bool = false;
+
+    /// Never called where the SS FFT is compiled out.
+    pub fn wrapped_width(_words: usize) -> usize {
+        unreachable!("the SS FFT is compiled out on this target")
+    }
+
+    /// Never called where the SS FFT is compiled out.
+    pub fn wrapped_memory_requirement(_width: usize) -> Layout {
+        unreachable!("the SS FFT is compiled out on this target")
+    }
+
+    /// Never called where the SS FFT is compiled out.
+    pub fn mul_wrapped(_out: &mut [Word], _a: &[Word], _b: &[Word], _memory: &mut Memory<'_>) {
+        unreachable!("the SS FFT is compiled out on this target")
+    }
+
     /// Placeholder prepared operand; never constructed.
     pub struct PreparedOperand<'a> {
         _marker: PhantomData<&'a ()>,
