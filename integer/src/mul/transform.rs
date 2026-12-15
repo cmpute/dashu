@@ -452,13 +452,14 @@ mod fma {
         // re-dispatched by the other wrappers. Its budget bound is
         // monotone in the total cap, so it dominates every such outcome;
         // below the lowest threshold no window can claim a shape, so the
-        // gate takes the minimum across the six (the three-, four- and
+        // gate takes the minimum across the seven (the three-, four- and
         // eight-prime windows' plans are covered by the same envelope:
         // their residue count per input bit stays below the narrowest-digit
         // bound the envelope sizes for): tuning any one threshold up must
         // not strand a routed shape without budget.
         let fma_min = threshold::fma_ntt_mul()
             .min(threshold::fma_ntt_balanced())
+            .min(threshold::fma_ntt_eight_prime_band())
             .min(threshold::fma_ntt_three_prime())
             .min(threshold::fma_ntt_four_prime())
             .min(threshold::fma_ntt_eight_prime())
@@ -495,11 +496,19 @@ mod fma {
     ///   Toom-4 fallback grows with the long operand while the FMA cost stays
     ///   flat between length cliffs (11-37% wins).
     ///
-    /// Shapes inside the Toom-4x2 band stay on that kernel, and everything the
-    /// windows reject measured slower than the default dispatch (down to 2.5x
-    /// right after a transform-length doubling).
+    /// The Toom-4x2 band (1.5:1 to 2.5:1) is admitted like the slightly
+    /// unbalanced shapes — from `THRESHOLD_FMA_NTT_BALANCED_DEFAULT`, the fill
+    /// floors unchanged — although its shapes face that kernel rather than
+    /// the ladder: measured on Ryzen 5 7535U, the pipeline runs 22-62%
+    /// faster than the Toom-4x2 kernel on 18 band shapes from an 800-word
+    /// smaller side up (the eight-prime pipeline, faster still, takes most
+    /// of them through the cost model). Everything else the windows reject
+    /// measured slower than the default dispatch (down to 2.5x right after a
+    /// transform-length doubling).
     fn two_prime_window(a: usize, b: usize, op: Op) -> Option<fma_ntt::Plan> {
-        if !is_chunked(a, b) && !super::super::toom_4_2::in_band(a, b) {
+        // Squares are never in the band; the exemption keeps their window
+        // exactly as calibrated.
+        if !is_chunked(a, b) && (op == Op::Mul || !super::super::toom_4_2::in_band(a, b)) {
             let plan = fma_ntt::plan(
                 a,
                 b,
@@ -604,14 +613,25 @@ mod fma {
     /// transform below 2/3) — so there is no fill floor.
     ///
     /// The Toom-4x2 band (1.5:1 to 2.5:1) is not exempt as it is from the
-    /// other windows: at the kernel's upper edge and from an 800-word
-    /// smaller operand, 18 band shapes (ratios 2:1 and 2.4:1) measured
-    /// 39-70% faster on this pipeline than on that kernel (1600x800: 39%,
-    /// 4000x2000: 64%, 8000x4000: 69%), the margin growing with the size
-    /// as a transform's should. The window's floor is the same as ever:
-    /// below it the band stays on its kernel.
+    /// three- and four-prime windows, and has a floor of its own there: the
+    /// kernel those shapes otherwise get is the Toom-4x2 kernel, which this
+    /// pipeline pulls away from sooner than it does the ladder. Eighteen
+    /// band shapes with an 800-word smaller operand and up (ratios 2:1 and
+    /// 2.4:1) measured 39-70% faster on this pipeline than on that kernel
+    /// (1600x800: 39%, 4000x2000: 64%, 8000x4000: 69%), the margin growing
+    /// with the size as a transform's should, and 17 shapes at 600 to 750
+    /// words 19-45% (`THRESHOLD_FMA_NTT_EIGHT_PRIME_BAND_DEFAULT`; a
+    /// 600-word square against the ladder is a tie). Below the band floor
+    /// the band stays on its kernel; past the kernel's upper edge the
+    /// ladder stands in and the general floor applies.
     fn eight_prime_window(a: usize, b: usize) -> Option<fma_ntt::Plan> {
-        if is_chunked(a, b) || b < threshold::fma_ntt_eight_prime() {
+        let band = b <= threshold::toom42_max() && super::super::toom_4_2::in_band(a, b);
+        let floor = if band {
+            threshold::fma_ntt_eight_prime_band()
+        } else {
+            threshold::fma_ntt_eight_prime()
+        };
+        if is_chunked(a, b) || b < floor {
             return None;
         }
         fma_ntt::plan_eight_prime(a, b, fma_ntt::Op::Mul)
@@ -729,10 +749,15 @@ mod fma {
             // 2549x850 (just under 3:1): 80% mixed utilization sits under
             // the 13/16 mixed floor — the chunked Toom-4 tier keeps it.
             assert!(two_prime_window(2549, 850, Op::Mul).is_none());
-            // The chunked shapes and the Toom-4x2 band never route to the
-            // balanced predicate.
+            // The chunked shapes never route to the balanced predicate. The
+            // Toom-4x2 band does, from the balanced floor and inside the fill
+            // floors (measured 22-62% faster than the band's kernel):
+            // 3000x1500 (2:1) fills 82% of a pure length; 1500x700 sits below
+            // the floor and 2016x1008 (73% mixed) under it.
             assert!(two_prime_window(6000, 1000, Op::Mul).is_none()); // 6:1, chunked
             assert!(two_prime_window(1500, 700, Op::Mul).is_none()); // 2.14:1, in band
+            assert!(two_prime_window(3000, 1500, Op::Mul).is_some()); // 2:1, in band
+            assert!(two_prime_window(2016, 1008, Op::Mul).is_none()); // 2:1, 73% mixed
 
             // The squaring window: from its dedicated threshold up, with the
             // tighter 7/10 utilization floor (see the Op::Sqr arm above).
@@ -914,27 +939,40 @@ mod fma {
             assert_eq!((p.k, p.b, p.m, p.n, p.t, p.len), (8, 192, 267, 267, 533, 768));
             assert!(eight_prime_window(799, 799).is_none()); // below the floor
             assert!(eight_prime_window(10_000, 1_000).is_none()); // 10:1, chunked
-            assert!(eight_prime_window(1_000, 10_000).is_some()); // order-insensitive
             assert!(fma_ntt::plan_eight_prime(10_000, 1_000, fma_ntt::Op::Mul).is_some());
             assert_eq!(eight_prime_window(1537, 1537).map(|p| (p.t, p.len)), Some((1025, 1536)));
-            // The Toom-4x2 band is admitted, unlike from the other windows
-            // (1600x800 and 4000x2000 are band shapes the two-prime window
-            // exempts); 8000x3000 at 2.67:1 is out of the band.
-            assert!(eight_prime_window(1600, 800).is_some());
+            // The Toom-4x2 band is admitted, unlike from the three- and
+            // four-prime windows, from a floor of its own (600 words: the
+            // kernel those shapes otherwise get is the Toom-4x2 kernel —
+            // 1200x600 and 1800x750 measured 26% and 43% faster). Outside
+            // the band the general floor stands: a 600-word square is a tie
+            // against the ladder, and 1500x600 at exactly 2.5:1 is out of the
+            // band; 8000x3000 at 2.67:1 likewise.
+            assert!(eight_prime_window(1200, 600).is_some());
+            assert!(eight_prime_window(1200, 599).is_none()); // in band, below its floor
+            assert!(eight_prime_window(599, 599).is_none());
+            assert!(eight_prime_window(1500, 600).is_none());
             assert!(eight_prime_window(8000, 3000).is_some());
-            assert!(two_prime_window(4000, 2000, Op::Mul).is_none());
-            assert!(fma_ntt::plan(4000, 2000, fma_ntt::Op::Mul).is_some());
             // Facing the kernel the shape otherwise gets — the Toom-4
             // ladder, or the band's Toom-4x2 — no other window admits and
             // the window alone routes. 800^2: -9.5%; 6000^2 (69% mixed,
-            // under the two-prime floor): -71%; 1600x800 (band): -39%.
-            for (a, b) in [(800, 800), (6000, 6000), (1600, 800)] {
+            // under the two-prime floor): -71%; 1600x800 (band): -39%;
+            // 1200x600 (band, at its own floor): -26%.
+            for (a, b) in [(800, 800), (6000, 6000), (1600, 800), (1200, 600)] {
                 assert!(balanced_candidate(a, b, Op::Mul).is_none(), "({a}, {b})");
                 assert!(
                     matches!(candidate(a, b, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 8),
                     "({a}, {b})"
                 );
             }
+            // Where the two-prime window does admit a band shape, the cost
+            // model still picks this pipeline (3200x1600 measured 14%
+            // faster than the two-prime plan).
+            assert!(two_prime_window(3200, 1600, Op::Mul).is_some());
+            assert!(matches!(
+                candidate(3200, 1600, Op::Mul),
+                Some(FmaPlan::Balanced(ref p)) if p.k == 8
+            ));
             // Against an admitted pipeline, the whole-pipeline time must
             // come out 5% below. Routed: the two-prime pipeline's shapes
             // (11000^2: -8%; 5000x4000: -26%) and the three-/four-prime

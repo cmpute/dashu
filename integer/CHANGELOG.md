@@ -236,9 +236,16 @@
   and four-prime pipelines at their shapes, 34-75% than the Toom-4 ladder
   where that stood in (9.5% at the 800-word floor), 46-67% than the
   chunked Toom-4 tier for short sides below the two-prime chunked window.
-  The window admits the Toom-4x2 band (1.5:1 to 2.5:1) as well, where 18
-  shapes measured 39-70% faster than that kernel and the band shapes past
-  its edge 78-91%; this part is untested on other targets.
+  The window admits the Toom-4x2 band (1.5:1 to 2.5:1) as well, from a
+  lower floor there (`THRESHOLD_FMA_NTT_EIGHT_PRIME_BAND_DEFAULT`, 600
+  words, `DASHU_THRESHOLD_FMA_NTT_EIGHT_PRIME_BAND`): 17 band shapes at
+  600-750 words measured 19-45% faster than that kernel, 18 shapes from
+  800 words up 39-70%, and the band shapes past the kernel's edge 78-91%.
+  The two-prime window admits the band too, from its balanced floor with
+  the fill floors unchanged (22-62% faster than the kernel from an
+  800-word smaller side); on the calibration machine the eight-prime
+  pipeline still takes every such shape through the cost model. The band
+  admissions are untested on other targets.
 - The FMA-NTT's last three transform stages (8, 4 and 2 points) run fused
   SIMD kernels: one pass takes two adjacent 8-point blocks through all
   three stages in registers, regathering the lanes before each stage. As
