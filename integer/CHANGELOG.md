@@ -218,16 +218,20 @@
   accumulator under `8P < 2^403`, reduced by 4P/2P/P); the chunked
   variant accepts whole-divisor chunk widths only. Measured
   (same-binary A/B, Ryzen 5 7535U, best of 8; the
-  `crossover_fma_ntt_8x192` probe pins 31 shapes): the balanced 8x192
-  pipeline loses to the routed winner everywhere measured (best cases
-  −2..−3% behind at 18000²/36000²/72000², −16..−37% at the other eight
-  shapes); the chunked variant wins only where the two-prime chunked
-  plan carries a large misaligned tail (48000×12000 −16%, 84000×12000
-  −15%, 96000×24000 −27%, 108000×24000 −37%) and loses its neighbors —
-  the wins are sporadic rather than a stable band, and the three-sample
-  ≥5% window gate is not met, so nothing is routed. The capacity (65166
-  digits = 195498-word short side) roughly doubles the four-prime
-  92-bit band's ceiling if a use for it appears.
+  `crossover_fma_ntt_8x192` probe pins 31 shapes across balanced and
+  chunked regimes): the balanced 8x192 pipeline loses to the routed
+  winner everywhere measured (best cases −2..−3% behind at
+  18000²/36000²/72000², −16..−37% at the other eight shapes), and the
+  chunked 8x192 variant loses to the two-prime chunked plan on every
+  shape once the planner's tail estimate was corrected (see the tail
+  entry below — the eight-prime chunked wins seen before that fix were
+  artifacts of the underestimated tails). Three- and four-prime chunked
+  probe variants (b = 64 / b = 92, whole-divisor) measure at parity
+  with the two-prime plan (a −20% sub-band at four shapes within
+  run-to-run noise) or behind; nothing meets the three-sample ≥5%
+  window gate, so nothing is routed. The capacity (65166 digits =
+  195498-word short side) roughly doubles the four-prime 92-bit band's
+  ceiling if a use for it appears.
 - The FMA-NTT's third and fourth primes are re-selected by an exhaustive
   screen (`p = k * 2^32 + 1`, `2^49 < p < 2^50`, `3 | k`, candidates in
   descending `p`, each screened by the rounding error of its binary64

@@ -535,12 +535,14 @@ pub(crate) struct ChunkedPlan {
 
 impl ChunkedPlan {
     /// The pipeline's prime count: the 192-bit width is the eight-prime
-    /// plan, every other width the two-prime one.
+    /// plan, the 64-bit width the three-prime one, every other width the
+    /// two-prime one.
     pub(crate) fn primes(&self) -> usize {
-        if self.b == 192 {
-            8
-        } else {
-            2
+        match self.b {
+            192 => 8,
+            92 => 4,
+            64 => 3,
+            _ => 2,
         }
     }
 }
@@ -616,7 +618,7 @@ pub(crate) fn plan_chunked_8(la: usize, lb: usize) -> Option<ChunkedPlan> {
         if len > len_max {
             break;
         }
-        if len + 1 >= n {
+        if len + 1 > n {
             // Maximum words one chunk may hold at this length (three
             // words per 192-bit digit).
             let cap = (len + 1 - n) * 3;
@@ -2891,35 +2893,87 @@ mod tests {
                 }
             };
             let plan2 = plan_chunked(la, lb).expect("2p chunked plan");
-            let layout = crate::memory::max_layout(
-                memory_requirement_chunked_plan(&plan2, la, lb),
-                memory_requirement_chunked_plan(&plan8, la, lb),
-            );
+            let plan3 = plan_chunked_3_probe(la, lb);
+            let plan4 = plan_chunked_4_probe(la, lb);
+            // Per-pipeline exact budgets: production allocates each call's
+            // own requirement, and a shared max-layout arena would tax the
+            // smaller pipelines' timed region with a bigger zero-fill.
             let mut t2 = f64::MAX;
             let mut t8 = f64::MAX;
+            let mut t3 = f64::MAX;
+            let mut t4 = f64::MAX;
+            let layout2 = memory_requirement_chunked_plan(&plan2, la, lb);
+            let layout8 = memory_requirement_chunked_plan(&plan8, la, lb);
+            let layout3 = plan3.map(|p| memory_requirement_chunked_plan(&p, la, lb));
+            let layout4 = plan4.map(|p| memory_requirement_chunked_plan(&p, la, lb));
+            let mut run = |plan: &ChunkedPlan,
+                           k: u32,
+                           layout: alloc::alloc::Layout,
+                           best: &mut f64,
+                           round: usize| {
+                let mut alloc = MemoryAllocation::new(layout);
+                let mut memory = alloc.memory();
+                let mut c = vec![0 as Word; la + lb];
+                let t = Instant::now();
+                let _ = match k {
+                    8 => add_signed_product_chunked_8(&mut c, Positive, &a, &b, plan, &mut memory),
+                    3 => add_signed_product_chunked_3_probe(
+                        &mut c,
+                        Positive,
+                        &a,
+                        &b,
+                        plan,
+                        &mut memory,
+                    ),
+                    4 => add_signed_product_chunked_4_probe(
+                        &mut c,
+                        Positive,
+                        &a,
+                        &b,
+                        plan,
+                        &mut memory,
+                    ),
+                    _ => add_signed_product_chunked(&mut c, Positive, &a, &b, plan, &mut memory),
+                };
+                let dt = t.elapsed().as_secs_f64() * 1e3;
+                if round >= 2 {
+                    *best = (*best).min(dt);
+                }
+            };
             for round in 0..10 {
-                for (slot, plan) in [(0usize, &plan2), (1usize, &plan8)] {
-                    let mut alloc = MemoryAllocation::new(layout);
-                    let mut memory = alloc.memory();
-                    let mut c = vec![0 as Word; la + lb];
-                    let t = Instant::now();
-                    let _ = if slot == 0 {
-                        add_signed_product_chunked(&mut c, Positive, &a, &b, plan, &mut memory)
-                    } else {
-                        add_signed_product_chunked_8(&mut c, Positive, &a, &b, plan, &mut memory)
-                    };
-                    let dt = t.elapsed().as_secs_f64() * 1e3;
-                    if round >= 2 {
-                        if slot == 0 {
-                            t2 = t2.min(dt);
-                        } else {
-                            t8 = t8.min(dt);
-                        }
-                    }
+                run(&plan2, 2, layout2, &mut t2, round);
+                run(&plan8, 8, layout8, &mut t8, round);
+                if let (Some(p3), Some(l3)) = (&plan3, layout3) {
+                    run(p3, 3, l3, &mut t3, round);
+                }
+                if let (Some(p4), Some(l4)) = (&plan4, layout4) {
+                    run(p4, 4, l4, &mut t4, round);
                 }
             }
+            let note3 = plan3
+                .map(|p| {
+                    format!(
+                        " | 3p64 W={} L={} {:.1} ms ({:.3}x)",
+                        p.chunk_words,
+                        p.len,
+                        t3,
+                        t3 / t2
+                    )
+                })
+                .unwrap_or_default();
+            let note4 = plan4
+                .map(|p| {
+                    format!(
+                        " | 4p92 W={} L={} {:.1} ms ({:.3}x)",
+                        p.chunk_words,
+                        p.len,
+                        t4,
+                        t4 / t2
+                    )
+                })
+                .unwrap_or_default();
             println!(
-                "{}x{}: 2p W={} L={} {:.1} ms | 8p W={} L={} {:.1} ms ({:.3}x)",
+                "{}x{}: 2p W={} L={} {:.1} ms | 8p W={} L={} {:.1} ms ({:.3}x){}{}",
                 la,
                 lb,
                 plan2.chunk_words,
@@ -2928,7 +2982,9 @@ mod tests {
                 plan8.chunk_words,
                 plan8.len,
                 t8,
-                t8 / t2
+                t8 / t2,
+                note3,
+                note4
             );
         }
 
@@ -3001,6 +3057,368 @@ mod tests {
 
     /// Temporary: dump the chunked planner's decision internals and the
     /// measured cost of tail-sized default-dispatch multiplies (to
+    /// The four-prime 92-bit chunked candidate (probe-only): whole-
+    /// divisor chunks, scoring 4*(1+2F)*transform_mulmods, capacity
+    /// 65166 digits.
+    fn plan_chunked_4_probe(la: usize, lb: usize) -> Option<ChunkedPlan> {
+        if la == 0 || lb == 0 || la < 3 * lb {
+            return None;
+        }
+        let (la64, lb64) = (la as u64, lb as u64);
+        let n = (lb64 * 64 + 91) / 92;
+        if n > four_prime_digit_bound(92) {
+            return None;
+        }
+        let m_base = (2 * lb64 * 64 + 91) / 92;
+        let t_base = m_base.checked_add(n)?.checked_sub(1)?;
+        if t_base > MAX_LEN_POINTS {
+            return None;
+        }
+        let len_max = plan_len(t_base)? as u64;
+        let mut best: Option<(u64, ChunkedPlan)> = None;
+        let mut consider = |len: u64, chunk: u64| -> Option<()> {
+            if chunk < lb64 || chunk > la64 || la64 % chunk != 0 {
+                return None;
+            }
+            let m = (chunk * 64 + 91) / 92;
+            let t = m.checked_add(n)?.checked_sub(1)?;
+            if t > len {
+                return None;
+            }
+            let fulls = la64 / chunk;
+            let score = 4u64
+                .saturating_mul(1u64.saturating_add(2u64.saturating_mul(fulls)))
+                .saturating_mul(transform_mulmods(len as usize));
+            let plan = ChunkedPlan {
+                b: 92,
+                m: m as usize,
+                n: n as usize,
+                t: t as usize,
+                len: len as usize,
+                chunk_words: chunk as usize,
+            };
+            let better = match &best {
+                None => true,
+                Some((bs, bp)) => {
+                    score < *bs || (score == *bs && plan.chunk_words > bp.chunk_words)
+                }
+            };
+            if better {
+                best = Some((score, plan));
+            }
+            Some(())
+        };
+        let mut p2 = 2u64;
+        let mut p3 = 6u64;
+        loop {
+            let len = p2.min(p3);
+            if len > len_max {
+                break;
+            }
+            if len + 1 > n {
+                let cap = (len + 1 - n) * 3;
+                let _ = consider(len, 2 * lb64);
+                let _ = consider(len, cap);
+                let fulls = (la64 + cap - 1) / cap;
+                let _ = consider(len, la64 / fulls);
+            }
+            if p2 == len {
+                p2 *= 2;
+            }
+            if p3 == len {
+                p3 *= 2;
+            }
+        }
+        best.map(|(_, plan)| plan)
+    }
+
+    /// The four-prime chunked executor (probe-only): 92-bit packing, the
+    /// four-prime lane Garner.
+    fn add_signed_product_chunked_4_probe(
+        c: &mut [Word],
+        sign: Sign,
+        a: &[Word],
+        b: &[Word],
+        plan: &ChunkedPlan,
+        memory: &mut Memory<'_>,
+    ) -> SignedWord {
+        debug_assert_eq!(plan.b, 92);
+        if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
+            return 0;
+        }
+        let k = 4usize;
+        let prod_words = plan.chunk_words + b.len();
+        let (b_hat, mut mem) = memory.allocate_slice_fill::<f64>(k * plan.len, 0.0);
+        let (tables, mut mem) = mem.allocate_slice_fill::<f64>(k * 2 * (plan.len - 1), 0.0);
+        let (residues, mut mem) = mem.allocate_slice_fill::<u64>(k * plan.t, 0);
+        let (prod, mut mem) = mem.allocate_slice_fill::<Word>(prod_words, 0);
+        let (work_a, mut mem) = mem.allocate_slice_fill::<f64>(plan.len, 0.0);
+        let mut rest = &mut tables[..];
+        for (pi, field) in FIELDS.iter().enumerate().take(k) {
+            let (fwd, r) = rest.split_at_mut(plan.len - 1);
+            let (inv, r2) = r.split_at_mut(plan.len - 1);
+            rest = r2;
+            transform::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
+            transform::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
+            let b_hat_pi = &mut b_hat[pi * plan.len..(pi + 1) * plan.len];
+            pack_operand(b_hat_pi, b, plan.b, plan.len, *field);
+            transform::forward_with_table(b_hat_pi, plan.len, *field, fwd);
+        }
+        let mut chunk_loop = |c_slice: &mut [Word],
+                              sign: Sign,
+                              a_chunk: &[Word],
+                              _b: &[Word],
+                              _mem: &mut Memory|
+         -> SignedWord {
+            if crate::mul::helpers::is_zero(a_chunk) {
+                return 0;
+            }
+            for (pi, field) in FIELDS.iter().enumerate().take(k) {
+                pack_operand(work_a, a_chunk, plan.b, plan.len, *field);
+                let fwd = &tables[(2 * pi) * (plan.len - 1)..(2 * pi + 1) * (plan.len - 1)];
+                transform::forward_with_table(work_a, plan.len, *field, fwd);
+                let b_hat_pi = &b_hat[pi * plan.len..(pi + 1) * plan.len];
+                transform::pointwise_mul(work_a, b_hat_pi, plan.len, *field);
+                let inv = &tables[(2 * pi + 1) * (plan.len - 1)..(2 * pi + 2) * (plan.len - 1)];
+                transform::inverse_with_table(work_a, plan.len, *field, inv);
+                debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
+                for (kk, slot) in residues[pi * plan.t..(pi + 1) * plan.t]
+                    .iter_mut()
+                    .enumerate()
+                {
+                    *slot = field.to_u64(work_a[kk]);
+                }
+            }
+            prod.fill(0);
+            garner_write_back(residues, plan.t, k, plan.b, prod);
+            add::add_signed_in_place(c_slice, sign, prod)
+        };
+        helpers::add_signed_mul_split_into_chunks(
+            c,
+            sign,
+            a,
+            b,
+            plan.chunk_words,
+            &mut mem,
+            false,
+            &mut chunk_loop,
+        )
+    }
+
+    /// Correctness gate for the probe executor: forced three-prime
+    /// chunked multiplies against schoolbook.
+    #[test]
+    fn test_chunked_3_probe_matches_schoolbook() {
+        let mut state = 0x3c_04_9e_5f_u64.wrapping_mul(3);
+        let mut words = |n: usize| -> Vec<Word> {
+            (0..n)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(7);
+                    state >> 16
+                })
+                .collect()
+        };
+        for &(la, lb) in &[
+            (12usize, 3usize),
+            (24, 6),
+            (600, 100),
+            (1200, 300),
+            (4000, 1000),
+            (12000, 3000),
+            (12000, 4000),
+        ] {
+            let (a, b) = (words(la), words(lb));
+            let plan = plan_chunked_3_probe(la, lb).expect("3p chunked plan");
+            let layout = memory_requirement_chunked_plan(&plan, la, lb);
+            let mut alloc = MemoryAllocation::new(layout);
+            let mut mem = alloc.memory();
+            let mut c = vec![0 as Word; la + lb];
+            let carry =
+                add_signed_product_chunked_3_probe(&mut c, Sign::Positive, &a, &b, &plan, &mut mem);
+            assert_eq!(carry, 0, "3p chunked {la}x{lb}");
+            let expected = schoolbook_mul(&a, &b);
+            assert_eq!(c, words_from_digits(&expected), "3p chunked {la}x{lb}");
+        }
+        // four-prime chunked (92-bit) correctness
+        for &(la, lb) in &[(12usize, 3usize), (600, 100), (4000, 1000), (12000, 4000)] {
+            let (a, b) = (words(la), words(lb));
+            let plan = plan_chunked_4_probe(la, lb).expect("4p chunked plan");
+            let layout = memory_requirement_chunked_plan(&plan, la, lb);
+            let mut alloc = MemoryAllocation::new(layout);
+            let mut mem = alloc.memory();
+            let mut c = vec![0 as Word; la + lb];
+            let carry =
+                add_signed_product_chunked_4_probe(&mut c, Sign::Positive, &a, &b, &plan, &mut mem);
+            assert_eq!(carry, 0, "4p chunked {la}x{lb}");
+            assert_eq!(c, words_from_digits(&schoolbook_mul(&a, &b)), "4p chunked {la}x{lb}");
+        }
+        // all-ones operands (coefficient carry chains)
+        let ones = vec![Word::MAX; 1200];
+        let small_ones = vec![Word::MAX; 300];
+        let plan = plan_chunked_3_probe(1200, 300).expect("plan");
+        let layout = memory_requirement_chunked_plan(&plan, 1200, 300);
+        let mut alloc = MemoryAllocation::new(layout);
+        let mut mem = alloc.memory();
+        let mut c = vec![0 as Word; 1500];
+        let _ = add_signed_product_chunked_3_probe(
+            &mut c,
+            Sign::Positive,
+            &ones,
+            &small_ones,
+            &plan,
+            &mut mem,
+        );
+        assert_eq!(c, words_from_digits(&schoolbook_mul(&ones, &small_ones)));
+    }
+
+    /// The three-prime whole-word chunked candidate (probe-only): the
+    /// 8x192 chunked planner's twin at b = 64 — whole-divisor chunks,
+    /// scoring 3*(1+2F)*transform_mulmods, capacity ~2^150.
+    fn plan_chunked_3_probe(la: usize, lb: usize) -> Option<ChunkedPlan> {
+        if la == 0 || lb == 0 || la < 3 * lb {
+            return None;
+        }
+        let (la64, lb64) = (la as u64, lb as u64);
+        let n = lb64;
+        if n > three_prime_coeff_bound() {
+            return None;
+        }
+        let m_base = 2 * lb64;
+        let t_base = m_base.checked_add(n)?.checked_sub(1)?;
+        if t_base > MAX_LEN_POINTS {
+            return None;
+        }
+        let len_max = plan_len(t_base)? as u64;
+        let mut best: Option<(u64, ChunkedPlan)> = None;
+        let mut consider = |len: u64, chunk: u64| -> Option<()> {
+            if chunk < lb64 || chunk > la64 || la64 % chunk != 0 {
+                return None;
+            }
+            let m = chunk;
+            let t = m.checked_add(n)?.checked_sub(1)?;
+            if t > len {
+                return None;
+            }
+            let fulls = la64 / chunk;
+            let score = 3u64
+                .saturating_mul(1u64.saturating_add(2u64.saturating_mul(fulls)))
+                .saturating_mul(transform_mulmods(len as usize));
+            let plan = ChunkedPlan {
+                b: 64,
+                m: m as usize,
+                n: n as usize,
+                t: t as usize,
+                len: len as usize,
+                chunk_words: chunk as usize,
+            };
+            let better = match &best {
+                None => true,
+                Some((bs, bp)) => {
+                    score < *bs || (score == *bs && plan.chunk_words > bp.chunk_words)
+                }
+            };
+            if better {
+                best = Some((score, plan));
+            }
+            Some(())
+        };
+        let mut p2 = 2u64;
+        let mut p3 = 6u64;
+        loop {
+            let len = p2.min(p3);
+            if len > len_max {
+                break;
+            }
+            if len + 1 > n {
+                let cap = len + 1 - n;
+                let _ = consider(len, 2 * lb64);
+                let _ = consider(len, cap);
+                let fulls = (la64 + cap - 1) / cap;
+                let _ = consider(len, la64 / fulls);
+            }
+            if p2 == len {
+                p2 *= 2;
+            }
+            if p3 == len {
+                p3 *= 2;
+            }
+        }
+        best.map(|(_, plan)| plan)
+    }
+
+    /// The three-prime chunked executor (probe-only): the eight-prime
+    /// one's twin at k = 3 with whole-word packing and the lane Garner.
+    fn add_signed_product_chunked_3_probe(
+        c: &mut [Word],
+        sign: Sign,
+        a: &[Word],
+        b: &[Word],
+        plan: &ChunkedPlan,
+        memory: &mut Memory<'_>,
+    ) -> SignedWord {
+        debug_assert_eq!(plan.b, 64);
+        if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
+            return 0;
+        }
+        let k = 3usize;
+        let prod_words = plan.chunk_words + b.len();
+        let (b_hat, mut mem) = memory.allocate_slice_fill::<f64>(k * plan.len, 0.0);
+        let (tables, mut mem) = mem.allocate_slice_fill::<f64>(k * 2 * (plan.len - 1), 0.0);
+        let (residues, mut mem) = mem.allocate_slice_fill::<u64>(k * plan.t, 0);
+        let (prod, mut mem) = mem.allocate_slice_fill::<Word>(prod_words, 0);
+        let (work_a, mut mem) = mem.allocate_slice_fill::<f64>(plan.len, 0.0);
+        let mut rest = &mut tables[..];
+        for (pi, field) in FIELDS.iter().enumerate().take(k) {
+            let (fwd, r) = rest.split_at_mut(plan.len - 1);
+            let (inv, r2) = r.split_at_mut(plan.len - 1);
+            rest = r2;
+            transform::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
+            transform::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
+            let b_hat_pi = &mut b_hat[pi * plan.len..(pi + 1) * plan.len];
+            pack_operand(b_hat_pi, b, plan.b, plan.len, *field);
+            transform::forward_with_table(b_hat_pi, plan.len, *field, fwd);
+        }
+        let mut chunk_loop = |c_slice: &mut [Word],
+                              sign: Sign,
+                              a_chunk: &[Word],
+                              _b: &[Word],
+                              _mem: &mut Memory|
+         -> SignedWord {
+            if crate::mul::helpers::is_zero(a_chunk) {
+                return 0;
+            }
+            for (pi, field) in FIELDS.iter().enumerate().take(k) {
+                pack_operand(work_a, a_chunk, plan.b, plan.len, *field);
+                let fwd = &tables[(2 * pi) * (plan.len - 1)..(2 * pi + 1) * (plan.len - 1)];
+                transform::forward_with_table(work_a, plan.len, *field, fwd);
+                let b_hat_pi = &b_hat[pi * plan.len..(pi + 1) * plan.len];
+                transform::pointwise_mul(work_a, b_hat_pi, plan.len, *field);
+                let inv = &tables[(2 * pi + 1) * (plan.len - 1)..(2 * pi + 2) * (plan.len - 1)];
+                transform::inverse_with_table(work_a, plan.len, *field, inv);
+                debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
+                for (kk, slot) in residues[pi * plan.t..(pi + 1) * plan.t]
+                    .iter_mut()
+                    .enumerate()
+                {
+                    *slot = field.to_u64(work_a[kk]);
+                }
+            }
+            prod.fill(0);
+            garner_write_back(residues, plan.t, k, plan.b, prod);
+            add::add_signed_in_place(c_slice, sign, prod)
+        };
+        helpers::add_signed_mul_split_into_chunks(
+            c,
+            sign,
+            a,
+            b,
+            plan.chunk_words,
+            &mut mem,
+            false,
+            &mut chunk_loop,
+        )
+    }
+
     /// Temporary plan dump for the recalibration verification.
 
     fn run_mul_3p(a: &[Word], b: &[Word]) -> Vec<Word> {
