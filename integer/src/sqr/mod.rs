@@ -239,9 +239,9 @@ pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
         // the exact budget at the top ladder length
         best = memory::max_layout(
             best,
-            memory_requirement_exact(max_len.min(crate::mul::threshold::ss())),
+            memory_requirement_exact(max_len.min(crate::mul::threshold::ss().saturating_sub(1))),
         );
-        // the SS engine claims every length above the threshold; its own
+        // the SS engine claims every length from the threshold up; its own
         // (single-spectrum) envelope bounds the whole band
         best = memory::max_layout(
             best,

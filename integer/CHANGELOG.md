@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Fixed
+- Cover the last Toom square before the SS threshold and the four-prime
+  whole-word FMA-NTT fallback in scratch bounds. Chunked products reuse
+  their spectrum storage for the tail and reserve only reachable chunk sizes.
 - Keep the cyclic product parameters of a prepared divisor across SS tuning
   changes and exclude zero padding when folding wide residues. This fixes
   incorrect remainders and a slice panic with `DASHU_SS_FORCE`.

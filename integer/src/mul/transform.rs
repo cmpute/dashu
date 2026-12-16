@@ -230,34 +230,14 @@ pub(crate) fn memory_requirement(plan: &TransformPlan, a: usize, b: usize, op: O
 /// product shape with total length `<= total_cap` and smaller side `<=
 /// smaller_cap`.
 ///
-/// `include_chunked_fma = false` suppresses the chunked FMA arm: the
-/// chunked FMA envelope's own tail bound needs a chunk-free level, and
-/// every shape bounded by the SS chunked pipeline's tail call sits below
-/// the 2:1 ratio where no chunked backend is reachable, so suppressing
-/// there is exact rather than approximate.
-pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma: bool) -> Layout {
-    // The flag only gates the FMA chunked arm; without the engine there
-    // is nothing to gate.
-    let _ = include_chunked_fma;
+/// Full chunks release their spectra before the tail. The caller bounds
+/// all tail shapes under the original caps.
+pub(crate) fn envelope(total_cap: usize, smaller_cap: usize) -> Layout {
     let cap = smaller_cap.min(total_cap / 2);
     let mut best = memory::zero_layout();
 
-    // The SS FFT: every shape above its threshold — balanced shapes in one
-    // transform, chunked shapes with the short operand's spectrum kept
-    // prepared while the chunk pipelines and the final tail re-dispatch
-    // run, so the chunked bound adds the envelope of the tail shapes (every
-    // shape inside that envelope has a total below twice its smaller side,
-    // where no chunked backend is reachable).
     if cap >= threshold::ss() {
-        let mut transform = ss::memory_requirement_up_to(total_cap, Op::Mul);
-        let chunked_cap = cap.min(total_cap / (CHUNKING_RATIO + 1));
-        if chunked_cap > threshold::ss() {
-            transform = memory::add_layout(
-                transform,
-                super::memory_chain_budget_envelope_without_chunked(2 * chunked_cap, chunked_cap),
-            );
-        }
-        best = memory::max_layout(best, transform);
+        best = ss::memory_requirement_up_to(total_cap, Op::Mul);
     }
     #[cfg(all(
         feature = "fma-ntt",
@@ -273,7 +253,7 @@ pub(crate) fn envelope(total_cap: usize, smaller_cap: usize, include_chunked_fma
         ))
     ))]
     {
-        best = memory::max_layout(best, fma::envelope(total_cap, cap, include_chunked_fma));
+        best = memory::max_layout(best, fma::envelope(total_cap, cap));
     }
     best
 }
@@ -317,8 +297,10 @@ mod fma {
     /// it takes a shape only where its whole-pipeline time
     /// ([`pipeline_time`]) undercuts the pipeline picked above by a margin.
     pub(super) fn candidate(a: usize, b: usize, op: Op) -> Option<fma_ntt::FmaPlan> {
-        if let Some(plan) = chunked_candidate(a, b) {
-            return Some(fma_ntt::FmaPlan::Chunked(plan));
+        if op == Op::Mul {
+            if let Some(plan) = chunked_candidate(a, b) {
+                return Some(fma_ntt::FmaPlan::Chunked(plan));
+            }
         }
         let mut best = balanced_candidate(a, b, op);
         // Multiplication only: the squaring table is not calibrated for it.
@@ -497,7 +479,7 @@ mod fma {
 
     /// Scratch envelope of the engine over every product shape with total
     /// length `<= total_cap` and smaller side `<= cap`.
-    pub(super) fn envelope(total_cap: usize, cap: usize, include_chunked: bool) -> Layout {
+    pub(super) fn envelope(total_cap: usize, cap: usize) -> Layout {
         // Any balanced shape within the caps whose smaller side reaches the
         // lowest (runtime-tunable) FMA-NTT threshold — the band,
         // balanced/low-utilization and squaring windows each carry one —
@@ -506,9 +488,7 @@ mod fma {
         // monotone in the total cap, so it dominates every such outcome;
         // below the lowest threshold no window can claim a shape, so the
         // gate takes the minimum across the seven (the three-, four- and
-        // eight-prime windows' plans are covered by the same envelope:
-        // their residue count per input bit stays below the narrowest-digit
-        // bound the envelope sizes for): tuning any one threshold up must
+        // eight-prime windows share the same envelope). Raising one floor must
         // not strand a routed shape without budget.
         let fma_min = threshold::fma_ntt_mul()
             .min(threshold::fma_ntt_balanced())
@@ -521,15 +501,10 @@ mod fma {
         if cap >= fma_min {
             best = fma_ntt::memory_requirement_envelope(total_cap);
         }
-        // Chunked shapes are top-level-only and chain-budgeted, but
-        // division and GCD recursions can reach them through envelopes
-        // too. The chunked window opens at the lower of its two floors:
-        // the eight-prime candidate stands alone against the ladder below
-        // the two-prime pipeline's.
-        if include_chunked
-            && cap >= threshold::fma_ntt_chunked().min(threshold::fma_ntt_eight_prime())
-        {
-            best = memory::max_layout(best, fma_ntt::memory_requirement_chunked_envelope(cap));
+        // A chunked shape needs a >= CHUNKING_RATIO * b and a + b <= total_cap.
+        let short = cap.min(total_cap / (super::CHUNKING_RATIO + 1));
+        if short >= threshold::fma_ntt_chunked().min(threshold::fma_ntt_eight_prime()) {
+            best = memory::max_layout(best, fma_ntt::memory_requirement_chunked_envelope(short));
         }
         best
     }
@@ -767,6 +742,17 @@ mod fma {
         use super::super::{candidate as tier_candidate, TransformPlan};
         use super::*;
         use fma_ntt::FmaPlan;
+
+        #[test]
+        fn test_chunked_envelope_requires_reachable_short_side() {
+            // At total 2000, any 3:1 product has short side <= 500,
+            // below both chunking floors.
+            assert_eq!(envelope(2000, 1000), fma_ntt::memory_requirement_envelope(2000));
+            let plan = chunked_candidate(2400, 800).unwrap();
+            let exact = fma_ntt::memory_requirement_chunked_plan(&plan, 2400, 800);
+            assert!(envelope(3200, 1600).size() >= exact.size());
+            assert!(!matches!(candidate(2400, 800, Op::Sqr), Some(FmaPlan::Chunked(_))));
+        }
 
         /// The shape windows of the two FMA-NTT engine predicates, at the
         /// default thresholds. Each case mirrors a row of the M1 benchmark

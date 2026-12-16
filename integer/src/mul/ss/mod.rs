@@ -9,8 +9,8 @@
 //!
 //! Pipeline: split each operand into `K = 2^k` blocks of `m` words, evaluate
 //! both spectra at the `K`-th roots of unity of `Z/(2^N+1)`, multiply the
-//! spectra pointwise modulo `2^N+1` (each product re-enters the regular
-//! multiplication dispatcher — Toom ladders or a recursive FFT serve it),
+//! spectra pointwise modulo `2^N+1` using the multiplication kernels
+//! below the transform tier,
 //! inverse-transform, recover the signed negacyclic coefficients (each
 //! differs from its residue by at most one subtraction of `2^N+1`), and
 //! accumulate them at their word offsets into the two's-complement product.
@@ -519,28 +519,23 @@ pub(crate) fn add_signed_mul_chunked(
         transform::forward_transform(b_t, &p, tmp, unit);
     }
 
-    // Every chunk runs its own pipeline over the same scratch (the
-    // allocator's region restarts between sibling calls), so the budget is
-    // the spectrum above plus one pipeline plus the tail (see
-    // [`memory_requirement_chunked`]). The helper's tail re-dispatches
-    // through the regular dispatcher.
-    let b_t = &*b_t;
-    helpers::add_signed_mul_split_into_chunks(
-        c,
+    // Let the tail reuse the spectrum storage once all full chunks finish.
+    let full = a.len() - a.len() % chunk_len;
+    let carry = helpers::add_signed_mul_split_into_chunks(
+        &mut c[..full + b.len()],
         sign,
-        a,
+        &a[..full],
         b,
         chunk_len,
         &mut mem,
         false,
         |c_slice, sign, a_chunk, _b, mem| mul_with_spectrum(c_slice, sign, a_chunk, b_t, &p, mem),
-    )
+    );
+    helpers::add_signed_mul_tail(&mut c[full..], sign, &a[full..], b, carry, memory, false)
 }
 
-/// Scratch for one chunked multiplication of the exact operands (`a_len ≥
-/// b_len ≥ the SS threshold`): the short operand's spectrum stays prepared
-/// while every chunk pipeline — and the final tail re-dispatch, which runs
-/// through the regular dispatcher — consumes the remaining scratch.
+/// The full chunks (including the shared spectrum) and the remaining
+/// tail use the same region in successive phases.
 pub(crate) fn memory_requirement_chunked(a_len: usize, b_len: usize) -> Layout {
     debug_assert!(a_len >= b_len);
     let chunk_len = 2 * b_len;
@@ -549,12 +544,12 @@ pub(crate) fn memory_requirement_chunked(a_len: usize, b_len: usize) -> Layout {
     if tail == 0 {
         return own;
     }
-    memory::add_layout(own, mul::memory_chain_budget(b_len.max(tail), b_len.min(tail)))
+    memory::max_layout(own, mul::memory_chain_budget(b_len.max(tail), b_len.min(tail)))
 }
 
 /// Whether a fixed operand of `n` words earns a prepared spectrum
 /// ([`PackedOperand`]) for its repeated products: only where the per-call
-/// product would reach this backend, i.e. with `n` above [`threshold::ss`]
+/// product would reach this backend, i.e. with `n` at or above [`threshold::ss`]
 /// words.
 ///
 /// A kernel handed a prepared operand runs the pipeline directly, past the
@@ -562,7 +557,7 @@ pub(crate) fn memory_requirement_chunked(a_len: usize, b_len: usize) -> Layout {
 /// which the windowed kernels' budgets have to cover the prepared
 /// pipeline's scratch ([`memory_requirement_prepared`]).
 pub(crate) fn packs(n: usize) -> bool {
-    n > threshold::ss()
+    n >= threshold::ss()
 }
 
 /// An operand pre-transformed for repeated products against varying sides of
@@ -1208,7 +1203,7 @@ mod tests {
         let ss = threshold::ss();
         let mut lens: Vec<usize> = (ss..ss + 6_000).collect();
         lens.extend((ss + 6_000..ss + 60_000).step_by(13));
-        let mut widest = 0;
+        let mut widest = sqr::memory_requirement_exact(ss - 1).size();
         for len in lens {
             let need = memory_requirement_sqr(len).size();
             widest = widest.max(need);

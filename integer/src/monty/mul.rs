@@ -793,8 +793,7 @@ mod tests {
     fn test_prepared_spectra_engagement() {
         let fft_threshold = crate::mul::threshold::ss();
         let mut words_list = alloc::vec![3usize, 40, 400, 4200];
-        // The pack gate is strict (the dispatcher's cut): the boundary itself must
-        // not pack, one word above it must.
+        // The first length dispatched to SS is also eligible for packing.
         if fft_threshold < 100_000 {
             words_list.extend([fft_threshold - 1, fft_threshold, fft_threshold + 1]);
         }
@@ -808,7 +807,11 @@ mod tests {
                         r.prepared_neg_mod_inv.is_some() && r.prepared_modulus.is_some()
                     };
                     assert!(!packed(plain), "{words}-word ring without the request");
-                    assert_eq!(packed(requested), words > fft_threshold, "{words}-word ring");
+                    assert_eq!(
+                        packed(requested),
+                        words >= fft_threshold && words >= threshold::redc_mul_low(),
+                        "{words}-word ring"
+                    );
                 }
                 _ => unreachable!("a multi-word modulus must select the large representation"),
             }

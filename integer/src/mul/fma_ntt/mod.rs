@@ -491,15 +491,10 @@ pub(crate) fn memory_requirement_plan(plan: &Plan, total_words: usize) -> Layout
 /// `ceil(x) + ceil(y) - 1 <= ceil(x + y)`; the transform length is taken as
 /// the next power of two above `t` (an actual plan may pick the shorter
 /// mixed-radix length, which this bound safely overestimates), capped like
-/// any plan. The bound is sized for the two-prime layout the planner
-/// selects; the wider pipelines carry more residues per coefficient but
-/// fewer coefficients (at most `3/64`, `4/92` and `8/192` of the input bits
-/// in residues against the bound's `2/40`), so their residue
-/// arrays fit `2 * t_cap` too (down to a 15-word total; below that the
-/// slack covers the few words of difference). Monotone in `total_cap`, so
-/// it also bounds the tail shapes that recursive chunked callers may
-/// re-dispatch into this backend. A square needs strictly less than the
-/// multiplication layout, so the bound covers both operations.
+/// any plan. For a total of N >= 2 words, 4N residues cover every
+/// packing, including the four-prime fallback to whole words. Two primes
+/// need at most 2·ceil(64N/40), three or four at most 4N, and eight at
+/// most 8·ceil(N/3) <= 4N. Each work array has at most `len_cap` lanes.
 pub(crate) fn memory_requirement_envelope(total_cap: usize) -> Layout {
     // u128 so that even a `usize::MAX` cap cannot overflow the bit count;
     // the saturating conversion happens before the clamp, never after it.
@@ -509,7 +504,8 @@ pub(crate) fn memory_requirement_envelope(total_cap: usize) -> Layout {
         .min(MAX_LEN_POINTS);
     let len_cap = t_cap.max(2).next_power_of_two().min(MAX_LEN_POINTS);
     let lane_words = mem::size_of::<f64>() / mem::size_of::<Word>();
-    let total_words = total_cap + 2 * t_cap as usize + 3 * len_cap as usize * lane_words + 64;
+    let residues = total_cap.saturating_mul(4).min(8 * MAX_LEN_POINTS as usize);
+    let total_words = total_cap + residues + 3 * len_cap as usize * lane_words + 64;
     memory::array_layout::<Word>(total_words)
 }
 
@@ -888,12 +884,8 @@ impl FmaPlan {
     }
 }
 
-/// Exact scratch budget of one [`add_signed_product_chunked`] call with
-/// this shape: the long-lived spectra and the persistent stage twiddle
-/// tables (both primes' b-hat plus a forward/inverse table pair), the
-/// per-chunk residues, product and work array, plus the tail re-dispatch
-/// budget (the chunk loop's tail re-enters the ladder while the spectra
-/// stay alive, so it adds up).
+/// The spectra, stage tables and work arrays are dead when a partial
+/// last chunk re-enters the dispatcher. Only the larger phase must fit.
 pub(crate) fn memory_requirement_chunked_plan(plan: &ChunkedPlan, la: usize, lb: usize) -> Layout {
     // f64 and u64 slices both occupy one Word per element at 64-bit words.
     let lane_words = mem::size_of::<f64>() / mem::size_of::<Word>();
@@ -915,81 +907,30 @@ pub(crate) fn memory_requirement_chunked_plan(plan: &ChunkedPlan, la: usize, lb:
     // integer NTT's chunk loop (see `add_signed_mul_split_into_chunks`).
     let (ta, tb) = if tail >= lb { (tail, lb) } else { (lb, tail) };
     let tail_layout = super::memory_chain_budget(ta, tb);
-    memory::add_layout(own, tail_layout)
+    memory::max_layout(own, tail_layout)
 }
 
-/// Monotone upper bound of [`memory_requirement_chunked_plan`] over every
-/// chunked shape with smaller operand `<= smaller_cap` words (the bound is
-/// independent of the total).
-///
-/// Every plan at this smaller side has `len <= len_cap` (the largest
-/// candidate length is the `2 * smaller` chunk's convolution at the
-/// narrowest digit width — the candidate lengths never exceed it) and
-/// `chunk_words <= cc`: a chunk of `w` words needs
-/// `ceil(64 w / b) + n - 1 <= len` points at digit width `b <= 45`, so
-/// `w <= (len_cap + 1) * 45 / 64`. Both bounds depend only on the smaller
-/// side, so the envelope is independent of (and monotone in) the total.
-///
-/// The tail `(ta, tb)` re-dispatches through the ladder with
-/// `ta < cc, tb <= smaller_cap`. When `ta < 3 * smaller_cap` the
-/// dispatcher cannot re-enter the chunked backend (`is_chunked` is false),
-/// so a chunk-free chain envelope bounds it. When
-/// `ta >= 3 * smaller_cap`, the nested chunked plan obeys the same
-/// `len_cap`/`cc` bounds and its own tail is again below
-/// `3 * smaller_cap`: a nested tail that large would need
-/// `ta >= chunk + 3 * smaller_cap > cc + 3 * smaller_cap`, past the chunk
-/// bound (the planner only picks `chunk < la`, so `ta mod chunk` subtracts
-/// at least one full chunk). One nested plan's own budget plus the
-/// chunk-free envelope therefore dominates either case, and level 0's own
-/// budget is alive through both, giving `own + (own + plain)`.
-///
-/// The eight-prime chunked plans (192-bit digits, whole-divisor chunks, no
-/// tail) are bounded alongside: their candidate lengths stop at the plan
-/// length of the `2 * smaller` chunk's convolution — at most
-/// `ceil(2 * smaller / 3) + ceil(smaller / 3)` digits, three words each —
-/// and their own budget is `25 * len - 16` lanes (spectra, stage tables
-/// and the work array over eight primes) plus `8 * t` residues and the
-/// chunk product (`chunk + smaller`, with `chunk <= 3 * len`), so the
-/// larger of the two pipelines' bounds covers every plan. Such a plan
-/// leaves no tail, so it can only ever be the last level: a two-prime
-/// plan's tail (bounded as above) may re-enter as an eight-prime plan, never
-/// the reverse.
+/// Scratch for the full chunks at any short side up to `smaller_cap`.
+/// The transform tier bounds the tail separately under the same total
+/// and short-side caps. Each candidate length is at most the transform
+/// length for a chunk twice the short side. A chunk can use the full
+/// capacity of that transform, including the padding above its base size.
 pub(crate) fn memory_requirement_chunked_envelope(smaller_cap: usize) -> Layout {
-    let word_bits = u64::from(Word::BITS);
-    let bits_cap = smaller_cap as u128 * 3 * u128::from(word_bits);
-    let t_cap = u64::try_from((bits_cap + 39) / 40)
-        .unwrap_or(u64::MAX)
-        .min(MAX_LEN_POINTS);
-    let len_cap = t_cap.max(2).next_power_of_two().min(MAX_LEN_POINTS);
-    let cc = u64::try_from(
-        u128::from(len_cap.saturating_add(1)) * u128::from(MAX_DIGIT_BITS_TWO_PRIME)
-            / u128::from(word_bits),
+    let short_bits = smaller_cap as u128 * u128::from(Word::BITS);
+    let bound = |k: usize, bits: u128, max_bits: u128| {
+        // ceil(2x) + ceil(x) - 1 <= ceil(3x).
+        let t = ((3 * short_bits + bits - 1) / bits).min(u128::from(MAX_LEN_POINTS));
+        let len = plan_len(t as u64).unwrap();
+        // At most len digits and k*len residues. The short operand
+        // consumes at least one digit, so the chunk fits in len digits.
+        let chunk = (len as u128 * max_bits / u128::from(Word::BITS)) as usize;
+        let words = k * len + 2 * k * (len - 1) + len + k * len + chunk + smaller_cap + 64;
+        memory::array_layout::<Word>(words)
+    };
+    memory::max_layout(
+        bound(2, MIN_DIGIT_BITS.into(), MAX_DIGIT_BITS_TWO_PRIME.into()),
+        bound(8, 192, 192),
     )
-    .unwrap_or(u64::MAX);
-    let lane_words = mem::size_of::<f64>() / mem::size_of::<Word>();
-    // f64: b-hat (2*len) + stage tables (4*len) + work array (len);
-    // u64: residues (2*t), the chunk product (chunk + smaller), slack.
-    let own_words = (2 * len_cap + 4 * len_cap + len_cap) as usize * lane_words
-        + t_cap as usize * 2
-        + (cc.saturating_add(smaller_cap as u64)) as usize
-        + 64;
-    let own = memory::array_layout::<Word>(own_words);
-    // The eight-prime plans' own budget under the length bound above
-    // (`8 * t + 3 * len <= 11 * len`: `t <= len`). The saturating
-    // conversions keep a `usize::MAX` cap from overflowing.
-    let short_bits = smaller_cap as u128 * u128::from(word_bits);
-    let t8_cap = u64::try_from((2 * short_bits + 191) / 192 + (short_bits + 191) / 192)
-        .unwrap_or(u64::MAX)
-        .min(MAX_LEN_POINTS);
-    let len8_cap = plan_len(t8_cap).map_or(MAX_LEN_POINTS, |len| len as u64);
-    let own8_words =
-        (25 * len8_cap.saturating_sub(16) + 11 * len8_cap) as usize * lane_words + smaller_cap + 64;
-    let own = memory::max_layout(own, memory::array_layout::<Word>(own8_words));
-    let plain = super::memory_chain_budget_envelope_without_chunked(
-        usize::try_from(cc.saturating_add(smaller_cap as u64)).unwrap_or(usize::MAX),
-        smaller_cap,
-    );
-    memory::add_layout(own, memory::add_layout(own, plain))
 }
 
 /// `c += sign * a * b` under the given chunked plan (`a >= 2 * b` words as
@@ -1057,11 +998,11 @@ pub(crate) fn add_signed_product_chunked(
     // Each chunk's product is reconstructed into the fresh per-chunk `prod`
     // at local bit offsets and accumulated into the callback's `c_slice`,
     // which the split helper already positions at the chunk's stride.
-    let mut chunk_loop = |c_slice: &mut [Word],
-                          sign: Sign,
-                          a_chunk: &[Word],
-                          _b: &[Word],
-                          _mem: &mut Memory|
+    let chunk_loop = |c_slice: &mut [Word],
+                      sign: Sign,
+                      a_chunk: &[Word],
+                      _b: &[Word],
+                      _mem: &mut Memory|
      -> SignedWord {
         if crate::mul::helpers::is_zero(a_chunk) {
             return 0;
@@ -1089,16 +1030,20 @@ pub(crate) fn add_signed_product_chunked(
         garner_write_back(residues, plan.t, 2, plan.b, prod);
         add::add_signed_in_place(c_slice, sign, prod)
     };
-    helpers::add_signed_mul_split_into_chunks(
-        c,
+    // The tail may itself choose a chunked transform. Let it reuse
+    // the storage of the full chunks, including their spectra.
+    let full = a.len() - a.len() % plan.chunk_words;
+    let carry = helpers::add_signed_mul_split_into_chunks(
+        &mut c[..full + b.len()],
         sign,
-        a,
+        &a[..full],
         b,
         plan.chunk_words,
         &mut mem,
         false,
-        &mut chunk_loop,
-    )
+        chunk_loop,
+    );
+    helpers::add_signed_mul_tail(&mut c[full..], sign, &a[full..], b, carry, memory, false)
 }
 
 /// `c += sign * a * b` under an eight-prime chunked plan (`a >= 3 * b`
@@ -2295,6 +2240,31 @@ mod tests {
     }
 
     #[test]
+    fn test_chunked_tail_reuses_scratch() {
+        // Three full chunks and a 90-word tail. Start at -1 and add
+        // (B^600 - 1)(B^100 - 1), then subtract the same product.
+        let plan = plan_chunked(600, 100).unwrap();
+        assert_eq!(600 % plan.chunk_words, 90);
+        let layout = memory_requirement_chunked_plan(&plan, 600, 100);
+        assert_eq!(layout, memory_requirement_chunked_plan(&plan, 510, 100));
+        let mut alloc = MemoryAllocation::new(layout);
+        let a = [Word::MAX; 600];
+        let b = [Word::MAX; 100];
+        let mut c = [Word::MAX; 700];
+        let carry =
+            add_signed_product_chunked(&mut c, Sign::Positive, &a, &b, &plan, &mut alloc.memory());
+        assert_eq!(carry, 1);
+        assert!(c[..100].iter().all(|&w| w == 0));
+        assert!(c[100..600].iter().all(|&w| w == Word::MAX));
+        assert_eq!(c[600], Word::MAX - 1);
+        assert!(c[601..].iter().all(|&w| w == Word::MAX));
+        let borrow =
+            add_signed_product_chunked(&mut c, Sign::Negative, &a, &b, &plan, &mut alloc.memory());
+        assert_eq!(borrow, -1);
+        assert_eq!(c, [Word::MAX; 700]);
+    }
+
+    #[test]
     fn test_chunked_budget_is_exact() {
         // Allocating exactly the budgeted scratch must succeed for every
         // swept shape, including non-zero tails of every size class.
@@ -2536,6 +2506,19 @@ mod tests {
             assert_eq!(carry, 0);
             assert_eq!(c, words_from_digits(&schoolbook_mul(&a, &b)));
         }
+    }
+
+    #[test]
+    fn test_whole_word_fallback_envelope() {
+        // Layout only. This reaches the transform length limit without
+        // allocating the operands or the scratch.
+        let n = 1usize << 31;
+        let plan = plan_four_prime(n, n, Op::Mul).unwrap();
+        assert_eq!((plan.k, plan.b), (4, 64));
+        assert!(
+            memory_requirement_plan(&plan, 2 * n).size()
+                <= memory_requirement_envelope(2 * n).size()
+        );
     }
 
     #[test]

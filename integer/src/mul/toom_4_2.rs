@@ -26,7 +26,7 @@ use alloc::alloc::Layout;
 pub const MIN_LEN: usize = 32;
 
 /// Exact budget for one Toom-4x2 invocation at (a, b), including the
-/// recursive products' own dispatcher chains. The level peak is 24n + 40
+/// recursive products' own dispatcher chains. The level peak is 18n + 64
 /// (main-chain buffers plus the largest scoped phase); the recursive
 /// products are balanced and dispatch to the Toom-3/Toom-4 ladders, so the
 /// children are accounted through the dispatcher's chain model rather than
@@ -131,7 +131,13 @@ pub fn add_signed_mul(
 
     // Evaluate at 0: V(0) = x0 * y0 (z0).
     let (v0, mut memory) = memory.allocate_slice_fill(2 * n, 0);
-    debug_assert_zero!(mul::add_signed_mul_same_len(&mut v0[..], Positive, x0, y0, &mut memory));
+    debug_assert_zero!(mul::add_signed_mul_same_len_below_fft(
+        &mut v0[..],
+        Positive,
+        x0,
+        y0,
+        &mut memory
+    ));
 
     // Evaluate at inf: V(inf) = x3 * y1 (z4).
     let (vinf, mut memory) = memory.allocate_slice_fill(s + t, 0);
