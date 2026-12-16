@@ -167,16 +167,19 @@ fn division_layout(ns_len: usize, d_len: usize, i_len: usize, wrap: Option<usize
     let q_len = ns_len - d_len;
     let top = q_len % i_len;
     let product_words = block_product_words(i_len, d_len, wrap);
-    let mut mul_layout = memory::max_layout(
-        mul::memory_requirement_exact(2 * i_len, i_len),
-        mul::memory_requirement_exact(d_len + i_len, i_len),
-    );
-    if let Some(wrap) = wrap {
-        mul_layout = memory::max_layout(mul_layout, mul::ss::wrapped_memory_requirement(wrap));
-    }
-    if top != 0 {
-        mul_layout =
-            memory::max_layout(mul_layout, mul::memory_requirement_exact(d_len + top, top));
+    // Each block first estimates the quotient and then multiplies it by
+    // the divisor. A shorter estimate can select a wider transform.
+    let block_layout = |len| {
+        let estimate = mul::memory_requirement_exact(2 * len, len);
+        let product = match wrap {
+            Some(w) if w < d_len + len => mul::ss::wrapped_memory_requirement(w),
+            _ => mul::memory_requirement_exact(d_len + len, len),
+        };
+        memory::max_layout(estimate, product)
+    };
+    let mut mul_layout = block_layout(q_len.min(i_len));
+    if q_len > i_len && top != 0 {
+        mul_layout = memory::max_layout(mul_layout, block_layout(top));
     }
     memory::add_layout(
         memory::array_layout::<Word>(ns_len + (q_len + 1) + d_len + product_words),

@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Fixed
+- Budget both products of a short final reciprocal-division block. A shorter
+  quotient estimate can select a larger FMA-NTT and exhaust the scratch
+  space of `ConstDivisor::new_with_reciprocal`.
 - With the FMA-NTT engine, a product in the Toom-4x2 band (1.5:1 to
   2.5:1) past the band kernel's edge could fall through every window of
   the transform tier and land on the Toom-4 ladder, whose recursion never
