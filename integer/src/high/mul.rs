@@ -209,14 +209,13 @@ pub(crate) fn mul_high_into(
             // (the top level of a block reduction): its transform replaces
             // the per-call transform of `ap[l..]`.
             Some(p) if p.b_len() == k && p.a_len() == k => {
-                let carry = mul::ss::add_signed_mul_same_len_with_prepared(
+                debug_assert_zero!(mul::ss::add_signed_mul_same_len_with_prepared(
                     block,
                     Positive,
                     &bp[l..],
                     p,
                     &mut block_memory,
-                );
-                debug_assert!(carry == 0);
+                ));
             }
             _ => debug_assert_zero!(mul::add_signed_mul_same_len(
                 block,
