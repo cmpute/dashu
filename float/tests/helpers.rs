@@ -13,6 +13,14 @@ pub fn significand(words: &[Word]) -> IBig {
     IBig::from(UBig::from_words(words))
 }
 
+/// Whether two values are numerically equal (sign included). The saturated and special results
+/// are bare integers rather than `p`-digit significands, so `==` does not apply to them.
+// Only the error function tests use it; the others include this file for the oracles.
+#[allow(dead_code)]
+pub fn same<R1: Round, R2: Round, const B: Word>(a: &FBig<R1, B>, b: &FBig<R2, B>) -> bool {
+    a.repr().sign() == b.repr().sign() && a <= b && b <= a
+}
+
 /// Scale the exact rational to p significant digits, then classify its exact
 /// remainder. No floating-point division or high-precision self-oracle is used.
 pub fn quotient_oracle<R: Round, const B: Word>(

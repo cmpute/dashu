@@ -149,6 +149,51 @@ impl<const B: Word> CBall<B> {
         })
     }
 
+    /// Componentwise multiplication by a *real* ball: `(u·r, v·r)` — the real scalings of the
+    /// error-function composition (`z·√π`, the series' integer factors).
+    pub(crate) fn mul_by_real(&self, r: &Ball<B>, prec: usize) -> Result<Self, FpError> {
+        Ok(Self {
+            re: self.re.mul(r, prec)?,
+            im: self.im.mul(r, prec)?,
+        })
+    }
+
+    /// `self / rhs = self·rhs⁻¹` through the reciprocal above.
+    pub(crate) fn div(&self, rhs: &Self, prec: usize) -> Result<Self, FpError> {
+        self.mul(&rhs.inv(prec)?, prec)
+    }
+
+    /// Negation; the radii are unchanged.
+    pub(crate) fn neg(&self) -> Self {
+        Self {
+            re: -self.re.clone(),
+            im: -self.im.clone(),
+        }
+    }
+
+    /// Fold a hand-derived error bound into both radii (series tails land here).
+    pub(crate) fn add_error(&mut self, err: Mag) {
+        self.re.add_error(err);
+        self.im.add_error(err);
+    }
+
+    /// An upper bound on `|self|`: the component bounds sum to at most `√2` times the modulus,
+    /// which is a cheap and sound over-estimate for the series-tail tests.
+    pub(crate) fn mag(&self) -> Mag {
+        self.re.mag().add(&self.im.mag())
+    }
+
+    /// One work-ulp at the magnitude of the larger component: `B^(lead − prec)`, rounded up.
+    pub(crate) fn ulp_mag(&self, prec: usize) -> Mag {
+        let re = ulp_mag(&self.re.mid, prec);
+        let im = ulp_mag(&self.im.mid, prec);
+        if re <= im {
+            im
+        } else {
+            re
+        }
+    }
+
     // ========================================================================
     // Transcendental compositions (float kernels on the midpoints + input folds)
     // ========================================================================

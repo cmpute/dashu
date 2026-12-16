@@ -16,13 +16,14 @@
 
 use core::cmp::Ordering;
 
-use dashu_base::{Approximation::*, Sign};
+use dashu_base::{AbsOrd, Approximation::*, BitTest, EstimatedLog2, Sign, UnsignedAbs};
 
 use crate::{
-    error::{FpError, FpResult},
+    error::{assert_limited_precision, FpError, FpResult},
     fbig::FBig,
     repr::{Context, Repr},
     round::{ErrorBounds, Rounded, Rounding::*},
+    utils::{shl_digits, split_digits_ref},
 };
 use dashu_int::{IBig, UBig, Word};
 
@@ -164,62 +165,196 @@ impl<R: ErrorBounds> Context<R> {
         Err(FpError::ZivRetryLimitExceeded)
     }
 
+    /// Directed-rounded endpoint for a value that equals `y + δ`, where `y` is a finite nonzero
+    /// [`Repr`] and the residual `δ` has sign `res_sign` and a magnitude strictly smaller than
+    /// every nonzero distance from `y` to a rounding boundary at `self.precision`:
+    /// - when `y` fits in `self.precision` digits (`d ≤ p`), `|δ| < B^(y.exponent + d − p − 1) / 2`
+    ///   (half the narrower gap next to `y`), so the result is `y` itself or its adjacent
+    ///   representable value on the side `res_sign` points to;
+    /// - when `y` has more than `self.precision` digits (`d > p`), `|δ| < B^(y.exponent) / 2`, so
+    ///   `y + δ` stays strictly between the same two consecutive `p`-digit floats as `y` and `δ`
+    ///   only breaks an exact midpoint tie.
+    ///
+    /// Returns `Err(FpError::Overflow/Underflow)` when the normalized `p`-digit result's exponent
+    /// falls outside the finite range (`isize::MIN < exp < isize::MAX`).
+    ///
+    /// # Panics
+    /// Panics at unlimited precision (the neighbor of `y` is undefined there) or on a non-finite
+    /// or zero `y`.
+    ///
+    /// Not part of the stable API surface (`#[doc(hidden)]`) — shared with internal short-circuits
+    /// (`exp_m1`, `sin`, `sinh`, and [`saturated_integer_endpoint`](Self::saturated_integer_endpoint))
+    /// so the endpoint logic lives in one place.
+    #[doc(hidden)]
+    pub fn near_repr_endpoint<const B: Word>(
+        &self,
+        y: &Repr<B>,
+        res_sign: Sign,
+    ) -> FpResult<FBig<R, B>> {
+        assert_limited_precision(self.precision);
+        assert!(
+            y.is_finite() && !y.significand.is_zero(),
+            "near_repr_endpoint requires a finite nonzero repr"
+        );
+        let p = self.precision;
+        let d = y.digits();
+        let sign = y.sign();
+
+        if d <= p {
+            let verdict = R::round_low_part(&y.significand, res_sign, || Ordering::Less);
+            if verdict == NoOp {
+                y.check_finite_exponent()?;
+                return Ok(Inexact(FBig::new(y.clone(), *self), NoOp));
+            }
+
+            // Step to the neighbor the verdict names in exact `i128` exponent arithmetic.
+            // Away from zero: `(|m|·B^(p−d) + 1)·B^(e + d − p)`.
+            // Toward zero: if `|y|` is a power of `B` (`|m| = 1`, `d = 1`), the predecessor
+            // crosses the power-of-`B` boundary to `(B^p − 1)·B^(e − p)`; otherwise
+            // `(|m|·B^(p−d) − 1)·B^(e + d − p)`.
+            let away = (verdict == AddOne) == (sign == Sign::Positive);
+            let e = y.exponent as i128;
+            let (mag_next, exp_unnorm) = if away {
+                let padded = shl_digits::<B>(&y.significand, p - d).unsigned_abs();
+                (padded + UBig::ONE, e + (d as i128) - (p as i128))
+            } else if y.significand.abs_cmp(&UBig::ONE).is_eq() {
+                (shl_digits::<B>(&IBig::ONE, p).unsigned_abs() - UBig::ONE, e - (p as i128))
+            } else {
+                let padded = shl_digits::<B>(&y.significand, p - d).unsigned_abs();
+                (padded - UBig::ONE, e + (d as i128) - (p as i128))
+            };
+
+            let mut norm = Repr::<B>::new(IBig::from_parts(sign, mag_next), 0);
+            let norm_exp = exp_unnorm + norm.exponent as i128;
+            if norm_exp >= isize::MAX as i128 {
+                return Err(FpError::Overflow(sign));
+            }
+            if norm_exp <= isize::MIN as i128 {
+                return Err(FpError::Underflow(sign));
+            }
+            norm.exponent = norm_exp as isize;
+            return Ok(Inexact(FBig::new(norm, *self), verdict));
+        }
+
+        // `d > p`: split `y` into its top `p` digits and nonzero remainder `signif_lo`. Because
+        // `|δ| < B^e / 2` and `1 ≤ |signif_lo| ≤ B^shift − 1`, the perturbed remainder
+        // `rem = (signif_lo + δ/B^e) / B^shift` keeps the sign of `y`, satisfies `0 < |rem| < 1`,
+        // and only differs from `|signif_lo| / B^shift` relative to `1/2` when `y` sits on an
+        // exact midpoint (where `res_sign == sign` pushes it strictly above `1/2`, and
+        // `res_sign != sign` pushes it strictly below).
+        let shift = d - p;
+        let (signif_hi, signif_lo) = split_digits_ref::<B>(&y.significand, shift);
+        debug_assert!(!signif_lo.is_zero(), "normalized repr with d > p has nonzero remainder");
+        let (_, fmag) = signif_lo.into_parts();
+        let test = || {
+            let cmp_lo = if B == 2 {
+                let bl = fmag.bit_len();
+                if bl < shift {
+                    Ordering::Less
+                } else if fmag.trailing_zeros() == Some(shift - 1) {
+                    Ordering::Equal
+                } else {
+                    Ordering::Greater
+                }
+            } else {
+                let (lb, ub) = fmag.log2_bounds();
+                let (b_lb, b_ub) = B.log2_bounds();
+                let s = shift as f64;
+                let slack = 1e-6 * (s + 1.0);
+                if (lb as f64) + 1.0 > (b_ub as f64) * s + slack {
+                    Ordering::Greater
+                } else if (ub as f64) + 1.0 < (b_lb as f64) * s - slack {
+                    Ordering::Less
+                } else {
+                    (fmag << 1).cmp(&shl_digits::<B>(&IBig::ONE, shift).unsigned_abs())
+                }
+            };
+            match cmp_lo {
+                Ordering::Equal => {
+                    if res_sign == sign {
+                        Ordering::Greater
+                    } else {
+                        Ordering::Less
+                    }
+                }
+                other => other,
+            }
+        };
+        let adjust = R::round_low_part(&signif_hi, sign, test);
+        let sig = signif_hi + adjust;
+        let mut norm = Repr::<B>::new(sig, 0);
+        let norm_exp = (y.exponent as i128) + (shift as i128) + (norm.exponent as i128);
+        if norm_exp >= isize::MAX as i128 {
+            return Err(FpError::Overflow(sign));
+        }
+        if norm_exp <= isize::MIN as i128 {
+            return Err(FpError::Underflow(sign));
+        }
+        norm.exponent = norm_exp as isize;
+        Ok(Inexact(FBig::new(norm, *self), adjust))
+    }
+
+    /// Directed-rounded endpoint for a value that equals `n + δ`, where `n` is a small nonzero
+    /// integer (`±1` or `±2`) and the residual `δ` has the sign `res_sign` and a magnitude below
+    /// half an ulp of `n`: the rounding is fully determined by the mode — the result is `n` itself,
+    /// or its adjacent representable value on the side the residual points to.
+    ///
+    /// The Ziv loop cannot certify such a candidate: the working-precision mid collapses onto
+    /// exactly `n`, which sits on the boundary of a directed rounding preimage (one-sided), so the
+    /// containment test never resolves and the loop would run its retry cap at an astronomically
+    /// large working precision.
+    ///
+    /// Callers reach this through [`near_one_endpoint`](Self::near_one_endpoint) (`exp_m1`,
+    /// `tanh`, `erf`, dashu-cmplx's `tan`/`erf`), [`near_two_endpoint`](Self::near_two_endpoint)
+    /// (`erfc`), or directly (`exp`, `cos`, `cosh`, complex `erf`).
+    ///
+    /// # Panics
+    /// Panics at unlimited precision (the neighbor of `n` is undefined there).
+    ///
+    /// Not part of the stable API surface (`#[doc(hidden)]`) — shared with dashu-cmplx so the
+    /// endpoint logic lives in one place, not a typed-in-stone contract.
+    #[doc(hidden)]
+    pub fn saturated_integer_endpoint<const B: Word>(
+        &self,
+        value: &IBig,
+        res_sign: Sign,
+    ) -> Rounded<FBig<R, B>> {
+        debug_assert!(
+            !value.is_zero() && value.unsigned_abs() <= UBig::from(2u8),
+            "saturated_integer_endpoint supports the integers ±1 and ±2 only"
+        );
+        self.near_repr_endpoint::<B>(&Repr::new(value.clone(), 0), res_sign)
+            .expect("±1 and ±2 neighbors sit well inside the exponent range")
+    }
+
     /// Directed-rounded endpoint for a value that equals `sign·(1 − δ)` with `0 < δ` below half an
-    /// ulp of `±1`: the rounding is fully determined by the mode — the result is `±1` itself, or the
-    /// next representable *inside* it (`sign·(B^p − 1) × B^(−p)`), the latter under the modes that
-    /// round the magnitude down toward zero (`Up`/`Zero` just above `−1`, `Down`/`Zero` just below
-    /// `+1`).
+    /// ulp of `±1` — [`saturated_integer_endpoint`](Self::saturated_integer_endpoint) with the
+    /// residual pulling toward zero (`res_sign = −sign`).
     ///
     /// Shared by `exp_m1` (whose value is `−1` plus a sub-representable positive residual once
     /// `exp(x)` has underflowed below the smallest representable FBig — the reduction quotient
     /// `s = floor(x/ln B)` overflows `isize`), `tanh` (whose value saturates at
-    /// `sign(x)·(1 − 2e^{−2|x|})` for large `|x|`), and dashu-cmplx's complex `tan` (whose imaginary
-    /// part saturates the same way for a large `|Im z|`; its `tanh` reaches it through
-    /// `−i·tan(i·z)`). In all cases the Ziv loop cannot certify the candidate: the
-    /// working-precision mid collapses onto exactly `±1`, which sits on the boundary
-    /// of a directed rounding preimage (one-sided), so the containment test never resolves and the
-    /// loop would run its retry cap at an astronomically large working precision.
-    ///
-    /// `Round::round_low_part` decides the endpoint: fed the integer `sign·1` with a residual of the
-    /// opposite sign (below half an ulp), its `AddOne`/`SubOne`/`NoOp` verdict is exactly the
-    /// "step one ulp toward zero / stay" decision. (The literal significand arithmetic
-    /// `round_low_part` would do is irrelevant here — only its directional verdict is used.)
+    /// `sign(x)·(1 − 2e^{−2|x|})` for large `|x|`), `erf` (whose value saturates at
+    /// `sign(x)·(1 − erfc|x|)`), and dashu-cmplx's complex `tan` (whose imaginary part saturates
+    /// the same way for a large `|Im z|`; its `tanh` reaches it through `−i·tan(i·z)`).
     ///
     /// Not part of the stable API surface (`#[doc(hidden)]`) — shared with dashu-cmplx's `tan`
     /// saturation gate so the endpoint logic lives in one place, not a typed-in-stone contract.
     #[doc(hidden)]
     pub fn near_one_endpoint<const B: Word>(&self, sign: Sign) -> Rounded<FBig<R, B>> {
-        // The value sits just *inside* sign·1: the residual pulls it toward zero, so it carries
-        // the opposite sign.
-        let res_sign = -sign;
-        match R::round_low_part(&IBig::from_parts(sign, UBig::ONE), res_sign, || Ordering::Less) {
-            AddOne | SubOne => {
-                // One ulp toward zero: the largest p-digit significand at exponent −p, with `sign`
-                // (e.g. p=1, B=2 → ±0.5). `AddOne` steps above −1, `SubOne` below +1.
-                let p = self.precision;
-                let next_mag = Repr::<B>::BASE.pow(p) - UBig::ONE;
-                let next = Repr::new(IBig::from_parts(sign, next_mag), -(p as isize));
-                let adj = if sign == Sign::Positive {
-                    SubOne
-                } else {
-                    AddOne
-                };
-                Inexact(FBig::new(next, *self), adj)
-            }
-            // Carry the input context: `±FBig::ONE` is precision 0, which would make a downstream op
-            // on the result panic via `assert_limited_precision(0)`.
-            _ => Inexact(
-                FBig::new(
-                    if sign == Sign::Positive {
-                        Repr::<B>::one()
-                    } else {
-                        Repr::<B>::neg_one()
-                    },
-                    *self,
-                ),
-                NoOp,
-            ),
-        }
+        self.saturated_integer_endpoint::<B>(&IBig::from_parts(sign, UBig::ONE), -sign)
+    }
+
+    /// Directed-rounded endpoint for a value that equals `2 − δ` with `0 < δ` below half an ulp
+    /// of `2` — [`saturated_integer_endpoint`](Self::saturated_integer_endpoint) at `n = 2` with
+    /// the residual pulling toward zero. Reached by `erfc` (`erfc(x) = 2 − erfc(−x)` saturates at
+    /// `2` for `x → −∞`).
+    ///
+    /// Not part of the stable API surface (`#[doc(hidden)]`) — shared with dashu-cmplx's `erfc`
+    /// saturation gate so the endpoint logic lives in one place.
+    #[doc(hidden)]
+    pub fn near_two_endpoint<const B: Word>(&self, res_sign: Sign) -> Rounded<FBig<R, B>> {
+        self.saturated_integer_endpoint::<B>(&IBig::from(2u8), res_sign)
     }
 
     /// Pair variant of [`ziv`](Self::ziv) for functions that return two values (e.g. `sin_cos`,
@@ -446,6 +581,72 @@ mod tests {
         assert_eq!(r2, Err(FpError::OutOfDomain));
     }
 
+    // The preimage of a candidate that is a power of the base stops one narrow gap short on the
+    // side toward zero — the values below `B^e` are spaced `ulp/B` apart, not `ulp` — and half a
+    // narrow gap short for the nearest modes. A ball reaching across that boundary may contain a
+    // value that rounds to the predecessor, so it must not be certified. (The bounds used to be
+    // `ulp` on both sides, which certified such balls.)
+    #[test]
+    fn contained_respects_the_narrow_gap_below_a_power_of_the_base() {
+        use crate::round::mode;
+        // `sig × 10^exp` as a raw representation
+        let r = |sig: i64, exp: isize| Repr::<10>::new(IBig::from(sig), exp);
+        // the three-digit candidate `sig × 10^exp`, and the containment verdict for the ball
+        // `(a, e)` in mode `$mode`
+        macro_rules! verdict {
+            ($mode:ty, $y:expr, $a:expr, $e:expr) => {{
+                let y = crate::FBig::<$mode, 10>::new($y.clone(), Context::new(3));
+                Context::<$mode>::contained::<10>(&$a, &$e, &y)
+            }};
+        }
+        // around 1.00 the floats are 0.99, 0.999, 1.00, 1.01: the gaps are 0.001 and 0.01
+        let one = r(100, -2);
+        let neg_one = r(-100, -2);
+
+        // Up rounds (0.999, 1.00] to 1.00: a ball reaching the predecessor is not inside it …
+        assert!(!verdict!(mode::Up, one, r(9994, -4), r(4, -4)));
+        // … while one that stays above it is
+        assert!(verdict!(mode::Up, one, r(9994, -4), r(2, -4)));
+        // Down rounds [−1.00, −0.999) to −1.00, and Away takes the inward side of either sign
+        assert!(!verdict!(mode::Down, neg_one, r(-995, -3), r(4, -3)));
+        assert!(verdict!(mode::Down, neg_one, r(-9995, -4), r(4, -4)));
+        assert!(!verdict!(mode::Away, one, r(9994, -4), r(4, -4)));
+        assert!(verdict!(mode::Away, one, r(9994, -4), r(2, -4)));
+        assert!(!verdict!(mode::Away, neg_one, r(-9992, -4), r(25, -5)));
+        assert!(verdict!(mode::Away, neg_one, r(-9995, -4), r(4, -4)));
+
+        // the nearest modes stop at the midpoints 0.9995 and −0.9995
+        assert!(!verdict!(mode::HalfEven, one, r(99951, -5), r(2, -5)));
+        assert!(verdict!(mode::HalfEven, one, r(99953, -5), r(2, -5)));
+        assert!(!verdict!(mode::HalfEven, neg_one, r(-99951, -5), r(2, -5)));
+        assert!(verdict!(mode::HalfEven, neg_one, r(-99953, -5), r(2, -5)));
+        assert!(!verdict!(mode::HalfAway, one, r(99951, -5), r(2, -5)));
+        assert!(verdict!(mode::HalfAway, one, r(99953, -5), r(2, -5)));
+        assert!(!verdict!(mode::HalfAway, neg_one, r(-99951, -5), r(2, -5)));
+        assert!(verdict!(mode::HalfAway, neg_one, r(-99953, -5), r(2, -5)));
+
+        // Zero rounds toward zero, so its preimage was never affected: [1.00, 1.01)
+        assert!(!verdict!(mode::Zero, one, r(1004, -3), r(5, -3)));
+        assert!(verdict!(mode::Zero, one, r(1004, -3), r(4, -3)));
+
+        // an ordinary candidate keeps the wide gaps on both sides: (1.00, 1.02) around 1.01
+        let one_oh_one = r(101, -2);
+        assert!(verdict!(mode::Up, one_oh_one, r(1004, -3), r(35, -4)));
+        assert!(!verdict!(mode::Up, one_oh_one, r(1004, -3), r(45, -4)));
+
+        // binary, three bits: 1.00₂ has the predecessor 0.11₂ = 224/256, one eighth below
+        let r2 = |sig: i64, exp: isize| Repr::<2>::new(IBig::from(sig), exp);
+        let y = crate::FBig::<mode::Up, 2>::new(r2(4, -2), Context::new(3));
+        assert!(!Context::<mode::Up>::contained::<2>(&r2(219, -8), &r2(1, -8), &y));
+        assert!(Context::<mode::Up>::contained::<2>(&r2(227, -8), &r2(2, -8), &y));
+
+        // ternary, three digits: 1.00₃ = 9 has the predecessor 222₃/3 = 26/3, one third below
+        let r3 = |sig: i64, exp: isize| Repr::<3>::new(IBig::from(sig), exp);
+        let y = crate::FBig::<mode::Up, 3>::new(r3(9, 0), Context::new(3));
+        assert!(!Context::<mode::Up>::contained::<3>(&r3(80, -2), &r3(2, -2), &y));
+        assert!(Context::<mode::Up>::contained::<3>(&r3(80, -2), &r3(1, -2), &y));
+    }
+
     // The guard-digit heuristic should let exp/ln converge in at most one retry for typical
     // inputs. A single retry on a near-tie is by design (Ziv certifies correctness; the guard only
     // controls the first-attempt hit rate). This catches gross guard mis-sizing (many retries),
@@ -474,11 +675,252 @@ mod tests {
                 LAST_ZIV_RETRIES.with(|c| c.set(usize::MAX));
                 let _ = x.exp();
                 let exp_retries = LAST_ZIV_RETRIES.with(|c| c.get());
-                assert!(
-                    exp_retries <= MAX_RETRIES,
-                    "exp({x}) at p={p} took {exp_retries} retries (expected <= {MAX_RETRIES})"
-                );
+                if exp_retries == usize::MAX {
+                    // the loop was never entered: exp resolves |x| < 2^(-p-4) from the mode alone
+                    assert!(
+                        x.log2_est() < -(p as f32 + 4.0),
+                        "exp({x}) at p={p} skipped the Ziv loop above its cutoff"
+                    );
+                } else {
+                    assert!(
+                        exp_retries <= MAX_RETRIES,
+                        "exp({x}) at p={p} took {exp_retries} retries (expected <= {MAX_RETRIES})"
+                    );
+                }
             }
         }
+    }
+
+    // The saturation endpoint resolves `n + δ` (|δ| below half an ulp) from the mode alone, on
+    // either side of `n`: toward zero (`2 − δ` under Down/Zero) and away from zero (`1 + δ` under
+    // Up — reached by the complex `erf`, whose residual `−erfc(z)` has a real part of either sign).
+    #[test]
+    fn saturated_integer_endpoint_steps_both_ways() {
+        use crate::round::mode;
+
+        fn d<M: crate::round::Round>(sig: i64, exp: isize) -> crate::FBig<M, 10> {
+            crate::FBig::<M, 10>::new(Repr::<10>::new(IBig::from(sig), exp), Context::new(5))
+        }
+        let one = IBig::from(1u8);
+        let neg_one = IBig::from(-1);
+        let two = IBig::from(2u8);
+
+        // `1 − δ`: stays at `1`, except under Down/Zero — one ulp toward zero, which across the
+        // power-of-ten boundary is the narrower `10⁻⁵` spacing (`0.99999`).
+        assert_eq!(
+            Context::<mode::Up>::new(5).saturated_integer_endpoint::<10>(&one, Sign::Negative),
+            Inexact(d::<mode::Up>(1, 0), NoOp)
+        );
+        assert_eq!(
+            Context::<mode::Down>::new(5).saturated_integer_endpoint::<10>(&one, Sign::Negative),
+            Inexact(d::<mode::Down>(99999, -5), SubOne)
+        );
+        assert_eq!(
+            Context::<mode::Zero>::new(5).saturated_integer_endpoint::<10>(&one, Sign::Negative),
+            Inexact(d::<mode::Zero>(99999, -5), SubOne)
+        );
+        assert_eq!(
+            Context::<mode::HalfEven>::new(5)
+                .saturated_integer_endpoint::<10>(&one, Sign::Negative),
+            Inexact(d::<mode::HalfEven>(1, 0), NoOp)
+        );
+
+        // `1 + δ`: one ulp *away* from zero under Up — the wider `10⁻⁴` spacing (`1.0001`).
+        assert_eq!(
+            Context::<mode::Up>::new(5).saturated_integer_endpoint::<10>(&one, Sign::Positive),
+            Inexact(d::<mode::Up>(10001, -4), AddOne)
+        );
+        assert_eq!(
+            Context::<mode::Down>::new(5).saturated_integer_endpoint::<10>(&one, Sign::Positive),
+            Inexact(d::<mode::Down>(1, 0), NoOp)
+        );
+        assert_eq!(
+            Context::<mode::Zero>::new(5).saturated_integer_endpoint::<10>(&one, Sign::Positive),
+            Inexact(d::<mode::Zero>(1, 0), NoOp)
+        );
+
+        // `−1 ± δ` mirrors both rows with the flags flipped.
+        assert_eq!(
+            Context::<mode::Up>::new(5).saturated_integer_endpoint::<10>(&neg_one, Sign::Positive),
+            Inexact(d::<mode::Up>(-99999, -5), AddOne)
+        );
+        assert_eq!(
+            Context::<mode::Down>::new(5)
+                .saturated_integer_endpoint::<10>(&neg_one, Sign::Negative),
+            Inexact(d::<mode::Down>(-10001, -4), SubOne)
+        );
+        assert_eq!(
+            Context::<mode::Zero>::new(5)
+                .saturated_integer_endpoint::<10>(&neg_one, Sign::Negative),
+            Inexact(d::<mode::Zero>(-1, 0), NoOp)
+        );
+
+        // `erfc`'s saturation at `2`: an ordinary boundary in base 10, the same spacing both sides.
+        assert_eq!(
+            Context::<mode::Down>::new(5).near_two_endpoint::<10>(Sign::Negative),
+            Inexact(d::<mode::Down>(19999, -4), SubOne)
+        );
+        assert_eq!(
+            Context::<mode::Zero>::new(5).near_two_endpoint::<10>(Sign::Negative),
+            Inexact(d::<mode::Zero>(19999, -4), SubOne)
+        );
+        assert_eq!(
+            Context::<mode::HalfEven>::new(5).near_two_endpoint::<10>(Sign::Negative),
+            Inexact(d::<mode::HalfEven>(2, 0), NoOp)
+        );
+        assert_eq!(
+            Context::<mode::Up>::new(5).near_two_endpoint::<10>(Sign::Negative),
+            Inexact(d::<mode::Up>(2, 0), NoOp)
+        );
+        assert_eq!(
+            Context::<mode::Up>::new(5).saturated_integer_endpoint::<10>(&two, Sign::Positive),
+            Inexact(d::<mode::Up>(20001, -4), AddOne)
+        );
+    }
+
+    // In base 2 the integer `2` *is* a power of the base: its inner (toward-zero) spacing is the
+    // narrow one — at 4 bits the predecessor of `1.000₂ × 2` is `1.111₂ = 1.875` (a `2⁻³` step,
+    // against the `2⁻²` step up to `10.01₂ = 2.25`), just as `1 − δ` steps by `2⁻⁴` and `1 + δ`
+    // by `2⁻³`.
+    #[test]
+    fn saturated_integer_endpoint_at_powers_of_the_base() {
+        use crate::round::mode;
+
+        fn b<M: crate::round::Round>(sig: i64, exp: isize) -> crate::FBig<M, 2> {
+            crate::FBig::<M, 2>::new(Repr::<2>::new(IBig::from(sig), exp), Context::new(4))
+        }
+        assert_eq!(
+            Context::<mode::Down>::new(4).near_two_endpoint::<2>(Sign::Negative),
+            Inexact(b::<mode::Down>(15, -3), SubOne)
+        );
+        assert_eq!(
+            Context::<mode::Up>::new(4)
+                .saturated_integer_endpoint::<2>(&IBig::from(2u8), Sign::Positive),
+            Inexact(b::<mode::Up>(9, -2), AddOne)
+        );
+        assert_eq!(
+            Context::<mode::Down>::new(4).near_one_endpoint::<2>(Sign::Positive),
+            Inexact(b::<mode::Down>(15, -4), SubOne)
+        );
+        assert_eq!(
+            Context::<mode::Up>::new(4)
+                .saturated_integer_endpoint::<2>(&IBig::from(1u8), Sign::Positive),
+            Inexact(b::<mode::Up>(9, -3), AddOne)
+        );
+        // `near_one_endpoint` keeps its contract: the residual pulls toward zero.
+        assert_eq!(
+            Context::<mode::Up>::new(4).near_one_endpoint::<2>(Sign::Positive),
+            Inexact(b::<mode::Up>(1, 0), NoOp)
+        );
+        assert_eq!(
+            Context::<mode::Zero>::new(4).near_one_endpoint::<2>(Sign::Negative),
+            Inexact(b::<mode::Zero>(-15, -4), AddOne)
+        );
+    }
+
+    // The neighbor of an integer is undefined at unlimited precision.
+    #[test]
+    #[should_panic(expected = "precision cannot be 0")]
+    fn saturated_integer_endpoint_rejects_unlimited_precision() {
+        let ctx: Context<mode::HalfEven> = Context::new(0);
+        drop(ctx.near_two_endpoint::<10>(Sign::Negative));
+    }
+
+    // `near_repr_endpoint` resolves `y + δ` for any finite nonzero repr: `d ≤ p` steps across
+    // ordinary and power-of-base gaps (including carry-out to the next power of the base), `d > p`
+    // breaks exact midpoint ties in the direction of `res_sign`, and neighbors past the exponent
+    // range report `Overflow`/`Underflow`.
+    #[test]
+    fn near_repr_endpoint_covers_wide_inputs_and_exponent_edges() {
+        use crate::round::mode;
+
+        fn d<M: crate::round::Round>(p: usize, sig: i64, exp: isize) -> crate::FBig<M, 10> {
+            crate::FBig::<M, 10>::new(Repr::<10>::new(IBig::from(sig), exp), Context::new(p))
+        }
+        fn b<M: crate::round::Round>(p: usize, sig: i64, exp: isize) -> crate::FBig<M, 2> {
+            crate::FBig::<M, 2>::new(Repr::<2>::new(IBig::from(sig), exp), Context::new(p))
+        }
+
+        // `d == p` carry-out: `9.99 + δ` under Up steps to `10.0`, while `9.99 - δ` under Down
+        // steps to `9.98`.
+        let n999 = Repr::<10>::new(IBig::from(999), -2);
+        assert_eq!(
+            Context::<mode::Up>::new(3).near_repr_endpoint::<10>(&n999, Sign::Positive),
+            Ok(Inexact(d::<mode::Up>(3, 1, 1), AddOne))
+        );
+        assert_eq!(
+            Context::<mode::Down>::new(3).near_repr_endpoint::<10>(&n999, Sign::Negative),
+            Ok(Inexact(d::<mode::Down>(3, 998, -2), SubOne))
+        );
+
+        // `d > p` exact midpoint in base 10: `1.45` (even top digits `14`) and `-1.55` (odd `-15`)
+        // at precision 2 — the residual breaks the tie away from or toward zero.
+        let pos_mid = Repr::<10>::new(IBig::from(145), -2);
+        assert_eq!(
+            Context::<mode::HalfEven>::new(2).near_repr_endpoint::<10>(&pos_mid, Sign::Positive),
+            Ok(Inexact(d::<mode::HalfEven>(2, 15, -1), AddOne))
+        );
+        assert_eq!(
+            Context::<mode::HalfAway>::new(2).near_repr_endpoint::<10>(&pos_mid, Sign::Negative),
+            Ok(Inexact(d::<mode::HalfAway>(2, 14, -1), NoOp))
+        );
+        let neg_mid = Repr::<10>::new(IBig::from(-155), -2);
+        assert_eq!(
+            Context::<mode::HalfEven>::new(2).near_repr_endpoint::<10>(&neg_mid, Sign::Positive),
+            Ok(Inexact(d::<mode::HalfEven>(2, -15, -1), NoOp))
+        );
+        assert_eq!(
+            Context::<mode::HalfAway>::new(2).near_repr_endpoint::<10>(&neg_mid, Sign::Positive),
+            Ok(Inexact(d::<mode::HalfAway>(2, -15, -1), NoOp))
+        );
+        assert_eq!(
+            Context::<mode::HalfEven>::new(2).near_repr_endpoint::<10>(&neg_mid, Sign::Negative),
+            Ok(Inexact(d::<mode::HalfEven>(2, -16, -1), SubOne))
+        );
+
+        // `d > p` exact midpoint in base 2: `10101₂ · 2^-4 = 21/16` (top 4 bits `1010₂`, even).
+        let bin_mid = Repr::<2>::new(IBig::from(0b10101), -4);
+        assert_eq!(
+            Context::<mode::HalfEven>::new(4).near_repr_endpoint::<2>(&bin_mid, Sign::Positive),
+            Ok(Inexact(b::<mode::HalfEven>(4, 0b1011, -3), AddOne))
+        );
+        assert_eq!(
+            Context::<mode::HalfAway>::new(4).near_repr_endpoint::<2>(&bin_mid, Sign::Negative),
+            Ok(Inexact(b::<mode::HalfAway>(4, 0b1010, -3), NoOp))
+        );
+
+        // Odd base (`B = 3`): `d > p` non-midpoint (`122₃ = 17` at precision 2 -> `12₃ = 5`, rem `2 > 3/2`).
+        let tern = Repr::<3>::new(IBig::from(17), -2);
+        assert_eq!(
+            Context::<mode::HalfEven>::new(2).near_repr_endpoint::<3>(&tern, Sign::Negative),
+            Ok(Inexact(
+                crate::FBig::<mode::HalfEven, 3>::new(
+                    Repr::<3>::new(IBig::from(2), 0),
+                    Context::new(2),
+                ),
+                AddOne
+            ))
+        );
+
+        // Exponent edges: `2^(isize::MIN + 10)` at 53 bits fits as-is, while its 53-bit successor
+        // would need exponent `isize::MIN - 42` -> Underflow.
+        let tiny = Repr::<2>::new(IBig::ONE, isize::MIN + 10);
+        assert_eq!(
+            Context::<mode::HalfEven>::new(53).near_repr_endpoint::<2>(&tiny, Sign::Positive),
+            Ok(Inexact(
+                crate::FBig::<mode::HalfEven, 2>::new(tiny.clone(), Context::new(53)),
+                NoOp
+            ))
+        );
+        assert_eq!(
+            Context::<mode::Up>::new(53).near_repr_endpoint::<2>(&tiny, Sign::Positive),
+            Err(FpError::Underflow(Sign::Positive))
+        );
+        // Overflow on carry-out at the top of the exponent range: `(2^4 − 1) · 2^(MAX − 4) + δ`.
+        let top = Repr::<2>::new(IBig::from(15), isize::MAX - 4);
+        assert_eq!(
+            Context::<mode::Up>::new(4).near_repr_endpoint::<2>(&top, Sign::Positive),
+            Err(FpError::Overflow(Sign::Positive))
+        );
     }
 }
