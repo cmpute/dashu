@@ -70,6 +70,36 @@ const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = 1_000;
 #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
 const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = usize::MAX;
 
+/// The divisor length, in words, at which a [`crate::fast_div::ConstDivisor`]
+/// prepared with a reciprocal (`new_with_full_preinv`) prepares the
+/// quotient-sized kind of [`barrett`] rather than the divisor-sized kind
+/// of [`preinv`]: the construction costs one regular division either
+/// way, and where the engine engages it wins from the first reduction.
+///
+/// Measured on a Ryzen 5 7535U (64-bit words, reductions of random words,
+/// best of three batches, against both the plain divisor and the
+/// divisor-sized reciprocal): 505 words is a wash (+9 % for the quotient-sized
+/// kind over the plain divisor at twice the length), 640 words a three-way
+/// tie, 760 words −12 % against the plain divisor and −8 % against the
+/// divisor-sized kind, 1010 words −25 % and −18 %, 4040 words −54 % and −24 %
+/// — flat across ratios from twice the length to 32 times it.
+#[cfg(not(any(
+    force_bits = "16",
+    force_bits = "32",
+    target_pointer_width = "16",
+    target_pointer_width = "32"
+)))]
+const THRESHOLD_BARRETT_PREPARE_DEFAULT: usize = 760;
+/// Not calibrated below 64-bit words: every prepared divisor keeps the
+/// divisor-sized reciprocal there.
+#[cfg(any(
+    force_bits = "16",
+    force_bits = "32",
+    target_pointer_width = "16",
+    target_pointer_width = "32"
+))]
+const THRESHOLD_BARRETT_PREPARE_DEFAULT: usize = usize::MAX;
+
 /// Environment-variable overrides for the division thresholds.
 ///
 /// When the `tuning` feature is active the user may set
@@ -109,6 +139,28 @@ pub(crate) mod threshold {
             }
         }
         super::THRESHOLD_BARRETT_SPLIT_DEFAULT
+    }
+
+    /// The divisor length at which a prepared const divisor takes the
+    /// quotient-sized reciprocal ([`super::barrett`]); smaller divisors take the
+    /// divisor-sized one ([`super::preinv`]). `0` keeps every divisor on the
+    /// divisor-sized preparation; other values are clamped to
+    /// [`super::barrett::MIN_WORDS`].
+    #[inline]
+    pub fn barrett_prepare() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_BARRETT_PREPARE") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return if v == 0 {
+                        usize::MAX
+                    } else {
+                        v.max(super::barrett::MIN_WORDS)
+                    };
+                }
+            }
+        }
+        super::THRESHOLD_BARRETT_PREPARE_DEFAULT
     }
 }
 

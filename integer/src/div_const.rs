@@ -12,6 +12,7 @@ use crate::{
     arch::word::{DoubleWord, Word},
     buffer::Buffer,
     div,
+    div::barrett,
     error::panic_divide_by_0,
     helper_macros::debug_assert_zero,
     math::{shl_dword, FastDivideNormalized2},
@@ -48,11 +49,15 @@ pub(crate) struct ConstLargeDivisor {
     /// `None` below that band, where they would never be read.
     pub(crate) prepared_d: Option<mul::ss::PackedOperand>,
     pub(crate) prepared_dinv: Option<mul::ss::PackedOperand>,
+    /// A quotient-sized reciprocal of the normalized divisor (`div::barrett`), for
+    /// reducing dividends of any length through blocks against it. `None` unless
+    /// explicitly requested at construction.
+    pub(crate) barrett: Option<Box<barrett::PreparedDivisor>>,
 }
 
 impl PartialEq for ConstLargeDivisor {
-    /// Value equality: the cached preinverse and the packed spectra are both derived
-    /// from the normalized divisor and do not take part.
+    /// Value equality: the cached preinverse, the packed spectra and the prepared
+    /// reciprocal are all derived from the normalized divisor and do not take part.
     fn eq(&self, other: &Self) -> bool {
         self.normalized_divisor == other.normalized_divisor && self.shift == other.shift
     }
@@ -181,24 +186,51 @@ impl ConstLargeDivisor {
             preinverse: None,
             prepared_d: None,
             prepared_dinv: None,
+            barrett: None,
         }
     }
 
-    /// Create a const divisor with multiple words, precomputing a divisor-sized
-    /// reciprocal for faster divisions of much longer dividends.
+    /// Create a const divisor with multiple words, precomputing a truncated
+    /// reciprocal for faster divisions of longer dividends.
+    ///
+    /// For divisors of at least [`div::threshold::barrett_prepare`] words the
+    /// reciprocal is the quotient-sized kind of `div::barrett`: a reduction
+    /// of any longer dividend runs in blocks of the divisor's length against
+    /// it, winning from the first use (from 1.5 times faster than the plain
+    /// divisor at twice the length to 2.2 times at 32 times, for a 4040-word
+    /// divisor). Below that, the divisor-sized kind of `div::preinv` is
+    /// prepared (engaged from twice the length up). Either kind repays its
+    /// construction — one regular division — within a few reductions, and
+    /// dividends no longer than the divisor keep the regular division
+    /// kernels.
     pub fn new_with_full_preinv(mut n: Buffer) -> Self {
         let (shift, fast_div_top) = crate::div::normalize(&mut n);
         let normalized_divisor = n.into_boxed_slice();
-        let preinverse = Some(div::preinv::compute_preinverse(&normalized_divisor));
-        let (prepared_d, prepared_dinv) =
-            Self::pack_multipliers(&normalized_divisor, preinverse.as_deref().unwrap_or(&[]));
-        Self {
-            normalized_divisor,
-            shift,
-            fast_div_top,
-            preinverse,
-            prepared_d,
-            prepared_dinv,
+        if normalized_divisor.len() >= div::threshold::barrett_prepare() {
+            let barrett =
+                Some(Box::new(barrett::PreparedDivisor::new_for_any_length(&normalized_divisor)));
+            Self {
+                normalized_divisor,
+                shift,
+                fast_div_top,
+                preinverse: None,
+                prepared_d: None,
+                prepared_dinv: None,
+                barrett,
+            }
+        } else {
+            let preinverse = Some(div::preinv::compute_preinverse(&normalized_divisor));
+            let (prepared_d, prepared_dinv) =
+                Self::pack_multipliers(&normalized_divisor, preinverse.as_deref().unwrap_or(&[]));
+            Self {
+                normalized_divisor,
+                shift,
+                fast_div_top,
+                preinverse,
+                prepared_d,
+                prepared_dinv,
+                barrett: None,
+            }
         }
     }
 
@@ -235,14 +267,26 @@ impl ConstLargeDivisor {
         buffer
     }
 
-    /// Divide the shifted `words` in place by the normalized divisor, dispatching to the
-    /// preinverse block kernel when the reciprocal is available and the dividend spans at
-    /// least two blocks.
+    /// Divide the shifted `words` in place by the normalized divisor, dispatching
+    /// to the quotient-sized reciprocal when prepared, then to the preinverse block
+    /// kernel when the reciprocal is available and the dividend spans at least two
+    /// blocks.
     ///
     /// Afterwards `words = [words % d, words / d]` for the normalized divisor. Returns
     /// carry in the quotient.
     fn div_rem_shifted_in_place(&self, words: &mut [Word]) -> bool {
         let modulus = &self.normalized_divisor;
+        if words.len() > modulus.len() {
+            if let Some(prepared) = &self.barrett {
+                let mut allocation =
+                    MemoryAllocation::new(prepared.memory_requirement_for(words.len()));
+                return barrett::div_rem_shifted_in_place(
+                    words,
+                    prepared,
+                    &mut allocation.memory(),
+                );
+            }
+        }
         let preinverse = self
             .preinverse
             .as_deref()
@@ -276,15 +320,32 @@ impl ConstLargeDivisor {
         }
     }
 
-    /// Divide the unshifted `words` in place by the normalized divisor, dispatching to the
-    /// preinverse block kernel when the reciprocal is available and the dividend spans at
-    /// least two blocks.
+    /// Divide the unshifted `words` in place by the normalized divisor, dispatching
+    /// to the quotient-sized reciprocal when prepared, then to the preinverse block
+    /// kernel when the reciprocal is available and the dividend spans at least two
+    /// blocks.
     ///
     /// Afterwards `words = [words % d, words / d]` for the normalized divisor; shift the
     /// bottom words back down by `self.shift` to recover the true remainder. Returns the
     /// carry in the quotient (to be pushed as an extra quotient word).
     fn div_rem_unshifted_in_place(&self, words: &mut [Word]) -> Word {
         let modulus = &self.normalized_divisor;
+        if words.len() > modulus.len() {
+            if let Some(prepared) = &self.barrett {
+                let lhs_carry = shift::shl_in_place(words, self.shift);
+                let mut q_top = if lhs_carry > 0 {
+                    div::div_rem_highest_word(lhs_carry, words, modulus, self.fast_div_top)
+                } else {
+                    0
+                };
+                let mut allocation =
+                    MemoryAllocation::new(prepared.memory_requirement_for(words.len()));
+                q_top +=
+                    barrett::div_rem_shifted_in_place(words, prepared, &mut allocation.memory())
+                        as Word;
+                return q_top;
+            }
+        }
         let preinverse = self
             .preinverse
             .as_deref()
@@ -402,14 +463,19 @@ impl ConstDivisor {
         Self(new_repr_from_ubig(n, false))
     }
 
-    /// Create a [`ConstDivisor`] that additionally precomputes a divisor-sized reciprocal,
-    /// making divisions and reductions of dividends much larger than `n` (at least twice
-    /// its length) substantially faster.
+    /// Create a [`ConstDivisor`] that additionally precomputes a truncated reciprocal,
+    /// making divisions and reductions of dividends longer than `n` substantially faster.
     ///
-    /// Construction costs one extra `(2m+1)`-word by `(m+1)`-word division where `m` is
-    /// the length of `n` in words, and the reciprocal takes `m` more words of memory.
-    /// Dividends shorter than twice `n` (and all operations between residues) are
-    /// unaffected and keep using the regular division kernels.
+    /// For divisors of at least 760 words with 64-bit words
+    /// (`DASHU_THRESHOLD_BARRETT_PREPARE` under the `tuning` feature) the
+    /// reciprocal is the quotient-sized kind (`div::barrett`): a reduction of a dividend
+    /// of any length runs in blocks of the divisor's length against it, winning from
+    /// the first use. Below that, the divisor-sized kind (`div::preinv`) is prepared
+    /// (engaged from twice the length up). Either construction costs one extra
+    /// division — of half of `n`'s length for the quotient-sized kind, of twice it
+    /// for the divisor-sized one — repaid by two to four long reductions, and
+    /// dividends no longer than `n` (and all operations between residues) keep the
+    /// regular division kernels.
     ///
     /// Prefer plain [`ConstDivisor::new`] unless you reduce long dividends against this
     /// divisor repeatedly (batch trial division, remainder trees, etc.).
@@ -425,7 +491,7 @@ impl ConstDivisor {
     ///
     /// let m = ConstDivisor::new_with_full_preinv(UBig::from(3u8).pow(200));
     /// let x = UBig::from(2u8).pow(2000);
-    /// // the dividend is ~4x the divisor: the reduction takes the preinverse fast path
+    /// // the dividend is ~4x the divisor: the reduction takes the reciprocal fast path
     /// assert_eq!(&x % &m, &x % UBig::from(3u8).pow(200));
     /// ```
     pub fn new_with_full_preinv(n: UBig) -> ConstDivisor {
@@ -945,9 +1011,11 @@ mod tests {
         use crate::primitive::WORD_BITS_USIZE;
 
         let fft_threshold = mul::threshold::ss();
-        // `3332`/`3333` straddle the reciprocal's own gate (`k = n - n/4` hits the
-        // default threshold exactly at `n = 3333`, where the strict gate does not
-        // pack).
+        let prepare_threshold = div::threshold::barrett_prepare();
+        // `3332`/`3333` straddle the preinverse reciprocal's own gate (`k = n - n/4`
+        // hits the default threshold exactly at `n = 3333`, where the strict gate
+        // does not pack) — lengths that now prepare the quotient-sized reciprocal
+        // of `div::barrett`, whose spectra are the engine's own.
         for words in [3usize, 40, 400, 2600, 3332, 3333, 3334, 6000] {
             let m = (UBig::ONE << (words * WORD_BITS_USIZE)) - UBig::from(9u8);
             let plain = ConstDivisor::new(m.clone());
@@ -958,16 +1026,30 @@ mod tests {
                         plain.prepared_d.is_none() && plain.prepared_dinv.is_none(),
                         "{words}-word divisor without preinverse request"
                     );
-                    assert_eq!(
-                        full.prepared_d.is_some(),
-                        words > fft_threshold,
-                        "{words}-word divisor"
-                    );
-                    assert_eq!(
-                        full.prepared_dinv.is_some(),
-                        words - words / 4 > fft_threshold,
-                        "{words}-word divisor"
-                    );
+                    if words >= prepare_threshold {
+                        assert!(
+                            full.preinverse.is_none()
+                                && full.prepared_d.is_none()
+                                && full.prepared_dinv.is_none()
+                                && full.barrett.is_some(),
+                            "{words}-word divisor takes the quotient-sized reciprocal"
+                        );
+                    } else {
+                        assert!(
+                            full.preinverse.is_some() && full.barrett.is_none(),
+                            "{words}-word divisor takes the divisor-sized reciprocal"
+                        );
+                        assert_eq!(
+                            full.prepared_d.is_some(),
+                            words > fft_threshold,
+                            "{words}-word divisor"
+                        );
+                        assert_eq!(
+                            full.prepared_dinv.is_some(),
+                            words - words / 4 > fft_threshold,
+                            "{words}-word divisor"
+                        );
+                    }
                 }
                 _ => unreachable!("a multi-word divisor selects the large representation"),
             }

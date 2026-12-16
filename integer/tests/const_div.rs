@@ -166,3 +166,72 @@ fn test_const_div_long_dividend() {
         }
     }
 }
+
+/// Divisors at and above the length where the prepared reciprocal of
+/// `new_with_full_preinv` is the quotient-sized kind (`div::barrett`), with
+/// dividends at every ratio to the divisor. The divisor must agree with the
+/// plain division operators bit for bit, and the value equality must ignore
+/// the prepared reciprocal. One divisor just below the threshold keeps the
+/// divisor-sized reciprocal (see `test_const_div_long_dividend` for its
+/// boundary shapes at smaller lengths).
+#[test]
+fn test_const_div_barrett() {
+    let divisors = [
+        // one word below the preparation threshold: the divisor-sized
+        // reciprocal
+        (ubig!(1) << 48575) + ubig!(1),
+        // at and above the threshold: the quotient-sized reciprocal
+        ubig!(1) << 48639,
+        (ubig!(1) << 48641) - ubig!(1),
+        ubig!(3).pow(31000),
+    ];
+
+    for d in &divisors {
+        assert!(d.as_words().len() >= 300, "divisor must be long enough to route its engine");
+        let d_len = d.as_words().len();
+        let plain = &(ConstDivisor::new(d.clone()));
+        let prepared = &(ConstDivisor::new_with_full_preinv(d.clone()));
+        assert_eq!(plain, prepared, "value equality must ignore the prepared reciprocal");
+        assert_eq!(prepared.value(), *d);
+
+        // dividend shapes: shorter than the divisor (fallback path), barely
+        // above it (a single block), twice the divisor length up, all-ones
+        // (maximal carries), quotients of all ones with remainders d−1 and 0,
+        // and a large non-multiple tail; unoptimized builds stop at four
+        // times the divisor
+        let ratios = [1usize, 2, 3, 5, 8, 16, 32];
+        let mut numbers = vec![
+            ubig!(0),
+            d - ubig!(1),
+            d.clone(),
+            d + ubig!(1),
+            (d << 1) + ubig!(1),
+        ];
+        for ratio in ratios {
+            if ratio > 4 && cfg!(debug_assertions) {
+                break;
+            }
+            numbers.push((ubig!(1) << (ratio * d_len * 64)) - ubig!(1));
+            numbers.push(ubig!(3).pow(2 * ratio * d_len * 10));
+            for rem in [1u32, 0u32] {
+                let quotient = (ubig!(1) << (ratio * d_len * 64)) - ubig!(1);
+                numbers.push(&quotient * d + (d - rem));
+            }
+        }
+
+        for n in &numbers {
+            assert_eq!(n / d, n / prepared, "prepared div, d={d:?} n={n:?}");
+            assert_eq!(n % d, n % prepared, "prepared rem, d={d:?} n={n:?}");
+            assert_eq!(n.div_rem(d), n.div_rem(prepared));
+            assert_eq!(n % d, prepared.reduce(n.clone()).residue());
+
+            let mut x = n.clone();
+            assert_eq!(x.div_rem_assign(prepared), n % d);
+            assert_eq!(x, n / d);
+
+            let mut x = n.clone();
+            x /= prepared;
+            assert_eq!(x, n / d);
+        }
+    }
+}

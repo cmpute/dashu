@@ -51,7 +51,9 @@ use alloc::{alloc::Layout, boxed::Box, vec};
 pub(crate) const MIN_WORDS: usize = 8;
 
 /// A divisor together with its reciprocal, for repeated division of
-/// dividends of one fixed length (see [`PreparedDivisor::new`]).
+/// dividends of one fixed length (see [`PreparedDivisor::new`]) or of any
+/// length (see [`PreparedDivisor::new_for_any_length`]).
+#[derive(Clone, Debug)]
 pub(crate) struct PreparedDivisor {
     /// Words the dividend is shifted up before dividing (the divisor is
     /// normalized so its top bit is set).
@@ -60,8 +62,8 @@ pub(crate) struct PreparedDivisor {
     ds: Box<[Word]>,
     /// The dividend length the engine accepts.
     ns_len: usize,
-    /// The quotient length the engine writes (`ns_len - d_len`); the word
-    /// beyond it takes a possible carry.
+    /// The quotient length the engine writes at the prepared dividend
+    /// length (`ns_len - d_len`); the word beyond it takes a possible carry.
     q_len: usize,
     /// The truncated reciprocal of the divisor: `is_len` fraction words of
     /// `β^d_len / d - 1`, the leading one implied (see [`reciprocal`]).
@@ -72,9 +74,9 @@ pub(crate) struct PreparedDivisor {
     /// Words of the block product buffer: the widest of the estimate, a
     /// block's whole product, and the two rings of a wrapped one.
     product_words: usize,
-    /// Scratch of one division: the working copy of the dividend, the
-    /// quotient and remainder registers, the block product buffer, then the
-    /// scratch of the multiplications.
+    /// Scratch of one division at the prepared dividend length: the working
+    /// copy of the dividend, the quotient and remainder registers, the block
+    /// product buffer, then the scratch of the multiplications.
     layout: Layout,
 }
 
@@ -84,12 +86,19 @@ impl PreparedDivisor {
     /// and is produced in blocks of about half its length, at most the
     /// divisor's (see [`choose_inv_len`]).
     pub(crate) fn new(power: &[Word], ns_len: usize) -> Self {
-        let d_len = power.len();
         // The block products run wrapped wherever the backend has it: a
         // block is about half the divisor, far wider than the ring rounds
         // the divisor's length up by.
-        let wrap = mul::ss::WRAPPED_PRODUCTS.then(|| mul::ss::wrapped_width(d_len + 1));
+        let wrap = mul::ss::WRAPPED_PRODUCTS.then(|| mul::ss::wrapped_width(power.len() + 1));
         Self::new_wrapped(power, ns_len, wrap)
+    }
+
+    /// Prepare `power` for dividing dividends of any length: the reciprocal
+    /// takes its longest permitted window, one word short of the divisor
+    /// ([`choose_inv_len`]), so a quotient of any length runs in blocks of
+    /// that width.
+    pub(crate) fn new_for_any_length(power: &[Word]) -> Self {
+        Self::new(power, usize::MAX)
     }
 
     /// [`PreparedDivisor::new`] with the block products running in a ring of
@@ -108,28 +117,15 @@ impl PreparedDivisor {
 
         // The block products: the estimate, `2 * i_len` words; a block's
         // product with the divisor, `d_len + i_len` words; a wrapped one,
-        // two rings of `wrap` words. Their multiplications run one at a
-        // time on the scratch behind them, so that is the widest of their
-        // budgets — the short last block's priced on its own, a
-        // multiplication's budget being exact for its shape.
+        // two rings of `wrap` words (see [`division_layout`]). An open-ended
+        // preparation stores no layout of its own — every call sizes its
+        // scratch by its own length ([`Self::memory_requirement_for`]).
         let i_len = is.len();
-        let top = q_len % i_len;
-        let product_words = (2 * i_len).max(d_len + i_len).max(2 * wrap.unwrap_or(0));
-        let mut mul_layout = memory::max_layout(
-            mul::memory_requirement_exact(2 * i_len, i_len),
-            mul::memory_requirement_exact(d_len + i_len, i_len),
-        );
-        if let Some(wrap) = wrap {
-            mul_layout = memory::max_layout(mul_layout, mul::ss::wrapped_memory_requirement(wrap));
-        }
-        if top != 0 {
-            mul_layout =
-                memory::max_layout(mul_layout, mul::memory_requirement_exact(d_len + top, top));
-        }
-        let layout = memory::add_layout(
-            memory::array_layout::<Word>(ns_len + (q_len + 1) + d_len + product_words),
-            mul_layout,
-        );
+        let layout = if ns_len == usize::MAX {
+            memory::zero_layout()
+        } else {
+            division_layout(ns_len, d_len, i_len, wrap)
+        };
 
         PreparedDivisor {
             shift,
@@ -138,15 +134,58 @@ impl PreparedDivisor {
             q_len,
             is,
             wrap,
-            product_words,
+            product_words: block_product_words(i_len, d_len, wrap),
             layout,
         }
     }
 
-    /// Scratch of one division through this divisor ([`div_rem_power`]).
+    /// Scratch of one division through this divisor at the prepared dividend
+    /// length ([`div_rem_power`]).
     pub(crate) fn memory_requirement(&self) -> Layout {
         self.layout
     }
+
+    /// Scratch of one division through this divisor of a dividend of
+    /// `ns_len` words ([`div_rem_shifted_in_place`]), at most the prepared
+    /// length.
+    pub(crate) fn memory_requirement_for(&self, ns_len: usize) -> Layout {
+        debug_assert!(ns_len > self.ds.len() && ns_len <= self.ns_len);
+        division_layout(ns_len, self.ds.len(), self.is.len(), self.wrap)
+    }
+}
+
+/// Words of the block product buffer: the widest of the estimate, `2 * i_len`
+/// words; a block's whole product with the divisor, `d_len + i_len` words; and
+/// the two rings of a wrapped one.
+fn block_product_words(i_len: usize, d_len: usize, wrap: Option<usize>) -> usize {
+    (2 * i_len).max(d_len + i_len).max(2 * wrap.unwrap_or(0))
+}
+
+/// Scratch of one division of a dividend of `ns_len` words by a normalized
+/// divisor of `d_len` words with a reciprocal of `i_len` words, the block
+/// products running wrapped at `wrap` words where given. The multiplications
+/// run one at a time on the scratch behind the fixed buffers, so that is the
+/// widest of their budgets — the short last block's priced on its own, a
+/// multiplication's budget being exact for its shape.
+fn division_layout(ns_len: usize, d_len: usize, i_len: usize, wrap: Option<usize>) -> Layout {
+    let q_len = ns_len - d_len;
+    let top = q_len % i_len;
+    let product_words = block_product_words(i_len, d_len, wrap);
+    let mut mul_layout = memory::max_layout(
+        mul::memory_requirement_exact(2 * i_len, i_len),
+        mul::memory_requirement_exact(d_len + i_len, i_len),
+    );
+    if let Some(wrap) = wrap {
+        mul_layout = memory::max_layout(mul_layout, mul::ss::wrapped_memory_requirement(wrap));
+    }
+    if top != 0 {
+        mul_layout =
+            memory::max_layout(mul_layout, mul::memory_requirement_exact(d_len + top, top));
+    }
+    memory::add_layout(
+        memory::array_layout::<Word>(ns_len + (q_len + 1) + d_len + product_words),
+        mul_layout,
+    )
 }
 
 /// Number of fraction words of the reciprocal for a quotient of `q_len`
@@ -224,6 +263,30 @@ pub(crate) fn div_rem_power(
     )
 }
 
+/// Divide the shifted `lhs` in place by the prepared divisor, like
+/// [`super::div_rem_in_place`]: afterwards `lhs = [lhs % d, lhs / d]` for
+/// the normalized divisor. `lhs` must be longer than the divisor, at most
+/// the prepared dividend length and pre-shifted up by the divisor's
+/// normalization shift (a value above the divisor's length may carry out of
+/// the shift; take the carry word through [`super::div_rem_highest_word`]
+/// first). Returns the carry in the quotient (at most one, the divisor being
+/// normalized).
+pub(crate) fn div_rem_shifted_in_place(
+    lhs: &mut [Word],
+    prepared: &PreparedDivisor,
+    memory: &mut Memory,
+) -> bool {
+    let d_len = prepared.ds.len();
+    debug_assert!(lhs.len() > d_len && lhs.len() <= prepared.ns_len);
+    let q_len = lhs.len() - d_len;
+    let (qs, mut rest) = memory.allocate_slice_fill::<Word>(q_len + 1, 0);
+    let (rs, mut rest) = rest.allocate_slice_fill::<Word>(d_len, 0);
+    div_rem_preinverted_blocks(qs, rs, lhs, prepared, true, &mut rest);
+    lhs[..d_len].copy_from_slice(rs);
+    lhs[d_len..].copy_from_slice(&qs[..q_len]);
+    qs[q_len] != 0
+}
+
 /// Divide `ns` by the prepared divisor, writing the quotient to `qs` and the
 /// remainder to `rs`.
 ///
@@ -241,21 +304,34 @@ fn div_rem_preinverted(
     wrapped: bool,
     memory: &mut Memory,
 ) {
-    let d = &prepared.ds[..];
-    let d_len = d.len();
-    let q_len = prepared.q_len;
-    debug_assert_eq!(qs.len(), q_len + 1);
-    debug_assert_eq!(rs.len(), d_len);
-    debug_assert!(ns.len() <= prepared.ns_len);
-    debug_assert_eq!(d.last().unwrap().leading_zeros(), 0);
-
     // The dividend, shifted up and zero-padded to the prepared length, is
-    // the working buffer: its top d_len words are the remainder register,
-    // and the quotient blocks are read out below it, most significant first.
+    // the working buffer: the padding absorbs the normalization shift of
+    // chunks shorter than it (they are bounded by the divisor's square, not
+    // by their own length).
     let (work, mut rest) = memory.allocate_slice_fill::<Word>(prepared.ns_len, 0);
     work[..ns.len()].copy_from_slice(ns);
     debug_assert_zero!(shift::shl_in_place(work, prepared.shift));
-    let (prod, mut mul_memory) = rest.allocate_slice_fill::<Word>(prepared.product_words, 0);
+    div_rem_preinverted_blocks(qs, rs, work, prepared, wrapped, &mut rest);
+}
+
+/// The block engine on the shifted dividend `work` (`ns.len()` words): the
+/// quotient goes to `qs`, the shifted-back remainder to `rs`.
+fn div_rem_preinverted_blocks(
+    qs: &mut [Word],
+    rs: &mut [Word],
+    work: &mut [Word],
+    prepared: &PreparedDivisor,
+    wrapped: bool,
+    memory: &mut Memory,
+) {
+    let d = &prepared.ds[..];
+    let d_len = d.len();
+    let q_len = work.len() - d_len;
+    debug_assert_eq!(qs.len(), q_len + 1);
+    debug_assert_eq!(rs.len(), d_len);
+    debug_assert!(work.len() <= prepared.ns_len);
+    debug_assert_eq!(d.last().unwrap().leading_zeros(), 0);
+    let (prod, mut mul_memory) = memory.allocate_slice_fill::<Word>(prepared.product_words, 0);
 
     // The register starts as the dividend's top d_len words, reduced below
     // the divisor: the divisor fits in once at most, and the quotient's top
@@ -466,23 +542,42 @@ mod tests {
         assert!(x.len() <= ns_len);
         let (x_ubig, d_ubig) = (UBig::from_words(x), UBig::from_words(d));
         let expected = (&x_ubig / &d_ubig, &x_ubig % &d_ubig);
-        for ring in [None, ring(d.len())] {
-            let prepared = PreparedDivisor::new_wrapped(d, ns_len, ring);
-            let mut allocation = MemoryAllocation::new(prepared.memory_requirement());
-            let mut memory = allocation.memory();
-            let (qs, mut rest) = memory.allocate_slice_fill::<Word>(prepared.q_len + 1, 0);
-            let (rs, mut rest) = rest.allocate_slice_fill::<Word>(d.len(), 0);
-            div_rem_preinverted(qs, rs, x, &prepared, ring.is_some(), &mut rest);
-
-            let case = format!(
-                "ns_len={ns_len} wrapped={:?} x={:?} d={:?}",
-                ring.is_some(),
-                x_ubig,
-                d_ubig
-            );
-            assert_eq!(UBig::from_words(qs), expected.0, "quotient, {case}");
-            assert_eq!(UBig::from_words(rs), expected.1, "remainder, {case}");
+        if x.len() < d.len() {
+            // below the divisor the engine takes `div_rem_power`'s shortcut:
+            // a zero quotient, the dividend its own remainder
+            let case = format!("ns_len={ns_len} x={x_ubig:?} d={d_ubig:?}");
+            assert_eq!(expected.0, UBig::ZERO, "quotient, {case}");
+            assert_eq!(expected.1, x_ubig, "remainder, {case}");
+            return;
         }
+        for ring in [None, ring(d.len())] {
+            // shift the dividend up into a buffer with one word of headroom,
+            // so an arbitrary value's normalization shift cannot carry out
+            let mut shifted = vec![0 as Word; x.len() + 1];
+            shifted[..x.len()].copy_from_slice(x);
+            let shl_carry = shift::shl_in_place(&mut shifted, prepared_shift(d));
+            debug_assert_eq!(shl_carry, 0);
+            let ns = ns_len.max(shifted.len());
+            let prepared = PreparedDivisor::new_wrapped(d, ns, ring);
+            let mut allocation =
+                MemoryAllocation::new(prepared.memory_requirement_for(shifted.len()));
+            let quo_carry =
+                div_rem_shifted_in_place(&mut shifted, &prepared, &mut allocation.memory());
+
+            let mut q = shifted[d.len()..].to_vec();
+            if quo_carry {
+                q.push(1);
+            }
+            let case =
+                format!("ns_len={ns_len} wrapped={:?} x={x_ubig:?} d={d_ubig:?}", ring.is_some());
+            assert_eq!(UBig::from_words(&q), expected.0, "quotient, {case}");
+            assert_eq!(UBig::from_words(&shifted[..d.len()]), expected.1, "remainder, {case}");
+        }
+    }
+
+    /// The normalization shift a prepared divisor of `d` would take.
+    fn prepared_shift(d: &[Word]) -> u32 {
+        d.last().unwrap().leading_zeros()
     }
 
     /// The reciprocal splits match plain division: the formatter's shape (a
@@ -569,5 +664,44 @@ mod tests {
         assert_eq!(choose_inv_len(17, 8), 6); // three blocks of six
         assert_eq!(choose_inv_len(24, 8), 7);
         assert_eq!(choose_inv_len(25, 8), 7); // four blocks of seven
+    }
+
+    /// A divisor prepared for any length serves dividends at every ratio to
+    /// the divisor, through [`PreparedDivisor::new_for_any_length`]'s
+    /// longest reciprocal: the dividends span the two-block shape and long
+    /// quotients of whole and ragged block counts, with and without the
+    /// normalization shift carrying.
+    #[test]
+    fn test_any_length_matches_division() {
+        for d in divisor_cases(MIN_WORDS + 4) {
+            let prepared = PreparedDivisor::new_for_any_length(&d);
+            let d_ubig = UBig::from_words(&d);
+            for n_mult in [1usize, 2, 3, 5, 8, 13] {
+                let ns_len = (MIN_WORDS + 4) * n_mult;
+                for x in dividend_cases(ns_len, &d) {
+                    let x_ubig = UBig::from_words(&x);
+                    let expected = (&x_ubig / &d_ubig, &x_ubig % &d_ubig);
+                    let mut shifted = vec![0 as Word; x.len() + 1];
+                    shifted[..x.len()].copy_from_slice(&x);
+                    let shl_carry = shift::shl_in_place(&mut shifted, prepared.shift);
+                    debug_assert_eq!(shl_carry, 0);
+                    let mut allocation =
+                        MemoryAllocation::new(prepared.memory_requirement_for(shifted.len()));
+                    let quo_carry =
+                        div_rem_shifted_in_place(&mut shifted, &prepared, &mut allocation.memory());
+                    let mut q = shifted[d.len()..].to_vec();
+                    if quo_carry {
+                        q.push(1);
+                    }
+                    let case = format!("n_mult={n_mult} x={x_ubig:?} d={d_ubig:?}");
+                    assert_eq!(UBig::from_words(&q), expected.0, "quotient, {case}");
+                    assert_eq!(
+                        UBig::from_words(&shifted[..d.len()]),
+                        expected.1,
+                        "remainder, {case}"
+                    );
+                }
+            }
+        }
     }
 }

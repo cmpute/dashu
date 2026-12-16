@@ -9,18 +9,19 @@
 mod helpers;
 
 use dashu_int::{
+    fast_div::ConstDivisor,
     high::{mul_high, mul_low, sqr_high},
     monty::MontgomeryRepr,
     UBig, Word,
 };
 use helpers::{operands, product, square, with_env, WORD_BITS};
 
-/// Every threshold variable read by the multiplication, squaring, short product and
-/// Montgomery reduction kernels.
+/// Every threshold variable read by the multiplication, squaring, short product,
+/// Montgomery reduction and constant-divisor preparation kernels.
 /// The FMA-NTT variables are only read with the `fma-ntt` feature on a target with a
 /// fused `mul_add`, and `DASHU_THRESHOLD_SS_NTT` only where the SS engine is the transform
 /// tier's; setting a variable is harmless (it goes unread) when its engine is not built.
-const VARS: [&str; 20] = [
+const VARS: [&str; 21] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
@@ -41,6 +42,7 @@ const VARS: [&str; 20] = [
     "DASHU_THRESHOLD_SQRHIGH_SIMPLE",
     "DASHU_THRESHOLD_MUL_LOW_SIMPLE",
     "DASHU_THRESHOLD_REDC_MUL_LOW",
+    "DASHU_THRESHOLD_BARRETT_PREPARE",
 ];
 
 fn check_products(shapes: &[(usize, usize)]) {
@@ -288,6 +290,25 @@ fn test_threshold_overrides_never_fail() {
     with_env(&[("DASHU_THRESHOLD_BARRETT_SPLIT", "1")], || {
         check_radix_round_trips(&[70, 100, 130, 260, 300, 520, 1030, 8300]);
     });
+
+    // the const divisor's prepared reciprocal switches engines by divisor
+    // length: the override pins every prepared divisor to the quotient-sized
+    // engine (`1`), to the divisor-sized one (`0` or past every length), or
+    // leaves the calibrated split — all must agree with plain division
+    for value in ["0", "1", "760", "18446744073709551615"] {
+        with_env(&[("DASHU_THRESHOLD_BARRETT_PREPARE", value)], || {
+            let small = ConstDivisor::new_with_full_preinv(pattern_number(300, 0x1a2b));
+            let large = ConstDivisor::new_with_full_preinv(pattern_number(2000, 0x3c4d));
+            for ring in [&small, &large] {
+                let d = ring.value();
+                for words in [305usize, 600, 4001, 9000] {
+                    let x = pattern_number(words, 0x5e7f_0001 ^ words as u64);
+                    assert_eq!(&x % ring, &x % &d, "{words} words, {value}");
+                    assert_eq!(&x / ring, &x / &d, "{words} words, {value}");
+                }
+            }
+        });
+    }
 
     // every threshold at once, over shapes around the minimum lengths of the kernels
     let lens = [
