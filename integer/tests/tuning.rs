@@ -9,18 +9,19 @@
 mod helpers;
 
 use dashu_int::{
+    fast_div::ConstDivisor,
     high::{mul_high, mul_low, sqr_high},
     monty::MontgomeryRepr,
-    UBig,
+    UBig, Word,
 };
 use helpers::{operands, product, square, with_env, WORD_BITS};
 
-/// Every threshold variable read by the multiplication, squaring, short product and
-/// Montgomery reduction kernels.
+/// Every threshold variable read by the multiplication, squaring, short product,
+/// Montgomery reduction and constant-divisor preparation kernels.
 /// The FMA-NTT variables are only read with the `fma-ntt` feature on a target with a
 /// fused `mul_add`, and `DASHU_THRESHOLD_SS_NTT` only where the SS engine is the transform
 /// tier's; setting a variable is harmless (it goes unread) when its engine is not built.
-const VARS: [&str; 20] = [
+const VARS: [&str; 21] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
@@ -41,6 +42,7 @@ const VARS: [&str; 20] = [
     "DASHU_THRESHOLD_SQRHIGH_SIMPLE",
     "DASHU_THRESHOLD_MUL_LOW_SIMPLE",
     "DASHU_THRESHOLD_REDC_MUL_LOW",
+    "DASHU_THRESHOLD_BARRETT_PREPARE",
 ];
 
 fn check_products(shapes: &[(usize, usize)]) {
@@ -85,6 +87,42 @@ fn check_high_products(lens: &[usize]) {
                 assert!(v <= top && top < &v + (n + 2), "len = {}, n = {}", len, n);
                 assert_eq!(sticky, full != (&top << s), "len = {}, n = {}", len, n);
             }
+        }
+    }
+}
+
+/// A number of `words` words from a deterministic walk seeded with `seed`,
+/// with a nonzero top word: an arbitrary limb pattern for the formatter.
+fn pattern_number(words: usize, seed: u64) -> UBig {
+    let mut x = seed | 1;
+    let limbs: Vec<Word> = (0..words)
+        .map(|i| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            if i + 1 == words && x as Word == 0 {
+                1
+            } else {
+                x as Word
+            }
+        })
+        .collect();
+    UBig::from_words(&limbs)
+}
+
+/// The radix formatter's reciprocal splits under any override: the numbers
+/// must still format exactly as their parse reads them back.
+fn check_radix_round_trips(words_list: &[usize]) {
+    for &words in words_list {
+        let (a, b) = operands(words, words / 2);
+        for x in [&a + &b, (&a << WORD_BITS) - &b] {
+            assert_eq!(x.to_string().parse::<UBig>().unwrap(), x, "{words} words");
+            let text = x.in_radix(36).to_string();
+            assert_eq!(UBig::from_str_radix(&text, 36).unwrap(), x);
+        }
+        for seed in 1..=4u64 {
+            let x = pattern_number(words, seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            assert_eq!(x.to_string().parse::<UBig>().unwrap(), x, "{words} words");
         }
     }
 }
@@ -236,6 +274,39 @@ fn test_threshold_overrides_never_fail() {
     for value in ["0", "3", "4", "5", "41", "10000000"] {
         with_env(&[("DASHU_THRESHOLD_REDC_MUL_LOW", value)], || {
             check_monty_rings(&[3, 4, 5, 12, 40, 130])
+        });
+    }
+
+    // the formatter's reciprocal splits: off, at the engine's minimum (clamped up
+    // from below it), the default, and past every power of the radix
+    for value in ["0", "1", "9", "18446744073709551615"] {
+        with_env(&[("DASHU_THRESHOLD_BARRETT_SPLIT", value)], || {
+            check_radix_round_trips(&[70, 130, 300]);
+        });
+    }
+    // the floor at the engine's minimum over sizes from one power of the
+    // radix up: every power the chunks are divided by, the top one of a
+    // single chunk included, gets a reciprocal from the 16-word one up
+    with_env(&[("DASHU_THRESHOLD_BARRETT_SPLIT", "1")], || {
+        check_radix_round_trips(&[70, 100, 130, 260, 300, 520, 1030, 8300]);
+    });
+
+    // the const divisor's prepared reciprocal switches engines by divisor
+    // length: the override pins every prepared divisor to the quotient-sized
+    // engine (`1`), to the plain kernels (`0` or past every length), or
+    // leaves the calibrated split — all must agree with plain division
+    for value in ["0", "1", "760", "18446744073709551615"] {
+        with_env(&[("DASHU_THRESHOLD_BARRETT_PREPARE", value)], || {
+            let small = ConstDivisor::new_with_reciprocal(pattern_number(300, 0x1a2b));
+            let large = ConstDivisor::new_with_reciprocal(pattern_number(2000, 0x3c4d));
+            for ring in [&small, &large] {
+                let d = ring.value();
+                for words in [305usize, 600, 4001, 9000] {
+                    let x = pattern_number(words, 0x5e7f_0001 ^ words as u64);
+                    assert_eq!(&x % ring, &x % &d, "{words} words, {value}");
+                    assert_eq!(&x / ring, &x / &d, "{words} words, {value}");
+                }
+            }
         });
     }
 

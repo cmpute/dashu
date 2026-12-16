@@ -97,8 +97,13 @@ impl Params {
     /// transform length offers one narrowest candidate that covers `total`
     /// ([`Params::candidate`]); the cheapest by [`Params::estimate`] wins.
     fn select(a_words: usize, b_words: usize) -> Params {
-        let total = a_words + b_words + 1;
+        Params::select_total(a_words + b_words + 1)
+    }
 
+    /// [`Params::select`] for a result that must cover `total` words: the
+    /// product pipeline passes `a_words + b_words + 1`, a cyclic product the
+    /// width of its ring (see [`mul_wrapped`]).
+    fn select_total(total: usize) -> Params {
         #[cfg(feature = "tuning")]
         let (min_log, max_log) = match threshold::ss_force() {
             Some((k_log, _)) => {
@@ -235,6 +240,8 @@ impl Params {
 
     /// The planner's choice for these operand lengths, as `(K, residue words)`,
     /// for the threshold calibration benches.
+    // the calibration benches that read it only run where the SS FFT is the
+    // transform tier's engine
     #[cfg(all(
         test,
         feature = "std",
@@ -243,6 +250,13 @@ impl Params {
             force_bits = "32",
             target_pointer_width = "16",
             target_pointer_width = "32"
+        )),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            )
         ))
     ))]
     pub(crate) fn selected_params(a_words: usize, b_words: usize) -> (usize, usize) {
@@ -687,6 +701,166 @@ fn load_twisted(spec: &mut [Word], x: &[Word], p: &Params, unit: &mut [Word]) {
     }
 }
 
+/// Copies the operand into `K` coefficient blocks of `m` words as plain
+/// zero-extended canonical residues, untwisted: with no input twist the
+/// transform is a cyclic convolution, whose recovered coefficients are the
+/// wrapped product's blocks directly (the negacyclic sign is `load_twisted`'s
+/// doing, not the transform's — its root `θ²` has order `K`).
+fn load_plain(spec: &mut [Word], x: &[Word], p: &Params) {
+    let stride = p.s + 1;
+    for (j, slot) in spec.chunks_exact_mut(stride).enumerate() {
+        let start = j * p.m;
+        if start >= x.len() {
+            // coefficients beyond the operand stay zero-filled
+            break;
+        }
+        let end = (start + p.m).min(x.len());
+        slot.fill(0);
+        slot[..end - start].copy_from_slice(&x[start..end]);
+    }
+}
+
+/// The width of the ring a cyclic product runs in when it must cover `words`
+/// words: `K·m`, the `K` blocks of `m` words the planner selects for a
+/// result of that length ([`Params::select_total`]). The product arrives
+/// modulo `2^(width·W) − 1`.
+pub(crate) fn wrapped_width(words: usize) -> usize {
+    let p = Params::select_total(words);
+    p.k * p.m
+}
+
+/// Scratch of [`mul_wrapped`] at the wrapped width `width` words (a width
+/// of [`wrapped_width`]).
+pub(crate) fn wrapped_memory_requirement(width: usize) -> Layout {
+    pipeline_scratch_words(&Params::select_total(width), 2)
+}
+
+/// `out = a·b mod (2^(W·out.len()) − 1)`: the product pipeline as a cyclic
+/// convolution, the input twist dropped and the recovered coefficients
+/// folded into the wrapped width. Where a caller only needs a product
+/// modulo `2^n − 1`, the transforms cover that width instead of the whole
+/// product.
+///
+/// `out.len()` must be a width of [`wrapped_width`] (the parameters are
+/// selected for the width itself, as [`wrapped_memory_requirement`] sizes
+/// them); `a` and `b` must be no longer than the width — a longer operand
+/// would have to fold its high words in first.
+pub(crate) fn mul_wrapped(out: &mut [Word], a: &[Word], b: &[Word], memory: &mut Memory) {
+    debug_assert!(a.len() <= out.len() && b.len() <= out.len());
+    let p = Params::select_total(out.len());
+    debug_assert_eq!(out.len(), p.k * p.m, "the width is its own ring");
+    if is_zero(a) || is_zero(b) {
+        out.fill(0);
+        return;
+    }
+
+    let stride = p.s + 1;
+    let spec_len = p.k * stride;
+    let prod_len = p.k * p.m + p.s + 8;
+    let buf_len = spec_len * 2
+        + 3 * stride // butterfly output, sentinel stand-in, scale buffer
+        + (2 * p.s + 2) // pointwise product
+        + prod_len; // two's-complement product accumulator
+    let (buf, mut mem) = memory.allocate_slice_fill::<Word>(buf_len, 0);
+
+    let (a_t, rest) = buf.split_at_mut(spec_len);
+    let (b_t, rest) = rest.split_at_mut(spec_len);
+    let (tmp, rest) = rest.split_at_mut(stride);
+    let (unit, rest) = rest.split_at_mut(stride);
+    let (scaled, rest) = rest.split_at_mut(stride);
+    let (pw, rest) = rest.split_at_mut(2 * p.s + 2);
+
+    // The pointwise products re-enter the regular dispatcher: the remainder
+    // of the caller's allocation beyond this function's own buffers is
+    // exactly the dispatcher's scratch budget for one (2s, s) product.
+
+    load_plain(a_t, a, &p);
+    load_plain(b_t, b, &p);
+    transform::forward_transform(a_t, &p, tmp, unit);
+    transform::forward_transform(b_t, &p, tmp, unit);
+    pointwise_mul(a_t, Some(b_t), &p, pw, &mut mem);
+    transform::inverse_transform(a_t, &p, tmp, unit);
+
+    let (prod, _spare) = rest.split_at_mut(prod_len);
+    unwrap_cyclic(a_t, &p, prod, scaled, unit);
+
+    // `prod` holds a·b exactly, so its words above the width are the turns
+    // around the ring: low + high is the product modulo `2^(W·width) − 1`,
+    // and the sum's own carry out is one turn more, its unit back in at the
+    // bottom.
+    out.copy_from_slice(&prod[..out.len()]);
+    if add::add_in_place(out, &prod[out.len()..]) {
+        let carry = add::add_one_in_place(out);
+        debug_assert!(!carry, "the folded product stays below the modulus");
+    }
+}
+
+/// Recovers the cyclic product's coefficients from the inverse spectrum:
+/// the signed reduction of [`unwrap_and_accumulate`] without the
+/// per-coefficient twist removal (the inputs were not twisted), each
+/// `s+1`-word coefficient folded into the linear accumulator at its block
+/// offset. A cyclic coefficient is a sum of at most `K` block products —
+/// the negacyclic bound at its last term — for every `j`.
+fn unwrap_cyclic(
+    spec: &mut [Word],
+    p: &Params,
+    prod: &mut [Word],
+    scaled: &mut [Word],
+    unit: &mut [Word],
+) {
+    let stride = p.s + 1;
+    let s = p.s;
+    let two_m = 2 * p.m;
+    let n = p.modulus_bits();
+    debug_assert!(two_m <= s);
+    for j in 0..p.k {
+        // coeff_j = e_j·2^(−k_log): the factor `K` alone rides the inverse
+        let e = p.k_log as u64;
+        residue::mul_pow2(scaled, &spec[j * stride..(j + 1) * stride], 2 * n - e, unit);
+        let need_sub = hi_nonzero_ge(&scaled[two_m..s + 1], p.k as Word);
+
+        let top: SignedWord = if need_sub {
+            // r ← r − (2^N+1), as an `s+1`-word two's-complement negative
+            if scaled[..s].iter().all(|&x| x == 0) {
+                // r == 2^N ⇒ −1
+                scaled[..s].fill(!0);
+            } else {
+                let borrow = add::sub_one_in_place(&mut scaled[..s]);
+                debug_assert!(!borrow, "r_low ≠ 0 excludes an underflow");
+            }
+            -1
+        } else {
+            0
+        };
+        scaled[s] = top as Word;
+        // the sign is remembered in the (now dead) spectrum slot for the
+        // deferred sign-extension pass below
+        spec[j * stride + s] = top as Word;
+
+        let off = j * p.m;
+        let carry = add::add_in_place(&mut prod[off..], &scaled[..s + 1]);
+        debug_assert!(!carry, "the accumulator window absorbs every carry");
+    }
+    // deferred sign extensions, as in [`unwrap_and_accumulate`]
+    for j in (0..p.k).rev() {
+        if (spec[j * stride + s] as SignedWord) < 0 {
+            let floor = j * p.m + s + 1;
+            debug_assert!(floor < prod.len(), "the last floor lies inside the accumulator");
+            let mut idx = floor;
+            loop {
+                let word = &mut prod[idx];
+                if *word == 0 {
+                    *word = !0;
+                    idx += 1;
+                } else {
+                    *word -= 1;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Pointwise products `c̃_j = ã_j·b̃_j (mod 2^N+1)`, in place over `a_t`.
 ///
 /// `b` is `None` when squaring (`b_t` aliases `a_t`): the square goes
@@ -896,6 +1070,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )
+    )))]
     fn test_candidate_constraints() {
         // every candidate must cover the product and keep the signed
         // coefficients inside the residue; and the shortest transform is
@@ -977,6 +1158,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )
+    )))]
     fn test_envelope_covers_exact() {
         // the shape-agnostic envelope must dominate the exact budget of every
         // routed shape it covers, whichever way the total splits
@@ -1010,6 +1198,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )
+    )))]
     fn test_squaring_budget_covers_shorter_operands() {
         // One allocation sized by `sqr::memory_requirement_envelope(len)` serves
         // every operand of at most `len` words, as exponentiation needs it.
@@ -1030,6 +1225,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )
+    )))]
     fn test_pointwise_budget_below_backend() {
         // Residues at or past the threshold make the pointwise product
         // `(2s, s)` a shape the dispatcher would route back to the backend.
@@ -1166,6 +1368,39 @@ mod tests {
             let carry = add_signed_mul(&mut got, crate::Sign::Positive, &a, &b, &mut mem);
             debug_assert!(carry == 0, "the product fits the result buffer");
             assert_eq!(got, want, "ss mul {la}×{lb}");
+        }
+    }
+
+    /// The wrapped product against the full product folded at the width:
+    /// operands that leave most of the ring empty, a product that wraps, an
+    /// unbalanced pair, and a pair filling the width.
+    #[test]
+    fn test_mul_wrapped() {
+        let mut rng = TestRng(0x005E_1FC0_C11C);
+        for &(la, lb, cover) in &[
+            (40usize, 30usize, 300usize),
+            (100, 50, 101),
+            (200, 130, 130),
+            (600, 300, 700),
+            (2500, 2000, 3000),
+            (5000, 5000, 5001),
+            (20000, 3000, 20001),
+        ] {
+            let a = rng.words(la);
+            let b = rng.words(lb);
+            let width = wrapped_width(cover);
+            assert_eq!(width, wrapped_width(width), "a width selects itself");
+            let mut out = vec![0 as Word; width];
+            {
+                let mut alloc =
+                    crate::memory::MemoryAllocation::new(wrapped_memory_requirement(width));
+                let mut mem = alloc.memory();
+                mul_wrapped(&mut out, &a, &b, &mut mem);
+            }
+
+            let full = UBig::from_words(&a) * UBig::from_words(&b);
+            let modulus = (UBig::from(1u32) << (W as usize * width)) - UBig::from(1u32);
+            assert_eq!(UBig::from_words(&out), &full % &modulus, "{la}x{lb} at {width}");
         }
     }
 

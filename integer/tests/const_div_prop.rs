@@ -1,7 +1,7 @@
-//! Property tests for divisions against a `ConstDivisor`, focused on the preinverse
-//! block kernel (`new_with_full_preinv`): dividends at least twice as long as the divisor.
+//! Property tests for divisions against a `ConstDivisor`, focused on the prepared
+//! reciprocal (`new_with_reciprocal`): dividends at least twice as long as the divisor.
 //!
-//! Every case compares the preinverse divisor against both the plain `ConstDivisor::new`
+//! Every case compares the prepared divisor against both the plain `ConstDivisor::new`
 //! and the ordinary `/` / `%` operators, and checks the division identity `q·d + r == x`
 //! with `r < d`. Adversarial shapes (all-ones words, normalized boundary divisors,
 //! exact remainders of d−1 and 0) complement the uniform strategies.
@@ -35,7 +35,7 @@ fn divisor_ubig() -> impl Strategy<Value = UBig> {
     });
     prop_oneof![
         uniform,
-        Just(vec![Word::MAX; 5]), // divisor = B − 1 (preinverse = 0)
+        Just(vec![Word::MAX; 5]), // divisor = B − 1 (its fraction reciprocal is zero)
         boundaries,
     ]
     .prop_map(|words| UBig::from_words(&words))
@@ -71,7 +71,7 @@ fn adversarial_dividend(d: &UBig) -> impl Strategy<Value = UBig> {
 }
 
 fn assert_long_division(x: &UBig, d: &UBig) -> Result<(), TestCaseError> {
-    let ring = ConstDivisor::new_with_full_preinv(d.clone());
+    let ring = ConstDivisor::new_with_reciprocal(d.clone());
     let plain = ConstDivisor::new(d.clone());
 
     let (q_ref, r_ref) = x.div_rem(d);
@@ -83,7 +83,7 @@ fn assert_long_division(x: &UBig, d: &UBig) -> Result<(), TestCaseError> {
     prop_assert!(r < *d, "remainder bound");
     prop_assert_eq!(&(&q * d + &r), x, "division identity");
 
-    // the preinverse divisor agrees with the plain divisor and the reduce() path
+    // the prepared divisor agrees with the plain divisor and the reduce() path
     prop_assert_eq!(&(x % &plain), &r_ref, "plain ring");
     prop_assert_eq!(&ring.reduce(x.clone()).residue(), &r_ref, "reduce");
 
