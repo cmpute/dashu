@@ -11,11 +11,11 @@
 //! radix formatter divides by each of its powers of the radix many times
 //! over.
 //!
-//! The reciprocal is sized by the quotient, where [`super::preinv`]'s is
-//! sized by the divisor: a quotient as long as the divisor runs in two
-//! blocks of half its length, each one product of two half-length operands
-//! (the estimate) and one product of a half-length block by the divisor.
-//! Where the multiplication backend has a wrapped product
+//! The reciprocal is sized by the quotient, not the divisor: a quotient as
+//! long as the divisor runs in two blocks of half its length, each one
+//! product of two half-length operands (the estimate) and one product of a
+//! half-length block by the divisor. Where the multiplication backend has a
+//! wrapped product
 //! ([`mul::ss::mul_wrapped`]), the second product runs modulo
 //! `2^(W·wrap) − 1` for a width `wrap` just past the divisor — the state it
 //! leaves is a few multiples of the divisor at most, well inside the ring —

@@ -293,7 +293,7 @@ fn test_threshold_overrides_never_fail() {
 
     // the const divisor's prepared reciprocal switches engines by divisor
     // length: the override pins every prepared divisor to the quotient-sized
-    // engine (`1`), to the divisor-sized one (`0` or past every length), or
+    // engine (`1`), to the plain kernels (`0` or past every length), or
     // leaves the calibrated split — all must agree with plain division
     for value in ["0", "1", "760", "18446744073709551615"] {
         with_env(&[("DASHU_THRESHOLD_BARRETT_PREPARE", value)], || {

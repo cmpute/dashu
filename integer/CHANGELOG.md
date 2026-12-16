@@ -267,18 +267,18 @@
 - Prepared const divisors (`ConstDivisor::new_with_full_preinv`) prepare the
   quotient-sized reciprocal (`div::barrett`) for divisors of 760 words and
   up with 64-bit words (`DASHU_THRESHOLD_BARRETT_PREPARE` under the
-  `tuning` feature; below 64-bit words every prepared divisor keeps the
-  divisor-sized one). The quotient then runs in blocks of the divisor's
-  length against the reciprocal at every dividend ratio, where the
-  divisor-sized kind engages only from twice the length up and costs about
-  twice the per-block work: reducing a dividend of twice a 4040-word
-  divisor takes 2.1× less than the plain divisor and 1.3× less than the
-  divisor-sized reciprocal (1.9× / 1.3× at 32 times the length), a 1520-word
-  divisor 1.5× / 1.2×, and a 1010-word divisor 1.3× / 1.2×; at 640 words and
-  below the two prepared kinds measure level or in favor of the divisor-sized
-  one, which keeps the threshold. The construction costs one regular division
-  for either kind (2.5 ms at 4040 words) and is repaid by two to four
-  reductions. Results are identical; the API name predates 0.6.0 and is kept.
+  `tuning` feature). The quotient then runs in blocks of the divisor's
+  length against the reciprocal at every dividend ratio: reducing a dividend
+  of twice a 4040-word divisor takes 2.1× less than the plain divisor (1.9×
+  at 32 times the length), a 1520-word divisor 1.5×, and a 1010-word divisor
+  1.3×. Below 760 words no reciprocal is prepared at all — the divisor-sized
+  reciprocal that the constructor prepared before measured level with the
+  plain kernels there and up to 27% slower at a 130-word divisor — so that
+  path and the `div::preinv` block kernel are gone. Below 64-bit words the
+  threshold is not calibrated and every prepared divisor keeps the plain
+  kernels. The construction costs one regular division (2.5 ms at 4040
+  words) and is repaid by two to four reductions. Results are identical;
+  the API name predates 0.6.0 and is kept.
 - The FMA-NTT's `banked` constants module is flattened into `field`: all
   eight primes are routed pipelines now, so `P2..P7`, their roots,
   inverses and CRT constants live beside `P0`/`P1` and the module no

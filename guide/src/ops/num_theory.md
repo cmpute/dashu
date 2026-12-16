@@ -61,7 +61,7 @@ let y = ring.reduce(55443);
 assert_eq!(format!("{}", x - y), "6902 (mod 10000)");
 ```
 
-When the dividends are much longer than the modulus — batch trial division, product and remainder trees — construct the divisor with `new_with_full_preinv`: it precomputes a divisor-sized reciprocal, and `%`, `div_rem` and `reduce` then process a long dividend one modulus-length block at a time instead of running the generic division. Once the dividend is a few times the modulus this roughly halves the reduction time; construction pays one extra division at twice the modulus length.
+When the dividends are longer than the modulus — batch trial division, product and remainder trees — construct the divisor with `new_with_full_preinv`: for a modulus of at least 760 words it precomputes a quotient-sized reciprocal, and `%`, `div_rem` and `reduce` then process a dividend of any length in modulus-length blocks against it, winning from the first reduction (for a 4096-word modulus, about 2.2 times faster than the plain divisor at twice the modulus length, 2.2 times at 32 times). Below that length no reciprocal is prepared — the plain kernels measure level there — and construction pays one extra division either way.
 
 ```rust
 use dashu::integer::{UBig, fast_div::ConstDivisor};

@@ -16,7 +16,6 @@ use static_assertions::const_assert;
 
 pub(crate) mod barrett;
 mod divide_conquer;
-pub(crate) mod preinv;
 mod simple;
 pub(crate) use simple::div_rem_highest_word;
 
@@ -72,9 +71,10 @@ const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = usize::MAX;
 
 /// The divisor length, in words, at which a [`crate::fast_div::ConstDivisor`]
 /// prepared with a reciprocal (`new_with_full_preinv`) prepares the
-/// quotient-sized kind of [`barrett`] rather than the divisor-sized kind
-/// of [`preinv`]: the construction costs one regular division either
-/// way, and where the engine engages it wins from the first reduction.
+/// quotient-sized kind of [`barrett`]: the construction costs one regular
+/// division either way, and where the engine engages it wins from the first
+/// reduction. Below the threshold the plain kernels measure level with or
+/// better than a divisor-sized reciprocal, so none is prepared.
 ///
 /// Measured on a Ryzen 5 7535U (64-bit words, reductions of random words,
 /// best of three batches, against both the plain divisor and the
@@ -142,10 +142,9 @@ pub(crate) mod threshold {
     }
 
     /// The divisor length at which a prepared const divisor takes the
-    /// quotient-sized reciprocal ([`super::barrett`]); smaller divisors take the
-    /// divisor-sized one ([`super::preinv`]). `0` keeps every divisor on the
-    /// divisor-sized preparation; other values are clamped to
-    /// [`super::barrett::MIN_WORDS`].
+    /// quotient-sized reciprocal ([`super::barrett`]); smaller divisors keep
+    /// the plain kernels. `0` keeps every divisor on the plain kernels;
+    /// other values are clamped to [`super::barrett::MIN_WORDS`].
     #[inline]
     pub fn barrett_prepare() -> usize {
         #[cfg(feature = "tuning")]

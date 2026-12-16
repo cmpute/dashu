@@ -64,14 +64,6 @@ pub(crate) fn memory_requirement_up_to(n: usize) -> Layout {
     memory_requirement(n, false)
 }
 
-/// [`memory_requirement_up_to`] for the top level of a block reduction that
-/// may hand [`mul_high_into`] a prepared fixed multiplier of the exact
-/// block's shape: the block then runs the SS pipeline directly, whose
-/// budget is not the dispatcher's on every target.
-pub(crate) fn memory_requirement_up_to_prepared(n: usize) -> Layout {
-    memory_requirement(n, true)
-}
-
 /// The two budgets differ only in whether the top-level exact block may run
 /// on a prepared operand; the recursion below it never does.
 fn memory_requirement(n: usize, prepared: bool) -> Layout {
