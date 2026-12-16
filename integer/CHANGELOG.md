@@ -3,6 +3,19 @@
 ## Unreleased
 
 ### Fixed
+- With the FMA-NTT engine, a product in the Toom-4x2 band (1.5:1 to
+  2.5:1) past the band kernel's edge could fall through every window of
+  the transform tier and land on the Toom-4 ladder, whose recursion never
+  reaches a transform: the two-prime planner's widest feasible width
+  under its fill floors, the eight-prime pipeline past its capacity, and
+  the three- and four-prime windows exempting the band. Every 2:1 shape
+  with a power-of-two short side of 262144 words or more is such a shape
+  (it fills exactly 0.800 of its mixed length, under the two-prime
+  window's 13/16); on Ryzen 5 7535U, 524288x262144 words measured 812 ms
+  against 80 ms through the three-prime pipeline, and 2000000x1000000
+  5549 ms against 352 ms. Where no window admits such a shape, the
+  cheaper of the three- and four-prime plans (each behind its own
+  window's floor) now fills in; no shape a window admits changes route.
 - The two-prime chunked pipeline's tail re-dispatch estimate weighted a
   tail's fresh multiply at a flat 5/2 per-butterfly surcharge, which is
   right for tails that re-enter the sub-transform ladder but underpriced

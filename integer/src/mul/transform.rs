@@ -310,7 +310,9 @@ mod fma {
     /// between the first three of the admitted ones. Where several windows
     /// co-admit a shape the model routes by the transform lengths (the
     /// extra primes pay wherever they halve the length); where none admits,
-    /// the shape falls to the Toom-4x2 band or the ladder as before. The
+    /// the shape falls to the Toom-4x2 band or the ladder as before — save
+    /// for a band shape past the band kernel's edge, which the three- or
+    /// four-prime pipeline takes instead ([`band_fill_in`]). The
     /// eight-prime pipeline is the exception to the transform-only pricing:
     /// it takes a shape only where its whole-pipeline time
     /// ([`pipeline_time`]) undercuts the pipeline picked above by a margin.
@@ -333,8 +335,59 @@ mod fma {
                     best = Some(plan);
                 }
             }
+            // A band shape past the kernel's edge that nothing above admits
+            // faces the ladder alone: the three- and four-prime pipelines
+            // stand in.
+            if best.is_none() {
+                best = band_fill_in(a, b);
+            }
         }
         best.map(fma_ntt::FmaPlan::Balanced)
+    }
+
+    /// The three- or four-prime plan for a shape of the Toom-4x2 band
+    /// (1.5:1 up to 2.5:1) past the band kernel's edge
+    /// ([`threshold::toom42_max`]) that no window admits: the cheaper of the
+    /// two by [`pipeline_cost`], each behind its own window's floor.
+    ///
+    /// The three- and four-prime windows exempt the band by ratio alone,
+    /// leaving its shapes to the band kernel. Past the kernel's edge a band
+    /// shape can still fall through every window: the two-prime planner's
+    /// widest feasible width under its fill floors, the eight-prime pipeline
+    /// past its capacity (195498 words on the smaller side), and the
+    /// exemption for the other two. Such a shape was left to the Toom-4
+    /// ladder, whose recursion stays on the ladder throughout. On Ryzen 5
+    /// 7535U the 524288x262144 product measured 812 ms there against 80 ms
+    /// through the three-prime pipeline (a length-786432 transform, 99.999%
+    /// full). Every 2:1 shape with a power-of-two short side of 262144
+    /// words or more lands in that gap: it fills exactly 0.800 of its mixed
+    /// length, just under the two-prime window's 13/16. The fill-in only
+    /// ever runs where nothing else admits, so it leaves every other route
+    /// as it was. Its plans need no fill floor: like the eight-prime
+    /// window's, their lengths come from `plan_len`, which never fills a
+    /// transform below 2/3.
+    fn band_fill_in(a: usize, b: usize) -> Option<fma_ntt::Plan> {
+        if b <= threshold::toom42_max() || !super::super::toom_4_2::in_band(a, b) {
+            return None;
+        }
+        [
+            fma_ntt::plan_three_prime(a, b, fma_ntt::Op::Mul),
+            fma_ntt::plan_four_prime(a, b, fma_ntt::Op::Mul),
+        ]
+        .into_iter()
+        .zip([
+            threshold::fma_ntt_three_prime(),
+            threshold::fma_ntt_four_prime(),
+        ])
+        .filter(|(_, floor)| b >= *floor)
+        .filter_map(|(plan, _)| plan)
+        .reduce(|x, y| {
+            if pipeline_cost(&y) < pipeline_cost(&x) {
+                y
+            } else {
+                x
+            }
+        })
     }
 
     /// The cheapest balanced pipeline of the two-, three- and four-prime
@@ -656,7 +709,8 @@ mod fma {
     /// Chunked shapes stay on the chunked pipeline: outside two shapes
     /// (-70% at 13000x52000, -15% at 16384x49152) the plain three-prime
     /// convolution measured 6-17% slower there, and two points are not an
-    /// interval.
+    /// interval. The Toom-4x2 band is the band kernel's; a band shape past
+    /// the kernel's edge that no window admits is [`band_fill_in`]'s.
     fn three_prime_window(a: usize, b: usize) -> Option<fma_ntt::Plan> {
         if is_chunked(a, b) || super::super::toom_4_2::in_band(a, b) {
             return None;
@@ -686,7 +740,8 @@ mod fma {
     /// pipeline takes the shape is the cost model's decision: its widths
     /// (92-bit digits, `t ~ 1.39 * b` coefficients) halve the transform
     /// length against both other pipelines exactly past their
-    /// power-of-two length doublings.
+    /// power-of-two length doublings. A band shape past the band kernel's
+    /// edge that no window admits is [`band_fill_in`]'s.
     fn four_prime_window(a: usize, b: usize) -> Option<fma_ntt::Plan> {
         if is_chunked(a, b) || super::super::toom_4_2::in_band(a, b) {
             return None;
@@ -1117,8 +1172,132 @@ mod fma {
                 tier_candidate(3000, 800, Op::Mul),
                 Some(TransformPlan::Fma(FmaPlan::Chunked(ref p))) if p.b == 192
             ));
+            // 524288x262144: in the Toom-4x2 band past the kernel's edge and
+            // admitted by no window — the three-prime pipeline fills in
+            // (`test_band_fill_in`).
+            assert!(matches!(
+                tier_candidate(524_288, 262_144, Op::Mul),
+                Some(TransformPlan::Fma(FmaPlan::Balanced(plan))) if plan.k == 3
+            ));
             assert!(tier_candidate(2, 2, Op::Mul).is_none());
             assert!(tier_candidate(2000, 500, Op::Sqr).is_none());
+        }
+
+        /// A band shape past the band kernel's edge that no window admits
+        /// takes a transform pipeline instead of the Toom-4 ladder, and no
+        /// other shape changes route. The hole shapes are measured on
+        /// Ryzen 5 7535U (AVX2, native codegen, same-source builds with and
+        /// without the fill-in, best of 3): 8.7-15.8x faster — 524288x262144
+        /// 812 -> 80 ms, 450000x225000 671 -> 75, 1000000x500000 1979 ->
+        /// 166, 1048576x524288 2167 -> 170, 1500000x750000 3604 -> 329,
+        /// 2000000x1000000 5549 -> 352 — and the admitted shapes below
+        /// measured level.
+        #[test]
+        fn test_band_fill_in() {
+            // The hole: in the band and past the kernel's edge, the
+            // two-prime planner's widest feasible width under its fill
+            // floors, the eight-prime pipeline past its capacity and the
+            // three- and four-prime windows exempting the band. The
+            // fill-in supplies the three-prime whole-word plan.
+            for (a, b, len) in [
+                (524_288, 262_144, 786_432),
+                (450_000, 225_000, 786_432),
+                (1_000_000, 500_000, 1_572_864),
+                (1_048_576, 524_288, 1_572_864),
+                (1_500_000, 750_000, 3_145_728),
+                (2_000_000, 1_000_000, 3_145_728),
+            ] {
+                assert!(balanced_candidate(a, b, Op::Mul).is_none(), "({a}, {b})");
+                assert!(eight_prime_window(a, b).is_none(), "({a}, {b})");
+                assert!(
+                    matches!(
+                        candidate(a, b, Op::Mul),
+                        Some(FmaPlan::Balanced(ref p)) if p.k == 3 && p.b == 64 && p.len == len
+                    ),
+                    "({a}, {b})"
+                );
+            }
+            let FmaPlan::Balanced(plan) = candidate(524_288, 262_144, Op::Mul).unwrap() else {
+                panic!("the fill-in takes the shape")
+            };
+            assert_eq!(
+                (plan.k, plan.b, plan.m, plan.n, plan.t, plan.len),
+                (3, 64, 524_288, 262_144, 786_431, 786_432)
+            );
+
+            // The guards: the band kernel's reach (its edge is on the
+            // smaller side) and the shapes outside the band — 2.5:1, and
+            // under 1.5:1.
+            assert!(band_fill_in(8000, 4000).is_none()); // at the edge
+            assert!(band_fill_in(10_000, 4000).is_none());
+            assert!(band_fill_in(100_000, 66_667).is_none());
+            assert!(band_fill_in(100_000, 66_666).is_some()); // from 1.5:1
+
+            // Each pipeline behind its own window's floor: past the band
+            // kernel's edge the ladder keeps the shape until the three-prime
+            // floor, and the four-prime pipeline joins from its own — where
+            // its 92-bit width shortens the length, it takes over at once.
+            assert!(band_fill_in(8001, 4001).is_none());
+            assert!(matches!(
+                band_fill_in(24_001, 15_999),
+                Some(ref p) if p.k == 3 && p.len == 49_152
+            ));
+            assert!(matches!(
+                band_fill_in(24_002, 16_000),
+                Some(ref p) if p.k == 4 && p.b == 92 && p.len == 32_768
+            ));
+
+            // The cheaper of the two pipelines by the cost model: the
+            // four-prime 92-bit width where it shortens the length against
+            // the whole-word plan (the smaller shapes — there the
+            // eight-prime pipeline takes the shape anyway), the three-prime
+            // whole-word plan where the two share the length.
+            assert!(matches!(
+                band_fill_in(100_000, 66_666),
+                Some(ref p) if p.k == 4 && p.b == 92 && p.len == 131_072
+            ));
+            assert!(matches!(
+                band_fill_in(524_288, 262_144),
+                Some(ref p) if p.k == 3 && p.b == 64
+            ));
+            // Past the three-prime capacity the four-prime whole-word width
+            // stands in, and the fill-in stays total over the band.
+            assert!(fma_ntt::plan_three_prime(9_000_000, 4_500_000, fma_ntt::Op::Mul).is_none());
+            assert!(matches!(
+                band_fill_in(9_000_000, 4_500_000),
+                Some(ref p) if p.k == 4 && p.b == 64 && p.len == 16_777_216
+            ));
+
+            // Only where nothing else admits. A band shape a window claims
+            // keeps its pipeline: the eight-prime one within its capacity,
+            // from the kernel's edge up.
+            for (a, b) in [(4_000, 2_000), (16_384, 8_192), (262_144, 131_072)] {
+                assert!(
+                    matches!(
+                        candidate(a, b, Op::Mul),
+                        Some(FmaPlan::Balanced(ref p)) if p.k == 8
+                    ),
+                    "({a}, {b})"
+                );
+            }
+            // The two-prime one where its fill clears its floors. At
+            // 600000x300000 the fill-in's plan scores 12% cheaper on
+            // `pipeline_cost` and still stands down: re-ranking admitted
+            // pipelines is a measurement's to make, not the fill-in's.
+            assert!(band_fill_in(600_000, 300_000).is_some());
+            for (a, b, len) in [
+                (393_216, 196_608, 1_048_576),
+                (600_000, 300_000, 1_572_864),
+                (1_090_000, 545_000, 3_145_728),
+            ] {
+                assert!(
+                    matches!(
+                        candidate(a, b, Op::Mul),
+                        Some(FmaPlan::Balanced(ref p)) if p.k == 2 && p.b == 40 && p.len == len
+                    ),
+                    "({a}, {b})"
+                );
+            }
         }
     }
 }
