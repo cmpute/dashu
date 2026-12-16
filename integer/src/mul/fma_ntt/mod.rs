@@ -2067,7 +2067,7 @@ mod tests {
         *state = state
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
-        *state >> 16
+        state.rotate_right(16)
     }
 
     fn random_words(len: usize, state: &mut u64) -> Vec<Word> {
@@ -3756,7 +3756,7 @@ mod tests {
             (0..n)
                 .map(|_| {
                     state = state.wrapping_mul(6364136223846793005).wrapping_add(7);
-                    state >> 16
+                    state.rotate_right(16)
                 })
                 .collect()
         };

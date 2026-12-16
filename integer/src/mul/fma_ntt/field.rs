@@ -1,9 +1,8 @@
 //! Exact modular arithmetic over Proth primes just below `2^50`, on `f64` lanes.
 //!
-//! Every lane value in this module (inputs, outputs, roots) stays in the
-//! canonical range `[0, p)`. Every prime is below `2^50`, so products stay
-//! below `2^100` and all intermediate sums/differences below `2p`; every
-//! quantity involved is an integer exactly representable in binary64.
+//! Inputs and outputs are canonical residues in `[0, p)`, except for the
+//! first input of [`Field::mulmod`]. The DIF butterflies pass a biased
+//! difference `u − v + p` in `[0, 2p)`. These integers all fit in binary64.
 //!
 //! The fused multiply-add contract matters: `mul_add(x, y, z)` rounds the
 //! value `x * y + z` once, which is what makes [`Field::mulmod`] exact.
@@ -13,46 +12,31 @@
 //! an unfused `(a * b) + c`, whose double rounding would break the
 //! mulmod error budget, so those targets use the integer ladder instead.
 //!
-//! The proof sketch of [`Field::mulmod`] for canonical inputs `0 ≤ a, b < p`:
-//! the plain product `h = fl(a·b)` has rounding error `e = a·b − h ≤ 2^46`
-//! (recoverable exactly by the first `mul_add`, since `|e|` fits binary64).
-//! `q = round(h · fl(1/p))` differs from the true quotient `a·b/p` by less
-//! than `1/2 + 2^46/p + 1/8 < 0.6875` — the ties-even rounding, the
-//! product error `e/p < 1/16` and the relative error of `fl(1/p)` — so
-//! `d + e = a·b − q·p` is an exact integer with `|d + e| < p`; a single
-//! conditional addition of `p` brings it back to the canonical range. The
-//! second `mul_add` and the final sum are exact because
-//! `|h − q·p| < p + 2^46 < 2^53`. The rounding of `q` runs on the *exact*
-//! product, in one fused multiply-add: `h · fl(1/p)` stays below `2^51`,
-//! and adding [`INTEGER_ROUNDING_BIAS`] — `2^52`, the smallest power of
-//! two whose ulp is 1 — puts the sum in `[2^52, 2^53)`, where the fused
-//! add's single round-to-nearest-even is exactly
-//! `round_ties_even(h · fl(1/p))`; subtracting the bias back leaves the
-//! rounded integer — no rounding instruction (microcoded on AVX2), at the
-//! cost of one subtraction.
+//! For `0 ≤ a < 2p` and `0 ≤ b < p`, let `h = fl(a·b)` and `r = fl(1/p)`.
+//! Since `a·b < 2^101`, the product error `e = a·b − h` is an integer
+//! with `|e| ≤ 2^47`. The first fused multiply-add recovers it exactly.
 //!
-//! The first operand of [`Field::mulmod`] may lie in `[0, 2p)` — the
-//! butterflies pass the biased difference `u − v + p`. With `a < 2p`,
-//! `b < p` the budget still closes: `|e| ≤ 2^47` gives `e/p ≤ 1/8`, the
-//! relative error of `fl(1/p)` contributes another `1/8`, and
-//! `h · fl(1/p) ≤ 2p · (1 + 2⁻⁵³)` keeps the biased sum below `2^53` —
-//! `|q − a·b/p| < 3/4` and `|d + e| < p`. What stays forbidden is *both*
-//! operands at `2p`: then `h · fl(1/p)` reaches `4p ≈ 2^52.1`, the biased
-//! sum crosses `2^53` (ulp 2 — the rounding returns even integers), and
-//! the quotient error alone reaches `1.27`. This is also why rounding the
-//! *half* scale (`s/(2p)` against the same bias) cannot implement the
-//! canonical correction directly: the nearest integer of `s/(2p)` decides
-//! at `s = p` exactly, and it follows the direction of `fl(1/p)`'s
-//! rounding error — which is *downward* for every prime except `p1`
-//! (upward there), so the form's verdict at `s = p` flips with the prime
-//! and can be relied on in neither direction. The conditional-add form
-//! (`addmod`) remains the canonical corrector.
+//! Adding [`INTEGER_ROUNDING_BIAS`] (`2^52`) to the exact product `h·r`
+//! in one fused operation rounds it to an integer. Indeed `h ≤ 2^101`
+//! and `r < 2^-49`, so the biased value is in `[2^52, 2^53)`, with unit
+//! spacing. Subtracting the bias gives `q = round_ties_even(h·r)`.
+//! The rounding, product and reciprocal errors satisfy
 //!
-//! That same closure is what forbids lazy reduction everywhere else:
-//! intermediate values stay canonical (only the DIF butterflies' first
-//! `mulmod` operand rides at `2p`), and the pointwise stage cannot take
-//! `2p` values on *both* sides — there `a·b` pushes towards
-//! `16p² ≈ 2¹⁰⁴`, breaking the representability of `e`.
+//! ```text
+//! |q − a·b/p| ≤ 1/2 + |e|·r + (a·b/p)·|p·r − 1|
+//!             ≤ 1/2 + 2^47·r + 2p·|p·r − 1| < 1.
+//! ```
+//!
+//! The last two terms are each below 1/4 since `r < 2^-49`, `p < 2^50`
+//! and `|p·r − 1| ≤ 2^-53`. The reciprocal screen below checks a tighter
+//! bound for each prime. Therefore `|a·b − q·p| < p`. Both the fused
+//! difference `h − q·p` (magnitude below `p + 2^47`) and the sum with
+//! `e` are exact integers in binary64. A single conditional addition of
+//! `p` restores a canonical result.
+//!
+//! This proof requires the second operand to be canonical. Allowing
+//! both operands to approach `2p` doubles both error contributions and
+//! would require a separate bound or an additional correction.
 
 // The fma-ntt feature (and thus this whole module) requires Rust 1.89
 // through its `wide` dependency, so `round_ties_even` (stable since 1.77)
@@ -497,6 +481,7 @@ impl Field {
 
 #[cfg(test)]
 mod tests {
+    use super::super::FIELDS;
     use super::*;
 
     /// Deterministic pseudo-random generator (no external dependencies).
@@ -504,7 +489,7 @@ mod tests {
         *state = state
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
-        *state >> 16
+        state.rotate_right(16)
     }
 
     /// The exact remainder of a*b modulo p, as f64.
@@ -636,7 +621,7 @@ mod tests {
 
     #[test]
     fn test_mulmod_edge_values() {
-        for field in [Field::P0, Field::P1, Field::P2, Field::P3] {
+        for field in FIELDS {
             let p = field.modulus_u64();
             // Values chosen to straddle the hard spots: quotients near
             // half-integers, operands near p/2 and near 2^49.
@@ -670,7 +655,7 @@ mod tests {
 
     #[test]
     fn test_mulmod_random_against_oracle() {
-        for field in [Field::P0, Field::P1, Field::P2, Field::P3] {
+        for field in FIELDS {
             let p = field.modulus_u64();
             let mut state = 0x1234_5678_9abc_def0u64;
             for _ in 0..10_000 {
@@ -689,16 +674,32 @@ mod tests {
     }
 
     #[test]
+    fn test_biased_quotient_error() {
+        // A legal P7 input whose quotient error exceeds 3/4. The residual
+        // still needs at most one correction, in scalar and SIMD arithmetic.
+        let (a, b) = (2_185_067_997_733_285u64, 1_077_030_365_156_679u64);
+        let (af, bf) = (a as f64, b as f64);
+        let q = fused_mul_add(af * bf, PINV7, INTEGER_ROUNDING_BIAS) - INTEGER_ROUNDING_BIAS;
+        let p = P7 as i128;
+        let err = (a as i128 * b as i128 - q as i128 * p).abs();
+        assert!(4 * err > 3 * p && err < p);
+        let expected = oracle(Field::P7, a, b);
+        assert_eq!(Field::P7.mulmod(af, bf), expected);
+        let lanes = Field::P7.mulmod_lanes(f64x8::splat(af), f64x8::splat(bf));
+        assert_eq!(<[f64; 8]>::from(lanes), [expected; 8]);
+    }
+
+    #[test]
     fn test_mulmod_first_operand_two_p() {
         // The butterflies pass the biased difference `u - v + p`, so the
         // first operand may reach `2p - 1`. Check the budget closure (the
         // biased sum must stay below `2^53`) against the integer oracle,
         // including the `a = p` tie and the extremes.
-        for field in [Field::P0, Field::P1] {
+        for field in FIELDS {
             let p = field.modulus_u64();
             let mut state = 0x0fed_cb98_7654_3210u64;
             for _ in 0..10_000 {
-                let a = lcg(&mut state) % (2 * p - 1);
+                let a = p + lcg(&mut state) % p;
                 let b = lcg(&mut state) % p;
                 let af = a as f64;
                 let bf = b as f64;
@@ -713,7 +714,12 @@ mod tests {
                     "mulmod_libm({a}, {b})"
                 );
             }
-            for &a in &[p - 1, p, p + 1, 2 * p - 1] {
+            let inputs = [0, 1, p - 1, p, p + 1, 2 * p - 3, 2 * p - 2, 2 * p - 1];
+            let va = f64x8::from(inputs.map(|a| a as f64));
+            let vb = f64x8::splat((p - 1) as f64);
+            let got = <[f64; 8]>::from(field.mulmod_lanes(va, vb));
+            assert_eq!(got, inputs.map(|a| oracle(field, a, p - 1)));
+            for &a in &inputs {
                 let b = p - 1;
                 assert_eq!(
                     field.mulmod(a as f64, b as f64),
@@ -726,7 +732,7 @@ mod tests {
 
     #[test]
     fn test_addmod_submod_edges() {
-        for field in [Field::P0, Field::P1, Field::P2, Field::P3] {
+        for field in FIELDS {
             let p = field.modulus();
             // addmod wraps once; submod borrows once; results are canonical.
             assert_eq!(field.addmod(p - 1.0, 1.0), 0.0);
@@ -744,7 +750,7 @@ mod tests {
 
     #[test]
     fn test_lanes_match_scalar() {
-        for field in [Field::P0, Field::P1, Field::P2, Field::P3] {
+        for field in FIELDS {
             let p = field.modulus_u64();
             let mut state = 0x0fed_cba9_8765_4321u64;
             for _ in 0..256 {
