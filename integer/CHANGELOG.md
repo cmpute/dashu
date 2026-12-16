@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Internal
+- Separate FMA-NTT benchmarks, experimental chunked pipelines and
+  private correctness tests from the production kernels.
+
 ### Fixed
 - Document the reciprocal preparation threshold, block size and cost.
   The examples now exercise the 64-bit preparation path.
