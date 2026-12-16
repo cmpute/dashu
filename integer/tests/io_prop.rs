@@ -39,13 +39,12 @@ fn check_round_trip(a: &UBig) {
     assert_eq!(negative.to_string().parse::<IBig>().unwrap(), negative);
 }
 
-/// Sizes across the decimal power rows (304·2^i digits each: 16, 32, 64,
-/// 127, 253, 505, 1010, 2020, 4040, ... words for 64-bit words), from the
-/// smallest numbers up to the ones whose powers from the reciprocal floor
-/// (2020 words) up all take part: a 4100-word number is split by the
-/// 2020-word power alone (the top power's single division), an 8300-word
-/// one by it four times, by the 4040-word power twice and by the 8079-word
-/// one once, and the two largest ones further down their trees.
+/// Sizes across the radix power rows — they double in words (16, 32, 64,
+/// 127, 253, 505, 1010, 2020, 4040, ...; with 64-bit words the first row
+/// holds 304 decimal digits, with 32-bit words 144) — from the smallest
+/// numbers up to the ones whose every power the chunks are divided by,
+/// from the reciprocal floor up to the highest (which divides once),
+/// carries a reciprocal, and on down the whole tree.
 #[test]
 fn test_reciprocal_rows_round_trip() {
     let cases: Vec<(usize, u64)> = vec![

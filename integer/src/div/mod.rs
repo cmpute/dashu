@@ -30,21 +30,21 @@ const_assert!(THRESHOLD_SIMPLE_DEFAULT >= simple::MIN_LEN);
 ///
 /// The reciprocal costs one regular division of half its power's length,
 /// which the divisions through the power repay: twice per chunk of the
-/// level above, four times of the one above that — and once through the top
-/// power, whose single division still comes out ahead (5 % of a conversion
-/// on its own, from the 16158-word power up). The powers of the radix
-/// double in length (1010, 2020, 4040, ... words in base 10 with 64-bit
-/// words), so every floor from 1011 to 2020 words selects the same ones.
+/// level above, four times of the one above that — and once through the
+/// highest dividing power, whose single division still comes out ahead
+/// (4–5 % of a conversion on its own, from the 8080-word power up). The
+/// powers of the radix double in length (1010, 2020, 4040, ... words in
+/// base 10 with 64-bit words), so every floor from 1011 to 2020 words
+/// selects the same ones.
 ///
-/// Measured on a Ryzen 5 7535U (64-bit words, the decimal conversion of
-/// random numbers, three seeds each) against the regular division, default
-/// build and `fma-ntt` build: 4100 words 0 / -6 %, 8300 words -6 / -13 %,
-/// 16600 words -12 / -20 %, 33300 words -19 / -26 %, 133000 words
-/// -31 / -39 %, 266000 words -36 / -43 %, `fib(10^8)` -43 / -47 %. With
-/// the 1010-word power included as well, the gains grow by at most 1.4
-/// points and a 2050-word number converts 4–6 % slower; with the powers
-/// down to the 253-word one, a 4100-word number converts 24 % slower
-/// (default build).
+/// Measured on a Ryzen 5 7535U (the decimal conversion of random numbers,
+/// three seeds each) against the regular division, default build and
+/// `fma-ntt` build: 4100 words 0 / -6 %, 8300 words -6 / -13 %, 16600 words
+/// -12 / -20 %, 33300 words -19 / -26 %, 133000 words -31 / -39 %, 266000
+/// words -36 / -43 %, `fib(10^8)` -43 / -47 %. With the 1010-word power
+/// included as well, the gains grow by at most 1.4 points and a 2050-word
+/// number converts 4–6 % slower; with the powers down to the 253-word one,
+/// a 4100-word number converts 24 % slower (default build).
 #[cfg(not(any(
     force_bits = "16",
     force_bits = "32",
@@ -52,14 +52,22 @@ const_assert!(THRESHOLD_SIMPLE_DEFAULT >= simple::MIN_LEN);
     target_pointer_width = "32"
 )))]
 const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = 2_000;
-/// Not calibrated below 64-bit words: the formatter keeps every split on the
-/// regular division path there.
-#[cfg(any(
-    force_bits = "16",
-    force_bits = "32",
-    target_pointer_width = "16",
-    target_pointer_width = "32"
+
+/// 32-bit words: the radix powers hold half the digits, so the floor rides
+/// two rows lower, at 1000 words. Calibrated with `force_bits="32"` (whose
+/// kernels the 32-bit-pointer targets share), the same way as above:
+/// 4100 words -5 %, 8300 words -12 %, 16600 words -19 %, 33300 words -26 %,
+/// 133000 words -37 %, 266000 words -41 %, `fib(10^8)` -46 %, and no change
+/// below 4100 words — below 2020 words no power of the tree reaches the
+/// floor, so no reciprocal is built at all.
+#[cfg(all(
+    any(force_bits = "32", target_pointer_width = "32"),
+    not(any(force_bits = "16", target_pointer_width = "16"))
 ))]
+const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = 1_000;
+/// Not calibrated for 16-bit words: the formatter keeps every split on the
+/// regular division path there.
+#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
 const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = usize::MAX;
 
 /// Environment-variable overrides for the division thresholds.

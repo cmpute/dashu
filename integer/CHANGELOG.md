@@ -88,22 +88,25 @@
   `mul::ss::mul_wrapped` drops the twist and folds the recovered
   coefficients (`WRAPPED_PRODUCTS`; the FMA-NTT build keeps whole
   products). Every power of the radix from
-  `THRESHOLD_BARRETT_SPLIT_DEFAULT` (2000 words with 64-bit words,
-  `DASHU_THRESHOLD_BARRETT_SPLIT` under the `tuning` feature, `0` to
-  disable; not enabled below 64-bit words) up that the chunks are divided
-  by gets a reciprocal, the top power included: its single division is the
-  largest of the conversion and comes out 5 % ahead on its own. The powers
-  below keep the regular division — a reciprocal costs one regular
-  division of half its power's length, which the shorter powers do not
-  repay (with the 1010-word power included, a 2050-word number converts
-  4–6 % slower). Decimal conversion of random words on a Ryzen 5 7535U,
-  best of 3, before → after: 8300 words 14.1 → 13.2 ms, 16600 words
-  39.6 → 34.7 ms, 33300 words 107 → 86 ms, 66600 words 285 → 214 ms,
-  133000 words 704 → 484 ms, 266000 words 1786 → 1146 ms, and
-  `fib(10^8)` (20 898 764 digits) 11.12 → 6.35 s; with the `fma-ntt`
-  feature 8300 words 11.9 → 10.4 ms, 16600 words 30.8 → 24.5 ms,
-  33300 words 76.7 → 56.4 ms, 266000 words 1002 → 570 ms, `fib(10^8)`
-  5.63 → 2.98 s. Numbers up to 4100 words are unchanged.
+  `THRESHOLD_BARRETT_SPLIT_DEFAULT` (2000 words with 64-bit words, 1000
+  words with 32-bit words; `DASHU_THRESHOLD_BARRETT_SPLIT` under the
+  `tuning` feature, `0` to disable; not enabled for 16-bit words) up that
+  the chunks are divided by gets a reciprocal, the highest dividing power
+  included: its single division is the largest of the conversion and comes
+  out 4–5 % ahead on its own. The powers below keep the regular division —
+  a reciprocal costs one regular division of half its power's length,
+  which the shorter powers do not repay (with the 1010-word power included,
+  a 2050-word number converts 4–6 % slower). Decimal conversion of random
+  words on a Ryzen 5 7535U, best of 3, before → after: 8300 words
+  14.1 → 13.2 ms, 16600 words 39.6 → 34.7 ms, 33300 words 107 → 86 ms,
+  66600 words 285 → 214 ms, 133000 words 704 → 484 ms, 266000 words
+  1786 → 1146 ms, and `fib(10^8)` (20 898 764 digits) 11.12 → 6.35 s; with
+  the `fma-ntt` feature 8300 words 11.9 → 10.4 ms, 16600 words
+  30.8 → 24.5 ms, 33300 words 76.7 → 56.4 ms, 266000 words 1002 → 570 ms,
+  `fib(10^8)` 5.63 → 2.98 s; with 32-bit words 4100 words 14.3 → 13.6 ms,
+  8300 words 40.1 → 35.4 ms, 33300 words 276 → 204 ms, 266000 words
+  4325 → 2542 ms, `fib(10^8)` 26.0 → 14.2 s. Numbers up to 4100 words
+  (64-bit) are unchanged.
 - Schönhage–Strassen integer-FFT multiplication backend (`mul::ss`): exact
   products via a negacyclic convolution over `Z/(2^N+1)` whose butterflies
   perform no multiplications (shifts, additions, subtractions only). It is
