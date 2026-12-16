@@ -7,21 +7,35 @@ use wide::f64x8;
 
 /// Produce canonical residues in `[0, p)`, zero-padded to the transform length.
 #[inline]
-pub(super) fn pack_operand(
-    out: &mut [f64],
-    src: &[Word],
-    packing: Packing,
-    len: usize,
-    field: Field,
-) {
+pub(super) fn pack_operand(out: &mut [f64], src: &[Word], packing: Packing, field: Field) {
     match packing {
         // All two-prime digits fit exactly in binary64 and are smaller than p.
-        Packing::Two(bits) => crate::arch::pack::pack(out, src, bits, len),
+        Packing::Two(bits) => pack_narrow(out, src, bits),
         Packing::Three64 | Packing::Four64 => pack64(out, src, field),
         Packing::Four92 => pack92(out, src, field),
         Packing::Eight192 => pack192(out, src, field),
     }
-    debug_assert!(out[len..].iter().all(|&x| x == 0.0));
+}
+
+/// Extract little-endian digits for the two-prime plan. Each digit
+/// spans at most two words and has at most 45 significant bits.
+pub(super) fn pack_narrow(out: &mut [f64], src: &[Word], bits: u32) {
+    debug_assert!((1..=super::plan::MAX_DIGIT_BITS_TWO_PRIME).contains(&bits));
+    let mask = (1u64 << bits) - 1;
+    for (i, slot) in out.iter_mut().enumerate() {
+        let bit = i * bits as usize;
+        let word = bit / Word::BITS as usize;
+        if word >= src.len() {
+            *slot = 0.0;
+            continue;
+        }
+        let shift = (bit % Word::BITS as usize) as u32;
+        let mut digit = src[word] >> shift;
+        if shift + bits > Word::BITS && word + 1 < src.len() {
+            digit |= src[word + 1] << (Word::BITS - shift);
+        }
+        *slot = (digit & mask) as f64;
+    }
 }
 
 /// Pack 92-bit digits into canonical `[0, p)` residues, for the
@@ -193,4 +207,66 @@ fn pack192_block(blk: &[Word; 8 * 3], field: Field, folds: &[f64x8; 3]) -> f64x8
 #[inline]
 fn biased_f64(x: u64) -> f64 {
     f64::from_bits(x | INTEGER_ROUNDING_BIAS_BITS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arch::shift_add::add_shifted_bits;
+
+    #[test]
+    fn test_pack_unpack_roundtrip() {
+        let words = [0xdead_beef_0123_4567, 0xfedc_ba98_7654_3210];
+        let mut packed = [0.0; 8];
+        pack_narrow(&mut packed, &words, 16);
+        let mut out = [0; 2];
+        for (i, &x) in packed.iter().enumerate() {
+            add_shifted_bits(&mut out, &[x as Word], i as u64 * 16);
+        }
+        assert_eq!(out, words);
+    }
+
+    #[test]
+    fn test_pack_zero_pads() {
+        let mut out = [-1.0; 4];
+        pack_narrow(&mut out, &[0xffff], 40);
+        assert_eq!(out, [65535.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn test_pack_empty_input() {
+        let mut out = [-1.0; 8];
+        pack_narrow(&mut out, &[], 45);
+        assert_eq!(out, [0.0; 8]);
+    }
+
+    #[test]
+    fn test_pack_f64_matches_integer() {
+        let x = 0xfedc_ba98_7654_3210_0123_4567_89ab_cdefu128;
+        let words = [x as Word, (x >> 64) as Word];
+        for bits in [7, 13, 16, 24, 31, 40, 41, 42, 43, 44, 45] {
+            let mut out = [-1.0; 20];
+            pack_narrow(&mut out, &words, bits);
+            let mut remaining = x;
+            for digit in out {
+                assert_eq!(digit, (remaining & ((1u128 << bits) - 1)) as f64);
+                remaining >>= bits;
+            }
+            assert_eq!(remaining, 0);
+        }
+    }
+
+    #[test]
+    fn test_unpack_single_coeff() {
+        let mut out = [0; 2];
+        add_shifted_bits(&mut out, &[0xabcd], 0);
+        assert_eq!(out, [0xabcd, 0]);
+    }
+
+    #[test]
+    fn test_unpack_carry_propagation() {
+        let mut out = [0, Word::MAX, 0];
+        add_shifted_bits(&mut out, &[1], 64);
+        assert_eq!(out, [0, 0, 1]);
+    }
 }

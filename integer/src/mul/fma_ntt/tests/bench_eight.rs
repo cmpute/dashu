@@ -433,8 +433,8 @@ fn crossover_fma_ntt_8x192_stages() {
                 for pi in 0..k {
                     let f = FIELDS[pi];
                     let st = Instant::now();
-                    pack_operand(&mut x, &a, plan.packing, l, f);
-                    pack_operand(&mut y, &b, plan.packing, l, f);
+                    pack_operand(&mut x, &a, plan.packing, f);
+                    pack_operand(&mut y, &b, plan.packing, f);
                     ts[0] += st.elapsed().as_nanos() as u64;
                     let st = Instant::now();
                     ntt::forward_pair(&mut x, &mut y, l, f, OMEGAS[pi] as f64, &mut w);

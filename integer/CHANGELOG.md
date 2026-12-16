@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Internal
+- Move narrow digit packing into FMA-NTT. Packing directly into binary64
+  lanes removes the generic coefficient trait and its unsafe slice cast.
 - Represent each FMA-NTT digit width and reconstruction scheme together.
   The two whole-word pipelines now have distinct plans even at the same width.
 - Split FMA-NTT planning, selection, cost estimation, scratch layout,
@@ -191,9 +193,8 @@
 - Experimental `fma-ntt` feature: a single-threaded multiplication/squaring backend for 64-bit
   words that runs two radix-2 NTTs over Proth primes near 2⁵⁰ with the modular arithmetic
   performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time via `wide::f64x8`).
-  Digit packing and the coefficient write-back are shared with the integer NTT
-  this release removes (the packing now lives in `arch::pack`); the two-prime
-  Garner reconstruction, the shape planner and the scratch budget are new. The
+  The backend uses dedicated digit packing, two-prime Garner reconstruction,
+  a shape planner and a scratch budget. The
   backend requires Rust ≥ 1.89 (the `wide` dependency, pinned to exactly 1.7.1 because a later
   snapshot miscompiles under bare `avx512f` targets — a downstream crate needing a different
   `wide` 1.x patch will conflict) and compiles only for targets whose
@@ -490,14 +491,13 @@
   5.8M words when squaring 545 000 words). Squaring has an explicit entry into the backend,
   and `a * a` is a plain product there as it is on the rest of the ladder (it used to take
   the squaring pipeline when both operands were the same buffer).
-- `arch::pack` and `arch::shift_add` are compiled wherever words are at least 32 bits wide
-  again, as before the FMA-NTT became their only consumer.
+- `arch::shift_add` is compiled wherever words are at least 32 bits wide
+  again, as before the FMA-NTT became its only consumer.
 - Specialize `Rem`, `DivRem`, and `DivRemAssign` with primitive divisors on `UBig` and `IBig` to
   dispatch directly to word/double-word kernels without constructing intermediate `UBig`/`IBig`
   values or `TryFrom` checks, and add a single-word fast path for inline dividends.
 - Behavior-preserving refactors of the multiplication internals ahead of the `fma-ntt` backend:
-  the NTT coefficient packing is generic over a `PackedCoeff` element trait (the integer lane
-  types are unchanged, `f64` is added), digit write-back goes through the shared
+  digit write-back goes through the shared
   `add_shifted_bits` helper, the chunk-split helper takes `FnMut` closures, and squaring
   dispatches through the same `mul::transform` engine tier as multiplication.
 

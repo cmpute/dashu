@@ -140,8 +140,8 @@ fn add_signed_product(
 
     for (pi, field) in FIELDS.iter().enumerate().take(k) {
         // Pack low digit first, zero-padding to the full transform length.
-        pack_operand(work_a, a, plan.packing, plan.len, *field);
-        pack_operand(work_b, b, plan.packing, plan.len, *field);
+        pack_operand(work_a, a, plan.packing, *field);
+        pack_operand(work_b, b, plan.packing, *field);
         ntt::forward_pair(work_a, work_b, plan.len, *field, OMEGAS[pi] as f64, twiddles);
         ntt::pointwise_mul(work_a, work_b, plan.len, *field);
         ntt::inverse(work_a, plan.len, *field, OMEGA_INVS[pi] as f64, twiddles);
@@ -194,7 +194,7 @@ pub(crate) fn square_into_zeroed(
     let (twiddles, _mem) = mem.allocate_slice_fill::<f64>(ntt::table_scratch_len(plan.len), 0.0);
 
     for (pi, field) in FIELDS.iter().enumerate().take(k) {
-        pack_operand(work_a, a, plan.packing, plan.len, *field);
+        pack_operand(work_a, a, plan.packing, *field);
         ntt::forward(work_a, plan.len, *field, OMEGAS[pi] as f64, twiddles);
         ntt::pointwise_sqr(work_a, plan.len, *field);
         ntt::inverse(work_a, plan.len, *field, OMEGA_INVS[pi] as f64, twiddles);

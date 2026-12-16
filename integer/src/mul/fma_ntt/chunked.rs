@@ -4,7 +4,7 @@ use super::{
     crt8::{crt_write_back_8, export_crt_residues, CRT_CI},
     field::{Field, FIELDS, OMEGA0, OMEGA1, OMEGAS, OMEGA_INV0, OMEGA_INV1, OMEGA_INVS},
     ntt,
-    pack::pack_operand,
+    pack::{pack_narrow, pack_operand},
     plan::{coeff_count, ChunkedPlan, Packing},
     write_back,
 };
@@ -79,7 +79,7 @@ pub(super) fn add_signed_product_chunked(
         } else {
             &mut b_hat1[..]
         };
-        crate::arch::pack::pack(b_hat_pi, b, plan.packing.bits(), plan.len);
+        pack_narrow(b_hat_pi, b, plan.packing.bits());
         let table = if pi == 0 { &fwd0[..] } else { &fwd1[..] };
         ntt::forward_with_table(b_hat_pi, plan.len, field, table);
     }
@@ -98,7 +98,7 @@ pub(super) fn add_signed_product_chunked(
         }
 
         for (pi, &field) in fields.iter().enumerate() {
-            crate::arch::pack::pack(work_a, a_chunk, plan.packing.bits(), plan.len);
+            pack_narrow(work_a, a_chunk, plan.packing.bits());
             let fwd = if pi == 0 { &fwd0[..] } else { &fwd1[..] };
             ntt::forward_with_table(work_a, plan.len, field, fwd);
             let b_hat_pi = if pi == 0 { &b_hat0[..] } else { &b_hat1[..] };
@@ -188,7 +188,7 @@ pub(super) fn add_signed_product_chunked_8(
         ntt::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
         ntt::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
         let b_hat_pi = &mut b_hat[pi * plan.len..(pi + 1) * plan.len];
-        pack_operand(b_hat_pi, b, plan.packing, plan.len, *field);
+        pack_operand(b_hat_pi, b, plan.packing, *field);
         ntt::forward_with_table(b_hat_pi, plan.len, *field, fwd);
     }
 
@@ -204,7 +204,7 @@ pub(super) fn add_signed_product_chunked_8(
             return 0;
         }
         for (pi, field) in FIELDS.iter().enumerate() {
-            pack_operand(work_a, a_chunk, plan.packing, plan.len, *field);
+            pack_operand(work_a, a_chunk, plan.packing, *field);
             // The tables are interleaved pairs: forward 2*pi, inverse 2*pi+1.
             let fwd = &fwd_tables[(2 * pi) * (plan.len - 1)..(2 * pi + 1) * (plan.len - 1)];
             ntt::forward_with_table(work_a, plan.len, *field, fwd);

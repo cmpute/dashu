@@ -107,7 +107,7 @@ pub(super) fn add_signed_product_chunked_4_probe(
         ntt::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
         ntt::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
         let b_hat_pi = &mut b_hat[pi * plan.len..(pi + 1) * plan.len];
-        pack_operand(b_hat_pi, b, plan.packing, plan.len, *field);
+        pack_operand(b_hat_pi, b, plan.packing, *field);
         ntt::forward_with_table(b_hat_pi, plan.len, *field, fwd);
     }
     let mut chunk_loop = |c_slice: &mut [Word],
@@ -120,7 +120,7 @@ pub(super) fn add_signed_product_chunked_4_probe(
             return 0;
         }
         for (pi, field) in FIELDS.iter().enumerate().take(k) {
-            pack_operand(work_a, a_chunk, plan.packing, plan.len, *field);
+            pack_operand(work_a, a_chunk, plan.packing, *field);
             let fwd = &tables[(2 * pi) * (plan.len - 1)..(2 * pi + 1) * (plan.len - 1)];
             ntt::forward_with_table(work_a, plan.len, *field, fwd);
             let b_hat_pi = &b_hat[pi * plan.len..(pi + 1) * plan.len];
@@ -319,7 +319,7 @@ pub(super) fn add_signed_product_chunked_3_probe(
         ntt::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
         ntt::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
         let b_hat_pi = &mut b_hat[pi * plan.len..(pi + 1) * plan.len];
-        pack_operand(b_hat_pi, b, plan.packing, plan.len, *field);
+        pack_operand(b_hat_pi, b, plan.packing, *field);
         ntt::forward_with_table(b_hat_pi, plan.len, *field, fwd);
     }
     let mut chunk_loop = |c_slice: &mut [Word],
@@ -332,7 +332,7 @@ pub(super) fn add_signed_product_chunked_3_probe(
             return 0;
         }
         for (pi, field) in FIELDS.iter().enumerate().take(k) {
-            pack_operand(work_a, a_chunk, plan.packing, plan.len, *field);
+            pack_operand(work_a, a_chunk, plan.packing, *field);
             let fwd = &tables[(2 * pi) * (plan.len - 1)..(2 * pi + 1) * (plan.len - 1)];
             ntt::forward_with_table(work_a, plan.len, *field, fwd);
             let b_hat_pi = &b_hat[pi * plan.len..(pi + 1) * plan.len];

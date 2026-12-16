@@ -319,7 +319,7 @@ fn test_pack92_pack64_canonical() {
         // digit 0 = a * 2^50 + lo, spread over two words
         let words = vec![lo | ((a & ((1 << 14) - 1)) << 50), a >> 14];
         let mut out = [0.0f64; 4];
-        pack_operand(&mut out, &words, Packing::Four92, 4, field);
+        pack_operand(&mut out, &words, Packing::Four92, field);
         let want = ((u128::from(a) << 50 | u128::from(lo)) % u128::from(p)) as f64;
         assert_eq!(out[0], want, "pack92 counterexample high={a}");
         assert!(out[0] < p as f64);
@@ -333,7 +333,7 @@ fn test_pack92_pack64_canonical() {
             let w1 = random_words(1, &mut state)[0];
             let w2 = random_words(1, &mut state)[0];
             let words = vec![w0, w1, w2];
-            pack_operand(&mut out, &words, Packing::Four92, 4, field);
+            pack_operand(&mut out, &words, Packing::Four92, field);
             for (i, &r) in out.iter().enumerate().take(2) {
                 // digit i covers bits [92i, 92i + 92) — both digits
                 // are complete within the three words
@@ -369,7 +369,7 @@ fn test_pack92_pack64_canonical() {
             (1 << 63) + (1 << 49),
         ] {
             let mut out64 = [0.0f64; 1];
-            pack_operand(&mut out64, &[x], Packing::Three64, 1, field);
+            pack_operand(&mut out64, &[x], Packing::Three64, field);
             assert_eq!(out64[0], (x % p) as f64, "pack64 x={x:#x}");
             assert!(out64[0] < p as f64);
         }
