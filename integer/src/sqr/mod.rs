@@ -558,7 +558,12 @@ mod threshold_tests {
             });
             println!(
                 "{:>7} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3}",
-                n, plan.b, plan.len, t_toom4, t_fma, t_default
+                n,
+                plan.digit_bits(),
+                plan.len,
+                t_toom4,
+                t_fma,
+                t_default
             );
         }
     }

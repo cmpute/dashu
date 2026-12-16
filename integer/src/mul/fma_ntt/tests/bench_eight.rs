@@ -76,7 +76,7 @@ fn crossover_fma_ntt_8x192() {
                     TransformPlan::Fma(FmaPlan::Balanced(p)) => p,
                     other => panic!("routed to the wrong engine: {other:?}"),
                 };
-            desc.push(format!("routed k={} L={}", routed.k, routed.len));
+            desc.push(format!("routed k={} L={}", routed.packing.primes(), routed.len));
             pipelines.push((
                 "routed",
                 Probe::Balanced(routed),
@@ -271,9 +271,11 @@ fn crossover_fma_ntt_8x192_dispatch() {
         let routed_desc = match &routed {
             None => "ladder".to_string(),
             Some(crate::mul::transform::TransformPlan::Fma(p)) => match p {
-                FmaPlan::Balanced(p) => format!("fma k={} b={} L={}", p.k, p.b, p.len),
+                FmaPlan::Balanced(p) => {
+                    format!("fma k={} b={} L={}", p.packing.primes(), p.packing.bits(), p.len)
+                }
                 FmaPlan::Chunked(p) => {
-                    format!("fma chunked b={} W={} L={}", p.b, p.chunk_words, p.len)
+                    format!("fma chunked b={} W={} L={}", p.packing.bits(), p.chunk_words, p.len)
                 }
             },
             Some(_) => "ss".to_string(),
@@ -301,8 +303,10 @@ fn crossover_fma_ntt_8x192_dispatch() {
             continue;
         }
         let describe = |probe: &Probe| match probe {
-            Probe::Balanced(p) => format!("k={} b={} L={}", p.k, p.b, p.len),
-            Probe::Chunked(p) => format!("b={} W={} L={}", p.b, p.chunk_words, p.len),
+            Probe::Balanced(p) => {
+                format!("k={} b={} L={}", p.packing.primes(), p.packing.bits(), p.len)
+            }
+            Probe::Chunked(p) => format!("b={} W={} L={}", p.packing.bits(), p.chunk_words, p.len),
         };
         let mut probes: Vec<(&str, (Probe, Layout))> = vec![("8p", eight.unwrap())];
         if let Some(two) = two {
@@ -330,7 +334,7 @@ fn crossover_fma_ntt_8x192_dispatch() {
                         Probe::Balanced(p) => {
                             add_signed_product(&mut c, Positive, &a, &b, p, memory)
                         }
-                        Probe::Chunked(p) if p.b == 192 => {
+                        Probe::Chunked(p) if p.packing == Packing::Eight192 => {
                             add_signed_product_chunked_8(&mut c, Positive, &a, &b, p, memory)
                         }
                         Probe::Chunked(p) => {
@@ -412,7 +416,7 @@ fn crossover_fma_ntt_8x192_stages() {
             };
         let p8 = plan_eight_prime(n, n, Op::Mul).unwrap();
         for (name, plan) in [("default", routed), ("8p", p8)] {
-            let (k, t, l) = (plan.k, plan.t, plan.len);
+            let (k, t, l) = (plan.packing.primes(), plan.t, plan.len);
             let mut x = vec![0.; l];
             let mut y = vec![0.; l];
             let mut w = vec![0.; ntt::table_scratch_len(l)];
@@ -429,8 +433,8 @@ fn crossover_fma_ntt_8x192_stages() {
                 for pi in 0..k {
                     let f = FIELDS[pi];
                     let st = Instant::now();
-                    pack_operand(&mut x, &a, plan.b, l, f);
-                    pack_operand(&mut y, &b, plan.b, l, f);
+                    pack_operand(&mut x, &a, plan.packing, l, f);
+                    pack_operand(&mut y, &b, plan.packing, l, f);
                     ts[0] += st.elapsed().as_nanos() as u64;
                     let st = Instant::now();
                     ntt::forward_pair(&mut x, &mut y, l, f, OMEGAS[pi] as f64, &mut w);
@@ -449,7 +453,7 @@ fn crossover_fma_ntt_8x192_stages() {
                     ts[2] += st.elapsed().as_nanos() as u64;
                 }
                 let st = Instant::now();
-                garner_write_back(&res, t, k, plan.b, &mut prod);
+                write_back(&res, t, plan.packing, &mut prod);
                 ts[3] += st.elapsed().as_nanos() as u64;
                 black_box(&prod);
                 if expected.is_empty() {

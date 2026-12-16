@@ -1,25 +1,25 @@
 //! Convert little-endian words into canonical residues for one prime.
 
 use super::field::{Field, INTEGER_ROUNDING_BIAS, INTEGER_ROUNDING_BIAS_BITS};
+use super::plan::Packing;
 use crate::arch::word::Word;
 use wide::f64x8;
 
-/// Pack one operand under the plan's digit width: plain bit-slicing for
-/// widths whose digits are canonical residues as-is (all primes exceed
-/// `2^49`), whole-word packing with per-prime reduction for the
-/// three-prime `b = 64`.
+/// Produce canonical residues in `[0, p)`, zero-padded to the transform length.
 #[inline]
-pub(super) fn pack_operand(out: &mut [f64], src: &[Word], b: u32, len: usize, field: Field) {
-    if b == 64 {
-        pack64(out, src, field);
-    } else if b == 92 {
-        pack92(out, src, field);
-    } else if b == 192 {
-        pack192(out, src, field);
-    } else {
-        // The two-prime planner's narrow widths (40..45): plain
-        // bit-slicing, exact in binary64 well past 53 bits of range.
-        crate::arch::pack::pack(out, src, b, len);
+pub(super) fn pack_operand(
+    out: &mut [f64],
+    src: &[Word],
+    packing: Packing,
+    len: usize,
+    field: Field,
+) {
+    match packing {
+        // All two-prime digits fit exactly in binary64 and are smaller than p.
+        Packing::Two(bits) => crate::arch::pack::pack(out, src, bits, len),
+        Packing::Three64 | Packing::Four64 => pack64(out, src, field),
+        Packing::Four92 => pack92(out, src, field),
+        Packing::Eight192 => pack192(out, src, field),
     }
     debug_assert!(out[len..].iter().all(|&x| x == 0.0));
 }

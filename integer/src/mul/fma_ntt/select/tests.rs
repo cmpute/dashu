@@ -174,51 +174,51 @@ fn test_fma_ntt_candidate_windows() {
     // which; `balanced_candidate` is the pick without it.)
     assert!(matches!(
         balanced_candidate(11_000, 11_000, Op::Mul),
-        Some(ref p) if p.k == 2
+        Some(ref p) if p.packing.primes() == 2
     ));
     assert!(matches!(
         balanced_candidate(13_700, 13_700, Op::Mul),
-        Some(ref p) if p.k == 3
+        Some(ref p) if p.packing.primes() == 3
     ));
     assert!(matches!(
         balanced_candidate(16_000, 16_000, Op::Mul),
-        Some(ref p) if p.k == 3
+        Some(ref p) if p.packing.primes() == 3
     ));
     assert!(matches!(
         balanced_candidate(16_384, 16_384, Op::Mul),
-        Some(ref p) if p.k == 3
+        Some(ref p) if p.packing.primes() == 3
     ));
     assert!(matches!(
         balanced_candidate(30_000, 30_000, Op::Mul),
-        Some(ref p) if p.k == 3
+        Some(ref p) if p.packing.primes() == 3
     ));
     assert!(matches!(
         balanced_candidate(32_000, 32_000, Op::Mul),
-        Some(ref p) if p.k == 3
+        Some(ref p) if p.packing.primes() == 3
     ));
     assert!(matches!(
         balanced_candidate(32_768, 32_768, Op::Mul),
-        Some(ref p) if p.k == 3
+        Some(ref p) if p.packing.primes() == 3
     ));
     assert!(matches!(
         balanced_candidate(32_800, 32_800, Op::Mul),
-        Some(ref p) if p.k == 4
+        Some(ref p) if p.packing.primes() == 4
     ));
     assert!(matches!(
         balanced_candidate(56_000, 56_000, Op::Mul),
-        Some(ref p) if p.k == 3
+        Some(ref p) if p.packing.primes() == 3
     ));
     assert!(matches!(
         balanced_candidate(64_000, 64_000, Op::Mul),
-        Some(ref p) if p.k == 3
+        Some(ref p) if p.packing.primes() == 3
     ));
     assert!(matches!(
         balanced_candidate(65_536, 65_536, Op::Mul),
-        Some(ref p) if p.k == 3
+        Some(ref p) if p.packing.primes() == 3
     ));
     assert!(matches!(
         balanced_candidate(65_600, 65_600, Op::Mul),
-        Some(ref p) if p.k == 4
+        Some(ref p) if p.packing.primes() == 4
     ));
 }
 
@@ -236,7 +236,10 @@ fn test_eight_prime_routing() {
     // transform below 2/3, and the minimum-fill lengths measured
     // winning: 1537^2, 31% ahead of the ladder).
     let p = eight_prime_window(800, 800).unwrap();
-    assert_eq!((p.k, p.b, p.m, p.n, p.t, p.len), (8, 192, 267, 267, 533, 768));
+    assert_eq!(
+        (p.packing.primes(), p.packing.bits(), p.m, p.n, p.t, p.len),
+        (8, 192, 267, 267, 533, 768)
+    );
     assert!(eight_prime_window(799, 799).is_none()); // below the floor
     assert!(eight_prime_window(10_000, 1_000).is_none()); // 10:1, chunked
     assert!(plan_eight_prime(10_000, 1_000, Op::Mul).is_some());
@@ -261,7 +264,7 @@ fn test_eight_prime_routing() {
     for (a, b) in [(800, 800), (6000, 6000), (1600, 800), (1200, 600)] {
         assert!(balanced_candidate(a, b, Op::Mul).is_none(), "({a}, {b})");
         assert!(
-            matches!(candidate(a, b, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 8),
+            matches!(candidate(a, b, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.packing.primes() == 8),
             "({a}, {b})"
         );
     }
@@ -271,7 +274,7 @@ fn test_eight_prime_routing() {
     assert!(two_prime_window(3200, 1600, Op::Mul).is_some());
     assert!(matches!(
         candidate(3200, 1600, Op::Mul),
-        Some(FmaPlan::Balanced(ref p)) if p.k == 8
+        Some(FmaPlan::Balanced(ref p)) if p.packing.primes() == 8
     ));
     // Against an admitted pipeline, the whole-pipeline time must
     // come out 5% below. Routed: the two-prime pipeline's shapes
@@ -287,9 +290,9 @@ fn test_eight_prime_routing() {
         (32_800, 32_800),
     ] {
         let other = balanced_candidate(a, b, Op::Mul).unwrap();
-        assert!(other.k < 8, "({a}, {b}) is another pipeline's shape");
+        assert!(other.packing.primes() < 8, "({a}, {b}) is another pipeline's shape");
         assert!(
-            matches!(candidate(a, b, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == 8),
+            matches!(candidate(a, b, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.packing.primes() == 8),
             "({a}, {b})"
         );
     }
@@ -305,7 +308,7 @@ fn test_eight_prime_routing() {
     ] {
         assert!(eight_prime_window(a, b).is_some(), "({a}, {b}) is admitted");
         assert!(
-            matches!(candidate(a, b, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.k == k),
+            matches!(candidate(a, b, Op::Mul), Some(FmaPlan::Balanced(ref p)) if p.packing.primes() == k),
             "({a}, {b})"
         );
     }
@@ -313,7 +316,7 @@ fn test_eight_prime_routing() {
     assert!(plan_eight_prime(8000, 8000, Op::Sqr).is_none());
     assert!(!matches!(
         candidate(6000, 6000, Op::Sqr),
-        Some(FmaPlan::Balanced(ref p)) if p.k == 8
+        Some(FmaPlan::Balanced(ref p)) if p.packing.primes() == 8
     ));
 
     // Chunked shapes: the two plans score on the planner's one
@@ -323,7 +326,7 @@ fn test_eight_prime_routing() {
     // floor up below the two-prime window's (2400x800: -46%).
     for (a, b) in [(4000, 1000), (48000, 12000), (30000, 10000), (2400, 800)] {
         assert!(
-            matches!(candidate(a, b, Op::Mul), Some(FmaPlan::Chunked(ref p)) if p.b == 192),
+            matches!(candidate(a, b, Op::Mul), Some(FmaPlan::Chunked(ref p)) if p.packing == Packing::Eight192),
             "({a}, {b})"
         );
     }
@@ -339,7 +342,7 @@ fn test_eight_prime_routing() {
     );
     assert!(matches!(
         candidate(96_000, 32_000, Op::Mul),
-        Some(FmaPlan::Chunked(ref p)) if p.primes() == 2
+        Some(FmaPlan::Chunked(ref p)) if p.packing.primes() == 2
     ));
     // Below every window: the ladder keeps the shape.
     assert!(candidate(2000, 500, Op::Mul).is_none());
@@ -374,7 +377,7 @@ fn test_tier_routing() {
     // shape instead (71% faster than the ladder that kept it).
     assert!(matches!(
         tier_candidate(6000, 6000, Op::Mul),
-        Some(TransformPlan::Fma(FmaPlan::Balanced(plan))) if plan.k == 8
+        Some(TransformPlan::Fma(FmaPlan::Balanced(plan))) if plan.packing.primes() == 8
     ));
     // Squares route through the same two balanced arms: the FMA
     // engine inside its measured window (1400 words, 99%-full pure
@@ -405,7 +408,7 @@ fn test_tier_routing() {
     // would take it without that window).
     assert!(matches!(
         tier_candidate(12_300, 12_300, Op::Mul),
-        Some(TransformPlan::Fma(FmaPlan::Balanced(plan))) if plan.k == 3
+        Some(TransformPlan::Fma(FmaPlan::Balanced(plan))) if plan.packing.primes() == 3
     ));
     // Below every window: the ladder keeps the shape. (3000x800,
     // at 800 words on the short side, is the eight-prime chunked
@@ -415,14 +418,14 @@ fn test_tier_routing() {
     assert!(tier_candidate(2000, 500, Op::Mul).is_none());
     assert!(matches!(
         tier_candidate(3000, 800, Op::Mul),
-        Some(TransformPlan::Fma(FmaPlan::Chunked(ref p))) if p.b == 192
+        Some(TransformPlan::Fma(FmaPlan::Chunked(ref p))) if p.packing == Packing::Eight192
     ));
     // 524288x262144: in the Toom-4x2 band past the kernel's edge and
     // admitted by no window — the three-prime pipeline fills in
     // (`test_band_fill_in`).
     assert!(matches!(
         tier_candidate(524_288, 262_144, Op::Mul),
-        Some(TransformPlan::Fma(FmaPlan::Balanced(plan))) if plan.k == 3
+        Some(TransformPlan::Fma(FmaPlan::Balanced(plan))) if plan.packing.primes() == 3
     ));
     assert!(tier_candidate(2, 2, Op::Mul).is_none());
     assert!(tier_candidate(2000, 500, Op::Sqr).is_none());
@@ -457,7 +460,7 @@ fn test_band_fill_in() {
         assert!(
             matches!(
                 candidate(a, b, Op::Mul),
-                Some(FmaPlan::Balanced(ref p)) if p.k == 3 && p.b == 64 && p.len == len
+                Some(FmaPlan::Balanced(ref p)) if p.packing == Packing::Three64 && p.len == len
             ),
             "({a}, {b})"
         );
@@ -466,7 +469,7 @@ fn test_band_fill_in() {
         panic!("the fill-in takes the shape")
     };
     assert_eq!(
-        (plan.k, plan.b, plan.m, plan.n, plan.t, plan.len),
+        (plan.packing.primes(), plan.packing.bits(), plan.m, plan.n, plan.t, plan.len),
         (3, 64, 524_288, 262_144, 786_431, 786_432)
     );
 
@@ -485,11 +488,11 @@ fn test_band_fill_in() {
     assert!(band_fill_in(8001, 4001).is_none());
     assert!(matches!(
         band_fill_in(24_001, 15_999),
-        Some(ref p) if p.k == 3 && p.len == 49_152
+        Some(ref p) if p.packing.primes() == 3 && p.len == 49_152
     ));
     assert!(matches!(
         band_fill_in(24_002, 16_000),
-        Some(ref p) if p.k == 4 && p.b == 92 && p.len == 32_768
+        Some(ref p) if p.packing == Packing::Four92 && p.len == 32_768
     ));
 
     // The cheaper of the two pipelines by the cost model: the
@@ -499,18 +502,18 @@ fn test_band_fill_in() {
     // whole-word plan where the two share the length.
     assert!(matches!(
         band_fill_in(100_000, 66_666),
-        Some(ref p) if p.k == 4 && p.b == 92 && p.len == 131_072
+        Some(ref p) if p.packing == Packing::Four92 && p.len == 131_072
     ));
     assert!(matches!(
         band_fill_in(524_288, 262_144),
-        Some(ref p) if p.k == 3 && p.b == 64
+        Some(ref p) if p.packing == Packing::Three64
     ));
     // Past the three-prime capacity the four-prime whole-word width
     // stands in, and the fill-in stays total over the band.
     assert!(plan_three_prime(9_000_000, 4_500_000, Op::Mul).is_none());
     assert!(matches!(
         band_fill_in(9_000_000, 4_500_000),
-        Some(ref p) if p.k == 4 && p.b == 64 && p.len == 16_777_216
+        Some(ref p) if p.packing == Packing::Four64 && p.len == 16_777_216
     ));
 
     // Only where nothing else admits. A band shape a window claims
@@ -520,7 +523,7 @@ fn test_band_fill_in() {
         assert!(
             matches!(
                 candidate(a, b, Op::Mul),
-                Some(FmaPlan::Balanced(ref p)) if p.k == 8
+                Some(FmaPlan::Balanced(ref p)) if p.packing.primes() == 8
             ),
             "({a}, {b})"
         );
@@ -538,7 +541,7 @@ fn test_band_fill_in() {
         assert!(
             matches!(
                 candidate(a, b, Op::Mul),
-                Some(FmaPlan::Balanced(ref p)) if p.k == 2 && p.b == 40 && p.len == len
+                Some(FmaPlan::Balanced(ref p)) if p.packing == Packing::Two(40) && p.len == len
             ),
             "({a}, {b})"
         );

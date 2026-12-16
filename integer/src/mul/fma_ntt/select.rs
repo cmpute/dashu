@@ -5,7 +5,7 @@ use super::{
     layout::{memory_requirement_chunked_envelope, memory_requirement_envelope},
     plan::{
         plan, plan_chunked, plan_chunked_8, plan_eight_prime, plan_four_prime, plan_three_prime,
-        ChunkedPlan, Plan,
+        ChunkedPlan, Packing, Plan,
     },
     FmaPlan, Op,
 };
@@ -389,7 +389,7 @@ fn four_prime_window(a: usize, b: usize) -> Option<Plan> {
     // (b = 64) skips the floor entirely: it only fires past the
     // three-prime capacity ceiling, where the alternative is the
     // Toom-4 ladder — no floor needed there.
-    if plan.b == 92 && plan.t * 8 < 5 * plan.len {
+    if plan.packing == Packing::Four92 && plan.t * 8 < 5 * plan.len {
         return None;
     }
     Some(plan)

@@ -40,7 +40,7 @@ pub(super) fn memory_requirement_plan(plan: &Plan, total_words: usize) -> Layout
     // workspace is len/2 for pure lengths and len-1 for mixed-radix ones,
     // where the fractional and sub-stage tables coexist).
     let mut total = total_words
-        + plan.k * plan.t
+        + plan.packing.primes() * plan.t
         + plan.len * lane_words
         + ntt::table_scratch_len(plan.len) * lane_words
         + 64;
@@ -84,7 +84,7 @@ pub(super) fn memory_requirement_chunked_plan(plan: &ChunkedPlan, la: usize, lb:
     // spectra (k * len) + stage tables (2k * (len - 1)) + work array (len),
     // all f64; residues (k * t) and the per-chunk product (chunk_words +
     // lb), in Words.
-    let k = plan.primes();
+    let k = plan.packing.primes();
     let own_words = (k * plan.len + 2 * k * (plan.len - 1) + plan.len) * lane_words
         + k * plan.t
         + plan.chunk_words

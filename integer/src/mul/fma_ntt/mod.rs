@@ -31,10 +31,9 @@ use alloc::alloc::Layout;
 use chunked::{add_signed_product_chunked, add_signed_product_chunked_8};
 use crt8::{export_crt_residues, CRT_CI};
 use field::{FIELDS, OMEGAS, OMEGA_INVS};
-use garner::garner_write_back;
 use layout::{memory_requirement_chunked_plan, memory_requirement_plan};
 use pack::pack_operand;
-use plan::{coeff_count, ChunkedPlan, Plan};
+use plan::{coeff_count, ChunkedPlan, Packing, Plan};
 
 #[cfg(test)]
 pub(crate) use layout::memory_requirement;
@@ -67,10 +66,11 @@ impl FmaPlan {
     ) -> SignedWord {
         match self {
             FmaPlan::Balanced(plan) => add_signed_product(c, sign, a, b, plan, memory),
-            FmaPlan::Chunked(plan) if plan.b == 192 => {
-                add_signed_product_chunked_8(c, sign, a, b, plan, memory)
-            }
-            FmaPlan::Chunked(plan) => add_signed_product_chunked(c, sign, a, b, plan, memory),
+            FmaPlan::Chunked(plan) => match plan.packing {
+                Packing::Two(_) => add_signed_product_chunked(c, sign, a, b, plan, memory),
+                Packing::Eight192 => add_signed_product_chunked_8(c, sign, a, b, plan, memory),
+                _ => unreachable!("only two- and eight-prime chunks are dispatched"),
+            },
         }
     }
 
@@ -116,15 +116,21 @@ fn add_signed_product(
 ) -> SignedWord {
     debug_assert!(c.len() == a.len() + b.len());
     // The plan must describe exactly these operand lengths.
-    debug_assert_eq!(coeff_count(a.len() as u64 * u64::from(Word::BITS), plan.b), plan.m);
-    debug_assert_eq!(coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.b), plan.n);
+    debug_assert_eq!(
+        coeff_count(a.len() as u64 * u64::from(Word::BITS), plan.digit_bits()),
+        plan.m
+    );
+    debug_assert_eq!(
+        coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.digit_bits()),
+        plan.n
+    );
     // Reachable when callers pass conservatively-sized slices (e.g. modular
     // residues with leading zeros): a zero operand changes nothing.
     if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
         return 0;
     }
     let prod_len = a.len() + b.len();
-    let k = plan.k;
+    let k = plan.packing.primes();
 
     let (prod, mut mem) = memory.allocate_slice_fill::<Word>(prod_len, 0);
     let (residues, mut mem) = mem.allocate_slice_fill::<u64>(k * plan.t, 0);
@@ -134,8 +140,8 @@ fn add_signed_product(
 
     for (pi, field) in FIELDS.iter().enumerate().take(k) {
         // Pack low digit first, zero-padding to the full transform length.
-        pack_operand(work_a, a, plan.b, plan.len, *field);
-        pack_operand(work_b, b, plan.b, plan.len, *field);
+        pack_operand(work_a, a, plan.packing, plan.len, *field);
+        pack_operand(work_b, b, plan.packing, plan.len, *field);
         ntt::forward_pair(work_a, work_b, plan.len, *field, OMEGAS[pi] as f64, twiddles);
         ntt::pointwise_mul(work_a, work_b, plan.len, *field);
         ntt::inverse(work_a, plan.len, *field, OMEGA_INVS[pi] as f64, twiddles);
@@ -143,7 +149,7 @@ fn add_signed_product(
         // `t` are exactly zero (i + j <= t - 1 < len never wraps).
         debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
         let out = &mut residues[pi * plan.t..(pi + 1) * plan.t];
-        if k == 8 {
+        if plan.packing == Packing::Eight192 {
             // The direct CRT consumes `r * C_i mod p_i`: fold the constant
             // into the export pass.
             export_crt_residues(&work_a[..plan.t], out, *field, CRT_CI[pi]);
@@ -155,7 +161,7 @@ fn add_signed_product(
     }
 
     // Multi-prime reconstruction, written back at digit bit offsets.
-    garner_write_back(residues, plan.t, k, plan.b, prod);
+    write_back(residues, plan.t, plan.packing, prod);
 
     add::add_signed_in_place(c, sign, prod)
 }
@@ -171,13 +177,16 @@ pub(crate) fn square_into_zeroed(
 ) -> SignedWord {
     debug_assert!(out.len() == 2 * a.len());
     debug_assert!(out.iter().all(|&v| v == 0));
-    debug_assert_eq!(coeff_count(a.len() as u64 * u64::from(Word::BITS), plan.b), plan.m);
+    debug_assert_eq!(
+        coeff_count(a.len() as u64 * u64::from(Word::BITS), plan.digit_bits()),
+        plan.m
+    );
     if crate::mul::helpers::is_zero(a) {
         return 0;
     }
     let prod_len = out.len();
 
-    let k = plan.k;
+    let k = plan.packing.primes();
 
     let (prod, mut mem) = memory.allocate_slice_fill::<Word>(prod_len, 0);
     let (residues, mut mem) = mem.allocate_slice_fill::<u64>(k * plan.t, 0);
@@ -185,7 +194,7 @@ pub(crate) fn square_into_zeroed(
     let (twiddles, _mem) = mem.allocate_slice_fill::<f64>(ntt::table_scratch_len(plan.len), 0.0);
 
     for (pi, field) in FIELDS.iter().enumerate().take(k) {
-        pack_operand(work_a, a, plan.b, plan.len, *field);
+        pack_operand(work_a, a, plan.packing, plan.len, *field);
         ntt::forward(work_a, plan.len, *field, OMEGAS[pi] as f64, twiddles);
         ntt::pointwise_sqr(work_a, plan.len, *field);
         ntt::inverse(work_a, plan.len, *field, OMEGA_INVS[pi] as f64, twiddles);
@@ -198,9 +207,23 @@ pub(crate) fn square_into_zeroed(
         }
     }
 
-    garner_write_back(residues, plan.t, k, plan.b, prod);
+    write_back(residues, plan.t, plan.packing, prod);
 
     add::add_signed_in_place(out, Sign::Positive, prod)
+}
+
+/// Reconstruct one coefficient per column of the prime-major residue table.
+/// Only the eight-prime CRT expects residues scaled on export.
+fn write_back(residues: &[u64], t: usize, packing: Packing, prod: &mut [Word]) {
+    debug_assert!(residues.len() >= packing.primes() * t);
+    match packing {
+        Packing::Two(bits) => garner::garner_write_back_2(residues, t, bits, prod),
+        Packing::Three64 => garner::garner_write_back_3(residues, t, 64, prod),
+        Packing::Four64 | Packing::Four92 => {
+            garner::garner_write_back_4(residues, t, packing.bits(), prod)
+        }
+        Packing::Eight192 => crt8::crt_write_back_8(residues, t, prod),
+    }
 }
 
 #[cfg(test)]

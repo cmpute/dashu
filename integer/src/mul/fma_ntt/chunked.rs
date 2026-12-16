@@ -3,10 +3,10 @@
 use super::{
     crt8::{crt_write_back_8, export_crt_residues, CRT_CI},
     field::{Field, FIELDS, OMEGA0, OMEGA1, OMEGAS, OMEGA_INV0, OMEGA_INV1, OMEGA_INVS},
-    garner::garner_write_back,
     ntt,
     pack::pack_operand,
-    plan::{coeff_count, ChunkedPlan},
+    plan::{coeff_count, ChunkedPlan, Packing},
+    write_back,
 };
 use crate::{
     add,
@@ -36,8 +36,14 @@ pub(super) fn add_signed_product_chunked(
     debug_assert!(c.len() == a.len() + b.len());
     debug_assert!(a.len() >= b.len());
     // The plan must describe exactly these operand lengths.
-    debug_assert_eq!(coeff_count(plan.chunk_words as u64 * u64::from(Word::BITS), plan.b), plan.m);
-    debug_assert_eq!(coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.b), plan.n);
+    debug_assert_eq!(
+        coeff_count(plan.chunk_words as u64 * u64::from(Word::BITS), plan.packing.bits()),
+        plan.m
+    );
+    debug_assert_eq!(
+        coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.packing.bits()),
+        plan.n
+    );
     if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
         return 0;
     }
@@ -73,7 +79,7 @@ pub(super) fn add_signed_product_chunked(
         } else {
             &mut b_hat1[..]
         };
-        crate::arch::pack::pack(b_hat_pi, b, plan.b, plan.len);
+        crate::arch::pack::pack(b_hat_pi, b, plan.packing.bits(), plan.len);
         let table = if pi == 0 { &fwd0[..] } else { &fwd1[..] };
         ntt::forward_with_table(b_hat_pi, plan.len, field, table);
     }
@@ -92,7 +98,7 @@ pub(super) fn add_signed_product_chunked(
         }
 
         for (pi, &field) in fields.iter().enumerate() {
-            crate::arch::pack::pack(work_a, a_chunk, plan.b, plan.len);
+            crate::arch::pack::pack(work_a, a_chunk, plan.packing.bits(), plan.len);
             let fwd = if pi == 0 { &fwd0[..] } else { &fwd1[..] };
             ntt::forward_with_table(work_a, plan.len, field, fwd);
             let b_hat_pi = if pi == 0 { &b_hat0[..] } else { &b_hat1[..] };
@@ -110,7 +116,7 @@ pub(super) fn add_signed_product_chunked(
             }
         }
         prod.fill(0);
-        garner_write_back(residues, plan.t, 2, plan.b, prod);
+        write_back(residues, plan.t, plan.packing, prod);
         add::add_signed_in_place(c_slice, sign, prod)
     };
     // The tail may itself choose a chunked transform. Let it reuse
@@ -147,9 +153,15 @@ pub(super) fn add_signed_product_chunked_8(
 ) -> SignedWord {
     debug_assert!(c.len() == a.len() + b.len());
     debug_assert!(a.len() >= b.len());
-    debug_assert_eq!(plan.b, 192);
-    debug_assert_eq!(coeff_count(plan.chunk_words as u64 * u64::from(Word::BITS), plan.b), plan.m);
-    debug_assert_eq!(coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.b), plan.n);
+    debug_assert_eq!(plan.packing, Packing::Eight192);
+    debug_assert_eq!(
+        coeff_count(plan.chunk_words as u64 * u64::from(Word::BITS), plan.packing.bits()),
+        plan.m
+    );
+    debug_assert_eq!(
+        coeff_count(b.len() as u64 * u64::from(Word::BITS), plan.packing.bits()),
+        plan.n
+    );
     if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
         return 0;
     }
@@ -176,7 +188,7 @@ pub(super) fn add_signed_product_chunked_8(
         ntt::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
         ntt::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
         let b_hat_pi = &mut b_hat[pi * plan.len..(pi + 1) * plan.len];
-        pack_operand(b_hat_pi, b, plan.b, plan.len, *field);
+        pack_operand(b_hat_pi, b, plan.packing, plan.len, *field);
         ntt::forward_with_table(b_hat_pi, plan.len, *field, fwd);
     }
 
@@ -192,7 +204,7 @@ pub(super) fn add_signed_product_chunked_8(
             return 0;
         }
         for (pi, field) in FIELDS.iter().enumerate() {
-            pack_operand(work_a, a_chunk, plan.b, plan.len, *field);
+            pack_operand(work_a, a_chunk, plan.packing, plan.len, *field);
             // The tables are interleaved pairs: forward 2*pi, inverse 2*pi+1.
             let fwd = &fwd_tables[(2 * pi) * (plan.len - 1)..(2 * pi + 1) * (plan.len - 1)];
             ntt::forward_with_table(work_a, plan.len, *field, fwd);

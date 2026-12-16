@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Internal
+- Represent each FMA-NTT digit width and reconstruction scheme together.
+  The two whole-word pipelines now have distinct plans even at the same width.
 - Split FMA-NTT planning, selection, cost estimation, scratch layout,
   digit packing, reconstruction and chunk execution into focused modules.
   Multiplication and squaring share one operation type.

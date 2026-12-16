@@ -35,7 +35,7 @@ pub(super) fn plan_chunked_4_probe(la: usize, lb: usize) -> Option<ChunkedPlan> 
             .saturating_mul(1u64.saturating_add(2u64.saturating_mul(fulls)))
             .saturating_mul(transform_mulmods(len as usize));
         let plan = ChunkedPlan {
-            b: 92,
+            packing: Packing::Four92,
             m: m as usize,
             n: n as usize,
             t: t as usize,
@@ -88,7 +88,7 @@ pub(super) fn add_signed_product_chunked_4_probe(
     plan: &ChunkedPlan,
     memory: &mut Memory<'_>,
 ) -> SignedWord {
-    debug_assert_eq!(plan.b, 92);
+    debug_assert_eq!(plan.packing.bits(), 92);
     if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
         return 0;
     }
@@ -107,7 +107,7 @@ pub(super) fn add_signed_product_chunked_4_probe(
         ntt::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
         ntt::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
         let b_hat_pi = &mut b_hat[pi * plan.len..(pi + 1) * plan.len];
-        pack_operand(b_hat_pi, b, plan.b, plan.len, *field);
+        pack_operand(b_hat_pi, b, plan.packing, plan.len, *field);
         ntt::forward_with_table(b_hat_pi, plan.len, *field, fwd);
     }
     let mut chunk_loop = |c_slice: &mut [Word],
@@ -120,7 +120,7 @@ pub(super) fn add_signed_product_chunked_4_probe(
             return 0;
         }
         for (pi, field) in FIELDS.iter().enumerate().take(k) {
-            pack_operand(work_a, a_chunk, plan.b, plan.len, *field);
+            pack_operand(work_a, a_chunk, plan.packing, plan.len, *field);
             let fwd = &tables[(2 * pi) * (plan.len - 1)..(2 * pi + 1) * (plan.len - 1)];
             ntt::forward_with_table(work_a, plan.len, *field, fwd);
             let b_hat_pi = &b_hat[pi * plan.len..(pi + 1) * plan.len];
@@ -136,7 +136,7 @@ pub(super) fn add_signed_product_chunked_4_probe(
             }
         }
         prod.fill(0);
-        garner_write_back(residues, plan.t, k, plan.b, prod);
+        write_back(residues, plan.t, plan.packing, prod);
         add::add_signed_in_place(c_slice, sign, prod)
     };
     helpers::add_signed_mul_split_into_chunks(
@@ -250,7 +250,7 @@ pub(super) fn plan_chunked_3_probe(la: usize, lb: usize) -> Option<ChunkedPlan> 
             .saturating_mul(1u64.saturating_add(2u64.saturating_mul(fulls)))
             .saturating_mul(transform_mulmods(len as usize));
         let plan = ChunkedPlan {
-            b: 64,
+            packing: Packing::Three64,
             m: m as usize,
             n: n as usize,
             t: t as usize,
@@ -300,7 +300,7 @@ pub(super) fn add_signed_product_chunked_3_probe(
     plan: &ChunkedPlan,
     memory: &mut Memory<'_>,
 ) -> SignedWord {
-    debug_assert_eq!(plan.b, 64);
+    debug_assert_eq!(plan.packing.bits(), 64);
     if crate::mul::helpers::is_zero(a) || crate::mul::helpers::is_zero(b) {
         return 0;
     }
@@ -319,7 +319,7 @@ pub(super) fn add_signed_product_chunked_3_probe(
         ntt::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
         ntt::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
         let b_hat_pi = &mut b_hat[pi * plan.len..(pi + 1) * plan.len];
-        pack_operand(b_hat_pi, b, plan.b, plan.len, *field);
+        pack_operand(b_hat_pi, b, plan.packing, plan.len, *field);
         ntt::forward_with_table(b_hat_pi, plan.len, *field, fwd);
     }
     let mut chunk_loop = |c_slice: &mut [Word],
@@ -332,7 +332,7 @@ pub(super) fn add_signed_product_chunked_3_probe(
             return 0;
         }
         for (pi, field) in FIELDS.iter().enumerate().take(k) {
-            pack_operand(work_a, a_chunk, plan.b, plan.len, *field);
+            pack_operand(work_a, a_chunk, plan.packing, plan.len, *field);
             let fwd = &tables[(2 * pi) * (plan.len - 1)..(2 * pi + 1) * (plan.len - 1)];
             ntt::forward_with_table(work_a, plan.len, *field, fwd);
             let b_hat_pi = &b_hat[pi * plan.len..(pi + 1) * plan.len];
@@ -348,7 +348,7 @@ pub(super) fn add_signed_product_chunked_3_probe(
             }
         }
         prod.fill(0);
-        garner_write_back(residues, plan.t, k, plan.b, prod);
+        write_back(residues, plan.t, plan.packing, prod);
         add::add_signed_in_place(c_slice, sign, prod)
     };
     helpers::add_signed_mul_split_into_chunks(

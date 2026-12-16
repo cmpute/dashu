@@ -98,7 +98,7 @@ fn run_sqr(a: &[Word]) -> Vec<Word> {
 
 #[test]
 fn test_garner_write_back_matches_scalar() {
-    // The lane path of garner_write_back must agree with the scalar
+    // The lane path of garner_write_back_2 must agree with the scalar
     // garner_two on every residue, including values that exercise the
     // conditional subtract/borrow (r0 >= p1) and lane boundaries.
     let t = 24usize; // three full batches of eight
@@ -129,7 +129,7 @@ fn test_garner_write_back_matches_scalar() {
     let words = t * b as usize / 64 + 2;
     let mut via_simd = vec![0 as Word; words];
     let mut via_scalar = vec![0 as Word; words];
-    garner_write_back(&residues, t, 2, b, &mut via_simd);
+    write_back(&residues, t, Packing::Two(b), &mut via_simd);
     for k in 0..t {
         let ck = garner_two(residues[k], residues[t + k]);
         let limbs = [ck as u64, (ck >> 64) as u64];
@@ -180,7 +180,10 @@ fn test_plan_chunked_reference_shapes() {
     // (510 words) plus a 90-word tail over the pure length 512 with
     // its 260-word chunks, scoring fewer butterflies per chunk.
     let p = plan_chunked(600, 100).unwrap();
-    assert_eq!((p.b, p.m, p.n, p.t, p.len, p.chunk_words), (45, 242, 143, 384, 384, 170));
+    assert_eq!(
+        (p.packing.bits(), p.m, p.n, p.t, p.len, p.chunk_words),
+        (45, 242, 143, 384, 384, 170)
+    );
     // la only bounds the chunk count; the plan is identical for any
     // heavily unbalanced total.
     let p2 = plan_chunked(10_000, 100).unwrap();
@@ -312,21 +315,21 @@ fn test_plan_reference_shapes() {
     // mixed-radix length 3*2 = 6 covers t = 5 (the pure length would
     // be 8).
     let p = plan(2, 2, Op::Mul).unwrap();
-    assert_eq!((p.b, p.m, p.n, p.t, p.len), (45, 3, 3, 5, 6));
+    assert_eq!((p.packing.bits(), p.m, p.n, p.t, p.len), (45, 3, 3, 5, 6));
 
     // 65,536-bit operands: b=44, 1490 digits, 2979 coefficients.
     // Mixed length 3*2^10 = 3072 covers t = 2979 (pure: 4096).
     let p = plan(1024, 1024, Op::Mul).unwrap();
-    assert_eq!((p.b, p.m, p.n, p.t, p.len), (44, 1490, 1490, 2979, 3072));
+    assert_eq!((p.packing.bits(), p.m, p.n, p.t, p.len), (44, 1490, 1490, 2979, 3072));
 
     // 179,200-bit operands: b=44 (feasible with ~1% headroom). t =
     // 8145 needs more than 3*2^11 = 6144, so the pure length 8192 wins.
     let p = plan(2800, 2800, Op::Mul).unwrap();
-    assert_eq!((p.b, p.m, p.n, p.t, p.len), (44, 4073, 4073, 8145, 8192));
+    assert_eq!((p.packing.bits(), p.m, p.n, p.t, p.len), (44, 4073, 4073, 8145, 8192));
 
     // Squares share the shape.
     let ps = plan(1024, 1024, Op::Sqr).unwrap();
-    assert_eq!((ps.b, ps.m, ps.n, ps.t, ps.len), (44, 1490, 1490, 2979, 3072));
+    assert_eq!((ps.packing.bits(), ps.m, ps.n, ps.t, ps.len), (44, 1490, 1490, 2979, 3072));
 
     // Unbalanced within the 1:3 band.
     let p = plan(300, 120, Op::Mul).unwrap();
@@ -513,7 +516,7 @@ fn test_whole_word_fallback_envelope() {
     // allocating the operands or the scratch.
     let n = 1usize << 31;
     let plan = plan_four_prime(n, n, Op::Mul).unwrap();
-    assert_eq!((plan.k, plan.b), (4, 64));
+    assert_eq!((plan.packing.primes(), plan.packing.bits()), (4, 64));
     assert!(
         memory_requirement_plan(&plan, 2 * n).size() <= memory_requirement_envelope(2 * n).size()
     );

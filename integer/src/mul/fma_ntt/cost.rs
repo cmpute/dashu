@@ -1,6 +1,6 @@
 //! Relative costs for ranking feasible balanced and chunked pipelines.
 
-use super::plan::{plan_len, ChunkedPlan, Plan};
+use super::plan::{plan_len, ChunkedPlan, Packing, Plan};
 use crate::{arch::word::Word, mul::threshold};
 
 /// Modular-multiply count of one transform of `len` points — the cost
@@ -35,7 +35,7 @@ pub(super) fn transform_mulmods(len: usize) -> u64 {
 /// candidate does exactly that).
 pub(super) fn chunked_cost(la: usize, lb: usize, plan: &ChunkedPlan) -> u64 {
     let fulls = (la / plan.chunk_words) as u64;
-    let mut cost = (plan.primes() as u64)
+    let mut cost = (plan.packing.primes() as u64)
         .saturating_mul(1 + 2 * fulls)
         .saturating_mul(transform_mulmods(plan.len));
     let tail = la % plan.chunk_words;
@@ -116,7 +116,10 @@ pub(super) fn pipeline_cost(plan: &Plan) -> f64 {
     let len = plan.len;
     let mixed = len % 3 == 0 && len > 1;
     let depth = len.trailing_zeros() as f64 + if mixed { LOG2_3 } else { 0.0 };
-    plan.k as f64 * (len as f64 / 2.0) * depth * if mixed { MIXED_SURCHARGE } else { 1.0 }
+    plan.packing.primes() as f64
+        * (len as f64 / 2.0)
+        * depth
+        * if mixed { MIXED_SURCHARGE } else { 1.0 }
 }
 
 /// Whole-pipeline time of one balanced plan, in nanoseconds of the
@@ -137,29 +140,17 @@ pub(super) fn pipeline_time(plan: &Plan) -> f64 {
     /// Nanoseconds per unit of [`pipeline_cost`] (three `L`-point
     /// transforms per prime).
     const TRANSFORM_NS_PER_COST: f64 = 1.6;
-    // Pack, nanoseconds per digit and prime, by digit width: the
-    // 192-bit pack folds four 48-bit halves through three multiplies,
-    // the 92-bit one runs the generic bit-slicing pack (five times the
-    // others per digit), and the two-prime widths share one value.
-    let pack_ns = match plan.b {
-        192 => 1.87,
-        92 => 5.4,
-        64 => 0.91,
-        _ => 1.0,
+    // Calibrated nanoseconds per digit and prime for packing, per coefficient
+    // and prime for export, and per coefficient for reconstruction. Eight
+    // primes fold the CRT constant into the vectorized export.
+    let (pack_ns, export_ns, reconstruct_ns) = match plan.packing {
+        Packing::Two(_) => (1.0, 1.0, 6.0),
+        Packing::Three64 => (0.91, 1.0, 7.9),
+        Packing::Four64 => (0.91, 1.0, 13.2),
+        Packing::Four92 => (5.4, 1.0, 13.2),
+        Packing::Eight192 => (1.87, 0.26, 32.3),
     };
-    // Residue export, nanoseconds per coefficient and prime: the
-    // eight-prime plan folds its reconstruction constant into the
-    // vector round-trip, the others round each lane one by one.
-    let export_ns = if plan.k == 8 { 0.26 } else { 1.0 };
-    // Reconstruction, nanoseconds per coefficient: the more primes,
-    // the wider the limbs and the more of them.
-    let reconstruct_ns = match plan.k {
-        8 => 32.3,
-        4 => 13.2,
-        3 => 7.9,
-        _ => 6.0,
-    };
-    let (k, digits, t) = (plan.k as f64, (plan.m + plan.n) as f64, plan.t as f64);
+    let (k, digits, t) = (plan.packing.primes() as f64, (plan.m + plan.n) as f64, plan.t as f64);
     TRANSFORM_NS_PER_COST * pipeline_cost(plan)
         + pack_ns * k * digits
         + export_ns * k * t

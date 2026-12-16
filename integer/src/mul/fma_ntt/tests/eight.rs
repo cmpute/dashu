@@ -282,9 +282,9 @@ fn test_crt_write_back_8_matches_reference() {
 #[test]
 fn test_plan_eight_prime_shapes() {
     let p = plan_eight_prime(3, 3, Op::Mul).unwrap();
-    assert_eq!((p.b, p.k, p.m, p.n, p.t), (192, 8, 1, 1, 1));
+    assert_eq!((p.packing.bits(), p.packing.primes(), p.m, p.n, p.t), (192, 8, 1, 1, 1));
     let p = plan_eight_prime(1000, 1000, Op::Mul).unwrap();
-    assert_eq!((p.b, p.k, p.m, p.n), (192, 8, 334, 334));
+    assert_eq!((p.packing.bits(), p.packing.primes(), p.m, p.n), (192, 8, 334, 334));
     assert_eq!(p.t, 667);
     assert_eq!(p.len, 768); // 3 * 256: the mixed length over t = 667
     let p = plan_eight_prime(100_000, 100_000, Op::Mul).unwrap();
@@ -303,7 +303,7 @@ fn test_plan_eight_prime_shapes() {
 
 fn run_mul_8p_chunked(a: &[Word], b: &[Word]) -> Vec<Word> {
     let plan = plan_chunked_8(a.len(), b.len()).expect("8-prime chunked plan feasible");
-    assert_eq!(plan.b, 192);
+    assert_eq!(plan.packing.bits(), 192);
     assert_eq!(a.len() % plan.chunk_words, 0, "whole-divisor chunks only");
     let layout = memory_requirement_chunked_plan(&plan, a.len(), b.len());
     let mut alloc = MemoryAllocation::new(layout);
@@ -355,8 +355,8 @@ fn test_eight_prime_chunked_matches_schoolbook() {
 #[test]
 fn test_plan_chunked_8_shapes() {
     let plan = plan_chunked_8(16_000, 4_000).unwrap();
-    assert_eq!(plan.primes(), 8);
-    assert_eq!(plan.b, 192);
+    assert_eq!(plan.packing.primes(), 8);
+    assert_eq!(plan.packing.bits(), 192);
     assert_eq!(16_000 % plan.chunk_words, 0);
     assert!(plan.chunk_words >= 4_000);
     assert_eq!(plan.chunk_words, 8_000); // the doc's two-chunk split

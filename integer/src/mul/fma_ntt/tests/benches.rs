@@ -126,7 +126,12 @@ fn crossover_fma_ntt() {
         });
         println!(
             "{:>7} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3}",
-            n, plan.b, plan.len, t_toom4, t_fma, t_default
+            n,
+            plan.packing.bits(),
+            plan.len,
+            t_toom4,
+            t_fma,
+            t_default
         );
     }
 
@@ -176,7 +181,7 @@ fn crossover_fma_ntt() {
             println!(
                 "{:>10} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3}",
                 format!("{s}x{l}"),
-                plan.b,
+                plan.packing.bits(),
                 plan.len,
                 t_toom4,
                 t_fma,
@@ -219,7 +224,7 @@ fn crossover_fma_ntt() {
         println!(
             "{:>12} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3}",
             format!("{s}x{l}"),
-            plan.b,
+            plan.packing.bits(),
             plan.len,
             t_toom4,
             t_fma,
@@ -400,7 +405,7 @@ fn crossover_fma_ntt_three_prime() {
         use crate::mul::transform::TransformPlan;
         match crate::mul::transform::candidate(a, b, crate::mul::transform::Op::Mul) {
             Some(TransformPlan::Fma(FmaPlan::Balanced(plan))) => {
-                if plan.k == 3 {
+                if plan.packing.primes() == 3 {
                     "fma3"
                 } else {
                     "fma2"
@@ -442,7 +447,7 @@ fn crossover_fma_ntt_three_prime() {
         println!(
             "{:>7} {:>3} {:>7} {:>7} {:>10.3} {:>10.3} {:>6.2}x",
             n,
-            plan.b,
+            plan.packing.bits(),
             plan.len,
             route(n, n),
             t_fma3,
@@ -496,7 +501,7 @@ fn crossover_fma_ntt_three_prime() {
         println!(
             "{:>12} {:>3} {:>7} {:>7} {:>10.3} {:>10.3} {:>6.2}x",
             format!("{s}x{l}"),
-            plan.b,
+            plan.packing.bits(),
             plan.len,
             route(l, s),
             t_fma3,

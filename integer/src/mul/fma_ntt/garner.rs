@@ -1,9 +1,6 @@
 //! Mixed-radix reconstruction for two, three and four primes.
 
-use super::{
-    crt8::crt_write_back_8,
-    field::{Field, INV_P012_MOD_P3, INV_P01_MOD_P2, INV_P0_MOD_P1, P0, P1, P2, P3},
-};
+use super::field::{Field, INV_P012_MOD_P3, INV_P01_MOD_P2, INV_P0_MOD_P1, P0, P1, P2, P3};
 use crate::arch::word::Word;
 use wide::f64x8;
 
@@ -37,28 +34,7 @@ pub(super) fn garner_two(r0: u64, r1: u64) -> u128 {
 /// removes the per-coefficient u128 division of [`garner_two`]; the final
 /// `r0 + p0 * u` stays scalar (one 50x50-bit product, no division). The
 /// scalar tail keeps [`garner_two`].
-pub(super) fn garner_write_back(
-    residues: &[u64],
-    t: usize,
-    k_primes: usize,
-    b: u32,
-    prod: &mut [Word],
-) {
-    debug_assert!(residues.len() >= k_primes * t);
-    match k_primes {
-        2 => garner_write_back_2(residues, t, b, prod),
-        3 => garner_write_back_3(residues, t, b, prod),
-        4 => garner_write_back_4(residues, t, b, prod),
-        8 => {
-            debug_assert_eq!(b, 192);
-            crt_write_back_8(residues, t, prod);
-        }
-        _ => unreachable!("unsupported prime count"),
-    }
-}
-
-/// Two-prime Garner write-back (product below `P0 * P1 ~ 2^100`).
-fn garner_write_back_2(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
+pub(super) fn garner_write_back_2(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
     let field1 = Field::P1;
     let inv01 = f64x8::splat(INV_P0_MOD_P1 as f64);
 
@@ -99,7 +75,7 @@ fn garner_write_back_2(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
 /// `u2 = (r2 - x01 mod p2) * inv(p0 * p1) mod p2`, `ck = x01 + (p0 * p1) * u2`.
 /// The mod-`p2` steps run on lanes through [`Field::P2`]; the 150-bit
 /// reconstruction stays scalar in three limbs.
-fn garner_write_back_3(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
+pub(super) fn garner_write_back_3(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
     let field1 = Field::P1;
     let field2 = Field::P2;
     let inv01 = f64x8::splat(INV_P0_MOD_P1 as f64);
@@ -198,7 +174,7 @@ pub(super) fn garner_three(r0: u64, r1: u64, r2: u64) -> [u64; 3] {
 /// through [`Field::P3`], reducing the sub-products by their residuals
 /// `p0 - p3 = 219 * 2^32` and `p0 * p1 mod p3` ([`PM01_MOD_P3`]); the
 /// 200-bit reconstruction stays scalar in four limbs.
-fn garner_write_back_4(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
+pub(super) fn garner_write_back_4(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
     let field1 = Field::P1;
     let field2 = Field::P2;
     let field3 = Field::P3;

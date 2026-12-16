@@ -27,7 +27,10 @@ fn test_plan_three_prime_shapes() {
     // Whole-word digits: digit counts equal word counts, len is the pure
     // power of two covering t = m + n - 1.
     let p = plan_three_prime(2, 2, Op::Mul).unwrap();
-    assert_eq!((p.b, p.m, p.n, p.t, p.len, p.k), (64, 2, 2, 3, 4, 3));
+    assert_eq!(
+        (p.packing.bits(), p.m, p.n, p.t, p.len, p.packing.primes()),
+        (64, 2, 2, 3, 4, 3)
+    );
 
     // Just below / above the len-32768 boundary (t = 2n - 1): past
     // it the mixed length 3 * 2^14 = 49152 covers t with a far
@@ -70,9 +73,9 @@ fn test_plan_four_prime_shapes() {
     // from the mixed lattice {2^j} ∪ {3·2^j} (every prime carries an
     // order-3 root), k = 4.
     let p = plan_four_prime(2, 2, Op::Mul).unwrap();
-    assert_eq!((p.b, p.k, p.len), (92, 4, 4));
+    assert_eq!((p.packing.bits(), p.packing.primes(), p.len), (92, 4, 4));
     let p = plan_four_prime(1000, 1000, Op::Mul).unwrap();
-    assert_eq!((p.b, p.k, p.m, p.n), (92, 4, 696, 696));
+    assert_eq!((p.packing.bits(), p.packing.primes(), p.m, p.n), (92, 4, 696, 696));
     assert_eq!(p.t, 1391);
     assert_eq!(p.len, 1536); // 3 * 512: mixed length under 2048
                              // The 92-bit width caps the smaller operand at 65454 digits
@@ -81,9 +84,9 @@ fn test_plan_four_prime_shapes() {
                              // allocatable shape — the ceiling is `MAX_LEN_POINTS` instead.
     let words_max = (u128::from(four_prime_digit_bound(92)) * 92 / 64) as usize;
     let p = plan_four_prime(words_max, words_max, Op::Mul).unwrap();
-    assert_eq!(p.b, 92, "the bound's word count keeps the 92-bit width");
+    assert_eq!(p.packing.bits(), 92, "the bound's word count keeps the 92-bit width");
     let p = plan_four_prime(words_max + 1, words_max + 1, Op::Mul).unwrap();
-    assert_eq!(p.b, 64, "one word more narrows to whole-word digits");
+    assert_eq!(p.packing.bits(), 64, "one word more narrows to whole-word digits");
     // Past `MAX_LEN_POINTS` (t = m + n - 1 over ~2^31-word operands)
     // no plan exists; the alternative there is the Toom-4 ladder.
     assert!(plan_four_prime(1 << 33, 1 << 33, Op::Mul).is_none());
@@ -188,12 +191,11 @@ fn test_four_prime_fallback_width_pipeline() {
         (100, 37),
     ] {
         let plan = Plan {
-            b: 64,
+            packing: Packing::Four64,
             m: la,
             n: lb,
             t: la + lb - 1,
             len: (la + lb - 1).max(2).next_power_of_two(),
-            k: 4,
             op: Op::Mul,
         };
         let mut state = 0x4b1d_5eafu64;
@@ -317,7 +319,7 @@ fn test_pack92_pack64_canonical() {
         // digit 0 = a * 2^50 + lo, spread over two words
         let words = vec![lo | ((a & ((1 << 14) - 1)) << 50), a >> 14];
         let mut out = [0.0f64; 4];
-        pack_operand(&mut out, &words, 92, 4, field);
+        pack_operand(&mut out, &words, Packing::Four92, 4, field);
         let want = ((u128::from(a) << 50 | u128::from(lo)) % u128::from(p)) as f64;
         assert_eq!(out[0], want, "pack92 counterexample high={a}");
         assert!(out[0] < p as f64);
@@ -331,7 +333,7 @@ fn test_pack92_pack64_canonical() {
             let w1 = random_words(1, &mut state)[0];
             let w2 = random_words(1, &mut state)[0];
             let words = vec![w0, w1, w2];
-            pack_operand(&mut out, &words, 92, 4, field);
+            pack_operand(&mut out, &words, Packing::Four92, 4, field);
             for (i, &r) in out.iter().enumerate().take(2) {
                 // digit i covers bits [92i, 92i + 92) — both digits
                 // are complete within the three words
@@ -367,7 +369,7 @@ fn test_pack92_pack64_canonical() {
             (1 << 63) + (1 << 49),
         ] {
             let mut out64 = [0.0f64; 1];
-            pack_operand(&mut out64, &[x], 64, 1, field);
+            pack_operand(&mut out64, &[x], Packing::Three64, 1, field);
             assert_eq!(out64[0], (x % p) as f64, "pack64 x={x:#x}");
             assert!(out64[0] < p as f64);
         }

@@ -9,7 +9,7 @@ use super::{
 use crate::arch::word::Word;
 
 /// Digit width bounds of the planner, in bits. Digits must be canonical
-/// residues: all four primes exceed `2^49`, so digits of up to 49 bits are
+/// residues: all eight primes exceed `2^49`, so digits of up to 49 bits are
 /// automatically `< p` (50-bit digits would need a canonicalizing pack and
 /// are skipped); they are also far below the exact binary64 range.
 pub(super) const MIN_DIGIT_BITS: u32 = 40;
@@ -26,14 +26,45 @@ pub(super) fn coeff_count(bit_len: u64, b_pack: u32) -> usize {
     ((bit_len + b_pack as u64 - 1) / b_pack as u64) as usize
 }
 
+/// Digit width and reconstruction scheme selected together by the planner.
+/// A whole-word digit alone cannot distinguish the three-prime pipeline
+/// from the four-prime fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Packing {
+    Two(u32),
+    Three64,
+    Four64,
+    Four92,
+    Eight192,
+}
+
+impl Packing {
+    pub(super) fn bits(self) -> u32 {
+        match self {
+            Self::Two(bits) => bits,
+            Self::Three64 | Self::Four64 => 64,
+            Self::Four92 => 92,
+            Self::Eight192 => 192,
+        }
+    }
+
+    pub(super) fn primes(self) -> usize {
+        match self {
+            Self::Two(_) => 2,
+            Self::Three64 => 3,
+            Self::Four64 | Self::Four92 => 4,
+            Self::Eight192 => 8,
+        }
+    }
+}
+
 /// Transform parameters for one multiplication or square.
 ///
 /// Only a function of the operand word lengths and [`Op`]; the executor and
 /// the memory budget read identical numbers out of it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Plan {
-    /// Digit width in bits (packed low digit first, zero-padded to `len`).
-    pub(crate) b: u32,
+    pub(super) packing: Packing,
     /// Digit count of the longer operand.
     pub(super) m: usize,
     /// Digit count of the shorter operand.
@@ -42,12 +73,14 @@ pub(crate) struct Plan {
     pub(super) t: usize,
     /// Transform length from `{2^j} ∪ {3·2^j}`, `>= max(t, 2)`.
     pub(crate) len: usize,
-    /// Number of primes the convolution runs over (2 to 8).
-    pub(super) k: usize,
     pub(super) op: Op,
 }
 
 impl Plan {
+    pub(crate) fn digit_bits(&self) -> u32 {
+        self.packing.bits()
+    }
+
     /// Moderately-filled transform (at least 5/8 of the coefficients
     /// significant). Both dispatch windows only measure faster than the
     /// kernels they replace inside these windows (Apple M1, NEON, native
@@ -145,12 +178,11 @@ pub(crate) fn plan(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
         // is only built where pointers are at least 32 bits wide (and sizes
         // this large cannot be allocated anyway).
         return Some(Plan {
-            b,
+            packing: Packing::Two(b),
             m: m as usize,
             n: n as usize,
             t: t as usize,
             len,
-            k: 2,
             op,
         });
     }
@@ -205,15 +237,15 @@ pub(super) fn plan_four_prime(la_words: usize, lb_words: usize, op: Op) -> Optio
     // alternative is the Toom-4 ladder; within the three-prime range the
     // (k = 3, b = 64) pipeline is strictly cheaper and the cost model
     // keeps it.
-    let (b, m, n) = {
+    let (packing, m, n) = {
         let m92 = (la_words as u64 * bits + 91) / 92;
         let n92 = (lb_words as u64 * bits + 91) / 92;
         // The 92-bit width while its capacity bound admits; the
         // whole-word fallback beyond (unlimited at these sizes).
         if m92.min(n92) <= four_prime_digit_bound(92) {
-            (92u32, m92, n92)
+            (Packing::Four92, m92, n92)
         } else {
-            (64u32, la_words as u64, lb_words as u64)
+            (Packing::Four64, la_words as u64, lb_words as u64)
         }
     };
     let t = m.checked_add(n)?.checked_sub(1)?;
@@ -227,12 +259,11 @@ pub(super) fn plan_four_prime(la_words: usize, lb_words: usize, op: Op) -> Optio
         return None;
     }
     Some(Plan {
-        b,
+        packing,
         m: m as usize,
         n: n as usize,
         t: t as usize,
         len: len as usize,
-        k: 4,
         op,
     })
 }
@@ -290,12 +321,11 @@ pub(super) fn plan_eight_prime(la_words: usize, lb_words: usize, op: Op) -> Opti
         return None;
     }
     Some(Plan {
-        b: 192,
+        packing: Packing::Eight192,
         m: m as usize,
         n: n as usize,
         t: t as usize,
         len: len as usize,
-        k: 8,
         op,
     })
 }
@@ -334,12 +364,11 @@ pub(super) fn plan_three_prime(la_words: usize, lb_words: usize, op: Op) -> Opti
         return None;
     }
     Some(Plan {
-        b: 64,
+        packing: Packing::Three64,
         m: m as usize,
         n: n as usize,
         t: t as usize,
         len: len as usize,
-        k: 3,
         op,
     })
 }
@@ -352,8 +381,7 @@ pub(super) fn plan_three_prime(la_words: usize, lb_words: usize, op: Op) -> Opti
 /// convolved against the cached spectra at the same transform length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ChunkedPlan {
-    /// Digit width in bits.
-    pub(crate) b: u32,
+    pub(super) packing: Packing,
     /// Digit count of one long-operand chunk.
     pub(super) m: usize,
     /// Digit count of the short operand.
@@ -361,24 +389,10 @@ pub(crate) struct ChunkedPlan {
     /// Significant convolution coefficients per chunk: `m + n - 1`.
     pub(super) t: usize,
     /// Transform length from `{2^j} ∪ {3·2^j}`, `>= max(t, 2)`.
-    pub(crate) len: usize,
+    pub(super) len: usize,
     /// Long-operand chunk size in words (`>= lb`, chosen jointly with
     /// `len` by the planner).
     pub(super) chunk_words: usize,
-}
-
-impl ChunkedPlan {
-    /// The pipeline's prime count: the 192-bit width is the eight-prime
-    /// plan, the 64-bit width the three-prime one, every other width the
-    /// two-prime one.
-    pub(super) fn primes(&self) -> usize {
-        match self.b {
-            192 => 8,
-            92 => 4,
-            64 => 3,
-            _ => 2,
-        }
-    }
 }
 
 /// Select the transform parameters for an eight-prime chunked
@@ -423,7 +437,7 @@ pub(super) fn plan_chunked_8(la: usize, lb: usize) -> Option<ChunkedPlan> {
             return None;
         }
         let plan = ChunkedPlan {
-            b: 192,
+            packing: Packing::Eight192,
             m: m as usize,
             n: n as usize,
             t: t as usize,
@@ -543,7 +557,7 @@ fn best_chunked_shape(la: usize, lb: usize, b: u32, n: usize) -> Option<ChunkedP
             return;
         }
         let plan = ChunkedPlan {
-            b,
+            packing: Packing::Two(b),
             m: m as usize,
             n,
             t: t as usize,
