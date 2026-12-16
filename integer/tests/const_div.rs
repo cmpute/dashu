@@ -171,14 +171,12 @@ fn test_const_div_long_dividend() {
 /// `new_with_reciprocal` is the quotient-sized kind (`div::barrett`), with
 /// dividends at every ratio to the divisor. The divisor must agree with the
 /// plain division operators bit for bit, and the value equality must ignore
-/// the prepared reciprocal. One divisor just below the threshold keeps the
-/// divisor-sized reciprocal (see `test_const_div_long_dividend` for its
-/// boundary shapes at smaller lengths).
+/// the prepared reciprocal. One divisor just below the threshold uses the
+/// ordinary division kernels.
 #[test]
 fn test_const_div_barrett() {
     let divisors = [
-        // one word below the preparation threshold: the divisor-sized
-        // reciprocal
+        // one word below the preparation threshold on 64-bit words
         (ubig!(1) << 48575) + ubig!(1),
         // at and above the threshold: the quotient-sized reciprocal
         ubig!(1) << 48639,

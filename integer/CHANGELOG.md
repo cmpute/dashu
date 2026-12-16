@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Fixed
+- Document the reciprocal preparation threshold, block size and cost.
+  The examples now exercise the 64-bit preparation path.
 - Correct the quotient-error proof for biased FMA butterfly inputs and
   exercise the full input range against integer remainders on all eight primes.
 - Cover the last Toom square before the SS threshold and the four-prime

@@ -179,17 +179,7 @@ impl ConstLargeDivisor {
     /// Create a const divisor with multiple words, precomputing a truncated
     /// reciprocal for faster divisions of longer dividends.
     ///
-    /// For divisors of at least 760 words with 64-bit words
-    /// (`DASHU_THRESHOLD_BARRETT_PREPARE` under the `tuning` feature) the
-    /// reciprocal is the quotient-sized kind (`div::barrett`): a reduction of
-    /// a dividend of any length runs in blocks of the divisor's length
-    /// against it, winning from the first use (from 1.5 times faster than
-    /// the plain divisor at twice the length to 2.2 times at 32 times, for a
-    /// 4040-word divisor). Below that, no reciprocal is prepared — a
-    /// divisor-sized one measured level with the plain kernels there — and
-    /// dividends no longer than the divisor keep the regular division
-    /// kernels regardless. The construction costs one regular division and
-    /// is repaid by the first couple of reductions.
+    /// The public constructor documents the preparation threshold and cost.
     pub fn new_with_reciprocal(mut n: Buffer) -> Self {
         let (shift, fast_div_top) = crate::div::normalize(&mut n);
         let normalized_divisor = n.into_boxed_slice();
@@ -345,21 +335,17 @@ impl ConstDivisor {
         Self(new_repr_from_ubig(n, false))
     }
 
-    /// Create a [`ConstDivisor`] that additionally precomputes a truncated reciprocal,
-    /// making divisions and reductions of dividends longer than `n` substantially faster.
+    /// Prepare a divisor for repeated divisions and reductions of long dividends.
     ///
-    /// For divisors of at least 760 words with 64-bit words
-    /// (`DASHU_THRESHOLD_BARRETT_PREPARE` under the `tuning` feature) the
-    /// reciprocal is the quotient-sized kind (`div::barrett`): a reduction of a
-    /// dividend of any length runs in blocks of the divisor's length against it,
-    /// winning from the first use. Below that, no reciprocal is prepared — a
-    /// divisor-sized one measured level with the plain kernels there. The
-    /// construction costs one extra division of half of `n`'s length, repaid by
-    /// the first couple of long reductions, and dividends no longer than `n`
-    /// (and all operations between residues) keep the regular division kernels.
+    /// With 64-bit words the default threshold is 760 words. At or above
+    /// that length, construction can cost one extra division to compute
+    /// the reciprocal. A divisor of `s` words then processes up to `s - 1`
+    /// quotient words per block. Dividends no longer than the divisor
+    /// still use the ordinary division kernels.
     ///
-    /// Prefer plain [`ConstDivisor::new`] unless you reduce long dividends against this
-    /// divisor repeatedly (batch trial division, remainder trees, etc.).
+    /// Below the threshold and by default on narrower words, this is
+    /// equivalent to [`ConstDivisor::new`]. The `tuning` feature allows
+    /// overriding the threshold via `DASHU_THRESHOLD_BARRETT_PREPARE`.
     ///
     /// # Panics
     ///
@@ -370,10 +356,9 @@ impl ConstDivisor {
     /// ```
     /// use dashu_int::{fast_div::ConstDivisor, UBig};
     ///
-    /// let m = ConstDivisor::new_with_reciprocal(UBig::from(3u8).pow(200));
-    /// let x = UBig::from(2u8).pow(2000);
-    /// // the dividend is ~4x the divisor: the reduction takes the reciprocal fast path
-    /// assert_eq!(&x % &m, &x % UBig::from(3u8).pow(200));
+    /// let t = UBig::ONE << 49_152; // t - 3 occupies 768 words on 64-bit targets
+    /// let m = ConstDivisor::new_with_reciprocal(&t - 3u8);
+    /// assert_eq!(t.sqr() % &m, UBig::from(9u8));
     /// ```
     pub fn new_with_reciprocal(n: UBig) -> ConstDivisor {
         Self(new_repr_from_ubig(n, true))

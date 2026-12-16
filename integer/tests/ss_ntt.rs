@@ -1,7 +1,7 @@
 //! End-to-end tests for the Schönhage–Strassen backend through the public
-//! API: the backend is engaged by lowering its dispatch threshold via the
-//! tuning environment variables, and results are compared against the
-//! default (Toom ladder) computed in the same process.
+//! API. On a 64-bit SS target with tuning enabled, compare the SS backend
+//! against the Toom ladder by changing the dispatch threshold. Other
+//! configurations run the same identities through their default backend.
 //!
 //! The checks set process-wide environment variables, so this file must
 //! contain exactly one `#[test]` function.
