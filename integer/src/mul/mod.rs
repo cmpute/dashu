@@ -684,19 +684,28 @@ pub(crate) mod ss {
         unreachable!("the SS FFT is compiled out on this target")
     }
 
-    /// Never called where the SS FFT is compiled out.
-    pub fn wrapped_width(_words: usize) -> usize {
-        unreachable!("the SS FFT is compiled out on this target")
-    }
+    /// No cyclic product can be planned on a 16-bit word target.
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) enum WrappedPlan {}
 
-    /// Never called where the SS FFT is compiled out.
-    pub fn wrapped_memory_requirement(_width: usize) -> Layout {
-        unreachable!("the SS FFT is compiled out on this target")
-    }
+    impl WrappedPlan {
+        pub(crate) fn width(&self) -> usize {
+            match *self {}
+        }
 
-    /// Never called where the SS FFT is compiled out.
-    pub fn mul_wrapped(_out: &mut [Word], _a: &[Word], _b: &[Word], _memory: &mut Memory<'_>) {
-        unreachable!("the SS FFT is compiled out on this target")
+        pub(crate) fn memory_requirement(&self) -> Layout {
+            match *self {}
+        }
+
+        pub(crate) fn mul(
+            &self,
+            _out: &mut [Word],
+            _a: &[Word],
+            _b: &[Word],
+            _memory: &mut Memory<'_>,
+        ) {
+            match *self {}
+        }
     }
 
     /// Placeholder prepared operand; never constructed.

@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Fixed
+- Keep the cyclic product parameters of a prepared divisor across SS tuning
+  changes and exclude zero padding when folding wide residues. This fixes
+  incorrect remainders and a slice panic with `DASHU_SS_FORCE`.
 - Budget both products of a short final reciprocal-division block. A shorter
   quotient estimate can select a larger FMA-NTT and exhaust the scratch
   space of `ConstDivisor::new_with_reciprocal`.
