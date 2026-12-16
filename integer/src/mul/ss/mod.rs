@@ -240,6 +240,8 @@ impl Params {
 
     /// The planner's choice for these operand lengths, as `(K, residue words)`,
     /// for the threshold calibration benches.
+    // the calibration benches that read it only run where the SS FFT is the
+    // transform tier's engine
     #[cfg(all(
         test,
         feature = "std",
@@ -248,6 +250,13 @@ impl Params {
             force_bits = "32",
             target_pointer_width = "16",
             target_pointer_width = "32"
+        )),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            )
         ))
     ))]
     pub(crate) fn selected_params(a_words: usize, b_words: usize) -> (usize, usize) {
@@ -711,10 +720,6 @@ fn load_plain(spec: &mut [Word], x: &[Word], p: &Params) {
     }
 }
 
-/// The integer FFT is compiled in, and with it the wrapped products (the
-/// FMA-NTT's targets compile the engine out).
-pub(crate) const WRAPPED_PRODUCTS: bool = true;
-
 /// The width of the ring a cyclic product runs in when it must cover `words`
 /// words: `K·m`, the `K` blocks of `m` words the planner selects for a
 /// result of that length ([`Params::select_total`]). The product arrives
@@ -1065,6 +1070,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )
+    )))]
     fn test_candidate_constraints() {
         // every candidate must cover the product and keep the signed
         // coefficients inside the residue; and the shortest transform is
@@ -1146,6 +1158,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )
+    )))]
     fn test_envelope_covers_exact() {
         // the shape-agnostic envelope must dominate the exact budget of every
         // routed shape it covers, whichever way the total splits
@@ -1179,6 +1198,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )
+    )))]
     fn test_squaring_budget_covers_shorter_operands() {
         // One allocation sized by `sqr::memory_requirement_envelope(len)` serves
         // every operand of at most `len` words, as exponentiation needs it.
@@ -1199,6 +1225,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )
+    )))]
     fn test_pointwise_budget_below_backend() {
         // Residues at or past the threshold make the pointwise product
         // `(2s, s)` a shape the dispatcher would route back to the backend.

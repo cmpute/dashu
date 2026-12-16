@@ -34,41 +34,16 @@ use crate::Sign;
 mod karatsuba;
 mod simple;
 /// The SS FFT's squaring entry, the counterpart of [`crate::mul::ss`]; like
-/// it, compiled only where the SS FFT is the transform tier's engine.
-#[cfg(all(
-    not(any(force_bits = "16", target_pointer_width = "16")),
-    not(all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        ),
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    ))
-))]
+/// it, compiled on every 32-bit-word target and up — on the FMA-NTT's
+/// targets the transform tier never plans a square for it, but the block
+/// engines of the division module keep it compiled.
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) mod ss;
-/// Stub for the FMA-NTT's targets, where the SS FFT is compiled out: the
+/// Stub for 16-bit word targets, where the SS FFT is compiled out: the
 /// transform tier's squaring arm (`mul::transform`) refers to the entry and
-/// never plans a square for it. (On 16-bit words the tier is not compiled
-/// either.)
-#[cfg(all(
-    feature = "fma-ntt",
-    any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ),
-    not(any(
-        force_bits = "16",
-        force_bits = "32",
-        target_pointer_width = "16",
-        target_pointer_width = "32"
-    ))
-))]
+/// never plans a square for it (the tier itself is not compiled there
+/// either).
+#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
 pub(crate) mod ss {
     #![allow(dead_code)] // the stub exists only so the tier type-checks
 

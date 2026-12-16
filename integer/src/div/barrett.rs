@@ -86,11 +86,7 @@ impl PreparedDivisor {
     /// and is produced in blocks of about half its length, at most the
     /// divisor's (see [`choose_inv_len`]).
     pub(crate) fn new(power: &[Word], ns_len: usize) -> Self {
-        // The block products run wrapped wherever the backend has it: a
-        // block is about half the divisor, far wider than the ring rounds
-        // the divisor's length up by.
-        let wrap = mul::ss::WRAPPED_PRODUCTS.then(|| mul::ss::wrapped_width(power.len() + 1));
-        Self::new_wrapped(power, ns_len, wrap)
+        Self::new_wrapped(power, ns_len, block_product_wrap(power.len()))
     }
 
     /// Prepare `power` for dividing dividends of any length: the reciprocal
@@ -98,7 +94,7 @@ impl PreparedDivisor {
     /// ([`choose_inv_len`]), so a quotient of any length runs in blocks of
     /// that width.
     pub(crate) fn new_for_any_length(power: &[Word]) -> Self {
-        Self::new(power, usize::MAX)
+        Self::new_wrapped(power, usize::MAX, block_product_wrap(power.len()))
     }
 
     /// [`PreparedDivisor::new`] with the block products running in a ring of
@@ -186,6 +182,21 @@ fn division_layout(ns_len: usize, d_len: usize, i_len: usize, wrap: Option<usize
         memory::array_layout::<Word>(ns_len + (q_len + 1) + d_len + product_words),
         mul_layout,
     )
+}
+
+/// The ring width of the block products on this target, or `None` for
+/// whole products: with the FMA-NTT the tier is that engine's, and the
+/// block products run whole through its pipelines; elsewhere they run as
+/// the SS cyclic product, which is what makes them cheap there. On 16-bit
+/// words neither engine exists and the products stay whole.
+fn block_product_wrap(d_len: usize) -> Option<usize> {
+    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    return (!mul::FMA_NTT_TIER).then(|| mul::ss::wrapped_width(d_len + 1));
+    #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+    {
+        let _ = d_len;
+        None
+    }
 }
 
 /// Number of fraction words of the reciprocal for a quotient of `q_len`
@@ -531,9 +542,10 @@ mod tests {
     }
 
     /// The width of the narrowest ring that holds the state of a block at
-    /// this divisor length — where the backend has wrapped products.
+    /// this divisor length — where the target runs the block products
+    /// wrapped.
     fn ring(n: usize) -> Option<usize> {
-        mul::ss::WRAPPED_PRODUCTS.then(|| mul::ss::wrapped_width(n + 1))
+        block_product_wrap(n)
     }
 
     /// Divide `x` by the divisor through the engine, on whole block products

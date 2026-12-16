@@ -33,6 +33,22 @@ const THRESHOLD_TOOM4_MUL_DEFAULT: usize = 1000;
 const_assert!(THRESHOLD_TOOM4_MUL_DEFAULT + 1 >= toom_4::MIN_LEN);
 const_assert!(THRESHOLD_TOOM4_MUL_DEFAULT > THRESHOLD_KARATSUBA_DEFAULT);
 
+/// The FMA-NTT is the transform tier's engine on this target: multiplication
+/// routes through its pipelines and never through the SS FFT, while the
+/// division module's wrapped block products still may (each block-engine
+/// constructor picks the product mode its geometry measures faster).
+#[allow(dead_code)] // false on most targets, where the SS FFT is the tier's
+pub(crate) const FMA_NTT_TIER: bool = cfg!(all(
+    feature = "fma-ntt",
+    any(target_feature = "fma", all(target_arch = "aarch64", target_feature = "neon")),
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+));
+
 /// Smaller operand length at or above which products go to the transform
 /// tier's SS engine (on targets where the SS FFT is the tier's engine):
 /// balanced shapes in one transform, heavily unbalanced ones chunked
@@ -58,8 +74,10 @@ const_assert!(THRESHOLD_TOOM4_MUL_DEFAULT > THRESHOLD_KARATSUBA_DEFAULT);
     ))
 ))]
 const THRESHOLD_SS_NTT_DEFAULT: usize = 2_500;
-/// The SS engine is compiled out on 16-bit word targets and on the
-/// FMA-NTT's targets — use `usize::MAX` so no gate ever engages it.
+/// `usize::MAX` on 16-bit word targets (the engine is compiled out there)
+/// and on the FMA-NTT's targets (the engine compiles for the division
+/// module's wrapped products, but the transform tier never routes to it) —
+/// no multiplication gate ever engages it.
 #[cfg(any(
     force_bits = "16",
     target_pointer_width = "16",
@@ -385,20 +403,7 @@ pub(crate) mod threshold {
     /// aid only; it matters on the SS engine's targets.
     #[cfg(all(
         feature = "tuning",
-        not(any(force_bits = "16", target_pointer_width = "16")),
-        not(all(
-            feature = "fma-ntt",
-            any(
-                target_feature = "fma",
-                all(target_arch = "aarch64", target_feature = "neon")
-            ),
-            not(any(
-                force_bits = "16",
-                force_bits = "32",
-                target_pointer_width = "16",
-                target_pointer_width = "32"
-            ))
-        ))
+        not(any(force_bits = "16", target_pointer_width = "16"))
     ))]
     #[inline]
     pub fn ss_force() -> Option<(usize, usize)> {
@@ -594,50 +599,22 @@ mod simple;
 /// shift/add/sub only (no multiplications), and its pointwise products run on
 /// the kernels below it. The transform tier's engine on targets without the
 /// FMA-NTT (see `transform`); compiled out on 16-bit words, where no
-/// spectrum of a product worth a transform fits the address space.
-#[cfg(all(
-    not(any(force_bits = "16", target_pointer_width = "16")),
-    not(all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        ),
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    ))
-))]
+/// spectrum of a product worth a transform fits the address space. (On the
+/// FMA-NTT's targets the engine still compiles — the division module's
+/// wrapped block products run on it — while the transform tier's
+/// `usize::MAX` threshold keeps every multiplication away from it.)
+#[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 pub(crate) mod ss;
 pub(crate) mod toom_3;
 mod toom_4;
 mod toom_4_2;
 
 /// Stub for the targets where the SS FFT is compiled out — 16-bit words,
-/// and the FMA-NTT's targets, where that engine owns the transform tier
-/// instead: no operand is ever prepared ([`packs`](ss::packs) is always false), but
-/// the plumbing through the windowed kernels, the block division and the
-/// transform tier still type-checks.
-#[cfg(any(
-    force_bits = "16",
-    target_pointer_width = "16",
-    all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        ),
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        ))
-    )
-))]
+/// where no spectrum of a product worth a transform fits the address space:
+/// no operand is ever prepared ([`packs`](ss::packs) is always false), no
+/// wrapped product exists, but the plumbing through the windowed kernels,
+/// the block division and the transform tier still type-checks.
+#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
 pub(crate) mod ss {
     #![allow(dead_code)] // the stub exists only so the plumbing type-checks
 
@@ -706,9 +683,6 @@ pub(crate) mod ss {
     pub fn memory_requirement_up_to(_total_cap: usize, _op: super::transform::Op) -> Layout {
         unreachable!("the SS FFT is compiled out on this target")
     }
-
-    /// The engine is compiled out: no wrapped product is available.
-    pub const WRAPPED_PRODUCTS: bool = false;
 
     /// Never called where the SS FFT is compiled out.
     pub fn wrapped_width(_words: usize) -> usize {
