@@ -1,5 +1,6 @@
 //! Addition and subtraction operators.
 
+use crate::helper_macros::debug_assert_zero;
 use crate::{helper_macros, ibig::IBig, ubig::UBig, Sign::*};
 use core::ops::{Add, AddAssign, Sub, SubAssign};
 
@@ -238,8 +239,7 @@ pub mod repr {
 
     #[inline]
     pub(crate) fn sub_large_dword(mut lhs: Buffer, rhs: DoubleWord) -> Repr {
-        let overflow = add::sub_dword_in_place(&mut lhs, rhs);
-        debug_assert!(!overflow);
+        debug_assert_zero!(add::sub_dword_in_place(&mut lhs, rhs));
         Repr::from_buffer(lhs)
     }
 
@@ -312,8 +312,7 @@ pub mod repr {
 
     #[inline]
     fn sub_large_one(mut buffer: Buffer) -> Repr {
-        let overflow = add::sub_one_in_place(&mut buffer);
-        debug_assert!(!overflow);
+        debug_assert_zero!(add::sub_one_in_place(&mut buffer));
         Repr::from_buffer(buffer)
     }
 }

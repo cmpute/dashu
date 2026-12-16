@@ -6,6 +6,7 @@ use crate::{
     buffer::Buffer,
     cmp,
     error::panic_different_rings,
+    helper_macros::debug_assert_zero,
     helper_macros::{forward_modular_binop_to_assign, impl_modular_commutative_op_for_ref},
     high::{mul_low_into, mul_low_memory_exact_prepared},
     memory::{self, Memory, MemoryAllocation},
@@ -252,8 +253,10 @@ pub(crate) fn redc_fused_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr) {
         let (q0, q1) = split_dword(q);
         let (carry_lo, carry_hi) =
             mul::add_mul_dword_same_len_in_place(&mut t[i..i + s], modulus, q0, q1);
-        let overflow = add::add_dword_in_place(&mut t[i + s..], double_word(carry_lo, carry_hi));
-        debug_assert!(!overflow);
+        debug_assert_zero!(add::add_dword_in_place(
+            &mut t[i + s..],
+            double_word(carry_lo, carry_hi)
+        ));
         debug_assert_eq!(t[i], 0);
         debug_assert_eq!(t[i + 1], 0);
         i += 2;
@@ -262,8 +265,7 @@ pub(crate) fn redc_fused_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr) {
     if i < s {
         let q = t[i].wrapping_mul(n0);
         let carry = mul::add_mul_word_same_len_in_place(&mut t[i..i + s], q, modulus);
-        let overflow = add::add_word_in_place(&mut t[i + s..], carry);
-        debug_assert!(!overflow);
+        debug_assert_zero!(add::add_word_in_place(&mut t[i + s..], carry));
         debug_assert_eq!(t[i], 0);
     }
 }
@@ -322,9 +324,9 @@ pub(crate) fn redc_mul_low_in_place(
         {
             Some(prepared) => {
                 debug_assert_eq!(q.len(), prepared.a_len());
-                let carry =
-                    mul::ss::add_signed_mul_with_prepared(p, Positive, q, &prepared, &mut sub);
-                debug_assert!(carry == 0);
+                debug_assert_zero!(mul::ss::add_signed_mul_with_prepared(
+                    p, Positive, q, &prepared, &mut sub
+                ));
             }
             None => mul::multiply(p, q, modulus, &mut sub),
         }
@@ -353,8 +355,7 @@ pub(crate) fn redc_single_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr) {
     for i in 0..s {
         let q = t[i].wrapping_mul(n0);
         let carry = mul::add_mul_word_same_len_in_place(&mut t[i..i + s], q, modulus);
-        let overflow = add::add_word_in_place(&mut t[i + s..], carry);
-        debug_assert!(!overflow);
+        debug_assert_zero!(add::add_word_in_place(&mut t[i + s..], carry));
         debug_assert_eq!(t[i], 0);
     }
 }
@@ -366,8 +367,7 @@ fn canonicalize<'a>(t: &'a mut [Word], ring: &MontgomeryLargeRepr) -> &'a [Word]
     let modulus = &ring.modulus;
     // result >= m iff the top carry word are set, or the low s words exceed the modulus.
     if t[2 * s] != 0 || cmp::cmp_same_len(&t[s..2 * s], modulus).is_ge() {
-        let borrow = add::sub_in_place(&mut t[s..2 * s + 1], modulus);
-        debug_assert!(!borrow);
+        debug_assert_zero!(add::sub_in_place(&mut t[s..2 * s + 1], modulus));
     }
     debug_assert_eq!(t[2 * s], 0);
     &t[s..2 * s]
@@ -391,8 +391,7 @@ fn subtract_in_place(product: &mut [Word], ring: &MontgomeryLargeRepr, sub: &[Wo
         let overflow = add::add_in_place(&mut product[s..], modulus);
         debug_assert!(overflow);
     } else if product[2 * s] != 0 || cmp::cmp_same_len(&product[s..2 * s], modulus).is_ge() {
-        let borrow = add::sub_in_place(&mut product[s..2 * s + 1], modulus);
-        debug_assert!(!borrow);
+        debug_assert_zero!(add::sub_in_place(&mut product[s..2 * s + 1], modulus));
     }
     debug_assert_eq!(product[2 * s], 0);
 }

@@ -245,10 +245,8 @@ fn reciprocal(ds: &[Word], is_len: usize) -> Box<[Word]> {
     }
     let fast = FastDivideNormalized2::new(highest_dword(&top));
     let mut allocation = MemoryAllocation::new(super::memory_requirement_exact(2 * big, big));
-    let overflow = super::div_rem_in_place(&mut buf, &top, fast, &mut allocation.memory());
-    debug_assert!(!overflow);
-    let borrow = add::sub_one_in_place(&mut buf[big..]);
-    debug_assert!(!borrow);
+    debug_assert_zero!(super::div_rem_in_place(&mut buf, &top, fast, &mut allocation.memory()));
+    debug_assert_zero!(add::sub_one_in_place(&mut buf[big..]));
     Box::from(&buf[big + 1..2 * big])
 }
 
@@ -348,8 +346,7 @@ fn div_rem_preinverted_blocks(
     // the divisor: the divisor fits in once at most, and the quotient's top
     // word takes that.
     qs[q_len] = if cmp::cmp_same_len(&work[q_len..], d).is_ge() {
-        let borrow = add::sub_same_len_in_place(&mut work[q_len..], d);
-        debug_assert!(!borrow);
+        debug_assert_zero!(add::sub_same_len_in_place(&mut work[q_len..], d));
         1
     } else {
         0
@@ -487,8 +484,7 @@ fn wrapped_state(
             }
         }
         (false, true) => {
-            let borrow = add::sub_one_in_place(ring);
-            debug_assert!(!borrow);
+            debug_assert_zero!(add::sub_one_in_place(ring));
         }
         _ => {}
     }

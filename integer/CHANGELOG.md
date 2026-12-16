@@ -264,6 +264,11 @@
   `ConstDivisor::new` behave exactly as before. ([#147])
 
 ### Change
+- The carry-flag debug assertions of the in-place kernels use the
+  `debug_assert_zero!` macro instead of binding the flag and asserting it with
+  `debug_assert!` (`let overflow = …; debug_assert!(!overflow);`). The two forms
+  are equivalent; the macro is the house style and keeps the side-effecting call
+  explicit in one line. No behavioral change.
 - Prepared const divisors (`ConstDivisor::new_with_full_preinv`) prepare the
   quotient-sized reciprocal (`div::barrett`) for divisors of 760 words and
   up with 64-bit words (`DASHU_THRESHOLD_BARRETT_PREPARE` under the

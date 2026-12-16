@@ -4,6 +4,7 @@ use crate::{
     buffer::Buffer,
     cmp, div,
     error::panic_overflow,
+    helper_macros::debug_assert_zero,
     math::{bit_len, ceil_div_usize, FastDivideNormalized2},
     memory::{self, Memory, MemoryAllocation},
     mul::{self, add_mul_word_in_place},
@@ -486,8 +487,7 @@ fn nth_root_large(num: &[Word], bits: usize, n: usize) -> Repr {
         if hi != 0 {
             sum[x.len() + 1] = hi;
         }
-        let overflow = add_in_place(sum, quotient);
-        debug_assert!(!overflow);
+        debug_assert_zero!(add_in_place(sum, quotient));
         if let Some(word) = shrink_dword(divisor) {
             let _rem = div::div_by_word_in_place(sum, word);
         } else {
