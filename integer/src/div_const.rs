@@ -190,7 +190,7 @@ impl ConstLargeDivisor {
     /// dividends no longer than the divisor keep the regular division
     /// kernels regardless. The construction costs one regular division and
     /// is repaid by the first couple of reductions.
-    pub fn new_with_full_preinv(mut n: Buffer) -> Self {
+    pub fn new_with_reciprocal(mut n: Buffer) -> Self {
         let (shift, fast_div_top) = crate::div::normalize(&mut n);
         let normalized_divisor = n.into_boxed_slice();
         let barrett = (normalized_divisor.len() >= div::threshold::barrett_prepare())
@@ -328,7 +328,7 @@ fn new_repr_from_ubig(n: UBig, with_preinverse: bool) -> ConstDivisorRepr {
             }
         }
         TypedRepr::Large(words) => ConstDivisorRepr::Large(if with_preinverse {
-            ConstLargeDivisor::new_with_full_preinv(words)
+            ConstLargeDivisor::new_with_reciprocal(words)
         } else {
             ConstLargeDivisor::new(words)
         }),
@@ -370,13 +370,24 @@ impl ConstDivisor {
     /// ```
     /// use dashu_int::{fast_div::ConstDivisor, UBig};
     ///
-    /// let m = ConstDivisor::new_with_full_preinv(UBig::from(3u8).pow(200));
+    /// let m = ConstDivisor::new_with_reciprocal(UBig::from(3u8).pow(200));
     /// let x = UBig::from(2u8).pow(2000);
     /// // the dividend is ~4x the divisor: the reduction takes the reciprocal fast path
     /// assert_eq!(&x % &m, &x % UBig::from(3u8).pow(200));
     /// ```
-    pub fn new_with_full_preinv(n: UBig) -> ConstDivisor {
+    pub fn new_with_reciprocal(n: UBig) -> ConstDivisor {
         Self(new_repr_from_ubig(n, true))
+    }
+
+    /// Deprecated alias of [`ConstDivisor::new_with_reciprocal`], named after
+    /// the divisor-sized reciprocal it used to prepare.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n` is zero.
+    #[deprecated(note = "renamed to `new_with_reciprocal`")]
+    pub fn new_with_full_preinv(n: UBig) -> ConstDivisor {
+        Self::new_with_reciprocal(n)
     }
 
     /// Create a [`ConstDivisor`] from a single word.
@@ -877,7 +888,7 @@ mod tests {
         for words in [3usize, 40, 400, 2600, 3332, 3333, 3334, 6000] {
             let m = (UBig::ONE << (words * WORD_BITS_USIZE)) - UBig::from(9u8);
             let plain = ConstDivisor::new(m.clone());
-            let full = ConstDivisor::new_with_full_preinv(m);
+            let full = ConstDivisor::new_with_reciprocal(m);
             match (plain.0, full.0) {
                 (ConstDivisorRepr::Large(plain), ConstDivisorRepr::Large(full)) => {
                     assert!(

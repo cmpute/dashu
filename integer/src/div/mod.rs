@@ -70,7 +70,7 @@ const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = 1_000;
 const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = usize::MAX;
 
 /// The divisor length, in words, at which a [`crate::fast_div::ConstDivisor`]
-/// prepared with a reciprocal (`new_with_full_preinv`) prepares the
+/// prepared with a reciprocal (`new_with_reciprocal`) prepares the
 /// quotient-sized kind of [`barrett`]: the construction costs one regular
 /// division either way, and where the engine engages it wins from the first
 /// reduction. Below the threshold the plain kernels measure level with or

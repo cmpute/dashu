@@ -316,8 +316,8 @@ add_ibig_binop_benchmark!(ibig_mul, mul, 7);
 add_ibig_binop_benchmark!(ibig_div, div, 6);
 
 /// Reducing a dividend much longer than the divisor through a `ConstDivisor`:
-/// the plain constructor versus the divisor-sized reciprocal (`new_with_full_preinv`),
-/// which the preinverse block kernel engages for dividends ≥ 2× the divisor.
+/// the plain constructor versus the prepared reciprocal (`new_with_reciprocal`),
+/// which the quotient-sized block engine engages for any longer dividend.
 fn ubig_mul_low(criterion: &mut Criterion) {
     let mut rng = StdRng::seed_from_u64(SEED);
     let mut group = criterion.benchmark_group("ubig_mul_low");
@@ -352,14 +352,14 @@ fn ubig_long_mod(criterion: &mut Criterion) {
         let x = random_ubig(dividend_bits, &mut rng);
         let m = random_ubig(divisor_bits, &mut rng);
         let plain = ConstDivisor::new(m.clone());
-        let preinv = ConstDivisor::new_with_full_preinv(m);
+        let reciprocal = ConstDivisor::new_with_reciprocal(m);
 
         let label = format!("{}/{}", dividend_bits / 1000, divisor_bits / 1000);
         group.bench_function(BenchmarkId::new("new", &label), |bencher| {
             bencher.iter(|| &x % &plain)
         });
-        group.bench_function(BenchmarkId::new("preinv", &label), |bencher| {
-            bencher.iter(|| &x % &preinv)
+        group.bench_function(BenchmarkId::new("reciprocal", &label), |bencher| {
+            bencher.iter(|| &x % &reciprocal)
         });
     }
 

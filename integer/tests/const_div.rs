@@ -106,7 +106,7 @@ fn test_const_div() {
 }
 
 /// Multi-word divisors × much longer dividends: the domain of the preinverse block
-/// kernel. The plain `new` divisor and the `new_with_full_preinv` divisor must both agree
+/// kernel. The plain `new` divisor and the `new_with_reciprocal` divisor must both agree
 /// with the plain division operators bit for bit.
 ///
 /// The divisors are chosen ≥3 words on every supported word width and exercise the
@@ -129,9 +129,9 @@ fn test_const_div_long_dividend() {
         assert!(d.as_words().len() >= 3, "divisor must reach ConstLargeDivisor");
         let d_len = d.as_words().len();
         let plain = &(ConstDivisor::new(d.clone()));
-        let preinv = &(ConstDivisor::new_with_full_preinv(d.clone()));
-        assert_eq!(plain, preinv, "value equality must ignore the cached preinverse");
-        assert_eq!(preinv.value(), *d);
+        let prepared = &(ConstDivisor::new_with_reciprocal(d.clone()));
+        assert_eq!(plain, prepared, "value equality must ignore the prepared reciprocal");
+        assert_eq!(prepared.value(), *d);
 
         // dividend shapes: shorter than 2*d_len (fallback path), twice the divisor length
         // up, all-ones (maximal carries), quotients of all ones with remainders d−1 and 0,
@@ -154,21 +154,21 @@ fn test_const_div_long_dividend() {
 
         for n in &numbers {
             assert_eq!(n / d, n / plain, "plain div, d={d:?} n={n:?}");
-            assert_eq!(n / d, n / preinv, "preinv div, d={d:?} n={n:?}");
+            assert_eq!(n / d, n / prepared, "prepared div, d={d:?} n={n:?}");
             assert_eq!(n % d, n % plain, "plain rem, d={d:?} n={n:?}");
-            assert_eq!(n % d, n % preinv, "preinv rem, d={d:?} n={n:?}");
-            assert_eq!(n.div_rem(d), n.div_rem(preinv));
-            assert_eq!(n % d, preinv.reduce(n.clone()).residue());
+            assert_eq!(n % d, n % prepared, "prepared rem, d={d:?} n={n:?}");
+            assert_eq!(n.div_rem(d), n.div_rem(prepared));
+            assert_eq!(n % d, prepared.reduce(n.clone()).residue());
 
             let mut x = n.clone();
-            assert_eq!(x.div_rem_assign(preinv), n % d);
+            assert_eq!(x.div_rem_assign(prepared), n % d);
             assert_eq!(x, n / d);
         }
     }
 }
 
 /// Divisors at and above the length where the prepared reciprocal of
-/// `new_with_full_preinv` is the quotient-sized kind (`div::barrett`), with
+/// `new_with_reciprocal` is the quotient-sized kind (`div::barrett`), with
 /// dividends at every ratio to the divisor. The divisor must agree with the
 /// plain division operators bit for bit, and the value equality must ignore
 /// the prepared reciprocal. One divisor just below the threshold keeps the
@@ -190,7 +190,7 @@ fn test_const_div_barrett() {
         assert!(d.as_words().len() >= 300, "divisor must be long enough to route its engine");
         let d_len = d.as_words().len();
         let plain = &(ConstDivisor::new(d.clone()));
-        let prepared = &(ConstDivisor::new_with_full_preinv(d.clone()));
+        let prepared = &(ConstDivisor::new_with_reciprocal(d.clone()));
         assert_eq!(plain, prepared, "value equality must ignore the prepared reciprocal");
         assert_eq!(prepared.value(), *d);
 

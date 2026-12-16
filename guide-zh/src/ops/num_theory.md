@@ -57,13 +57,13 @@ let y = ring.reduce(55443);
 assert_eq!(format!("{}", x - y), "6902 (mod 10000)");
 ```
 
-当被除数长于模数时（批量试除、乘积树与余数树），请用 `new_with_full_preinv` 构造除数：对至少 760 词的模数，它会预计算一个商长度的预逆元，使 `%`、`div_rem` 和 `reduce` 把任意长度的被除数按模数长度的块对着它逐块处理，从第一次归约就更快（4096 词的模数在 2 倍长度下约为普通除数的 2.2 倍快，32 倍长度下约 2.2 倍）。低于该长度时不预计算任何预逆元——普通内核在该区间实测持平——无论哪种情况构造都只多做一次除法。
+当被除数长于模数时（批量试除、乘积树与余数树），请用 `new_with_reciprocal` 构造除数：对至少 760 词的模数，它会预计算一个商长度的预逆元，使 `%`、`div_rem` 和 `reduce` 把任意长度的被除数按模数长度的块对着它逐块处理，从第一次归约就更快（4096 词的模数在 2 倍长度下约为普通除数的 2.2 倍快，32 倍长度下约 2.2 倍）。低于该长度时不预计算任何预逆元——普通内核在该区间实测持平——无论哪种情况构造都只多做一次除法。
 
 ```rust
 use dashu::integer::{UBig, fast_div::ConstDivisor};
 
 let m = UBig::from(2u8).pow(4096) - UBig::from(1u8);
-let ring = ConstDivisor::new_with_full_preinv(m.clone());
+let ring = ConstDivisor::new_with_reciprocal(m.clone());
 let x = UBig::from(2u8).pow(65536);
 assert_eq!(&x % &ring, ring.reduce(x).residue());
 ```

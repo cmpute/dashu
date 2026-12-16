@@ -277,8 +277,10 @@
   path and the `div::preinv` block kernel are gone. Below 64-bit words the
   threshold is not calibrated and every prepared divisor keeps the plain
   kernels. The construction costs one regular division (2.5 ms at 4040
-  words) and is repaid by two to four reductions. Results are identical;
-  the API name predates 0.6.0 and is kept.
+  words) and is repaid by two to four reductions. Results are identical.
+  The constructor is renamed from `new_with_full_preinv`, which named the
+  deleted engine; the new name says what is prepared rather than how. The
+  old name stays for now as a deprecated alias routing to the new one.
 - The FMA-NTT's `banked` constants module is flattened into `field`: all
   eight primes are routed pipelines now, so `P2..P7`, their roots,
   inverses and CRT constants live beside `P0`/`P1` and the module no

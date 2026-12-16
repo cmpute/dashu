@@ -297,8 +297,8 @@ fn test_threshold_overrides_never_fail() {
     // leaves the calibrated split — all must agree with plain division
     for value in ["0", "1", "760", "18446744073709551615"] {
         with_env(&[("DASHU_THRESHOLD_BARRETT_PREPARE", value)], || {
-            let small = ConstDivisor::new_with_full_preinv(pattern_number(300, 0x1a2b));
-            let large = ConstDivisor::new_with_full_preinv(pattern_number(2000, 0x3c4d));
+            let small = ConstDivisor::new_with_reciprocal(pattern_number(300, 0x1a2b));
+            let large = ConstDivisor::new_with_reciprocal(pattern_number(2000, 0x3c4d));
             for ring in [&small, &large] {
                 let d = ring.value();
                 for words in [305usize, 600, 4001, 9000] {
