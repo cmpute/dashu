@@ -108,13 +108,13 @@ fn bench_transform_kernels() {
         let p = field.modulus_u64();
         let mut a: Vec<f64> = (0..len).map(|_| (lcg(&mut state) % p) as f64).collect();
         let mut b: Vec<f64> = (0..len).map(|_| (lcg(&mut state) % p) as f64).collect();
-        let mut w = vec![0f64; transform::table_scratch_len(len)];
+        let mut w = vec![0f64; ntt::table_scratch_len(len)];
         let mut pair = Vec::new();
         let mut inv = Vec::new();
         let warm_until = Instant::now() + Duration::from_millis(700);
         while pair.len() < rounds {
             let start = Instant::now();
-            transform::forward_pair(
+            ntt::forward_pair(
                 black_box(&mut a),
                 black_box(&mut b),
                 len,
@@ -124,7 +124,7 @@ fn bench_transform_kernels() {
             );
             let dt = start.elapsed().as_nanos() as u64;
             let start2 = Instant::now();
-            transform::inverse(black_box(&mut a), len, field, omega_inv, black_box(&mut w));
+            ntt::inverse(black_box(&mut a), len, field, omega_inv, black_box(&mut w));
             let dt2 = start2.elapsed().as_nanos() as u64;
             if Instant::now() >= warm_until {
                 pair.push(dt);

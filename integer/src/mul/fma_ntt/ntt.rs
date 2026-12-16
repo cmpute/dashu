@@ -50,7 +50,7 @@ use wide::f64x8;
 /// **bit-reversed order out** (Gentleman-Sande decimation in frequency).
 ///
 /// `scratch` is twiddle workspace, `scratch.len() >= table_scratch_len(len)`.
-pub(crate) fn forward(a: &mut [f64], len: usize, field: Field, omega: f64, scratch: &mut [f64]) {
+pub(super) fn forward(a: &mut [f64], len: usize, field: Field, omega: f64, scratch: &mut [f64]) {
     if len % 3 == 0 {
         build_stage_table(scratch, len, field, omega, false);
         forward_with_table(a, len, field, scratch);
@@ -64,7 +64,7 @@ pub(crate) fn forward(a: &mut [f64], len: usize, field: Field, omega: f64, scrat
 ///
 /// Both arrays must have length `len`; `scratch.len() >= table_scratch_len(len)`.
 /// Outputs are in bit-reversed order.
-pub(crate) fn forward_pair(
+pub(super) fn forward_pair(
     a: &mut [f64],
     b: &mut [f64],
     len: usize,
@@ -89,7 +89,7 @@ pub(crate) fn forward_pair(
 ///
 /// `omega_inv` is the inverse of the order-`2^32` root of unity modulo the
 /// field's prime; `scratch.len() >= len / 2`.
-pub(crate) fn inverse(
+pub(super) fn inverse(
     a: &mut [f64],
     len: usize,
     field: Field,
@@ -111,7 +111,7 @@ pub(crate) fn inverse(
 /// with half-size `h` starts at offset `h - 1`. Building once and reusing
 /// across transforms replaces the per-stage regeneration that otherwise
 /// runs a serial scalar chain per transform call.
-pub(crate) fn build_stage_table(
+pub(super) fn build_stage_table(
     table: &mut [f64],
     len: usize,
     field: Field,
@@ -191,7 +191,7 @@ pub(crate) fn build_stage_table(
 
 /// In-place forward transform over a [`build_stage_table`] layout:
 /// natural order in, **bit-reversed order out**.
-pub(crate) fn forward_with_table(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
+pub(super) fn forward_with_table(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
     debug_assert!(a.len() >= len && table.len() + 1 >= len);
     if len % 3 == 0 {
         let (_, s) = mixed_parts(len);
@@ -209,7 +209,7 @@ pub(crate) fn forward_with_table(a: &mut [f64], len: usize, field: Field, table:
 /// In-place inverse transform over a [`build_stage_table`] layout built
 /// from `omega_inv`: **bit-reversed order in**, natural order out,
 /// normalized by `1/len`.
-pub(crate) fn inverse_with_table(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
+pub(super) fn inverse_with_table(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
     debug_assert!(a.len() >= len && table.len() + 1 >= len);
     if len % 3 == 0 {
         let (k, s) = mixed_parts(len);
@@ -305,7 +305,7 @@ fn mixed_parts(len: usize) -> (u32, usize) {
 /// for pure power-of-two lengths (per-stage tables regenerate into the
 /// scratch), `len - 1` for mixed-radix lengths (fractional and sub-stage
 /// tables coexist).
-pub(crate) fn table_scratch_len(len: usize) -> usize {
+pub(super) fn table_scratch_len(len: usize) -> usize {
     if len % 3 == 0 {
         len - 1
     } else {
@@ -429,7 +429,7 @@ fn mixed_dif_pair_impl(
     }
 }
 
-pub(crate) fn pointwise_mul(a: &mut [f64], b: &[f64], len: usize, field: Field) {
+pub(super) fn pointwise_mul(a: &mut [f64], b: &[f64], len: usize, field: Field) {
     debug_assert!(a.len() >= len && b.len() >= len);
     let mut i = 0;
     while i + 8 <= len {
@@ -444,7 +444,7 @@ pub(crate) fn pointwise_mul(a: &mut [f64], b: &[f64], len: usize, field: Field) 
 }
 
 /// Pointwise modular square of a transformed spectrum, in place.
-pub(crate) fn pointwise_sqr(a: &mut [f64], len: usize, field: Field) {
+pub(super) fn pointwise_sqr(a: &mut [f64], len: usize, field: Field) {
     let mut i = 0;
     while i + 8 <= len {
         let v = load8(a, i);

@@ -527,9 +527,8 @@ mod threshold_tests {
             let a = words(n);
             // one scratch block covering every measured kernel
             let layout = {
-                let fma =
-                    crate::mul::fma_ntt::memory_requirement(n, n, crate::mul::fma_ntt::Op::Sqr)
-                        .expect("fma budget");
+                let fma = crate::mul::fma_ntt::memory_requirement(n, n, transform::Op::Sqr)
+                    .expect("fma budget");
                 let t4 = toom_4::memory_requirement_up_to(n);
                 let t3 = toom_3::memory_requirement_up_to(n);
                 [fma, t4, t3]
@@ -537,8 +536,7 @@ mod threshold_tests {
                     .reduce(memory::max_layout)
                     .expect("non-empty")
             };
-            let plan = crate::mul::fma_ntt::plan(n, n, crate::mul::fma_ntt::Op::Sqr)
-                .expect("feasible plan");
+            let plan = crate::mul::fma_ntt::plan(n, n, transform::Op::Sqr).expect("feasible plan");
 
             let t_toom4 = best_time_ms(|| {
                 let mut alloc = crate::memory::MemoryAllocation::new(layout);

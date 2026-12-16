@@ -359,7 +359,7 @@ impl Field {
     /// transform lengths `3 * 2^k`. Every prime in the set carries the
     /// factor 3 in `p - 1`, so every field returns a root.
     #[inline]
-    pub(crate) fn omega3(self) -> Option<f64> {
+    pub(super) fn omega3(self) -> Option<f64> {
         // `Field` cannot be matched by const patterns (float members).
         if self.p == P0F {
             Some(OMEGA3_0)
@@ -383,7 +383,7 @@ impl Field {
     /// The inverse of 3 modulo the field's prime: `(2p + 1) / 3`
     /// (exact: `p ≡ 1 (mod 3)` makes the numerator divisible).
     #[inline]
-    pub(crate) fn inverse_of_three(self) -> f64 {
+    pub(super) fn inverse_of_three(self) -> f64 {
         ((2.0 * self.p) + 1.0) / 3.0
     }
 
@@ -479,9 +479,31 @@ impl Field {
     }
 }
 
+/// The fields of every supported pipeline, in prime order; balanced
+/// candidates take the first `k` entries. Never index past a plan's `k`.
+pub(super) const FIELDS: [Field; 8] = [
+    Field::P0,
+    Field::P1,
+    Field::P2,
+    Field::P3,
+    Field::P4,
+    Field::P5,
+    Field::P6,
+    Field::P7,
+];
+
+/// The order-`2^32` roots of [`FIELDS`] (forward direction).
+pub(super) const OMEGAS: [u64; 8] = [
+    OMEGA0, OMEGA1, OMEGA2, OMEGA3, OMEGA4, OMEGA5, OMEGA6, OMEGA7,
+];
+
+/// The inverses of [`OMEGAS`].
+pub(super) const OMEGA_INVS: [u64; 8] = [
+    OMEGA_INV0, OMEGA_INV1, OMEGA_INV2, OMEGA_INV3, OMEGA_INV4, OMEGA_INV5, OMEGA_INV6, OMEGA_INV7,
+];
+
 #[cfg(test)]
 mod tests {
-    use super::super::FIELDS;
     use super::*;
 
     /// Deterministic pseudo-random generator (no external dependencies).

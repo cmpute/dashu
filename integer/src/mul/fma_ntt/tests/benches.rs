@@ -150,7 +150,7 @@ fn crossover_fma_ntt() {
                 let t4 = crate::mul::toom_4::memory_requirement_up_to(s);
                 [chunked, t4]
                     .into_iter()
-                    .reduce(memory::max_layout)
+                    .reduce(crate::memory::max_layout)
                     .expect("non-empty")
             };
             let plan = plan_chunked(l, s).expect("chunked plan feasible");

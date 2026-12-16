@@ -415,7 +415,7 @@ fn crossover_fma_ntt_8x192_stages() {
             let (k, t, l) = (plan.k, plan.t, plan.len);
             let mut x = vec![0.; l];
             let mut y = vec![0.; l];
-            let mut w = vec![0.; transform::table_scratch_len(l)];
+            let mut w = vec![0.; ntt::table_scratch_len(l)];
             let mut res = vec![0u64; k * t];
             let mut prod = vec![0 as Word; 2 * n];
             let mut data: [Vec<u64>; 4] = Default::default();
@@ -433,9 +433,9 @@ fn crossover_fma_ntt_8x192_stages() {
                     pack_operand(&mut y, &b, plan.b, l, f);
                     ts[0] += st.elapsed().as_nanos() as u64;
                     let st = Instant::now();
-                    transform::forward_pair(&mut x, &mut y, l, f, OMEGAS[pi] as f64, &mut w);
-                    transform::pointwise_mul(&mut x, &y, l, f);
-                    transform::inverse(&mut x, l, f, OMEGA_INVS[pi] as f64, &mut w);
+                    ntt::forward_pair(&mut x, &mut y, l, f, OMEGAS[pi] as f64, &mut w);
+                    ntt::pointwise_mul(&mut x, &y, l, f);
+                    ntt::inverse(&mut x, l, f, OMEGA_INVS[pi] as f64, &mut w);
                     ts[1] += st.elapsed().as_nanos() as u64;
                     let st = Instant::now();
                     let out = &mut res[pi * t..(pi + 1) * t];

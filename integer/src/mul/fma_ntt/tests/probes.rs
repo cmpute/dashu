@@ -104,11 +104,11 @@ pub(super) fn add_signed_product_chunked_4_probe(
         let (fwd, r) = rest.split_at_mut(plan.len - 1);
         let (inv, r2) = r.split_at_mut(plan.len - 1);
         rest = r2;
-        transform::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
-        transform::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
+        ntt::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
+        ntt::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
         let b_hat_pi = &mut b_hat[pi * plan.len..(pi + 1) * plan.len];
         pack_operand(b_hat_pi, b, plan.b, plan.len, *field);
-        transform::forward_with_table(b_hat_pi, plan.len, *field, fwd);
+        ntt::forward_with_table(b_hat_pi, plan.len, *field, fwd);
     }
     let mut chunk_loop = |c_slice: &mut [Word],
                           sign: Sign,
@@ -122,11 +122,11 @@ pub(super) fn add_signed_product_chunked_4_probe(
         for (pi, field) in FIELDS.iter().enumerate().take(k) {
             pack_operand(work_a, a_chunk, plan.b, plan.len, *field);
             let fwd = &tables[(2 * pi) * (plan.len - 1)..(2 * pi + 1) * (plan.len - 1)];
-            transform::forward_with_table(work_a, plan.len, *field, fwd);
+            ntt::forward_with_table(work_a, plan.len, *field, fwd);
             let b_hat_pi = &b_hat[pi * plan.len..(pi + 1) * plan.len];
-            transform::pointwise_mul(work_a, b_hat_pi, plan.len, *field);
+            ntt::pointwise_mul(work_a, b_hat_pi, plan.len, *field);
             let inv = &tables[(2 * pi + 1) * (plan.len - 1)..(2 * pi + 2) * (plan.len - 1)];
-            transform::inverse_with_table(work_a, plan.len, *field, inv);
+            ntt::inverse_with_table(work_a, plan.len, *field, inv);
             debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
             for (kk, slot) in residues[pi * plan.t..(pi + 1) * plan.t]
                 .iter_mut()
@@ -316,11 +316,11 @@ pub(super) fn add_signed_product_chunked_3_probe(
         let (fwd, r) = rest.split_at_mut(plan.len - 1);
         let (inv, r2) = r.split_at_mut(plan.len - 1);
         rest = r2;
-        transform::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
-        transform::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
+        ntt::build_stage_table(fwd, plan.len, *field, OMEGAS[pi] as f64, false);
+        ntt::build_stage_table(inv, plan.len, *field, OMEGA_INVS[pi] as f64, true);
         let b_hat_pi = &mut b_hat[pi * plan.len..(pi + 1) * plan.len];
         pack_operand(b_hat_pi, b, plan.b, plan.len, *field);
-        transform::forward_with_table(b_hat_pi, plan.len, *field, fwd);
+        ntt::forward_with_table(b_hat_pi, plan.len, *field, fwd);
     }
     let mut chunk_loop = |c_slice: &mut [Word],
                           sign: Sign,
@@ -334,11 +334,11 @@ pub(super) fn add_signed_product_chunked_3_probe(
         for (pi, field) in FIELDS.iter().enumerate().take(k) {
             pack_operand(work_a, a_chunk, plan.b, plan.len, *field);
             let fwd = &tables[(2 * pi) * (plan.len - 1)..(2 * pi + 1) * (plan.len - 1)];
-            transform::forward_with_table(work_a, plan.len, *field, fwd);
+            ntt::forward_with_table(work_a, plan.len, *field, fwd);
             let b_hat_pi = &b_hat[pi * plan.len..(pi + 1) * plan.len];
-            transform::pointwise_mul(work_a, b_hat_pi, plan.len, *field);
+            ntt::pointwise_mul(work_a, b_hat_pi, plan.len, *field);
             let inv = &tables[(2 * pi + 1) * (plan.len - 1)..(2 * pi + 2) * (plan.len - 1)];
-            transform::inverse_with_table(work_a, plan.len, *field, inv);
+            ntt::inverse_with_table(work_a, plan.len, *field, inv);
             debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
             for (kk, slot) in residues[pi * plan.t..(pi + 1) * plan.t]
                 .iter_mut()

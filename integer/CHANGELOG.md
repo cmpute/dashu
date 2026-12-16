@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Internal
+- Split FMA-NTT planning, selection, cost estimation, scratch layout,
+  digit packing, reconstruction and chunk execution into focused modules.
+  Multiplication and squaring share one operation type.
 - Separate FMA-NTT benchmarks, experimental chunked pipelines and
   private correctness tests from the production kernels.
 

@@ -10,12 +10,16 @@ mod probes;
 mod three_four;
 
 use super::*;
+use super::{
+    cost::transform_mulmods, crt8::*, field::*, garner::*,
+    layout::memory_requirement_chunked_envelope, pack::*, plan::*,
+};
 use crate::memory::MemoryAllocation;
+use crate::mul::helpers;
 #[cfg(not(feature = "std"))]
 use alloc::vec;
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
-use field::{P4, P5, P6, P7};
 
 /// Reference schoolbook product as little-endian 64-bit digits (each
 /// u128 entry is kept below 2^64, so `words_from_digits` is lossless).

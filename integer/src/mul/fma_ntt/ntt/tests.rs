@@ -87,7 +87,7 @@ fn test_fused_tail_matches_scalar_stages() {
 /// calls; the median nanoseconds per butterfly over 15 batches of
 /// 2000 calls after a 0.7 s warm-up.
 ///
-/// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::transform::tests::bench_stage_kernels -- --ignored --nocapture --exact`
+/// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::ntt::tests::bench_stage_kernels -- --ignored --nocapture --exact`
 #[test]
 #[ignore]
 #[cfg(feature = "std")]
