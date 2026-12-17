@@ -38,7 +38,7 @@
 //! both operands to approach `2p` doubles both error contributions and
 //! would require a separate bound or an additional correction.
 
-// The fma-ntt feature (and thus this whole module) requires Rust 1.89
+// The fma-ntt feature (and thus this whole module) requires Rust 1.90
 // through its `wide` dependency, so `round_ties_even` (stable since 1.77)
 // is fine here despite the crate's 1.68 MSRV covering the default build.
 #![allow(clippy::incompatible_msrv)]

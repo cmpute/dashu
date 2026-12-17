@@ -177,7 +177,7 @@
   windowed sweep measured break-even at best against the dispatching `sqr`, so the
   kernel computes the full square of the window-trimmed operand and keeps the low
   words; the value here is the exact-window API, not a speedup.
-- The constant-divisor block kernel (`ConstDivisor::new_with_full_preinv`) recovers the
+- The constant-divisor block kernel (`ConstDivisor::new_with_reciprocal`) recovers the
   exact residual of each block from the low `n + 1` words of `q̂·d` through `mul_low`
   instead of multiplying the full product, halving that step for divisors up to ~256
   words (block reductions with e.g. 200-word divisors measure ~3% faster end to end;
@@ -189,15 +189,16 @@
   every per-block transform multiplication: the 48M/4M-bit reduction measures 0.87s → 0.77s
   (~12% faster end to end), exactness unchanged. (Within this same release the spectra
   moved to the divisor itself — packed once per divisor at construction, see the
-  `new_with_full_preinv` change below — and the per-call entry point was removed.)
+  `new_with_reciprocal` change below — and the per-call entry point was removed.)
 - Experimental `fma-ntt` feature: a single-threaded multiplication/squaring backend for 64-bit
   words that runs two radix-2 NTTs over Proth primes near 2⁵⁰ with the modular arithmetic
   performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time via `wide::f64x8`).
   The backend uses dedicated digit packing, two-prime Garner reconstruction,
   a shape planner and a scratch budget. The
-  backend requires Rust ≥ 1.89 (the `wide` dependency, pinned to exactly 1.7.1 because a later
-  snapshot miscompiles under bare `avx512f` targets — a downstream crate needing a different
-  `wide` 1.x patch will conflict) and compiles only for targets whose
+  backend requires Rust ≥ 1.90 (the `wide` dependency, pinned to exactly 1.8.0: the 1.7.x
+  snapshots after 1.7.1 miscompiled under bare `avx512f` targets, which 1.8.0 fixes, so a
+  downstream crate needing a different `wide` 1.x version will conflict) and compiles only
+  for targets whose
   `f64::mul_add` is genuinely fused — x86 with the `fma` feature (e.g. `-C target-cpu=native`)
   and aarch64 (NEON). `wide`'s generic `mul_add` fallback is an unfused `(a * b) + c`, whose
   double rounding would break the mulmod error budget, so on other targets the feature is a
@@ -275,7 +276,7 @@
   fixed four allocations regardless of the index. On a Selfridge strong-Lucas corpus it is 2.7×
   faster than the value-API ladder at 128 bits, 3.0× at 256, 2.3× at 512, 2.5× at 1024, 1.9× at
   2048 and 2.0× at 4096.
-- `ConstDivisor::new_with_full_preinv`: a divisor that additionally stores a divisor-sized
+- `ConstDivisor::new_with_reciprocal`: a divisor that additionally stores a divisor-sized
   reciprocal, making `%`, `div_rem` and `reduce` substantially faster when the dividend is
   at least twice as long as the divisor (batch trial division, remainder trees, ECPP-style
   primality proving). A long dividend is reduced one divisor-length block at a time with two
@@ -292,7 +293,7 @@
   `debug_assert!` (`let overflow = …; debug_assert!(!overflow);`). The two forms
   are equivalent; the macro is the house style and keeps the side-effecting call
   explicit in one line. No behavioral change.
-- Prepared const divisors (`ConstDivisor::new_with_full_preinv`) prepare the
+- Prepared const divisors (`ConstDivisor::new_with_reciprocal`) prepare the
   quotient-sized reciprocal (`div::barrett`) for divisors of 760 words and
   up with 64-bit words (`DASHU_THRESHOLD_BARRETT_PREPARE` under the
   `tuning` feature). The quotient then runs in blocks of the divisor's
@@ -306,9 +307,9 @@
   threshold is not calibrated and every prepared divisor keeps the plain
   kernels. The construction costs one regular division (2.5 ms at 4040
   words) and is repaid by two to four reductions. Results are identical.
-  The constructor is renamed from `new_with_full_preinv`, which named the
-  deleted engine; the new name says what is prepared rather than how. The
-  old name stays for now as a deprecated alias routing to the new one.
+  The constructor is named `new_with_reciprocal`: it says what is prepared
+  rather than how (an earlier in-cycle name, `new_with_full_preinv`, named
+  the deleted engine and was never released, so no alias is kept).
 - The FMA-NTT's `banked` constants module is flattened into `field`: all
   eight primes are routed pipelines now, so `P2..P7`, their roots,
   inverses and CRT constants live beside `P0`/`P1` and the module no
@@ -478,7 +479,7 @@
   the route (scratch for the two products); smaller rings are unchanged. When
   the products dispatch to the transform kernels, `MontgomeryRepr::new_with_spectra` additionally
   caches the two fixed multipliers' forward spectra in the ring (see the `### Add` entry above). The same packing
-  serves the constant-divisor block kernel: `ConstDivisor::new_with_full_preinv` caches the
+  serves the constant-divisor block kernel: `ConstDivisor::new_with_reciprocal` caches the
   divisor's and the reciprocal's spectra once per divisor instead of re-preparing them for every
   reduction, roughly halving the transform count of reductions whose dividend spans only a couple
   of blocks — the shape every `a·b mod d` reduction takes (a 4M-bit divisor reducing its own

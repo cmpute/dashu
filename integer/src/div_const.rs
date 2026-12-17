@@ -364,17 +364,6 @@ impl ConstDivisor {
         Self(new_repr_from_ubig(n, true))
     }
 
-    /// Deprecated alias of [`ConstDivisor::new_with_reciprocal`], named after
-    /// the divisor-sized reciprocal it used to prepare.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `n` is zero.
-    #[deprecated(note = "renamed to `new_with_reciprocal`")]
-    pub fn new_with_full_preinv(n: UBig) -> ConstDivisor {
-        Self::new_with_reciprocal(n)
-    }
-
     /// Create a [`ConstDivisor`] from a single word.
     ///
     /// # Panics

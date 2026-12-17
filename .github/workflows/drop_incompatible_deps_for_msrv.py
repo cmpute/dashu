@@ -9,7 +9,7 @@
 # dependencies are incompatible with older Cargo's dependency resolver.
 #
 # `--fma-only` strips just the `fma-ntt` feature and its `wide` dependency
-# (rust-version 1.89), for intermediate toolchain jobs (1.85) that are past
+# (rust-version 1.90), for intermediate toolchain jobs (1.85) that are past
 # the 1.68 dependency rot but still below the FMA engine's requirement.
 
 import re
@@ -78,8 +78,8 @@ if not fma_only:
         text = re.sub(r'^rkyv = \["rkyv_v08"\]\n', 'rkyv = ["rkyv_v07"]\n', text, flags=re.MULTILINE)
         open(manifest, 'w').write(text)
 
-# Strip `wide` and the `fma-ntt` feature: wide 1.7.1 declares rust-version
-# 1.89 and uses edition = "2024", so (like rand 0.10 / rkyv 0.8) even the
+# Strip `wide` and the `fma-ntt` feature: wide 1.8.0 declares rust-version
+# 1.90 and uses edition = "2024", so (like rand 0.10 / rkyv 0.8) even the
 # un-enabled optional dep breaks the 1.68 resolver. The feature stays
 # disabled by default, so no alias re-pointing is needed; the whole backend
 # is cfg-gated on the feature and compiles out with it. The feature build is

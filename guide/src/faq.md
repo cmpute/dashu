@@ -40,7 +40,7 @@ Compared with other Rust crates:
 The current MSRV is **1.68**. This is the MSRV of the **default build** (no optional features
 enabled); an optional feature may require a newer Rust version. For example, `rkyv_v08` needs Rust
 ≥ 1.81 (rkyv 0.8's MSRV), so it is excluded from the 1.68 MSRV CI build and only available on newer
-toolchains. The `fma-ntt` feature of `dashu-int` goes further: it needs Rust ≥ 1.89 (its `wide`
+toolchains. The `fma-ntt` feature of `dashu-int` goes further: it needs Rust ≥ 1.90 (its `wide`
 dependency) and a target whose `f64::mul_add` is genuinely fused (x86 with the `fma` target
 feature, aarch64 NEON); on other targets the feature compiles to nothing and the integer
 algorithms handle every product. Third-party integrations follow a versioned-feature convention: stable dependencies use
