@@ -36,27 +36,18 @@ pub const MIN_DWORD_GUESS_LEN: usize = 300;
 ///
 /// `stop` is the optional stopping threshold for the partial Euclidean
 /// algorithm: it is the bound on the (true) smaller remainder `y`, shifted
-/// down to the same alignment as `ybar`. A sub-step is only composed while
-/// the simulated remainder resulting from it certifies that the true
-/// remainder stays above the bound (see [partial_gcd_in_place] for the
-/// margin derivation). The check happens at the top of each round and
-/// before committing the second sub-step of a round (the first sub-step
-/// keeps the remainder unchanged, so it inherits the entry certificate).
+/// down to the same alignment as `ybar`. A round's second sub-step is only
+/// composed when the simulated remainder resulting from it certifies that
+/// the true remainder stays above the bound (see [partial_gcd_in_place] for
+/// the margin derivation). This single check is what makes the partial gcd
+/// exact; the pairs skipped inside a composed step are all covered by the
+/// strict decrease of the remainder sequence.
 fn lehmer_guess(mut xbar: Word, mut ybar: Word, stop: Option<Word>) -> (Word, Word, Word, Word) {
     debug_assert!(xbar >= ybar);
     const COEFF_LIMIT: Word = SignedWord::MAX as Word;
 
     let (mut a, mut b, mut c, mut d) = (1, 0, 0, 1);
     while ybar != 0 {
-        // Partial gcd stop (round entry): the first sub-step of a round keeps
-        // (ybar, c) unchanged, so it inherits this certificate. The second
-        // sub-step changes them and is guarded separately before committing.
-        if let Some(bound_bar) = stop {
-            if ybar <= bound_bar || ybar - bound_bar <= c {
-                break;
-            }
-        }
-
         let q = xbar / ybar;
         if q > COEFF_LIMIT {
             break;
@@ -144,13 +135,6 @@ fn lehmer_guess_dword(
 
     let (mut a, mut b, mut c, mut d) = (1, 0, 0, 1);
     while ybar != 0 {
-        // Same partial gcd stop as in [lehmer_guess].
-        if let Some(bound_bar) = stop {
-            if ybar <= bound_bar || ybar - bound_bar <= c {
-                break;
-            }
-        }
-
         let q = xbar / ybar;
 
         if q > COEFF_LIMIT {
@@ -191,7 +175,7 @@ fn lehmer_guess_dword(
         if t < s || t + r > xbar - c {
             break;
         }
-        // Same partial gcd stop as in [lehmer_guess].
+        // Partial gcd stop: same single check as in [lehmer_guess].
         if let Some(bound_bar) = stop {
             if t <= bound_bar || t - bound_bar <= s {
                 break;
@@ -426,9 +410,8 @@ pub(crate) fn gcd_in_place(
 /// be the first element of the standard sequence that drops to the bound,
 /// so that `prev` is still strictly larger than the bound. However a Lehmer
 /// step composes several Euclid sub-steps at once, which could jump over the
-/// crossing point. To prevent this, the guesses below are given the bound
-/// (aligned to their normalization shift), and they only compose sub-steps
-/// while the true remainder is certified to stay above the bound:
+/// crossing point. To prevent this, a round's second sub-step is only
+/// composed when the pair it produces is certified to stay above the bound:
 ///
 /// With the shift `s` of the normalization, `x = 2^s * xbar + ex` and
 /// `y = 2^s * ybar + ey` where `0 <= ex, ey < 2^s`. The composed sub-steps
@@ -437,10 +420,17 @@ pub(crate) fn gcd_in_place(
 /// the simulated value (the discarded error term is bounded by `c * 2^s`).
 /// Therefore as long as `ybar' >= bound_bar + c + 1` (with
 /// `bound_bar = bound >> s`), the true `y'` stays above
-/// `2^s * bound_bar + 2^s > bound`. Sub-steps violating this margin are not
-/// composed, hence every pair reached inside a Lehmer step is certified to
-/// be still above the bound, and the exact comparison after the step
-/// pinpoints the exact crossing pair.
+/// `2^s * bound_bar + 2^s > bound`. A candidate violating this margin is not
+/// committed, so every pair fully composed inside the guess keeps its `curr`
+/// above the bound, and the pairs skipped between two such pairs have their
+/// `curr` strictly larger than the next committed one (the remainders
+/// strictly decrease). The caller checks every applied pair exactly against
+/// the bound, so the first crossing pair is always materialized and caught
+/// exactly; the `prev` of a returned pair is either the previous pair's
+/// exact-verified `curr` or lies strictly between two certified remainders.
+/// The margin on a round's first sub-step would certify nothing extra (the
+/// unchanged remainder is the intermediate pair's `prev`, whose bound status
+/// is decided by the exact comparisons) and is intentionally not checked.
 pub(crate) fn partial_gcd_in_place(
     lhs: &mut [Word],
     rhs: &mut [Word],
@@ -495,9 +485,10 @@ pub(crate) fn partial_gcd_in_place(
             }
         }
 
-        // stop at the first pair with y <= bound. The margin in the guess
-        // certifies that every pair within the composed step is still above
-        // the bound, so this pair is exactly the first crossing pair.
+        // stop at the first pair with y <= bound. The margin committed inside
+        // the guess keeps the fully-composed pairs above the bound (the
+        // skipped ones strictly larger), so the first crossing pair can only
+        // be this one, and the exact comparison pins it down.
         if cmp_zero_ok(y, bound).is_le() {
             return (x.len(), y.len(), !swapped);
         }
@@ -802,9 +793,11 @@ mod tests {
         // (unbounded) guess composes two rounds and breaks in the third.
         assert_eq!(lehmer_guess(144, 89, None), (2, 3, 3, 5));
 
-        // with the bound at the initial simulated remainder, nothing can be
-        // certified, so the guess returns the identity immediately
-        assert_eq!(lehmer_guess(144, 89, Some(89)), (1, 0, 0, 1));
+        // any bound at or above the initial simulated remainder stops the
+        // guess at the first round's second sub-step (which would bring the
+        // remainder to 34, not certifiable above 80 or 89): only the first
+        // sub-step is composed
+        assert_eq!(lehmer_guess(144, 89, Some(89)), (1, 1, 0, 1));
 
         // a bound within reach of the second sub-step stops the guess right
         // after the first sub-step is composed (the second sub-step would

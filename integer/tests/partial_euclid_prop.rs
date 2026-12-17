@@ -10,50 +10,13 @@
 //!
 //! Operand sizes are bounded to 24 words to keep the shrinking reference walk
 //! fast; the double word guess path (operands of 300+ words) is exercised by
-//! the fixed tests in `gcd.rs`.
+//! the stress tests in `gcd.rs`.
 
-use dashu_int::ops::PartialEuclid;
+mod helpers;
+
 use dashu_int::{UBig, Word};
+use helpers::check_partial_euclid;
 use proptest::prelude::*;
-
-/// Naive reference: walk the standard Euclid sequence of `(a, b)` and stop at
-/// the first adjacent pair `(prev, curr)` with `curr <= bound`.
-fn partial_euclid_ref(a: &UBig, b: &UBig, bound: &UBig) -> (UBig, UBig) {
-    assert!(a > b, "reference requires a > b");
-    let mut prev = a.clone();
-    let mut curr = b.clone();
-    while &curr > bound {
-        let next = &prev % &curr;
-        prev = curr;
-        curr = next;
-    }
-    (prev, curr)
-}
-
-/// Check the partial Euclid result against the naive reference and the
-/// postcondition `prev > bound >= curr`.
-///
-/// Plain asserts are used on purpose: panics from helpers are caught and
-/// reported by proptest like failures raised inside the property itself.
-fn check_partial_euclid(a: &UBig, b: &UBig, bound: &UBig) {
-    let (prev, curr) = a.clone().partial_euclid(b.clone(), bound);
-    let (ref_prev, ref_curr) = partial_euclid_ref(a, b, bound);
-    assert_eq!(
-        (&prev, &curr),
-        (&ref_prev, &ref_curr),
-        "partial_euclid(a={:?}, b={:?}, bound={:?})",
-        a,
-        b,
-        bound
-    );
-    assert!(
-        &prev > bound && &curr <= bound,
-        "postcondition violated for (a={:?}, b={:?}, bound={:?})",
-        a,
-        b,
-        bound
-    );
-}
 
 /// Bounds covering the interesting crossing points of the sequence.
 fn bounds_for(a: &UBig, b: &UBig) -> Vec<UBig> {

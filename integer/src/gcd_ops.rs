@@ -234,8 +234,8 @@ mod repr {
                 };
                 let (mut x, mut y) = (dword1, r);
                 while y > bound {
-                    let q = x % y;
-                    (x, y) = (y, q);
+                    let next = x % y;
+                    (x, y) = (y, next);
                 }
                 (Repr::from_dword(x), Repr::from_dword(y))
             }

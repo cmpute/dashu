@@ -2,6 +2,9 @@ use dashu_int::ops::{ExtendedGcd, Gcd, PartialEuclid};
 use dashu_int::UBig;
 
 mod helper_macros;
+mod helpers;
+
+use helpers::{check_partial_euclid, euclid_sequence};
 
 #[test]
 fn test_gcd_ubig_ibig() {
@@ -304,36 +307,6 @@ fn test_gcd_ext_large_cofactor_shapes() {
     }
 }
 
-/// Naive reference: walk the standard Euclid sequence of `(a, b)` and stop at
-/// the first adjacent pair `(prev, curr)` with `curr <= bound`.
-fn partial_euclid_ref(a: &UBig, b: &UBig, bound: &UBig) -> (UBig, UBig) {
-    assert!(a > b, "reference requires a > b");
-    let mut prev = a.clone();
-    let mut curr = b.clone();
-    while &curr > bound {
-        let next = &prev % &curr;
-        prev = curr;
-        curr = next;
-    }
-    (prev, curr)
-}
-
-/// Check the partial Euclid result against the naive reference and the
-/// postcondition `prev > bound >= curr`.
-fn check_partial_euclid(a: &UBig, b: &UBig, bound: &UBig) {
-    let (prev, curr) = a.clone().partial_euclid(b.clone(), bound);
-    let (ref_prev, ref_curr) = partial_euclid_ref(a, b, bound);
-    assert_eq!(
-        (&prev, &curr),
-        (&ref_prev, &ref_curr),
-        "partial_euclid({a:?}, {b:?}, {bound:?})"
-    );
-    assert!(
-        &prev > bound && &curr <= bound,
-        "postcondition violated for ({a:?}, {b:?}, {bound:?})"
-    );
-}
-
 #[test]
 fn test_partial_euclid_fixed() {
     let test_cases = [
@@ -425,13 +398,85 @@ fn test_partial_euclid_dword_guess_path() {
 }
 
 #[test]
-#[should_panic]
+fn test_partial_euclid_dword_guess_stress() {
+    // End-to-end stress for the bound-aware margin inside the double word
+    // Lehmer guesses (operands of at least `MIN_DWORD_GUESS_LEN` words). The
+    // pairs below shrink slowly through the double word regime (long runs of
+    // small quotients compose into deep guesses), and the bounds are taken
+    // at sequence elements and their ±1 neighbors, so a composed step that
+    // jumps over the exact crossing pair is caught.
+    use dashu_int::{UBig, Word};
+
+    // Pseudo-random operand with `n` words (same generator as in
+    // `test_gcd_ext_large_cofactor_shapes`).
+    fn words(seed: u64, n: usize) -> UBig {
+        let mut s = seed;
+        let mut bytes = Vec::new();
+        for _ in 0..n {
+            s = s.wrapping_add(0x9E3779B97F4A7C15);
+            let mut z = s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+            bytes.extend_from_slice(&(z ^ (z >> 31)).to_le_bytes());
+        }
+        *bytes.last_mut().unwrap() |= 0x80;
+        UBig::from_le_bytes(&bytes)
+    }
+
+    // (F(n+1), F(n)) by fast doubling: every quotient of the Euclid sequence
+    // of a consecutive Fibonacci pair is 1, the slowest possible descent.
+    fn fib_pair(n: usize) -> (UBig, UBig) {
+        let (mut fa, mut fb) = (UBig::ZERO, UBig::ONE); // F(0), F(1)
+        for bit in (0..usize::BITS - n.leading_zeros()).rev() {
+            // (F(2k), F(2k+1)) = (F(k)*(2*F(k+1) - F(k)), F(k)^2 + F(k+1)^2)
+            let t = &fb * UBig::from(2u8) - &fa;
+            let c = &fa * &t;
+            let d = &fa * &fa + &fb * &fb;
+            if (n >> bit) & 1 == 0 {
+                fa = c;
+                fb = d;
+            } else {
+                fa = d.clone();
+                fb = c + d;
+            }
+        }
+        (fb, fa)
+    }
+
+    let w = Word::BITS as usize;
+    let cases = [
+        (words(0xABCD, 320), words(0x1234, 300)),
+        (words(0xBEEF, 400), words(0x5678, 350)), // descends through the threshold
+        ((UBig::ONE << (w * 320)) - UBig::ONE, (UBig::ONE << (w * 301)) - UBig::ONE),
+        fib_pair(28_000), // ~300 words, ~28000 quotient-1 sub-steps
+    ];
+
+    for (a, b) in &cases {
+        let seq = euclid_sequence(a, b);
+        let n = seq.len();
+        for &idx in &[1usize, n / 8, n / 4, n / 2, (3 * n) / 4, n - 3, n - 2] {
+            let r = &seq[idx];
+            if r == &UBig::ZERO {
+                continue;
+            }
+            for bound in [r - UBig::ONE, r.clone(), r + UBig::ONE] {
+                if &bound >= a {
+                    continue;
+                }
+                check_partial_euclid(a, b, &bound);
+            }
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "partial_euclid requires a > b")]
 fn test_partial_euclid_panic_a_le_b() {
     let _ = ubig!(5).partial_euclid(ubig!(5), &ubig!(1));
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "partial_euclid requires a > bound")]
 fn test_partial_euclid_panic_a_le_bound() {
     let _ = ubig!(5).partial_euclid(ubig!(3), &ubig!(5));
 }
