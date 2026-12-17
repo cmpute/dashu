@@ -6,6 +6,47 @@ This changelog aggregates the releases of every dashu crate — `dashu`, `dashu-
 to; see the per-crate `CHANGELOG.md` in each subdirectory (`base/`, `integer/`, …) for
 full detail.
 
+## 0.6.4 — dashu-int only
+
+### Add
+- **dashu-int**: experimental `fma-ntt` feature — a SIMD multiplication/squaring backend for
+  64-bit words running NTTs over Proth primes with the modular arithmetic done exactly on
+  `f64` FMA lanes (two/three/four/eight-prime pipelines, two-prime squarings, chunked heavily
+  unbalanced products, planned by a cost model). Requires Rust ≥ 1.90 (`wide` pinned to
+  exactly 1.8.0) and a target with genuinely fused `f64::mul_add` (x86 `fma`, aarch64 NEON);
+  a no-op elsewhere. 17–40% faster than the tiers it replaces in its measured bands (up to 4×
+  on AVX2 shapes past the two-prime capacity).
+- **dashu-int**: Schönhage–Strassen FFT multiplication — exact products through a
+  multiplication-free negacyclic convolution over `Z/(2^N+1)`; the transform tier's engine
+  wherever the FMA-NTT is not built (smaller operand ≥ 2500 words; balanced shapes in one
+  transform, ≥ 3× unbalanced ones chunked against the short operand's prepared spectrum).
+  1.6–2.4× faster than the modular transform it replaces, 1.9–2.1× than chunked Toom-4.
+- **dashu-int**: `ConstDivisor::new_with_reciprocal` (#147) — divisors of ≥ 760 words store a
+  truncated reciprocal, so `%`/`div_rem`/`reduce` of longer dividends run through fixed chains
+  of multiplications (up to 2.1× faster); `MontgomeryRepr::new_with_spectra` — precomputed
+  REDC spectra, ~1.3× faster ring reductions in the transform band; `MontgomeryRepr::lucas_uv`
+  — Lucas sequence `(U_k, V_k, Q^k)` in Montgomery form, 1.9–3.0× faster than the value-API
+  ladder; `high::mul_low`/`high::sqr_low` — exact low windows of `a·b`/`a²` with an
+  above-window flag; `num_modular::ModularSymbols` for `IBig`.
+
+### Change
+- **dashu-int**: non-power-of-two radix formatting divides each power of the radix through a
+  truncated reciprocal prepared once per conversion — decimal conversion of `fib(10^8)`
+  (20.9M digits) 11.1 → 6.4 s (2.98 s with `fma-ntt`); large Montgomery rings reduce with a
+  mul_low-based REDC above 640 words (up to ~37× faster at 64k-word moduli); decimal
+  `to_string` extracts two digits per division (1.07–1.33×); schoolbook sweep kernels unrolled
+  8 words per iteration (10–12% faster per word); primitive-divisor `Rem`/`DivRem`/
+  `DivRemAssign` dispatch straight to the word/double-word kernels (`&UBig % u64` at 1–4
+  words 12.6–32.9 ns → 1.8–16.2 ns).
+
+### Fix
+- **dashu-int**: `UBig::checked_legendre` returns `None` for `n <= 1` and even composites
+  `n >= 4` (it underflowed on `n = 0`), and the parity answers for `n = 2`.
+
+### Remove
+- **dashu-int**: the modular multi-prime NTT backend (the former `mul::ntt`) and its
+  `DASHU_THRESHOLD_NTT_*` tuning knobs — superseded by the Schönhage–Strassen FFT.
+
 ## 0.6.3 — dashu-int / dashu-float / dashu (dashu-base / dashu-ratio 0.6.2)
 
 ### Add
