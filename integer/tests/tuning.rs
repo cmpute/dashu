@@ -310,6 +310,27 @@ fn test_threshold_overrides_never_fail() {
         });
     }
 
+    // The SS ring used to fold the dividend must match the one used for
+    // the product, even if the preferred transform changes after preparation.
+    if WORD_BITS == 64 {
+        use dashu_int::ops::DivRem;
+        let d = (UBig::ONE << (760 * WORD_BITS - 1)) + 1u8;
+        let shift = 300 * WORD_BITS + 1;
+        let x = &d << shift;
+        // K = 128 gives 768 words, K = 512 would round up to 1024.
+        // The wide fixed setting also leaves more than a ring of padding.
+        for (prepare, execute) in [("7,1", "9,1"), ("7,401", "7,401")] {
+            let divisor = with_env(&[("DASHU_SS_FORCE", prepare)], || {
+                ConstDivisor::new_with_reciprocal(d.clone())
+            });
+            with_env(&[("DASHU_SS_FORCE", execute)], || {
+                let (q, r) = (&x).div_rem(&divisor);
+                assert_eq!(q, UBig::ONE << shift);
+                assert_eq!(r, UBig::ZERO);
+            });
+        }
+    }
+
     // every threshold at once, over shapes around the minimum lengths of the kernels
     let lens = [
         1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 40, 63, 64, 65, 80, 130,

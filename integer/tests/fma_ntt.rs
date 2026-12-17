@@ -1,11 +1,8 @@
 //! End-to-end tests of the FMA-NTT backend through the public API.
 //!
-//! The default dispatch windows only open from their measured thresholds
-//! (band 700, balanced 1300, squaring 1340, chunked 1000 words) up, so
-//! these tests force the backend on across the whole measured range
-//! through the `tuning` feature's environment overrides. Environment
-//! variables are process-global: this file must contain exactly one
-//! `#[test]` function.
+//! Compare tuned and default dispatch with exact closed-form products.
+//! Environment variables are process-global, so this file contains a
+//! single test. The private selection tests check individual routes.
 
 #![cfg(all(
     feature = "fma-ntt",
@@ -21,12 +18,8 @@ mod helpers;
 use dashu_int::UBig;
 use helpers::{operands, product, square, with_env, WORD_BITS};
 
-/// Force the FMA-NTT thresholds low so the shape windows open across the
-/// whole measured range. The balanced and squaring values clamp to their
-/// Toom-recursion floors (`ntt()/3 + 2`: 1335 and 1340 words at the
-/// default transform threshold, so the Toom ladders never meet an FMA
-/// child); the band threshold is taken verbatim, and the chunked window
-/// keeps its default of 1000 words.
+/// Lower the two-prime thresholds. The balanced and square thresholds
+/// clamp to their defaults, while the band threshold takes the override.
 fn forced_on() -> Vec<(&'static str, &'static str)> {
     vec![
         ("DASHU_THRESHOLD_FMA_NTT_MUL", "10"),
@@ -37,24 +30,20 @@ fn forced_on() -> Vec<(&'static str, &'static str)> {
 
 #[test]
 fn test_fma_ntt_end_to_end() {
-    // Closed-form oracles with the backend forced on: shapes inside both
-    // dispatch windows (above the Toom-4x2 band with a moderately-filled
-    // transform; balanced near-full-transform products), the 3:1 chunking
-    // boundary on both sides, and shapes that stay on the ladder. The
-    // forced balanced/squaring values clamp to 1335/1340 words, the band
-    // value does not clamp, and the chunked window keeps its default
-    // (1000 words of short side).
+    // Include the eight-prime window below the two-prime thresholds
+    // and both sides of the 3:1 chunking boundary.
     let shapes = [
-        (1000, 1000), // ladder: below the balanced clamp (1335)
-        (1001, 999),  // ladder: same
-        (999, 1001),  // ladder: same
-        (2999, 1000), // fma balanced: above the band, from the unclamped band threshold
-        (3001, 1000), // fma chunked: ratio >= 3 at the default short-side threshold
-        (1000, 3001), // fma chunked: same, operands swapped
-        (1500, 700),  // ladder: inside the Toom-4x2 band
-        (1400, 1400), // fma balanced: at the clamp, near-full transform
-        (1400, 4197), // fma balanced: above the band
-        (4197, 1400), // fma balanced: above the band
+        (1000, 1000),
+        (1001, 999),
+        (999, 1001),
+        (2999, 1000),
+        (3000, 1000),
+        (3001, 1000),
+        (1000, 3001),
+        (1500, 700),
+        (1400, 1400),
+        (1400, 4197),
+        (4197, 1400),
     ];
     with_env(&forced_on(), || {
         for &(p, q) in &shapes {

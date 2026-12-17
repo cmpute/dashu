@@ -684,19 +684,28 @@ pub(crate) mod ss {
         unreachable!("the SS FFT is compiled out on this target")
     }
 
-    /// Never called where the SS FFT is compiled out.
-    pub fn wrapped_width(_words: usize) -> usize {
-        unreachable!("the SS FFT is compiled out on this target")
-    }
+    /// No cyclic product can be planned on a 16-bit word target.
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) enum WrappedPlan {}
 
-    /// Never called where the SS FFT is compiled out.
-    pub fn wrapped_memory_requirement(_width: usize) -> Layout {
-        unreachable!("the SS FFT is compiled out on this target")
-    }
+    impl WrappedPlan {
+        pub(crate) fn width(&self) -> usize {
+            match *self {}
+        }
 
-    /// Never called where the SS FFT is compiled out.
-    pub fn mul_wrapped(_out: &mut [Word], _a: &[Word], _b: &[Word], _memory: &mut Memory<'_>) {
-        unreachable!("the SS FFT is compiled out on this target")
+        pub(crate) fn memory_requirement(&self) -> Layout {
+            match *self {}
+        }
+
+        pub(crate) fn mul(
+            &self,
+            _out: &mut [Word],
+            _a: &[Word],
+            _b: &[Word],
+            _memory: &mut Memory<'_>,
+        ) {
+            match *self {}
+        }
     }
 
     /// Placeholder prepared operand; never constructed.
@@ -858,7 +867,7 @@ fn memory_chain_budget_with(a: usize, b: usize, allow_fft: bool) -> Layout {
     // The transform tier mirrors the dispatcher: both call
     // `transform::candidate`, and each engine's budget exists exactly when
     // its window claims the shape (the chunked pipelines' budgets include
-    // their tails — the spectra stay alive while a tail re-dispatches).
+    // their tails, which reuse the spectrum storage).
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
     if allow_fft {
         if let Some(plan) = transform::candidate(a, b, transform::Op::Mul) {
@@ -879,7 +888,7 @@ fn memory_chain_budget_with(a: usize, b: usize, allow_fft: bool) -> Layout {
         if a <= simple::CHUNK_LEN || tail == 0 {
             return memory::zero_layout();
         }
-        return memory_chain_budget(tail.max(b), tail.min(b));
+        return memory_chain_budget_with(tail.max(b), tail.min(b), false);
     } else if b <= threshold::karatsuba() {
         karatsuba::memory_requirement_up_to(b)
     } else if b <= threshold::toom4() {
@@ -981,44 +990,10 @@ fn band_budget_envelope(total: usize) -> Layout {
 ///   their chunk-loop tail `(b, a % b)`, which is again a shape within the caps;
 /// * in-band shapes with a smaller side `b` have a total below `3.5 * b`, and are bounded by
 ///   [`band_budget_envelope`];
-/// * transform-based shapes pay a budget that is monotone in their total, plus (when the
-///   long operand is processed in chunks, i.e. it is at least 3 times the short one) the
-///   budget of the tail `(b, a % b)`, whose total is below `2 * b <= total / 2`.
+/// * transform-based shapes pay the larger of the full chunks' scratch
+///   and the tail's. Every tail has a smaller total and no larger short
+///   side, so this same envelope covers any number of nested tails.
 pub(crate) fn memory_chain_budget_envelope(total_cap: usize, smaller_cap: usize) -> Layout {
-    memory_chain_budget_envelope_inner(total_cap, smaller_cap, true)
-}
-
-/// [`memory_chain_budget_envelope`] with the chunked FMA arm suppressed.
-///
-/// Bounds shapes at a level whose dispatch either cannot re-enter the
-/// chunked FMA backend at all, or reaches it through a bound that already
-/// accounts for the re-entry. The SS chunked pipeline's tail bound is the
-/// first kind: every shape inside it sits below the 2:1 ratio, where no
-/// chunked backend is reachable. The chunked FMA envelope's own nested
-/// tail bound is the second kind: its tails can keep the chunking ratio,
-/// and there the envelope adds its own budget a second time to cover one
-/// nested level (`own + (own + plain)` — see
-/// `fma_ntt::memory_requirement_chunked_envelope`). The other arms are
-/// closed-form bounds without recursion, so the full ladder/band/transform
-/// coverage stays in place.
-// Dead on 16-bit configurations, where the tier (its only caller) is
-// compiled out.
-#[cfg_attr(any(force_bits = "16", target_pointer_width = "16"), allow(dead_code))]
-pub(crate) fn memory_chain_budget_envelope_without_chunked(
-    total_cap: usize,
-    smaller_cap: usize,
-) -> Layout {
-    memory_chain_budget_envelope_inner(total_cap, smaller_cap, false)
-}
-
-fn memory_chain_budget_envelope_inner(
-    total_cap: usize,
-    smaller_cap: usize,
-    include_chunked_fma: bool,
-) -> Layout {
-    // The flag only feeds the tier envelope's chunked FMA arm; on
-    // force_bits/pointer widths without the tier there is nothing to feed.
-    let _ = include_chunked_fma;
     let cap = smaller_cap.min(total_cap / 2);
     if cap == 0 {
         return memory::zero_layout();
@@ -1042,7 +1017,7 @@ fn memory_chain_budget_envelope_inner(
     // see `transform::envelope`.
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
     {
-        best = memory::max_layout(best, transform::envelope(total_cap, cap, include_chunked_fma));
+        best = memory::max_layout(best, transform::envelope(total_cap, cap));
     }
     best
 }
@@ -1056,7 +1031,7 @@ fn chunk_tail_budget_max(a: usize, b: usize, own: Layout) -> Layout {
     if tail == 0 {
         return own;
     }
-    let tail_layout = memory_chain_budget(b, tail);
+    let tail_layout = memory_chain_budget_with(b, tail, false);
     memory::max_layout(own, tail_layout)
 }
 

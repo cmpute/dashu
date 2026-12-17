@@ -1,5 +1,6 @@
-//! Property tests for divisions against a `ConstDivisor`, focused on the prepared
-//! reciprocal (`new_with_reciprocal`): dividends at least twice as long as the divisor.
+//! Property tests for divisions against a `ConstDivisor` with long dividends.
+//! Small divisors exercise the fallback. The larger cases cover the default
+//! preparation threshold on 64-bit words.
 //!
 //! Every case compares the prepared divisor against both the plain `ConstDivisor::new`
 //! and the ordinary `/` / `%` operators, and checks the division identity `q·d + r == x`
@@ -35,14 +36,13 @@ fn divisor_ubig() -> impl Strategy<Value = UBig> {
     });
     prop_oneof![
         uniform,
-        Just(vec![Word::MAX; 5]), // divisor = B − 1 (its fraction reciprocal is zero)
+        Just(vec![Word::MAX; 5]), // all ones
         boundaries,
     ]
     .prop_map(|words| UBig::from_words(&words))
 }
 
-/// Dividend words with a nonzero top word, so the value spans exactly `len_bounds`
-/// words and is guaranteed to engage the block kernel when `len_bounds >= 2 * d_len`.
+/// Dividends at least twice as long as the divisor, with a nonzero top word.
 fn dividend_ubig(d_len: usize) -> impl Strategy<Value = UBig> {
     prop::collection::vec(any::<Word>(), 2 * d_len..=(2 * d_len + 180)).prop_map(|mut words| {
         if words.last() == Some(&Word::MIN) {
@@ -119,5 +119,31 @@ proptest! {
     ) {
         let (d, x) = pair;
         assert_long_division(&x, &d)?;
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 6,
+        max_shrink_iters: 32,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn reciprocal_block_boundaries(
+        mut d in prop::collection::vec(any::<Word>(), 761),
+        mut x in prop::collection::vec(any::<Word>(), 3 * 761),
+    ) {
+        // Check both sides of the 760-word threshold. A full block uses
+        // d_len - 1 words. Follow it by zero, one or almost a full block.
+        for n in [759, 760, 761] {
+            d[n - 1] |= 1;
+            let divisor = UBig::from_words(&d[..n]);
+            for tail in [0, 1, n - 2] {
+                let len = n + (n - 1) + tail;
+                x[len - 1] |= 1;
+                assert_long_division(&UBig::from_words(&x[..len]), &divisor)?;
+            }
+        }
     }
 }

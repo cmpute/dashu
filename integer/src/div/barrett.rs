@@ -16,7 +16,7 @@
 //! product of two half-length operands (the estimate) and one product of a
 //! half-length block by the divisor. Where the multiplication backend has a
 //! wrapped product
-//! ([`mul::ss::mul_wrapped`]), the second product runs modulo
+//! ([`mul::ss::WrappedPlan`]), the second product runs modulo
 //! `2^(W·wrap) − 1` for a width `wrap` just past the divisor — the state it
 //! leaves is a few multiples of the divisor at most, well inside the ring —
 //! at about the width of the divisor alone.
@@ -38,7 +38,7 @@ use crate::{
     helper_macros::debug_assert_zero,
     math::FastDivideNormalized2,
     memory::{self, Memory, MemoryAllocation},
-    mul,
+    mul::{self, ss::WrappedPlan},
     primitive::highest_dword,
     repr::Repr,
     shift, Sign,
@@ -68,9 +68,9 @@ pub(crate) struct PreparedDivisor {
     /// The truncated reciprocal of the divisor: `is_len` fraction words of
     /// `β^d_len / d - 1`, the leading one implied (see [`reciprocal`]).
     is: Box<[Word]>,
-    /// The ring width of the block products where they run wrapped; `None`
+    /// The cyclic plan for the block products where they run wrapped; `None`
     /// keeps every product whole.
-    wrap: Option<usize>,
+    wrap: Option<WrappedPlan>,
     /// Words of the block product buffer: the widest of the estimate, a
     /// block's whole product, and the two rings of a wrapped one.
     product_words: usize,
@@ -97,10 +97,10 @@ impl PreparedDivisor {
         Self::new_wrapped(power, usize::MAX, block_product_wrap(power.len()))
     }
 
-    /// [`PreparedDivisor::new`] with the block products running in a ring of
-    /// `wrap` words where that is narrower than they are (`None`: every
+    /// [`PreparedDivisor::new`] with the block products running in the planned
+    /// ring where that is narrower than they are (`None`: every
     /// product whole).
-    fn new_wrapped(power: &[Word], ns_len: usize, wrap: Option<usize>) -> Self {
+    fn new_wrapped(power: &[Word], ns_len: usize, wrap: Option<WrappedPlan>) -> Self {
         let d_len = power.len();
         debug_assert!(d_len >= MIN_WORDS && ns_len > d_len);
         let q_len = ns_len - d_len;
@@ -153,30 +153,35 @@ impl PreparedDivisor {
 /// Words of the block product buffer: the widest of the estimate, `2 * i_len`
 /// words; a block's whole product with the divisor, `d_len + i_len` words; and
 /// the two rings of a wrapped one.
-fn block_product_words(i_len: usize, d_len: usize, wrap: Option<usize>) -> usize {
-    (2 * i_len).max(d_len + i_len).max(2 * wrap.unwrap_or(0))
+fn block_product_words(i_len: usize, d_len: usize, wrap: Option<WrappedPlan>) -> usize {
+    (2 * i_len)
+        .max(d_len + i_len)
+        .max(2 * wrap.map_or(0, |plan| plan.width()))
 }
 
 /// Scratch of one division of a dividend of `ns_len` words by a normalized
 /// divisor of `d_len` words with a reciprocal of `i_len` words, the block
-/// products running wrapped at `wrap` words where given. The multiplications
+/// products running wrapped with `wrap` where given. The multiplications
 /// run one at a time on the scratch behind the fixed buffers, so that is the
 /// widest of their budgets — the short last block's priced on its own, a
 /// multiplication's budget being exact for its shape.
-fn division_layout(ns_len: usize, d_len: usize, i_len: usize, wrap: Option<usize>) -> Layout {
+fn division_layout(ns_len: usize, d_len: usize, i_len: usize, wrap: Option<WrappedPlan>) -> Layout {
     let q_len = ns_len - d_len;
     let top = q_len % i_len;
     let product_words = block_product_words(i_len, d_len, wrap);
-    let mut mul_layout = memory::max_layout(
-        mul::memory_requirement_exact(2 * i_len, i_len),
-        mul::memory_requirement_exact(d_len + i_len, i_len),
-    );
-    if let Some(wrap) = wrap {
-        mul_layout = memory::max_layout(mul_layout, mul::ss::wrapped_memory_requirement(wrap));
-    }
-    if top != 0 {
-        mul_layout =
-            memory::max_layout(mul_layout, mul::memory_requirement_exact(d_len + top, top));
+    // Each block first estimates the quotient and then multiplies it by
+    // the divisor. A shorter estimate can select a wider transform.
+    let block_layout = |len| {
+        let estimate = mul::memory_requirement_exact(2 * len, len);
+        let product = match wrap {
+            Some(plan) if plan.width() < d_len + len => plan.memory_requirement(),
+            _ => mul::memory_requirement_exact(d_len + len, len),
+        };
+        memory::max_layout(estimate, product)
+    };
+    let mut mul_layout = block_layout(q_len.min(i_len));
+    if q_len > i_len && top != 0 {
+        mul_layout = memory::max_layout(mul_layout, block_layout(top));
     }
     memory::add_layout(
         memory::array_layout::<Word>(ns_len + (q_len + 1) + d_len + product_words),
@@ -184,14 +189,14 @@ fn division_layout(ns_len: usize, d_len: usize, i_len: usize, wrap: Option<usize
     )
 }
 
-/// The ring width of the block products on this target, or `None` for
+/// The cyclic plan for the block products on this target, or `None` for
 /// whole products: with the FMA-NTT the tier is that engine's, and the
 /// block products run whole through its pipelines; elsewhere they run as
 /// the SS cyclic product, which is what makes them cheap there. On 16-bit
 /// words neither engine exists and the products stay whole.
-fn block_product_wrap(d_len: usize) -> Option<usize> {
+fn block_product_wrap(d_len: usize) -> Option<WrappedPlan> {
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    return (!mul::FMA_NTT_TIER).then(|| mul::ss::wrapped_width(d_len + 1));
+    return (!mul::FMA_NTT_TIER).then(|| WrappedPlan::new(d_len + 1));
     #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
     {
         let _ = d_len;
@@ -265,7 +270,7 @@ pub(crate) fn div_rem_power(
     }
     let (qs, mut rest) = memory.allocate_slice_fill::<Word>(prepared.q_len + 1, 0);
     let (rs, mut rest) = rest.allocate_slice_fill::<Word>(prepared.ds.len(), 0);
-    div_rem_preinverted(qs, rs, xs, prepared, true, &mut rest);
+    div_rem_preinverted(qs, rs, xs, prepared, &mut rest);
     (
         Repr::from_buffer(Buffer::from(&qs[..])),
         Repr::from_buffer(Buffer::from(&rs[..])),
@@ -290,7 +295,7 @@ pub(crate) fn div_rem_shifted_in_place(
     let q_len = lhs.len() - d_len;
     let (qs, mut rest) = memory.allocate_slice_fill::<Word>(q_len + 1, 0);
     let (rs, mut rest) = rest.allocate_slice_fill::<Word>(d_len, 0);
-    div_rem_preinverted_blocks(qs, rs, lhs, prepared, true, &mut rest);
+    div_rem_preinverted_blocks(qs, rs, lhs, prepared, &mut rest);
     lhs[..d_len].copy_from_slice(rs);
     lhs[d_len..].copy_from_slice(&qs[..q_len]);
     qs[q_len] != 0
@@ -301,7 +306,7 @@ pub(crate) fn div_rem_shifted_in_place(
 ///
 /// `ns` must be at most the prepared dividend length, `qs` the quotient
 /// length plus one word (the extra top word receives a possible quotient
-/// carry) and `rs` the divisor length. With `wrapped`, a block's product
+/// carry) and `rs` the divisor length. When available, a block's product
 /// runs in the divisor's ring wherever that is narrower than the product
 /// (see [`PreparedDivisor::new`]). The result is exact: `ns == q * power + r`
 /// with `r < power`.
@@ -310,7 +315,6 @@ fn div_rem_preinverted(
     rs: &mut [Word],
     ns: &[Word],
     prepared: &PreparedDivisor,
-    wrapped: bool,
     memory: &mut Memory,
 ) {
     // The dividend, shifted up and zero-padded to the prepared length, is
@@ -320,7 +324,7 @@ fn div_rem_preinverted(
     let (work, mut rest) = memory.allocate_slice_fill::<Word>(prepared.ns_len, 0);
     work[..ns.len()].copy_from_slice(ns);
     debug_assert_zero!(shift::shl_in_place(work, prepared.shift));
-    div_rem_preinverted_blocks(qs, rs, work, prepared, wrapped, &mut rest);
+    div_rem_preinverted_blocks(qs, rs, work, prepared, &mut rest);
 }
 
 /// The block engine on the shifted dividend `work` (`ns.len()` words): the
@@ -330,7 +334,6 @@ fn div_rem_preinverted_blocks(
     rs: &mut [Word],
     work: &mut [Word],
     prepared: &PreparedDivisor,
-    wrapped: bool,
     memory: &mut Memory,
 ) {
     let d = &prepared.ds[..];
@@ -395,10 +398,14 @@ fn div_rem_preinverted_blocks(
         // block's product `q·d`, and what is left is the new remainder under
         // `spare` more multiples of the divisor: the units the estimate
         // errs low by.
-        let mut spare = match prepared.wrap.filter(|&w| wrapped && w < d_len + chunk_len) {
-            Some(w) => {
-                let scratch = &mut prod[..2 * w];
-                let spare = wrapped_state(window, d, qs_block, w, scratch, &mut mul_memory);
+        let mut spare = match prepared
+            .wrap
+            .as_ref()
+            .filter(|plan| plan.width() < d_len + chunk_len)
+        {
+            Some(plan) => {
+                let scratch = &mut prod[..2 * plan.width()];
+                let spare = wrapped_state(window, d, qs_block, plan, scratch, &mut mul_memory);
                 window[..d_len].copy_from_slice(&prod[..d_len]);
                 spare
             }
@@ -454,15 +461,16 @@ fn wrapped_state(
     window: &[Word],
     d: &[Word],
     q: &[Word],
-    wrap: usize,
+    plan: &WrappedPlan,
     scratch: &mut [Word],
     mul_memory: &mut Memory,
 ) -> Word {
     let d_len = d.len();
+    let wrap = plan.width();
     debug_assert!(wrap > d_len && window.len() == d_len + q.len() && window.len() <= 2 * wrap);
     let (ring, residue) = scratch.split_at_mut(wrap);
 
-    mul::ss::mul_wrapped(residue, d, q, mul_memory);
+    plan.mul(residue, d, q, mul_memory);
 
     // ring = window mod M: the low `wrap` words, plus the words from `wrap`
     // up added at the bottom (`above`: the sum carried out of the ring).
@@ -537,13 +545,6 @@ mod tests {
         cases
     }
 
-    /// The width of the narrowest ring that holds the state of a block at
-    /// this divisor length — where the target runs the block products
-    /// wrapped.
-    fn ring(n: usize) -> Option<usize> {
-        block_product_wrap(n)
-    }
-
     /// Divide `x` by the divisor through the engine, on whole block products
     /// and then on wrapped ones, and check both against plain division.
     fn check_division(d: &[Word], ns_len: usize, x: &[Word]) {
@@ -558,7 +559,7 @@ mod tests {
             assert_eq!(expected.1, x_ubig, "remainder, {case}");
             return;
         }
-        for ring in [None, ring(d.len())] {
+        for ring in [None, block_product_wrap(d.len())] {
             // shift the dividend up into a buffer with one word of headroom,
             // so an arbitrary value's normalization shift cannot carry out
             let mut shifted = vec![0 as Word; x.len() + 1];
@@ -614,8 +615,8 @@ mod tests {
     #[test]
     fn test_split_wrapped_products() {
         let n = 100;
-        let ring = ring(n);
-        if let Some(ring) = ring {
+        if let Some(plan) = block_product_wrap(n) {
+            let ring = plan.width();
             assert!(
                 ring < n + n / 2,
                 "a block's whole product is n + n/2 words; the ring is {ring}"

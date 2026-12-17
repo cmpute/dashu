@@ -2,7 +2,31 @@
 
 ## Unreleased
 
+### Internal
+- Move narrow digit packing into FMA-NTT. Packing directly into binary64
+  lanes removes the generic coefficient trait and its unsafe slice cast.
+- Represent each FMA-NTT digit width and reconstruction scheme together.
+  The two whole-word pipelines now have distinct plans even at the same width.
+- Split FMA-NTT planning, selection, cost estimation, scratch layout,
+  digit packing, reconstruction and chunk execution into focused modules.
+  Multiplication and squaring share one operation type.
+- Separate FMA-NTT benchmarks, experimental chunked pipelines and
+  private correctness tests from the production kernels.
+
 ### Fixed
+- Document the reciprocal preparation threshold, block size and cost.
+  The examples now exercise the 64-bit preparation path.
+- Correct the quotient-error proof for biased FMA butterfly inputs and
+  exercise the full input range against integer remainders on all eight primes.
+- Cover the last Toom square before the SS threshold and the four-prime
+  whole-word FMA-NTT fallback in scratch bounds. Chunked products reuse
+  their spectrum storage for the tail and reserve only reachable chunk sizes.
+- Keep the cyclic product parameters of a prepared divisor across SS tuning
+  changes and exclude zero padding when folding wide residues. This fixes
+  incorrect remainders and a slice panic with `DASHU_SS_FORCE`.
+- Budget both products of a short final reciprocal-division block. A shorter
+  quotient estimate can select a larger FMA-NTT and exhaust the scratch
+  space of `ConstDivisor::new_with_reciprocal`.
 - With the FMA-NTT engine, a product in the Toom-4x2 band (1.5:1 to
   2.5:1) past the band kernel's edge could fall through every window of
   the transform tier and land on the Toom-4 ladder, whose recursion never
@@ -169,9 +193,8 @@
 - Experimental `fma-ntt` feature: a single-threaded multiplication/squaring backend for 64-bit
   words that runs two radix-2 NTTs over Proth primes near 2⁵⁰ with the modular arithmetic
   performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time via `wide::f64x8`).
-  Digit packing and the coefficient write-back are shared with the integer NTT
-  this release removes (the packing now lives in `arch::pack`); the two-prime
-  Garner reconstruction, the shape planner and the scratch budget are new. The
+  The backend uses dedicated digit packing, two-prime Garner reconstruction,
+  a shape planner and a scratch budget. The
   backend requires Rust ≥ 1.89 (the `wide` dependency, pinned to exactly 1.7.1 because a later
   snapshot miscompiles under bare `avx512f` targets — a downstream crate needing a different
   `wide` 1.x patch will conflict) and compiles only for targets whose
@@ -468,14 +491,13 @@
   5.8M words when squaring 545 000 words). Squaring has an explicit entry into the backend,
   and `a * a` is a plain product there as it is on the rest of the ladder (it used to take
   the squaring pipeline when both operands were the same buffer).
-- `arch::pack` and `arch::shift_add` are compiled wherever words are at least 32 bits wide
-  again, as before the FMA-NTT became their only consumer.
+- `arch::shift_add` is compiled wherever words are at least 32 bits wide
+  again, as before the FMA-NTT became its only consumer.
 - Specialize `Rem`, `DivRem`, and `DivRemAssign` with primitive divisors on `UBig` and `IBig` to
   dispatch directly to word/double-word kernels without constructing intermediate `UBig`/`IBig`
   values or `TryFrom` checks, and add a single-word fast path for inline dividends.
 - Behavior-preserving refactors of the multiplication internals ahead of the `fma-ntt` backend:
-  the NTT coefficient packing is generic over a `PackedCoeff` element trait (the integer lane
-  types are unchanged, `f64` is added), digit write-back goes through the shared
+  digit write-back goes through the shared
   `add_shifted_bits` helper, the chunk-split helper takes `FnMut` closures, and squaring
   dispatches through the same `mul::transform` engine tier as multiplication.
 

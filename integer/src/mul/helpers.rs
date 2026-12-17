@@ -58,19 +58,28 @@ where
         a = a_hi;
         c = &mut c[chunk_len..];
     }
-    // Propagate carry_n
-    let mut carry = add::add_signed_word_in_place(&mut c[n..], carry_n);
-    if a.len() >= b.len() {
+    add_signed_mul_tail(c, sign, a, b, carry_n, memory, below_fft)
+}
+
+/// Finish a chunked product, propagating the carry from the last full
+/// chunk. Transform callers can release their spectra before this step
+/// and give the tail the entire original scratch region.
+pub(super) fn add_signed_mul_tail(
+    c: &mut [Word],
+    sign: Sign,
+    a: &[Word],
+    b: &[Word],
+    carry_n: SignedWord,
+    memory: &mut Memory,
+    below_fft: bool,
+) -> SignedWord {
+    debug_assert_eq!(c.len(), a.len() + b.len());
+    let mut carry = add::add_signed_word_in_place(&mut c[b.len()..], carry_n);
+    if !a.is_empty() {
         carry += if below_fft {
             mul::add_signed_mul_below_fft(c, sign, a, b, memory)
         } else {
             mul::add_signed_mul(c, sign, a, b, memory)
-        };
-    } else if !a.is_empty() {
-        carry += if below_fft {
-            mul::add_signed_mul_below_fft(c, sign, b, a, memory)
-        } else {
-            mul::add_signed_mul(c, sign, b, a, memory)
         };
     }
     carry

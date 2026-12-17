@@ -71,8 +71,8 @@ const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = usize::MAX;
 
 /// The divisor length, in words, at which a [`crate::fast_div::ConstDivisor`]
 /// prepared with a reciprocal (`new_with_reciprocal`) prepares the
-/// quotient-sized kind of [`barrett`]: the construction costs one regular
-/// division either way, and where the engine engages it wins from the first
+/// quotient-sized kind of [`barrett`]: preparation can cost one regular
+/// division, and where the engine engages it wins from the first
 /// reduction. Below the threshold the plain kernels measure level with or
 /// better than a divisor-sized reciprocal, so none is prepared.
 ///
@@ -90,8 +90,7 @@ const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = usize::MAX;
     target_pointer_width = "32"
 )))]
 const THRESHOLD_BARRETT_PREPARE_DEFAULT: usize = 760;
-/// Not calibrated below 64-bit words: every prepared divisor keeps the
-/// divisor-sized reciprocal there.
+/// On narrower words preparation is disabled by default.
 #[cfg(any(
     force_bits = "16",
     force_bits = "32",

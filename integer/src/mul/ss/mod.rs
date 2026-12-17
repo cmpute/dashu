@@ -9,8 +9,8 @@
 //!
 //! Pipeline: split each operand into `K = 2^k` blocks of `m` words, evaluate
 //! both spectra at the `K`-th roots of unity of `Z/(2^N+1)`, multiply the
-//! spectra pointwise modulo `2^N+1` (each product re-enters the regular
-//! multiplication dispatcher — Toom ladders or a recursive FFT serve it),
+//! spectra pointwise modulo `2^N+1` using the multiplication kernels
+//! below the transform tier,
 //! inverse-transform, recover the signed negacyclic coefficients (each
 //! differs from its residue by at most one subtraction of `2^N+1`), and
 //! accumulate them at their word offsets into the two's-complement product.
@@ -37,6 +37,7 @@ use dashu_base::ring::Gcd as _;
 use crate::add;
 use crate::arch::add::sub_with_borrow;
 use crate::arch::word::{SignedWord, Word};
+use crate::helper_macros::debug_assert_zero;
 use crate::memory::{self, Memory, MemoryAllocation};
 use crate::mul::helpers::{self, is_zero};
 use crate::mul::transform::{Op, CHUNKING_RATIO};
@@ -102,7 +103,7 @@ impl Params {
 
     /// [`Params::select`] for a result that must cover `total` words: the
     /// product pipeline passes `a_words + b_words + 1`, a cyclic product the
-    /// width of its ring (see [`mul_wrapped`]).
+    /// minimum width of its ring (see [`WrappedPlan`]).
     fn select_total(total: usize) -> Params {
         #[cfg(feature = "tuning")]
         let (min_log, max_log) = match threshold::ss_force() {
@@ -518,28 +519,23 @@ pub(crate) fn add_signed_mul_chunked(
         transform::forward_transform(b_t, &p, tmp, unit);
     }
 
-    // Every chunk runs its own pipeline over the same scratch (the
-    // allocator's region restarts between sibling calls), so the budget is
-    // the spectrum above plus one pipeline plus the tail (see
-    // [`memory_requirement_chunked`]). The helper's tail re-dispatches
-    // through the regular dispatcher.
-    let b_t = &*b_t;
-    helpers::add_signed_mul_split_into_chunks(
-        c,
+    // Let the tail reuse the spectrum storage once all full chunks finish.
+    let full = a.len() - a.len() % chunk_len;
+    let carry = helpers::add_signed_mul_split_into_chunks(
+        &mut c[..full + b.len()],
         sign,
-        a,
+        &a[..full],
         b,
         chunk_len,
         &mut mem,
         false,
         |c_slice, sign, a_chunk, _b, mem| mul_with_spectrum(c_slice, sign, a_chunk, b_t, &p, mem),
-    )
+    );
+    helpers::add_signed_mul_tail(&mut c[full..], sign, &a[full..], b, carry, memory, false)
 }
 
-/// Scratch for one chunked multiplication of the exact operands (`a_len ≥
-/// b_len ≥ the SS threshold`): the short operand's spectrum stays prepared
-/// while every chunk pipeline — and the final tail re-dispatch, which runs
-/// through the regular dispatcher — consumes the remaining scratch.
+/// The full chunks (including the shared spectrum) and the remaining
+/// tail use the same region in successive phases.
 pub(crate) fn memory_requirement_chunked(a_len: usize, b_len: usize) -> Layout {
     debug_assert!(a_len >= b_len);
     let chunk_len = 2 * b_len;
@@ -548,12 +544,12 @@ pub(crate) fn memory_requirement_chunked(a_len: usize, b_len: usize) -> Layout {
     if tail == 0 {
         return own;
     }
-    memory::add_layout(own, mul::memory_chain_budget(b_len.max(tail), b_len.min(tail)))
+    memory::max_layout(own, mul::memory_chain_budget(b_len.max(tail), b_len.min(tail)))
 }
 
 /// Whether a fixed operand of `n` words earns a prepared spectrum
 /// ([`PackedOperand`]) for its repeated products: only where the per-call
-/// product would reach this backend, i.e. with `n` above [`threshold::ss`]
+/// product would reach this backend, i.e. with `n` at or above [`threshold::ss`]
 /// words.
 ///
 /// A kernel handed a prepared operand runs the pipeline directly, past the
@@ -561,7 +557,7 @@ pub(crate) fn memory_requirement_chunked(a_len: usize, b_len: usize) -> Layout {
 /// which the windowed kernels' budgets have to cover the prepared
 /// pipeline's scratch ([`memory_requirement_prepared`]).
 pub(crate) fn packs(n: usize) -> bool {
-    n > threshold::ss()
+    n >= threshold::ss()
 }
 
 /// An operand pre-transformed for repeated products against varying sides of
@@ -720,78 +716,71 @@ fn load_plain(spec: &mut [Word], x: &[Word], p: &Params) {
     }
 }
 
-/// The width of the ring a cyclic product runs in when it must cover `words`
-/// words: `K·m`, the `K` blocks of `m` words the planner selects for a
-/// result of that length ([`Params::select_total`]). The product arrives
-/// modulo `2^(width·W) − 1`.
-pub(crate) fn wrapped_width(words: usize) -> usize {
-    let p = Params::select_total(words);
-    p.k * p.m
-}
+/// A cyclic product modulo `2^(W·width) − 1`. The ring width, scratch
+/// and transform must use the same parameters throughout a divisor's
+/// lifetime, even when the tuning overrides change between calls.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WrappedPlan(Params);
 
-/// Scratch of [`mul_wrapped`] at the wrapped width `width` words (a width
-/// of [`wrapped_width`]).
-pub(crate) fn wrapped_memory_requirement(width: usize) -> Layout {
-    pipeline_scratch_words(&Params::select_total(width), 2)
-}
-
-/// `out = a·b mod (2^(W·out.len()) − 1)`: the product pipeline as a cyclic
-/// convolution, the input twist dropped and the recovered coefficients
-/// folded into the wrapped width. Where a caller only needs a product
-/// modulo `2^n − 1`, the transforms cover that width instead of the whole
-/// product.
-///
-/// `out.len()` must be a width of [`wrapped_width`] (the parameters are
-/// selected for the width itself, as [`wrapped_memory_requirement`] sizes
-/// them); `a` and `b` must be no longer than the width — a longer operand
-/// would have to fold its high words in first.
-pub(crate) fn mul_wrapped(out: &mut [Word], a: &[Word], b: &[Word], memory: &mut Memory) {
-    debug_assert!(a.len() <= out.len() && b.len() <= out.len());
-    let p = Params::select_total(out.len());
-    debug_assert_eq!(out.len(), p.k * p.m, "the width is its own ring");
-    if is_zero(a) || is_zero(b) {
-        out.fill(0);
-        return;
+impl WrappedPlan {
+    pub(crate) fn new(min_words: usize) -> Self {
+        Self(Params::select_total(min_words))
     }
 
-    let stride = p.s + 1;
-    let spec_len = p.k * stride;
-    let prod_len = p.k * p.m + p.s + 8;
-    let buf_len = spec_len * 2
-        + 3 * stride // butterfly output, sentinel stand-in, scale buffer
-        + (2 * p.s + 2) // pointwise product
-        + prod_len; // two's-complement product accumulator
-    let (buf, mut mem) = memory.allocate_slice_fill::<Word>(buf_len, 0);
+    pub(crate) fn width(&self) -> usize {
+        self.0.k * self.0.m
+    }
 
-    let (a_t, rest) = buf.split_at_mut(spec_len);
-    let (b_t, rest) = rest.split_at_mut(spec_len);
-    let (tmp, rest) = rest.split_at_mut(stride);
-    let (unit, rest) = rest.split_at_mut(stride);
-    let (scaled, rest) = rest.split_at_mut(stride);
-    let (pw, rest) = rest.split_at_mut(2 * p.s + 2);
+    pub(crate) fn memory_requirement(&self) -> Layout {
+        pipeline_scratch_words(&self.0, 2)
+    }
 
-    // The pointwise products re-enter the regular dispatcher: the remainder
-    // of the caller's allocation beyond this function's own buffers is
-    // exactly the dispatcher's scratch budget for one (2s, s) product.
+    /// Multiply without the input twist and fold at the planned width.
+    /// Both operands must fit the ring.
+    pub(crate) fn mul(&self, out: &mut [Word], a: &[Word], b: &[Word], memory: &mut Memory) {
+        debug_assert_eq!(out.len(), self.width());
+        debug_assert!(a.len() <= out.len() && b.len() <= out.len());
+        let p = &self.0;
+        if is_zero(a) || is_zero(b) {
+            out.fill(0);
+            return;
+        }
 
-    load_plain(a_t, a, &p);
-    load_plain(b_t, b, &p);
-    transform::forward_transform(a_t, &p, tmp, unit);
-    transform::forward_transform(b_t, &p, tmp, unit);
-    pointwise_mul(a_t, Some(b_t), &p, pw, &mut mem);
-    transform::inverse_transform(a_t, &p, tmp, unit);
+        let stride = p.s + 1;
+        let spec_len = p.k * stride;
+        let prod_len = p.k * p.m + p.s + 8;
+        // Two spectra, three temporary residues, pointwise product and accumulator.
+        let buf_len = 2 * spec_len + 3 * stride + (2 * p.s + 2) + prod_len;
+        let (buf, mut mem) = memory.allocate_slice_fill::<Word>(buf_len, 0);
 
-    let (prod, _spare) = rest.split_at_mut(prod_len);
-    unwrap_cyclic(a_t, &p, prod, scaled, unit);
+        let (a_t, rest) = buf.split_at_mut(spec_len);
+        let (b_t, rest) = rest.split_at_mut(spec_len);
+        let (tmp, rest) = rest.split_at_mut(stride);
+        let (unit, rest) = rest.split_at_mut(stride);
+        let (scaled, rest) = rest.split_at_mut(stride);
+        let (pw, rest) = rest.split_at_mut(2 * p.s + 2);
 
-    // `prod` holds a·b exactly, so its words above the width are the turns
-    // around the ring: low + high is the product modulo `2^(W·width) − 1`,
-    // and the sum's own carry out is one turn more, its unit back in at the
-    // bottom.
-    out.copy_from_slice(&prod[..out.len()]);
-    if add::add_in_place(out, &prod[out.len()..]) {
-        let carry = add::add_one_in_place(out);
-        debug_assert!(!carry, "the folded product stays below the modulus");
+        load_plain(a_t, a, p);
+        load_plain(b_t, b, p);
+        transform::forward_transform(a_t, p, tmp, unit);
+        transform::forward_transform(b_t, p, tmp, unit);
+        pointwise_mul(a_t, Some(b_t), p, pw, &mut mem);
+        transform::inverse_transform(a_t, p, tmp, unit);
+
+        let (prod, _spare) = rest.split_at_mut(prod_len);
+        unwrap_cyclic(a_t, p, prod, scaled, unit);
+
+        // Cyclic convolution moves high terms down by a ring width. Its
+        // nonnegative accumulator is bounded by the full product, hence by
+        // two widths. Very wide residues can leave extra zero padding.
+        let (low, high) = prod.split_at(out.len());
+        let (high, padding) = high.split_at(high.len().min(out.len()));
+        debug_assert!(padding.iter().all(|&x| x == 0));
+        out.copy_from_slice(low);
+        // One turn around the ring contributes one unit at the bottom.
+        if add::add_in_place(out, high) {
+            debug_assert_zero!(add::add_one_in_place(out));
+        }
     }
 }
 
@@ -1214,7 +1203,7 @@ mod tests {
         let ss = threshold::ss();
         let mut lens: Vec<usize> = (ss..ss + 6_000).collect();
         lens.extend((ss + 6_000..ss + 60_000).step_by(13));
-        let mut widest = 0;
+        let mut widest = sqr::memory_requirement_exact(ss - 1).size();
         for len in lens {
             let need = memory_requirement_sqr(len).size();
             widest = widest.max(need);
@@ -1388,14 +1377,14 @@ mod tests {
         ] {
             let a = rng.words(la);
             let b = rng.words(lb);
-            let width = wrapped_width(cover);
-            assert_eq!(width, wrapped_width(width), "a width selects itself");
+            let plan = WrappedPlan::new(cover);
+            let width = plan.width();
+            assert!(width >= cover);
             let mut out = vec![0 as Word; width];
             {
-                let mut alloc =
-                    crate::memory::MemoryAllocation::new(wrapped_memory_requirement(width));
+                let mut alloc = crate::memory::MemoryAllocation::new(plan.memory_requirement());
                 let mut mem = alloc.memory();
-                mul_wrapped(&mut out, &a, &b, &mut mem);
+                plan.mul(&mut out, &a, &b, &mut mem);
             }
 
             let full = UBig::from_words(&a) * UBig::from_words(&b);

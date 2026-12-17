@@ -239,9 +239,9 @@ pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
         // the exact budget at the top ladder length
         best = memory::max_layout(
             best,
-            memory_requirement_exact(max_len.min(crate::mul::threshold::ss())),
+            memory_requirement_exact(max_len.min(crate::mul::threshold::ss().saturating_sub(1))),
         );
-        // the SS engine claims every length above the threshold; its own
+        // the SS engine claims every length from the threshold up; its own
         // (single-spectrum) envelope bounds the whole band
         best = memory::max_layout(
             best,
@@ -527,9 +527,8 @@ mod threshold_tests {
             let a = words(n);
             // one scratch block covering every measured kernel
             let layout = {
-                let fma =
-                    crate::mul::fma_ntt::memory_requirement(n, n, crate::mul::fma_ntt::Op::Sqr)
-                        .expect("fma budget");
+                let fma = crate::mul::fma_ntt::memory_requirement(n, n, transform::Op::Sqr)
+                    .expect("fma budget");
                 let t4 = toom_4::memory_requirement_up_to(n);
                 let t3 = toom_3::memory_requirement_up_to(n);
                 [fma, t4, t3]
@@ -537,8 +536,7 @@ mod threshold_tests {
                     .reduce(memory::max_layout)
                     .expect("non-empty")
             };
-            let plan = crate::mul::fma_ntt::plan(n, n, crate::mul::fma_ntt::Op::Sqr)
-                .expect("feasible plan");
+            let plan = crate::mul::fma_ntt::plan(n, n, transform::Op::Sqr).expect("feasible plan");
 
             let t_toom4 = best_time_ms(|| {
                 let mut alloc = crate::memory::MemoryAllocation::new(layout);
@@ -560,7 +558,12 @@ mod threshold_tests {
             });
             println!(
                 "{:>7} {:>3} {:>7} {:>10.3} {:>10.3} {:>10.3}",
-                n, plan.b, plan.len, t_toom4, t_fma, t_default
+                n,
+                plan.digit_bits(),
+                plan.len,
+                t_toom4,
+                t_fma,
+                t_default
             );
         }
     }

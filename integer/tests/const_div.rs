@@ -171,14 +171,12 @@ fn test_const_div_long_dividend() {
 /// `new_with_reciprocal` is the quotient-sized kind (`div::barrett`), with
 /// dividends at every ratio to the divisor. The divisor must agree with the
 /// plain division operators bit for bit, and the value equality must ignore
-/// the prepared reciprocal. One divisor just below the threshold keeps the
-/// divisor-sized reciprocal (see `test_const_div_long_dividend` for its
-/// boundary shapes at smaller lengths).
+/// the prepared reciprocal. One divisor just below the threshold uses the
+/// ordinary division kernels.
 #[test]
 fn test_const_div_barrett() {
     let divisors = [
-        // one word below the preparation threshold: the divisor-sized
-        // reciprocal
+        // one word below the preparation threshold on 64-bit words
         (ubig!(1) << 48575) + ubig!(1),
         // at and above the threshold: the quotient-sized reciprocal
         ubig!(1) << 48639,
@@ -233,5 +231,37 @@ fn test_const_div_barrett() {
             x /= prepared;
             assert_eq!(x, n / d);
         }
+    }
+}
+
+/// Near a transform-length boundary the estimate for the last block can
+/// require more scratch than either product of a full block.
+#[cfg(all(
+    feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+#[test]
+fn test_const_div_short_block_at_transform_boundary() {
+    use dashu_int::UBig;
+
+    let d = (UBig::ONE << (16_386 * 64 - 1)) + 1u8;
+    let divisor = ConstDivisor::new_with_reciprocal(d.clone());
+    // x = (d - 1) * y = d * (y - 1) + (d - y).
+    for words in [16_383, 16_384, 16_385] {
+        let shift = words * 64 - 1;
+        let y = UBig::ONE << shift;
+        let x = UBig::ONE << (16_386 * 64 - 1 + shift);
+        let (q, r) = (&x).div_rem(&divisor);
+        assert_eq!(q, &y - 1u8);
+        assert_eq!(r, &d - y);
     }
 }
