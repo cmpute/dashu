@@ -105,6 +105,23 @@ impl<'a> Reduced<'a> {
             panic_different_rings();
         }
     }
+
+    /// Panic if `self` and `other` are not from the same ring.
+    #[inline]
+    pub(crate) fn check_same_ring(&self, other: &Self) {
+        match (self.repr(), other.repr()) {
+            (ReducedRepr::Single(_, ring0), ReducedRepr::Single(_, ring1)) => {
+                Reduced::check_same_ring_single(ring0, ring1);
+            }
+            (ReducedRepr::Double(_, ring0), ReducedRepr::Double(_, ring1)) => {
+                Reduced::check_same_ring_double(ring0, ring1);
+            }
+            (ReducedRepr::Large(_, ring0), ReducedRepr::Large(_, ring1)) => {
+                Reduced::check_same_ring_large(ring0, ring1);
+            }
+            _ => panic_different_rings(),
+        }
+    }
 }
 
 impl ReducedWord {

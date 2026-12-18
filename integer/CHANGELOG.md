@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Add
+- `ConstDivisor::sqrt_plan()` and `MontgomeryRepr::sqrt_plan()`: a `SqrtPlan` holding the part
+  of the modular square root that depends on the modulus only, for many roots under one
+  modulus. Its `sqrt` answers exactly as `Reduced::sqrt` and `Montgomery::sqrt` do (the smaller
+  of a verified root and its negation, or `None`), but raises each element to one power. For a
+  prime `p ≡ 1 (mod 8)` the quadratic non-residue and its power `z^q` are computed once instead
+  of for every element, and the Tonelli–Shanks ladder gets by without the power `x^q`: three
+  powers per element become one. For `p ≡ 5 (mod 8)` a root of −1 is shared, so the second
+  candidate costs a multiplication instead of a power: two become one. The plan costs one power
+  to build (none for `p ≡ 3 (mod 4)`), which the first element repays for `p ≡ 1 (mod 8)` and
+  the second for `p ≡ 5 (mod 8)`; it borrows the ring and is `Send + Sync`. Per element for
+  `p ≡ 1 (mod 8)` on a Ryzen 5 7535U, before → after: at 1024 bits 0.95 ms → 0.32 ms
+  (Montgomery) and 1.36 ms → 0.47 ms (Barrett); at 4096 bits 48.6 ms → 16.2 ms and
+  56.7 ms → 19.0 ms. ([#151])
+
+[#151]: https://github.com/cmpute/dashu/issues/151
+
 ## 0.6.4
 
 ### Add

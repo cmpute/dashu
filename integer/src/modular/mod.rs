@@ -17,6 +17,7 @@
 
 pub use convert::IntoRing;
 pub use repr::Reduced;
+pub use sqrt::SqrtPlan;
 
 mod add;
 pub(crate) mod convert;
