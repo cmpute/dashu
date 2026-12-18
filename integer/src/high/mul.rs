@@ -10,6 +10,7 @@ use crate::{
     math,
     memory::{self, Memory, MemoryAllocation},
     mul,
+    mul::ss::PreparedOperand,
     primitive::{double_word, locate_top_word_plus_one, split_dword},
     repr::{
         Repr,
@@ -59,11 +60,18 @@ mod threshold {
 }
 
 /// Temporary memory required by [`mul_high`] for a window of `n` words.
-pub(super) fn memory_requirement_up_to(n: usize) -> Layout {
+pub(crate) fn memory_requirement_up_to(n: usize) -> Layout {
+    memory_requirement(n, false)
+}
+
+/// The two budgets differ only in whether the top-level exact block may run
+/// on a prepared operand; the recursion below it never does.
+fn memory_requirement(n: usize, prepared: bool) -> Layout {
     // Recursion layout (l = n/4, k = n - l); the bump allocator reuses the same
     // region across the sequential scopes, so only the larger scope matters:
     //   exact high block:  2k words + mul::memory_requirement_up_to(2k, k)
-    //   cross products:    (l + 3) words + memory_requirement_up_to(l)
+    //                      (and the SS pipeline's, on a prepared operand)
+    //   cross products:    (l + 3) words + memory_requirement(l, false)
     // The max is computed exactly instead of a closed formula so that tuning
     // either this threshold or the multiplication thresholds stays sound.
     if n <= threshold::simple() {
@@ -71,26 +79,32 @@ pub(super) fn memory_requirement_up_to(n: usize) -> Layout {
     } else {
         let l = n / 4;
         let k = n - l;
-        let block = memory::add_layout(
-            memory::array_layout::<Word>(2 * k),
-            mul::memory_requirement_up_to(2 * k, k),
-        );
+        // The exact block runs the dispatcher's route, or the SS pipeline
+        // directly against the prepared operand — which exists only where
+        // `ss::packs` admits one, so its budget is covered only there.
+        let mut block = mul::memory_requirement_up_to(2 * k, k);
+        if prepared && mul::ss::packs(k) {
+            block = memory::max_layout(block, mul::ss::memory_requirement_prepared(2 * k, k));
+        }
+        let block = memory::add_layout(memory::array_layout::<Word>(2 * k), block);
         let cross =
-            memory::add_layout(memory::array_layout::<Word>(l + 3), memory_requirement_up_to(l));
+            memory::add_layout(memory::array_layout::<Word>(l + 3), memory_requirement(l, false));
         memory::max_layout(block, cross)
     }
 }
 
 /// Windowed column sweep: accumulate into `t` every product term that reaches
-/// the window's boundary column or above. The window is the top `window` words
-/// of the `ap * bp` product (`na = ap.len() >= nb = bp.len()`, `window >= na`),
-/// and `t` (`window + 3` words) holds the product columns from two below the
-/// window up through its top.
+/// the accumulator. The window is the top `window` words of the `ap * bp`
+/// product (`na = ap.len() >= nb = bp.len()`, `na <= window`, `window < na + nb`
+/// — sub-full windows, i.e. `window < na`, are allowed), and `t` (`window + 3`
+/// words) holds the product columns from two below the window up through its
+/// top.
 ///
 /// The multiplier words of `bp` are consumed two at a time by the shared
 /// double-word kernel; each pair sweeps only the suffix of `ap` whose products
-/// reach the accumulator, aligned at the pair's lowest kept product. Every
-/// neglected slice is a prefix of `ap` times one multiplier word, worth less
+/// reach the accumulator, aligned at the pair's lowest kept product. Pairs
+/// whose products fall entirely below the accumulator are skipped. Every
+/// neglected slice is a prefix of `ap` times one multiplier pair, worth less
 /// than one unit of the accumulator's bottom column; summed over all sweeps
 /// the neglected value stays below `nb/2 + 2` units of the window's least
 /// significant word — within the certified `window + 2` bound.
@@ -100,9 +114,8 @@ pub(super) fn mul_high_basecase(t: &mut [Word], ap: &[Word], bp: &[Word], window
     let (na, nb) = (ap.len(), bp.len());
     debug_assert!(nb <= na && na <= window && window < na + nb && t.len() == window + 3);
 
-    // Product column held by t[0]: the window starts at column base_col, and
-    // the accumulator reaches two columns further down. The preconditions
-    // above keep base_col within [1, nb], hence at most na.
+    // Product column held by t[2]: the window starts at column base_col, and
+    // the accumulator reaches two columns further down.
     let base_col = na + nb - window;
 
     let mut sticky = false;
@@ -111,13 +124,12 @@ pub(super) fn mul_high_basecase(t: &mut [Word], ap: &[Word], bp: &[Word], window
     let mut pairs = bp.chunks_exact(2);
     for pair in &mut pairs {
         // Products a_i·b_j reach t[0]'s column when i+j >= base_col - 2; sweep
-        // from the first such i. Pairs whose columns start at or above the
-        // boundary (j+2 >= base_col, which the last pairs of a wide window
-        // always hit) saturate to the bottom of ap: they must sweep all of it.
-        // The sweep lands at t[off..off+len].
-        let i0 = base_col.saturating_sub(j + 2);
+        // from the first such i. With `na <= window` every pair's columns start
+        // strictly below the boundary, so i0 stays below na and the sweep always
+        // runs; it lands at t[off..off+len].
+        let i0 = base_col.saturating_sub(j + 2).min(na);
+        let off = (i0 + j + 2).saturating_sub(base_col);
         let len = na - i0;
-        let off = i0 + j + 2 - base_col;
         let (carry_lo, carry_hi) = mul::add_mul_dword_same_len_in_place(
             &mut t[off..off + len],
             &ap[i0..],
@@ -135,9 +147,9 @@ pub(super) fn mul_high_basecase(t: &mut [Word], ap: &[Word], bp: &[Word], window
     // The leftover odd multiplier word (j = nb-1) sweeps the same way.
     if let &[m] = pairs.remainder() {
         let jj = nb - 1;
-        let i0 = base_col.saturating_sub(jj + 2);
+        let i0 = base_col.saturating_sub(jj + 2).min(na);
+        let off = (i0 + jj + 2).saturating_sub(base_col);
         let len = na - i0;
-        let off = i0 + jj + 2 - base_col;
         let carry = mul::add_mul_word_same_len_in_place(&mut t[off..off + len], m, &ap[i0..]);
         let overflow = add::add_word_in_place(&mut t[off + len..], carry);
         debug_assert_zero!(overflow);
@@ -159,9 +171,16 @@ pub(super) fn mul_high_basecase(t: &mut [Word], ap: &[Word], bp: &[Word], window
 /// the window of the product with the error bound stated on [`mul_high`]; the
 /// additions are all into `t`, so `t` need not start zeroed for the value to
 /// be correct — callers use that to skip zeroing on reuse.
-pub(super) fn mul_high_into(t: &mut [Word], ap: &[Word], bp: &[Word], memory: &mut Memory) -> bool {
+///
+pub(crate) fn mul_high_into(
+    t: &mut [Word],
+    ap: &[Word],
+    bp: &[Word],
+    prepared: Option<&PreparedOperand<'_>>,
+    memory: &mut Memory,
+) -> bool {
     let n = ap.len();
-    debug_assert!(bp.len() == n && t.len() == n + 3);
+    debug_assert!(bp.len() == n && t.len() == n + 3, "into: n={n} bp={} t={}", bp.len(), t.len());
 
     if n <= threshold::simple() {
         return mul_high_basecase(t, ap, bp, n);
@@ -170,10 +189,10 @@ pub(super) fn mul_high_into(t: &mut [Word], ap: &[Word], bp: &[Word], memory: &m
     // Split with a large high part: l = n/4, k = n - l. Then
     //   * the exact block ap[l..] * bp[l..] covers columns 2l..2n-1,
     //   * the cross products ap[k..] * bp[..l] and ap[..l] * bp[k..] span
-    //     columns k..n+l-1, so only their high l words (columns n..n+l-1)
-    //     reach the window, and
+    //     columns k..n+l-1, so only their words from the window's bottom
+    //     column up reach the frame, and
     //   * the low-low block ap[..l] * bp[..l] spans columns 0..2l-2, which
-    //     lies entirely below column n-2 (2l + 2 <= n), so it is dropped.
+    //     lies entirely below the frame (2l + 2 <= n), so it is dropped.
     let l = n / 4;
     let k = n - l;
     debug_assert!(l >= 1 && 2 * l + 2 <= n);
@@ -185,13 +204,27 @@ pub(super) fn mul_high_into(t: &mut [Word], ap: &[Word], bp: &[Word], memory: &m
         // up are added into t; the words below only matter through their
         // bounded carry, so they are dropped and flagged.
         let (block, mut block_memory) = memory.allocate_slice_fill::<Word>(2 * k, 0);
-        debug_assert_zero!(mul::add_signed_mul_same_len(
-            block,
-            Positive,
-            &ap[l..],
-            &bp[l..],
-            &mut block_memory
-        ));
+        match prepared {
+            // The prepared operand is the fixed side of exactly this shape
+            // (the top level of a block reduction): its transform replaces
+            // the per-call transform of `ap[l..]`.
+            Some(p) if p.b_len() == k && p.a_len() == k => {
+                debug_assert_zero!(mul::ss::add_signed_mul_same_len_with_prepared(
+                    block,
+                    Positive,
+                    &bp[l..],
+                    p,
+                    &mut block_memory,
+                ));
+            }
+            _ => debug_assert_zero!(mul::add_signed_mul_same_len(
+                block,
+                Positive,
+                &ap[l..],
+                &bp[l..],
+                &mut block_memory
+            )),
+        }
         let off = n - 2 - 2 * l;
         let overflow = add::add_in_place(&mut t[..n + 2], &block[off..]);
         debug_assert_zero!(overflow);
@@ -204,7 +237,7 @@ pub(super) fn mul_high_into(t: &mut [Word], ap: &[Word], bp: &[Word], memory: &m
         let (x, mut cross_memory) = memory.allocate_slice_fill::<Word>(l + 3, 0);
         let crosses: [(&[Word], &[Word]); 2] = [(&ap[k..], &bp[..l]), (&ap[..l], &bp[k..])];
         for (u, v) in crosses {
-            sticky |= mul_high_into(x, u, v, &mut cross_memory);
+            sticky |= mul_high_into(x, u, v, None, &mut cross_memory);
             if add::add_same_len_in_place(&mut t[..l + 3], x) {
                 debug_assert_zero!(add::add_word_in_place(&mut t[l + 3..], 1));
             }
@@ -212,9 +245,10 @@ pub(super) fn mul_high_into(t: &mut [Word], ap: &[Word], bp: &[Word], memory: &m
         }
     }
 
-    // Dropped products: the low-low block, and the parts of the cross products that the
-    // recursive calls above never see (ap[..l] * bp[l..k] and ap[l..k] * bp[..l], which span
-    // columns l..n-1). Together they are ap[..l] * bp[..k] and ap[..k] * bp[..l].
+    // Dropped products: the low-low block, and the parts of the cross products
+    // that the recursive calls above never see (ap[..l] * bp[l..k] and
+    // ap[l..k] * bp[..l], which span columns l..n-1). Together they are
+    // ap[..l] * bp[..k] and ap[..k] * bp[..l].
     let nonzero = |words: &[Word]| words.iter().any(|&w| w != 0);
     sticky |= (nonzero(&ap[..l]) && nonzero(&bp[..k])) || (nonzero(&ap[..k]) && nonzero(&bp[..l]));
     // The two accumulator words below the window hold real product columns
@@ -272,6 +306,9 @@ fn mul_high_words(aw: &[Word], bw: &[Word], out_words: usize) -> (UBig, bool) {
     let n = out_words.min(wa.min(wb) + 2);
     debug_assert!(n >= 1 && n < wa + wb);
 
+    let mut buffer = Buffer::allocate(n + 3);
+    buffer.push_zeros(n + 3);
+    let nonzero = |words: &[Word]| words.iter().any(|&w| w != 0);
     let (ap, bp, sticky, square_frame);
     if n <= wa.min(wb) {
         // Square frame: truncate both operands to their top n words. Each
@@ -280,8 +317,7 @@ fn mul_high_words(aw: &[Word], bw: &[Word], out_words: usize) -> (UBig, bool) {
         square_frame = true;
         ap = &aw[wa - n..];
         bp = &bw[wb - n..];
-        sticky = (wa > n && aw[..wa - n].iter().any(|&w| w != 0))
-            || (wb > n && bw[..wb - n].iter().any(|&w| w != 0));
+        sticky = (wa > n && nonzero(&aw[..wa - n])) || (wb > n && nonzero(&bw[..wb - n]));
     } else {
         // Extended window: keep the smaller operand whole and take as many
         // words of the larger one as the window allows. Only the larger
@@ -293,16 +329,13 @@ fn mul_high_words(aw: &[Word], bw: &[Word], out_words: usize) -> (UBig, bool) {
         let (hi_words, lo_words) = (&hi_full[hi_full.len() - hi_len..], lo_full);
         ap = hi_words;
         bp = lo_words;
-        sticky =
-            hi_len < hi_full.len() && hi_full[..hi_full.len() - hi_len].iter().any(|&w| w != 0);
+        sticky = hi_len < hi_full.len() && nonzero(&hi_full[..hi_full.len() - hi_len]);
     }
 
-    let mut buffer = Buffer::allocate(n + 3);
-    buffer.push_zeros(n + 3);
     // The recursive path needs scratch memory; the windowed base case needs none.
     let sticky_core = if square_frame {
         let mut allocation = MemoryAllocation::new(memory_requirement_up_to(n));
-        mul_high_into(&mut buffer, ap, bp, &mut allocation.memory())
+        mul_high_into(&mut buffer, ap, bp, None, &mut allocation.memory())
     } else {
         // Extended window: run the base case directly (correct at any size; the
         // cost is the caller's choice).
@@ -427,6 +460,80 @@ mod tests {
     }
 
     #[test]
+    fn test_mul_high_unbalanced() {
+        for &(wa, wb) in &[(128usize, 40usize), (300, 100), (120, 120), (500, 130)] {
+            let a = pattern_words(wa, 0x1234_5678_9abc_def1);
+            let b = pattern_words(wb, 0x9abc_def0_1234_5679);
+            let n = wb.min(wa).min(100);
+            check_case(&a, &b, n);
+            check_case(&b, &a, n);
+        }
+    }
+
+    #[test]
+    fn test_mul_high_edge_patterns() {
+        // All-ones words: maximal carry chains.
+        let ones = |len: usize| alloc::vec![Word::MAX; len];
+        for n in &[3usize, 12, 40, 96, 97, 130] {
+            check_case(&ones(*n), &ones(*n), *n);
+            check_case(&ones(*n), &ones(*n), *n / 2 + 1);
+        }
+        // Single high bit: sparse products with long zero runs.
+        let mut sparse = alloc::vec![0 as Word; 33];
+        sparse[32] = 1;
+        check_case(&sparse, &sparse, 17);
+        check_case(&sparse, &pattern_words(33, 0x3333_3333_3333_3335), 20);
+
+        // Trailing zero words: the dropped part is exactly zero, so the window
+        // must be exact with a false sticky flag.
+        let mut a = alloc::vec![0 as Word; 7];
+        a[6] = Word::MAX;
+        let mut b = alloc::vec![0 as Word; 7];
+        b[6] = 3;
+        let (v, sticky) = mul_high(&UBig::from_words(&a), &UBig::from_words(&b), 4);
+        assert!(!sticky);
+        let full = UBig::from_words(&a) * UBig::from_words(&b);
+        assert_eq!(v, &full >> (WORD_BITS_USIZE * (7 + 7 - 4)));
+
+        // Window covering the whole product, empty window, zero operands.
+        let small = UBig::from_words(&[1, 2, 3]);
+        let (v, sticky) = mul_high(&small, &small, 8);
+        assert_eq!(v, &small * &small);
+        assert!(!sticky);
+        let (v, sticky) = mul_high(&small, &small, 0);
+        assert_eq!(v, UBig::ZERO);
+        assert!(sticky);
+        let (v, sticky) = mul_high(&UBig::ZERO, &small, 2);
+        assert_eq!(v, UBig::ZERO);
+        assert!(!sticky);
+
+        // Small (inline) operands: the exact double-word fast path, plus the
+        // mixed small/large dispatch.
+        for &(ta, tb) in &CASES {
+            for len_a in 1..=2usize {
+                for len_b in 1..=2usize {
+                    let a = pattern_words(len_a, ta);
+                    let b = pattern_words(len_b, tb);
+                    for n in 1..(len_a + len_b) {
+                        check_case(&a, &b, n);
+                    }
+                    // A window covering the whole product is exact.
+                    let (a_u, b_u) = (UBig::from_words(&a), UBig::from_words(&b));
+                    let (v, sticky) = mul_high(&a_u, &b_u, len_a + len_b);
+                    assert_eq!(v, &a_u * &b_u);
+                    assert!(!sticky);
+                }
+            }
+            let small_words = pattern_words(2, ta);
+            let large_words = pattern_words(10, tb);
+            for n in 1..=4 {
+                check_case(&small_words, &large_words, n);
+                check_case(&large_words, &small_words, n);
+            }
+        }
+    }
+
+    #[test]
     fn test_mul_high_extended_windows() {
         // Windows reaching one and two words beyond the smaller operand: the
         // base case then covers (nearly) full operands. This is the shape the
@@ -478,80 +585,10 @@ mod tests {
                 let a = pattern_words(n, ta);
                 let b = pattern_words(n, tb);
                 check_case(&a, &b, n);
-            }
-        }
-    }
-
-    #[test]
-    fn test_mul_high_unbalanced() {
-        for &(wa, wb) in &[(128usize, 40usize), (300, 100), (120, 120), (500, 130)] {
-            let a = pattern_words(wa, 0x1234_5678_9abc_def1);
-            let b = pattern_words(wb, 0x9abc_def0_1234_5679);
-            let n = wb.min(wa).min(100);
-            check_case(&a, &b, n);
-            check_case(&b, &a, n);
-        }
-    }
-
-    #[test]
-    fn test_mul_high_edge_patterns() {
-        // All-ones words: maximal carry chains.
-        let ones = |len: usize| vec![Word::MAX; len];
-        for n in &[3usize, 12, 40, 96, 97, 130] {
-            check_case(&ones(*n), &ones(*n), *n);
-            check_case(&ones(*n), &ones(*n), *n / 2 + 1);
-        }
-        // Single high bit: sparse products with long zero runs.
-        let mut sparse = vec![0 as Word; 33];
-        sparse[32] = 1;
-        check_case(&sparse, &sparse.clone(), 17);
-        check_case(&sparse, &pattern_words(33, 0x3333_3333_3333_3335), 20);
-
-        // Trailing zero words: the dropped part is exactly zero, so the window
-        // must be exact with a false sticky flag.
-        let mut a = vec![0 as Word; 7];
-        a[6] = Word::MAX;
-        let mut b = vec![0 as Word; 7];
-        b[6] = 3;
-        let (v, sticky) = mul_high(&UBig::from_words(&a), &UBig::from_words(&b), 4);
-        assert!(!sticky);
-        let full = UBig::from_words(&a) * UBig::from_words(&b);
-        assert_eq!(v, &full >> (WORD_BITS_USIZE * (7 + 7 - 4)));
-
-        // Window covering the whole product, empty window, zero operands.
-        let small = UBig::from_words(&[1, 2, 3]);
-        let (v, sticky) = mul_high(&small, &small, 8);
-        assert_eq!(v, &small * &small);
-        assert!(!sticky);
-        let (v, sticky) = mul_high(&small, &small, 0);
-        assert_eq!(v, UBig::ZERO);
-        assert!(sticky);
-        let (v, sticky) = mul_high(&UBig::ZERO, &small, 2);
-        assert_eq!(v, UBig::ZERO);
-        assert!(!sticky);
-
-        // Small (inline) operands: the exact double-word fast path, plus the
-        // mixed small/large dispatch.
-        for &(ta, tb) in &CASES {
-            for len_a in 1..=2usize {
-                for len_b in 1..=2usize {
-                    let a = pattern_words(len_a, ta);
-                    let b = pattern_words(len_b, tb);
-                    for n in 1..(len_a + len_b) {
-                        check_case(&a, &b, n);
-                    }
-                    // A window covering the whole product is exact.
-                    let (a_u, b_u) = (UBig::from_words(&a), UBig::from_words(&b));
-                    let (v, sticky) = mul_high(&a_u, &b_u, len_a + len_b);
-                    assert_eq!(v, &a_u * &b_u);
-                    assert!(!sticky);
-                }
-            }
-            let small_words = pattern_words(2, ta);
-            let large_words = pattern_words(10, tb);
-            for n in 1..=4 {
-                check_case(&small_words, &large_words, n);
-                check_case(&large_words, &small_words, n);
+                // Sub-full windows above the threshold: the operands are
+                // truncated to the window before the recursion runs.
+                check_case(&a, &b, n - 1);
+                check_case(&a, &b, n / 2);
             }
         }
     }
@@ -565,7 +602,7 @@ mod tests {
             let mut buffer = Buffer::allocate(n + 3);
             buffer.push_zeros(n + 3);
             let mut allocation = MemoryAllocation::new(memory_requirement_up_to(n));
-            let _ = mul_high_into(&mut buffer, &a, &b, &mut allocation.memory());
+            let _ = mul_high_into(&mut buffer, &a, &b, None, &mut allocation.memory());
         }
     }
 
@@ -596,7 +633,7 @@ mod tests {
                     let mut t = Buffer::allocate(n + 3);
                     t.push_zeros(n + 3);
                     if recursive {
-                        let _ = mul_high_into(&mut t, &a, &b, &mut allocation.memory());
+                        let _ = mul_high_into(&mut t, &a, &b, None, &mut allocation.memory());
                     } else {
                         let _ = mul_high_basecase(&mut t, &a, &b, n);
                     }
@@ -607,7 +644,7 @@ mod tests {
                     t.push_zeros(n + 3);
                     let start = Instant::now();
                     if recursive {
-                        let _ = mul_high_into(&mut t, &a, &b, &mut allocation.memory());
+                        let _ = mul_high_into(&mut t, &a, &b, None, &mut allocation.memory());
                     } else {
                         let _ = mul_high_basecase(&mut t, &a, &b, n);
                     }

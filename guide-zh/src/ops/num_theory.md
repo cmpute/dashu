@@ -57,6 +57,16 @@ let y = ring.reduce(55443);
 assert_eq!(format!("{}", x - y), "6902 (mod 10000)");
 ```
 
+如果需要反复用同一个模数除较长的被除数（例如构建余数树），可以使用 `new_with_reciprocal`。字长为 64 位时，模数达到 760 个字就会默认预计算倒数，构造时可能需要额外做一次除法。对于长度为 `s` 个字的模数，`%`、`div_rem` 和 `reduce` 每个分块最多可以处理商的 `s - 1` 个字。低于该阈值时，或在使用更短字长的默认配置下，构造过程与 `ConstDivisor::new` 相同。
+
+```rust
+use dashu::integer::{UBig, fast_div::ConstDivisor};
+
+let t = UBig::ONE << 49_152;
+let ring = ConstDivisor::new_with_reciprocal(&t - 3u8);
+assert_eq!(t.sqr() % &ring, UBig::from(9u8));
+```
+
 对于素数模数，`.sqrt()` 返回二次剩余的两个平方根中较小的那个，非剩余则返回 `None`：
 
 ```rust

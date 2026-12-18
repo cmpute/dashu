@@ -53,7 +53,7 @@ pub fn square(b: &mut [Word], a: &[Word], memory: &mut Memory) {
     let (t1, mut memory) = memory.allocate_slice_fill(2 * n3 + 2, 0);
     {
         let t1_short = &mut t1[..2 * n3];
-        sqr::sqr(t1_short, a0, &mut memory);
+        sqr::sqr_below_fft(t1_short, a0, &mut memory);
         carry_c0 += add::add_signed_same_len_in_place(&mut b[..2 * n3], Positive, t1_short);
         carry_c2 += add::add_signed_in_place(&mut b[2 * n3..4 * n3 + 2], Negative, t1_short);
         t1[2 * n3] = mul::mul_word_in_place(t1_short, 3);
@@ -68,7 +68,7 @@ pub fn square(b: &mut [Word], a: &[Word], memory: &mut Memory) {
         a_eval[n3] += mul::add_mul_word_in_place(&mut a_eval[..n3], 4, a2);
         // V(2) = sqr(a_eval), accumulate into t1.
         let (v2, mut mem) = memory.allocate_slice_fill(2 * (n3 + 1), 0);
-        sqr::sqr(v2, a_eval, &mut mem);
+        sqr::sqr_below_fft(v2, a_eval, &mut mem);
         debug_assert_zero!(add::add_signed_same_len_in_place(t1, Positive, v2));
     }
 
@@ -78,7 +78,7 @@ pub fn square(b: &mut [Word], a: &[Word], memory: &mut Memory) {
     {
         let (c_eval, mut memory) = memory.allocate_slice_fill(2 * n3 + 2, 0);
         let c_short = &mut c_eval[..2 * n3_short];
-        sqr::sqr(c_short, a2, &mut memory);
+        sqr::sqr_below_fft(c_short, a2, &mut memory);
         carry_c2 += add::add_signed_in_place(&mut b[2 * n3..4 * n3 + 2], Negative, c_short);
         carry += add::add_signed_same_len_in_place(&mut b[4 * n3..], Positive, c_short);
         c_eval[2 * n3_short] = mul::mul_word_in_place(c_short, 12);
@@ -96,7 +96,7 @@ pub fn square(b: &mut [Word], a: &[Word], memory: &mut Memory) {
         // c_1 += V(1).
         a_eval.copy_from_slice(a02);
         a_eval[n3] += Word::from(add::add_same_len_in_place(&mut a_eval[..n3], a1));
-        sqr::sqr(t2, a_eval, &mut memory);
+        sqr::sqr_below_fft(t2, a_eval, &mut memory);
         carry_c1 += add::add_signed_in_place(&mut b[n3..3 * n3 + 2], Positive, t2);
 
         // V(−1) = sqr(|a02 − a1|).
@@ -114,7 +114,7 @@ pub fn square(b: &mut [Word], a: &[Word], memory: &mut Memory) {
 
     // V(−1) result into c_eval, then add to t2 and 2· to t1.
     let (c_eval, mut memory) = memory.allocate_slice_fill(2 * (n3 + 1), 0);
-    sqr::sqr(c_eval, a_eval, &mut memory);
+    sqr::sqr_below_fft(c_eval, a_eval, &mut memory);
 
     // t2 += V(−1),   t1 += 2·V(−1).   Both always Positive.
     // Now: t1 = 3·V(0) + 2·V(−1) + V(2) − 12·V(∞),

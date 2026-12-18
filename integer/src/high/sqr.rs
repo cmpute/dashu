@@ -106,7 +106,7 @@ fn sqr_high_into(t: &mut [Word], ap: &[Word], memory: &mut Memory) -> bool {
     {
         // The window-reaching cross term, doubled (2 * ap[k..] * ap[..l]).
         let (x, mut cross_memory) = memory.allocate_slice_fill::<Word>(l + 3, 0);
-        sticky |= super::mul::mul_high_into(x, &ap[k..], &ap[..l], &mut cross_memory);
+        sticky |= super::mul::mul_high_into(x, &ap[k..], &ap[..l], None, &mut cross_memory);
         for _ in 0..2 {
             if add::add_same_len_in_place(&mut t[..l + 3], x) {
                 debug_assert_zero!(add::add_word_in_place(&mut t[l + 3..], 1));

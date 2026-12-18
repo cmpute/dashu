@@ -6,71 +6,44 @@
 
 #![cfg(feature = "tuning")]
 
+mod helpers;
+
 use dashu_int::{
-    high::{mul_high, sqr_high},
+    fast_div::ConstDivisor,
+    high::{mul_high, mul_low, sqr_high},
+    monty::MontgomeryRepr,
     UBig, Word,
 };
+use helpers::{operands, product, square, with_env, WORD_BITS};
 
-const WORD_BITS: usize = Word::BITS as usize;
-
-/// Every threshold variable read by the multiplication, squaring and short product kernels.
-const VARS: [&str; 13] = [
+/// Every threshold variable read by the multiplication, squaring, short product,
+/// Montgomery reduction and constant-divisor preparation kernels.
+/// The FMA-NTT variables are only read with the `fma-ntt` feature on a target with a
+/// fused `mul_add`, and `DASHU_THRESHOLD_SS_NTT` only where the SS engine is the transform
+/// tier's; setting a variable is harmless (it goes unread) when its engine is not built.
+const VARS: [&str; 21] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
     "DASHU_THRESHOLD_TOOM4_MUL",
-    "DASHU_THRESHOLD_NTT_MUL",
-    "DASHU_THRESHOLD_NTT_ASYM_MIN",
-    "DASHU_THRESHOLD_NTT_ASYM_RATIO",
+    "DASHU_THRESHOLD_SS_NTT",
+    "DASHU_THRESHOLD_FMA_NTT_MUL",
+    "DASHU_THRESHOLD_FMA_NTT_CHUNKED",
+    "DASHU_THRESHOLD_FMA_NTT_BALANCED",
+    "DASHU_THRESHOLD_FMA_NTT_THREE_PRIME",
+    "DASHU_THRESHOLD_FMA_NTT_FOUR_PRIME",
+    "DASHU_THRESHOLD_FMA_NTT_EIGHT_PRIME",
+    "DASHU_THRESHOLD_FMA_NTT_EIGHT_PRIME_BAND",
     "DASHU_THRESHOLD_SIMPLE_SQR",
     "DASHU_THRESHOLD_KARATSUBA_SQR",
     "DASHU_THRESHOLD_TOOM4_SQR",
-    "DASHU_THRESHOLD_NTT_SQR",
+    "DASHU_THRESHOLD_FMA_NTT_SQR",
     "DASHU_THRESHOLD_MULHIGH_SIMPLE",
     "DASHU_THRESHOLD_SQRHIGH_SIMPLE",
+    "DASHU_THRESHOLD_MUL_LOW_SIMPLE",
+    "DASHU_THRESHOLD_REDC_MUL_LOW",
+    "DASHU_THRESHOLD_BARRETT_PREPARE",
 ];
-
-fn with_env<T>(vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
-    for (name, value) in vars {
-        std::env::set_var(name, value);
-    }
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-    for (name, _) in vars {
-        std::env::remove_var(name);
-    }
-    match result {
-        Ok(v) => v,
-        Err(e) => {
-            let message = e
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| e.downcast_ref::<&str>().copied())
-                .unwrap_or_default();
-            panic!("panicked with {:?}: {}", vars, message)
-        }
-    }
-}
-
-/// `2^(p words) - 1` and `2^(q words) - 3`
-fn operands(p: usize, q: usize) -> (UBig, UBig) {
-    (
-        (UBig::ONE << (WORD_BITS * p)) - UBig::ONE,
-        (UBig::ONE << (WORD_BITS * q)) - UBig::from(3u8),
-    )
-}
-
-/// `(2^P - 1)(2^Q - 3) = 2^(P+Q) - 3*2^P - 2^Q + 3`, with no multiplication involved.
-fn product(p: usize, q: usize) -> UBig {
-    (UBig::ONE << (WORD_BITS * (p + q)))
-        - (UBig::from(3u8) << (WORD_BITS * p))
-        - (UBig::ONE << (WORD_BITS * q))
-        + UBig::from(3u8)
-}
-
-/// `(2^P - 1)^2 = 2^(2P) - 2^(P+1) + 1`
-fn square(p: usize) -> UBig {
-    (UBig::ONE << (2 * WORD_BITS * p)) - (UBig::ONE << (WORD_BITS * p + 1)) + UBig::ONE
-}
 
 fn check_products(shapes: &[(usize, usize)]) {
     for &(p, q) in shapes {
@@ -118,6 +91,81 @@ fn check_high_products(lens: &[usize]) {
     }
 }
 
+/// A number of `words` words from a deterministic walk seeded with `seed`,
+/// with a nonzero top word: an arbitrary limb pattern for the formatter.
+fn pattern_number(words: usize, seed: u64) -> UBig {
+    let mut x = seed | 1;
+    let limbs: Vec<Word> = (0..words)
+        .map(|i| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            if i + 1 == words && x as Word == 0 {
+                1
+            } else {
+                x as Word
+            }
+        })
+        .collect();
+    UBig::from_words(&limbs)
+}
+
+/// The radix formatter's reciprocal splits under any override: the numbers
+/// must still format exactly as their parse reads them back.
+fn check_radix_round_trips(words_list: &[usize]) {
+    for &words in words_list {
+        let (a, b) = operands(words, words / 2);
+        for x in [&a + &b, (&a << WORD_BITS) - &b] {
+            assert_eq!(x.to_string().parse::<UBig>().unwrap(), x, "{words} words");
+            let text = x.in_radix(36).to_string();
+            assert_eq!(UBig::from_str_radix(&text, 36).unwrap(), x);
+        }
+        for seed in 1..=4u64 {
+            let x = pattern_number(words, seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            assert_eq!(x.to_string().parse::<UBig>().unwrap(), x, "{words} words");
+        }
+    }
+}
+
+/// The documented contract of `mul_low`: the low window of the product, exactly,
+/// with the sticky flag reporting anything above it. Exercises both of its
+/// kernels (the windowed sweep and the full-product fallback).
+fn check_mul_low_products(lens: &[usize]) {
+    for &len in lens {
+        let a = (UBig::ONE << (WORD_BITS * len)) - UBig::ONE;
+        let b = (UBig::ONE << (WORD_BITS * len - 1)) + UBig::from(12345u32);
+        for n in (1..=len).filter(|&n| n <= 3 || n + 2 >= len || n == len / 2) {
+            let mask = (UBig::ONE << (WORD_BITS * n)) - UBig::ONE;
+            for (x, y) in [(&a, &b), (&a, &a), (&b, &b)] {
+                let full = x * y;
+                let (v, sticky) = mul_low(x, y, n);
+                assert_eq!(v, &full & &mask, "len = {}, n = {}", len, n);
+                assert_eq!(sticky, full > mask, "len = {}, n = {}", len, n);
+            }
+        }
+    }
+}
+
+/// Montgomery rings around the mul_low-REDC threshold: with the override at `0` (clamped
+/// to the minimum) the two-product reduction runs everywhere, with the maximum the fused
+/// per-limb loop does; both must agree with plain arithmetic.
+fn check_monty_rings(words_list: &[usize]) {
+    for &words in words_list {
+        let m = (UBig::ONE << (WORD_BITS * words)) - UBig::from(9u8);
+        let ring = MontgomeryRepr::new_with_spectra(m.clone());
+        let a = &m - UBig::from(7u8);
+        let b = &m - UBig::from(3u8);
+        let (ma, mb) = (ring.reduce(a.clone()), ring.reduce(b.clone()));
+        assert_eq!((&ma * &mb).residue(), (&a * &b) % &m, "{} words", words);
+        assert_eq!(ma.sqr().residue(), a.sqr() % &m, "{} words", words);
+        assert_eq!(ma.residue(), &a % &m, "{} words", words);
+        // a³ is assembled from the square so the house lint's dedicated operations
+        // stay applicable (the operands here are deliberately distinct values).
+        let a2 = a.sqr();
+        assert_eq!(ma.pow(&UBig::from(3u8)).residue(), (&a2 * &a) % &m, "{} words", words);
+    }
+}
+
 #[test]
 fn test_threshold_overrides_never_fail() {
     // the Toom-4x2 kernel entered below its minimum length
@@ -147,12 +195,61 @@ fn test_threshold_overrides_never_fail() {
         check_products(&[(1924, 500), (1100, 1100), (1500, 300)])
     });
     // the transform kernel below the Toom-4 threshold
-    with_env(&[("DASHU_THRESHOLD_NTT_MUL", "100")], || {
+    with_env(&[("DASHU_THRESHOLD_SS_NTT", "100")], || {
         check_products(&[(300, 200), (150, 150)])
     });
-    with_env(&[("DASHU_THRESHOLD_NTT_ASYM_RATIO", "18446744073709551615")], || {
-        check_products(&[(2600, 2600)])
-    });
+    // the FMA-NTT backend entered with tuned-down thresholds (the balanced
+    // and squaring values clamp to the defaults): products above the
+    // Toom-4x2 band (2.5:1 to 3:1) with a moderately-filled transform, and
+    // balanced near-full-transform products. The ladder below and the band
+    // stay untouched. (Without a fused-`mul_add` target the backend compiles
+    // out and these overrides have no reader, so the gate mirrors the
+    // engine's.)
+    #[cfg(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )
+    ))]
+    with_env(
+        &[
+            ("DASHU_THRESHOLD_FMA_NTT_MUL", "10"),
+            ("DASHU_THRESHOLD_FMA_NTT_BALANCED", "10"),
+            ("DASHU_THRESHOLD_FMA_NTT_SQR", "10"),
+        ],
+        || {
+            check_products(&[
+                (1400, 1400),
+                (2999, 1000),
+                (4197, 1400),
+                (5399, 1800),
+                (1500, 700),
+                (3001, 1000),
+            ]);
+            check_squares(&[1400, 2800]);
+        },
+    );
+    // The three-prime window: with the floor at zero its shapes route to
+    // the whole-word pipeline (where the window predicate admits them),
+    // with it at the maximum they return to the Toom ladder — both must
+    // produce the exact products. 12300^2 sits inside the measured window
+    // (the two-prime planner declines it); 11000^2 keeps the two-prime
+    // engine either way.
+    #[cfg(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        )
+    ))]
+    {
+        for value in ["0", "18446744073709551615"] {
+            with_env(&[("DASHU_THRESHOLD_FMA_NTT_THREE_PRIME", value)], || {
+                check_products(&[(13000, 13000), (12300, 12300), (11000, 11000)]);
+            });
+        }
+    }
 
     // the short products split windows that are too short
     for value in ["0", "1", "2", "3", "5"] {
@@ -163,6 +260,75 @@ fn test_threshold_overrides_never_fail() {
             ],
             || check_high_products(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 17, 33, 40]),
         );
+    }
+
+    // the mul_low low windows switch between sweep and full product
+    for value in ["0", "4", "5", "10000000"] {
+        with_env(&[("DASHU_THRESHOLD_MUL_LOW_SIMPLE", value)], || {
+            check_mul_low_products(&[3, 5, 9, 17, 40])
+        });
+    }
+
+    // the Montgomery reduction switches between the fused per-limb loop and the
+    // mul_low-based two-product reduction
+    for value in ["0", "3", "4", "5", "41", "10000000"] {
+        with_env(&[("DASHU_THRESHOLD_REDC_MUL_LOW", value)], || {
+            check_monty_rings(&[3, 4, 5, 12, 40, 130])
+        });
+    }
+
+    // the formatter's reciprocal splits: off, at the engine's minimum (clamped up
+    // from below it), the default, and past every power of the radix
+    for value in ["0", "1", "9", "18446744073709551615"] {
+        with_env(&[("DASHU_THRESHOLD_BARRETT_SPLIT", value)], || {
+            check_radix_round_trips(&[70, 130, 300]);
+        });
+    }
+    // the floor at the engine's minimum over sizes from one power of the
+    // radix up: every power the chunks are divided by, the top one of a
+    // single chunk included, gets a reciprocal from the 16-word one up
+    with_env(&[("DASHU_THRESHOLD_BARRETT_SPLIT", "1")], || {
+        check_radix_round_trips(&[70, 100, 130, 260, 300, 520, 1030, 8300]);
+    });
+
+    // the const divisor's prepared reciprocal switches engines by divisor
+    // length: the override pins every prepared divisor to the quotient-sized
+    // engine (`1`), to the plain kernels (`0` or past every length), or
+    // leaves the calibrated split — all must agree with plain division
+    for value in ["0", "1", "760", "18446744073709551615"] {
+        with_env(&[("DASHU_THRESHOLD_BARRETT_PREPARE", value)], || {
+            let small = ConstDivisor::new_with_reciprocal(pattern_number(300, 0x1a2b));
+            let large = ConstDivisor::new_with_reciprocal(pattern_number(2000, 0x3c4d));
+            for ring in [&small, &large] {
+                let d = ring.value();
+                for words in [305usize, 600, 4001, 9000] {
+                    let x = pattern_number(words, 0x5e7f_0001 ^ words as u64);
+                    assert_eq!(&x % ring, &x % &d, "{words} words, {value}");
+                    assert_eq!(&x / ring, &x / &d, "{words} words, {value}");
+                }
+            }
+        });
+    }
+
+    // The SS ring used to fold the dividend must match the one used for
+    // the product, even if the preferred transform changes after preparation.
+    if WORD_BITS == 64 {
+        use dashu_int::ops::DivRem;
+        let d = (UBig::ONE << (760 * WORD_BITS - 1)) + 1u8;
+        let shift = 300 * WORD_BITS + 1;
+        let x = &d << shift;
+        // K = 128 gives 768 words, K = 512 would round up to 1024.
+        // The wide fixed setting also leaves more than a ring of padding.
+        for (prepare, execute) in [("7,1", "9,1"), ("7,401", "7,401")] {
+            let divisor = with_env(&[("DASHU_SS_FORCE", prepare)], || {
+                ConstDivisor::new_with_reciprocal(d.clone())
+            });
+            with_env(&[("DASHU_SS_FORCE", execute)], || {
+                let (q, r) = (&x).div_rem(&divisor);
+                assert_eq!(q, UBig::ONE << shift);
+                assert_eq!(r, UBig::ZERO);
+            });
+        }
     }
 
     // every threshold at once, over shapes around the minimum lengths of the kernels
@@ -192,6 +358,7 @@ fn test_threshold_overrides_never_fail() {
             check_products(&shapes);
             check_squares(&lens);
             check_high_products(&[3, 9, 17, 40]);
+            check_monty_rings(&[3, 4, 12, 40]);
         });
     }
 }

@@ -135,6 +135,8 @@ where
     fn to_le_bytes(self) -> Self::ByteRepr;
     fn from_le_bytes(repr: Self::ByteRepr) -> Self;
     fn leading_zeros(self) -> u32;
+    fn from_word_truncated(w: Word) -> Self;
+    fn from_dword_truncated(dw: DoubleWord) -> Self;
 }
 
 pub trait PrimitiveSigned
@@ -149,6 +151,7 @@ where
 
     fn to_sign_magnitude(self) -> (Sign, Self::Unsigned);
     fn try_from_sign_magnitude(sign: Sign, mag: Self::Unsigned) -> Result<Self, ConversionError>;
+    fn from_sign_magnitude_wrapping(sign: Sign, mag: Self::Unsigned) -> Self;
 }
 
 macro_rules! impl_primitive_unsigned {
@@ -169,6 +172,16 @@ macro_rules! impl_primitive_unsigned {
             #[inline]
             fn leading_zeros(self) -> u32 {
                 self.leading_zeros()
+            }
+
+            #[inline]
+            fn from_word_truncated(w: Word) -> Self {
+                w as $t
+            }
+
+            #[inline]
+            fn from_dword_truncated(dw: DoubleWord) -> Self {
+                dw as $t
             }
         }
     };
@@ -203,6 +216,14 @@ macro_rules! impl_primitive_signed {
                             Err(ConversionError::OutOfBounds)
                         }
                     }
+                }
+            }
+
+            #[inline]
+            fn from_sign_magnitude_wrapping(sign: Sign, mag: Self::Unsigned) -> Self {
+                match sign {
+                    Positive => mag as $t,
+                    Negative => mag.wrapping_neg() as $t,
                 }
             }
         }

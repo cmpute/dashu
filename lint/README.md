@@ -1,4 +1,4 @@
-# dashu-lints
+# dashu-lints 🌳
 
 Development-only [Dylint](https://github.com/trailofbits/dylint) lints for Dashu.
 This standalone crate has its own workspace and pinned nightly; the published core crates

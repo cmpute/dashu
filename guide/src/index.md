@@ -2,7 +2,7 @@
   <img src="./assets/dashu-banner.png" alt="dashu">
 </p>
 
-# The user guide for `dashu`
+# The user guide for `dashu` 🌳
 
 [English](https://zyxin.xyz/dashu/) | [简体中文](https://zyxin.xyz/dashu-zh/)
 

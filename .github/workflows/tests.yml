@@ -10,6 +10,12 @@ on:
 
 name: Tests
 
+# Every test job runs the optimized build with the full assertion set
+# (`debug-assertions` + `overflow-checks`): release-speed execution while
+# kernel invariants, arithmetic overflow and bounds checks still panic.
+# The plain `Test (release)` job additionally covers the shipping
+# configuration users run (no assertions).
+
 jobs:
   test:
     name: Test
@@ -36,7 +42,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-      - run: cargo test --all-features --workspace --exclude dashu-python --no-fail-fast
+      - run: cargo test --profile release-fast --all-features --workspace --exclude dashu-python --no-fail-fast
+
+  test-x86_64-fma:
+    name: Test x86_64 (fma)
+    runs-on: ubuntu-latest
+    env:
+      RUST_BACKTRACE: 1
+      RUSTFLAGS: -D warnings -C target-feature=+fma
+      PROPTEST_CASES: 256
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      # The FMA-NTT engine compiles only where the target has a fused
+      # f64 fma (see `mul::transform`); this job keeps its x86 fused path
+      # tested — the plain x86_64 job compiles it out.
+      - run: cargo test --profile release-fast --all-features --workspace --exclude dashu-python --no-fail-fast
 
   test-x86:
     name: Test x86
@@ -53,7 +76,7 @@ jobs:
       - run: |
           sudo apt update
           sudo apt install gcc-multilib
-      - run: cargo test --target i686-unknown-linux-gnu --workspace --exclude dashu-python
+      - run: cargo test --profile release-fast --target i686-unknown-linux-gnu --workspace --exclude dashu-python
 
   test-x86_64:
     name: Test x86_64
@@ -67,7 +90,7 @@ jobs:
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-gnu
-      - run: cargo test --target x86_64-unknown-linux-gnu --workspace --exclude dashu-python
+      - run: cargo test --profile release-fast --target x86_64-unknown-linux-gnu --workspace --exclude dashu-python
 
   test-no-std:
     name: Test no-std
@@ -79,11 +102,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-      - run: cargo test --no-default-features --features rand --workspace --exclude dashu-python
+      - run: cargo test --profile release-fast --no-default-features --features rand --workspace --exclude dashu-python
 
-  # Optimized builds can hide / expose different behavior than the debug builds the other jobs run
-  # (e.g. `debug_assert!` compiled out, arithmetic overflow wrapping, LLVM-level UB). Run the suite
-  # in release mode once per commit so release-only regressions are caught in CI, not after publish.
+  # The shipping configuration users actually run: optimized with no
+  # assertions. Every other test job above runs optimized *with* the full
+  # assertion set (`debug-assertions` + `overflow-checks`), so this job's
+  # role is to catch regressions that only appear when those checks are
+  # compiled out (and their codegen overhead removed).
   test-release:
     name: Test (release)
     runs-on: ubuntu-latest
@@ -118,6 +143,12 @@ jobs:
           toolchain: stable
           components: clippy
       - name: Clippy (default / 64-bit Word)
+        run: cargo clippy --all-features --all-targets --workspace --exclude dashu-python -- -D warnings
+      # x86_64 has no fused fma by default, so the FMA-NTT backend is
+      # compiled out of the runs above; this one compiles it in.
+      - name: Clippy (x86_64 +fma, compiles the FMA-NTT backend)
+        env:
+          RUSTFLAGS: -C target-feature=+fma
         run: cargo clippy --all-features --all-targets --workspace --exclude dashu-python -- -D warnings
       - name: Clippy (32-bit Word)
         env:

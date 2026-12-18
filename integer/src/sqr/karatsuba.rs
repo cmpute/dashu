@@ -54,7 +54,7 @@ pub fn square(b: &mut [Word], a: &[Word], memory: &mut Memory) {
     {
         // P0 = sqr(a_lo)
         let (p0, mut mem) = memory.allocate_slice_fill::<Word>(2 * mid, 0);
-        sqr::sqr(p0, a_lo, &mut mem);
+        sqr::sqr_below_fft(p0, a_lo, &mut mem);
         carry_c0 += add::add_signed_same_len_in_place(&mut b[..2 * mid], Positive, p0);
         carry_c1 += add::add_signed_same_len_in_place(&mut b[mid..3 * mid], Positive, p0);
     }
@@ -62,7 +62,7 @@ pub fn square(b: &mut [Word], a: &[Word], memory: &mut Memory) {
         // P2 = sqr(a_hi)
         let p2_len = 2 * (n - mid);
         let (p2, mut mem) = memory.allocate_slice_fill::<Word>(p2_len, 0);
-        sqr::sqr(p2, a_hi, &mut mem);
+        sqr::sqr_below_fft(p2, a_hi, &mut mem);
         carry += add::add_signed_same_len_in_place(&mut b[2 * mid..], Positive, p2);
         carry_c1 += add::add_signed_in_place(&mut b[mid..3 * mid], Positive, p2);
     }
@@ -77,7 +77,7 @@ pub fn square(b: &mut [Word], a: &[Word], memory: &mut Memory) {
             debug_assert_zero!(add::sub_in_place(diff, a_lo));
         }
         let (diff_sq, mut mem) = mem.allocate_slice_fill::<Word>(2 * mid, 0);
-        sqr::sqr(diff_sq, diff, &mut mem);
+        sqr::sqr_below_fft(diff_sq, diff, &mut mem);
         // c[mid..3*mid] -= diff_sq  (always subtract, diff_sq is non-negative)
         carry_c1 += add::add_signed_same_len_in_place(&mut b[mid..3 * mid], Negative, diff_sq);
     }

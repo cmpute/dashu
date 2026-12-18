@@ -2,8 +2,8 @@
 
 use crate::{
     helper_macros::{
-        forward_ibig_binop_to_repr, forward_ibig_ubig_binop_to_repr, forward_ubig_binop_to_repr,
-        forward_ubig_ibig_binop_to_repr,
+        debug_assert_zero, forward_ibig_binop_to_repr, forward_ibig_ubig_binop_to_repr,
+        forward_ubig_binop_to_repr, forward_ubig_ibig_binop_to_repr,
     },
     ibig::IBig,
     ubig::UBig,
@@ -317,8 +317,7 @@ mod repr {
                 *residue.last_mut().unwrap() = add::add_in_place(residue, &g) as Word;
             }
             Sign::Positive => {
-                let overflow = add::sub_in_place(residue, &g);
-                debug_assert!(!overflow);
+                debug_assert_zero!(add::sub_in_place(residue, &g));
             }
         };
 

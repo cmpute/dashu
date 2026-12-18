@@ -1,4 +1,4 @@
-# dashu
+# dashu 🌳
 
 [English](README.md) | [简体中文](README-zh.md)
 
@@ -7,7 +7,7 @@
 [![Crate](https://img.shields.io/crates/v/dashu.svg)](https://crates.io/crates/dashu)
 [![Docs](https://docs.rs/dashu/badge.svg)](https://docs.rs/dashu)
 [![Tests](https://github.com/cmpute/dashu/actions/workflows/tests.yml/badge.svg)](https://github.com/cmpute/dashu/actions)
-[![MSRV 1.68](https://img.shields.io/badge/rustc-1.68%2B-informational.svg)](#dashu)
+[![MSRV 1.68](https://img.shields.io/badge/rustc-1.68%2B-informational.svg)](#dashu-)
 [![License](https://img.shields.io/crates/l/dashu)](#license)
 [![Book](https://img.shields.io/badge/book-user_guide-yellow.svg)](https://zyxin.xyz/dashu/)
 
@@ -16,7 +16,9 @@ A library set of arbitrary precision numbers (aka. big numbers) for mathematics 
 - Focus on ergonomics & readability, and then efficiency.
 - Optimized speed and memory usage.
 - Current MSRV is 1.68. The MSRV covers the default build (no optional features); optional
-  features may require a newer Rust version (e.g. `rkyv_v08` needs Rust ≥ 1.81).
+  features may require a newer Rust version (e.g. `rkyv_v08` needs Rust ≥ 1.81, and `fma-ntt`
+  needs Rust ≥ 1.90 plus a target whose `f64::mul_add` is genuinely fused — x86 with the `fma`
+  target feature or aarch64 NEON; on other targets the feature is a no-op).
 
 ## Sub-crates
 

@@ -1,5 +1,138 @@
 # Changelog
 
+## Unreleased
+
+### Add
+- `ConstDivisor::sqrt_plan()` and `MontgomeryRepr::sqrt_plan()`: a `SqrtPlan` holding the part
+  of the modular square root that depends on the modulus only, for many roots under one
+  modulus. Its `sqrt` answers exactly as `Reduced::sqrt` and `Montgomery::sqrt` do (the smaller
+  of a verified root and its negation, or `None`), but raises each element to one power. For a
+  prime `p ≡ 1 (mod 8)` the quadratic non-residue and its power `z^q` are computed once instead
+  of for every element, and the Tonelli–Shanks ladder gets by without the power `x^q`: three
+  powers per element become one. For `p ≡ 5 (mod 8)` a root of −1 is shared, so the second
+  candidate costs a multiplication instead of a power: two become one. The plan costs one power
+  to build (none for `p ≡ 3 (mod 4)`), which the first element repays for `p ≡ 1 (mod 8)` and
+  the second for `p ≡ 5 (mod 8)`; it borrows the ring and is `Send + Sync`. Per element for
+  `p ≡ 1 (mod 8)` on a Ryzen 5 7535U, before → after: at 1024 bits 0.95 ms → 0.32 ms
+  (Montgomery) and 1.36 ms → 0.47 ms (Barrett); at 4096 bits 48.6 ms → 16.2 ms and
+  56.7 ms → 19.0 ms. ([#151])
+
+[#151]: https://github.com/cmpute/dashu/issues/151
+
+## 0.6.4
+
+### Add
+- Experimental `fma-ntt` feature: a SIMD multiplication and squaring backend for 64-bit words.
+  It runs number-theoretic transforms over Proth primes near 2^50 with the modular arithmetic
+  performed exactly on `f64` lanes (fused multiply-add, eight lanes at a time). Each
+  multiplication is planned over two, three, four or eight primes (digit widths of 40–45, 64,
+  92 and 192 bits) with transform lengths of `2^k` or `3·2^k`, squarings run the two-prime
+  pipeline, and heavily unbalanced products are chunked against the short operand's prepared
+  spectrum. Measured shape windows and a cost model pick the pipeline. Where the backend is
+  built it owns the transform tier; its thresholds are tunable under the `tuning` feature
+  (`DASHU_THRESHOLD_FMA_NTT_MUL`, `_BALANCED`, `_SQR`, `_CHUNKED`, `_THREE_PRIME`,
+  `_FOUR_PRIME`, `_EIGHT_PRIME`, `_EIGHT_PRIME_BAND`). The feature requires Rust ≥ 1.90 (its
+  `wide` dependency is pinned to exactly 1.8.0, so a downstream crate needing another `wide`
+  1.x version will conflict) and takes effect only on targets whose `f64::mul_add` is genuinely
+  fused — x86 with the `fma` feature (e.g. `-C target-cpu=native`) and aarch64 (NEON);
+  elsewhere it is a no-op and every product runs the existing dispatch. Measured end to end on
+  Apple M1 (NEON): products above the Toom-4x2 band with a moderately-filled transform run
+  24–40% faster than the chunked Toom-4 tier from 700 words of the smaller operand, balanced
+  products from 1300 words and squares from 1340 words 17–34% faster than the Toom-4 ladder,
+  and heavily unbalanced shapes 3–68% faster (19 of 20 measured shapes). On AMD Ryzen 5 7535U
+  (AVX2) the eight-prime pipeline is 7–34% faster than the two-, three- and four-prime
+  pipelines and 34–75% than the Toom-4 ladder, and the balanced shapes past the two-prime
+  capacity run 2.2–4× faster than the ladder that took them before.
+- Schönhage–Strassen FFT multiplication backend: exact products through a negacyclic
+  convolution over `Z/(2^N+1)` whose butterflies perform no multiplications (shifts, additions
+  and subtractions only). It is the transform tier's engine wherever the FMA-NTT is not built
+  (32-bit words, targets without a fused multiply-add, builds without the `fma-ntt` feature;
+  compiled out on 16-bit words): every product whose smaller operand is at least 2500 words
+  routes to it. Balanced shapes run in one transform; heavily unbalanced ones (long operand at
+  least 3× the short one) multiply the long operand in chunks against the short operand's
+  prepared spectrum, so the transform work over it is linear in its length. Transform length
+  and residue width are chosen per shape by a fitted cost model, and the transform levels run
+  in a cache-blocked order. It is 1.6–2.4× faster than the modular transform it replaces
+  across its balanced band and 1.9–2.1× faster than chunked Toom-4 in the unbalanced band.
+  Tuning knobs (under the `tuning` feature): `DASHU_THRESHOLD_SS_NTT` for the threshold,
+  `DASHU_SS_FORCE` to pin the transform parameters for calibration sweeps.
+- `ConstDivisor::new_with_reciprocal(n)`: like `new`, but a multi-word divisor of at least 760
+  words (with 64-bit words; `DASHU_THRESHOLD_BARRETT_PREPARE` under the `tuning` feature)
+  additionally stores a truncated reciprocal of the divisor. `%`, `div_rem` and `reduce` by it
+  are substantially faster whenever the dividend is longer than the divisor (batch trial
+  division, remainder trees, ECPP-style primality proving): the quotient is produced one block
+  at a time through a fixed chain of multiplications instead of the divide-and-conquer
+  recursion. A dividend of twice a 4040-word divisor is reduced in 2.1× less time than by the
+  plain divisor (1.9× at 32 times its length), with a 1520-word divisor in 1.5× and a
+  1010-word divisor in 1.3×. Construction costs one extra regular division (2.5 ms at 4040
+  words), repaid by two to four reductions. Shorter divisors — and every divisor on narrower
+  words, where the threshold is not calibrated — behave exactly as with `ConstDivisor::new`;
+  the results are identical. ([#147])
+- `MontgomeryRepr::new_with_spectra(m)`: like `new`, but a multi-word ring additionally packs
+  the forward spectra of the mul_low-based REDC's two fixed multipliers at construction (about
+  `O(m)` words of memory), so that each reduction transforms only the varying sides (about
+  1.3× faster in the transform band). The spectra are prepared only when the ring's products
+  dispatch to the transform kernels; below that band the request is a no-op.
+- `MontgomeryRepr::lucas_uv(p, q, k)`: `(U_k, V_k, Q^k)` of the Lucas sequence with
+  parameters `P = p`, `Q = q` modulo the ring's modulus, in Montgomery form. A V-chain runs
+  when the discriminant `P² − 4Q` is a unit modulo the modulus, an `(U, V)` ladder otherwise.
+  Single- and double-word rings do not allocate, and multi-word rings make a fixed four
+  allocations regardless of the index. On a Selfridge strong-Lucas corpus it is 1.9–3.0× faster
+  than the value-API ladder from 128 to 4096 bits.
+- `high::mul_low(a, b, out_words)` and `high::sqr_low(a, out_words)`: the **exact** low
+  `out_words` words of `a·b` and of `a²` (dropped terms never influence the kept columns,
+  unlike `mul_high`), with a flag reporting whether any content lies above the window. Below
+  about 256 words of window `mul_low` sweeps the product triangle at about half the cost of a
+  schoolbook multiplication (2.4× at 40 words); above that it falls back to the subquadratic
+  full product of the window-trimmed operands, which is also what `sqr_low` always computes (a
+  windowed square sweep measured break-even at best, so it ships for the exact-window API, not
+  a speedup).
+- `num_modular::ModularSymbols` (`checked_legendre`, `checked_jacobi`, `kronecker`) for `IBig`,
+  with both `&IBig` and `&UBig` moduli.
+
+### Change
+- Formatting in a non-power-of-two radix divides by each power of the radix through a truncated
+  reciprocal prepared once per conversion (for powers of 2000 words and up with 64-bit words,
+  1000 with 32-bit words; `DASHU_THRESHOLD_BARRETT_SPLIT` under the `tuning` feature, `0` to
+  disable), so every quotient block is a fixed chain of multiplications instead of a fresh
+  recursive division. Decimal conversion on a Ryzen 5 7535U, before → after: 8300 words
+  14.1 → 13.2 ms, 33300 words 107 → 86 ms, 266000 words 1786 → 1146 ms, and `fib(10^8)`
+  (20 898 764 digits) 11.12 → 6.35 s (with the `fma-ntt` feature 5.63 → 2.98 s; with 32-bit
+  words 26.0 → 14.2 s). Numbers up to 4100 words (64-bit) are unchanged.
+- Large Montgomery rings (`MontgomeryRepr` with multi-word moduli) reduce with a mul_low-based
+  REDC instead of the quadratic per-limb loop above 640 words (`DASHU_THRESHOLD_REDC_MUL_LOW`
+  under the `tuning` feature): the ring precomputes `-m^{-1} mod 2^(WORD_BITS·s)` by Hensel
+  doubling, and each reduction cancels the low half of the product with one exact low-window
+  multiplication, so it rides the same subquadratic multiplication kernels as the operands.
+  Ring multiplications measure 1.8× faster at 1k words, 2.4× at 2k, 7.5× at 16k and ~37× at
+  64k (4M-bit moduli: 3.48 s → 95 ms; squarings 2.8 s → 81 ms). The scratch budgets grow
+  accordingly, only on the rings whose size selects the route.
+- Decimal `to_string` extracts two digits per division through a pair table in the medium and
+  large paths (1.33× faster at 16 words, 1.19× at 256, 1.07× at 4000), and the schoolbook
+  division's multiply-subtract kernel uses a wrap-around borrow chain (1.16× at 16 words,
+  1.07× at 256).
+- The schoolbook sweep kernels are manually unrolled 8 words per iteration: 10–12% faster per
+  word from their break-even up, so big × small products take 10–11% less time, balanced
+  products 4–6% from 24 words up, and division with 32-word divisors 13% (x86-64, default
+  build).
+- `Rem`, `DivRem` and `DivRemAssign` with primitive divisors on `UBig` and `IBig` dispatch
+  directly to the word and double-word kernels (no intermediate big integers or `TryFrom`
+  checks) with a single-word fast path for inline dividends, and `Repr::drop` is `#[inline]`.
+  `&UBig % u64` with 1–4 words goes from 12.6–32.9 ns to 1.8–16.2 ns.
+
+### Fix
+- `UBig::checked_legendre` returns `None` for `n <= 1` and for even composites `n >= 4` (it
+  underflowed on `n = 0`), and `Some(0)` / `Some(1)` by parity for `n = 2`.
+
+### Remove
+- The modular multi-prime transform backend (three Proth-prime NTTs with CRT reconstruction,
+  the former `mul::ntt`) and its squaring counterpart: the Schönhage–Strassen FFT takes its
+  place as the transform tier's engine wherever the FMA-NTT is not built, and the environment
+  knobs `DASHU_THRESHOLD_NTT_MUL`, `DASHU_THRESHOLD_NTT_SQR`,
+  `DASHU_THRESHOLD_NTT_ASYM_MIN` and `DASHU_THRESHOLD_NTT_ASYM_RATIO` are gone with it.
+
+[#147]: https://github.com/cmpute/dashu/issues/147
+
 ## 0.6.3
 
 ### Change

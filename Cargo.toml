@@ -1,6 +1,6 @@
 [package]
 name = "dashu"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2021"
 authors = ["Jacob Zhong <cmpute@gmail.com>"]
 description = "A pure-Rust library set of arbitrary-precision numbers (big numbers) for math and numerics, a native alternative to GNU GMP + MPFR + MPC. Ergonomics and readability come first, with speed and memory usage optimized enough for real workloads. Full no_std, MSRV 1.68; integers, floats, rationals, and complex numbers with configurable precision and rounding, literal macros, and optional serde, rand, num-traits, rkyv, zeroize."
@@ -57,6 +57,8 @@ num-complex = ["dashu-cmplx/num-complex"]
 rkyv = ["dashu-int/rkyv", "dashu-float/rkyv", "dashu-ratio/rkyv", "dashu-cmplx/rkyv"]
 rkyv_v07 = ["dashu-int/rkyv_v07", "dashu-float/rkyv_v07", "dashu-ratio/rkyv_v07", "dashu-cmplx/rkyv_v07"]
 rkyv_v08 = ["dashu-int/rkyv_v08", "dashu-float/rkyv_v08", "dashu-ratio/rkyv_v08", "dashu-cmplx/rkyv_v08"]
+# SIMD-accelerated FMA-NTT multiplication forwarding (requires Rust >= 1.90, 64-bit words)
+fma-ntt = ["dashu-int/fma-ntt"]
 
 # this feature enables all related features related to decimal crates.
 decimal-extras = ["dashu-float/postgres-types", "dashu-float/diesel"]
@@ -66,8 +68,28 @@ decimal-extras = ["dashu-float/postgres-types", "dashu-float/diesel"]
 # all crates under dashu will have the same major version,
 # but the minor and patch versions can be different.
 dashu-base = { version = "0.6.2", default-features = false, path = "./base" }
-dashu-int = { version = "0.6.3", default-features = false, path = "./integer" }
+dashu-int = { version = "0.6.4", default-features = false, path = "./integer" }
 dashu-float = { version = "0.6.3", default-features = false, path = "./float" }
 dashu-ratio = { version = "0.6.2", default-features = false, path = "./rational", features = ['dashu-float'] }
 dashu-cmplx = { version = "0.6.2", default-features = false, path = "./complex" }
 dashu-macros = { version = "0.6.1", default-features = false, path = "./macros" }
+
+# CI's test jobs run the optimized build through `release-fast` (more
+# parallel codegen units than `release`, cutting compile time); the
+# assertion set they run with comes separately via RUSTFLAGS in the
+# workflow, so the profile only tunes code generation.
+[profile.release-fast]
+inherits = "release"
+opt-level = 2
+codegen-units = 256
+# the full assertion set of the debug profile, executed optimized: this
+# profile is what the CI test matrix runs, and `cargo test --profile
+# release-fast` reproduces it locally without any extra flags
+debug-assertions = true
+overflow-checks = true
+
+# Local `cargo test` iterations: dependencies build optimized while the
+# workspace crates stay fully debuggable (assertions, overflow checks and
+# incremental compilation unchanged).
+[profile.dev.package."*"]
+opt-level = 2
