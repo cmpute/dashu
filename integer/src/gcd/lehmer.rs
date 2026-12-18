@@ -223,34 +223,6 @@ fn highest_dword_normalized(x: &[Word], y: &[Word]) -> (DoubleWord, DoubleWord, 
     (x_hi, y_hi, alignment)
 }
 
-/// Extract the word `x >> shift`, i.e. the bits of `x` at positions
-/// `[shift, shift + WORD_BITS)`. Returns zero if `x` has no bits at or above
-/// `shift`. The caller must guarantee that the true result fits in a single
-/// word.
-#[inline]
-fn shr_to_word(x: &[Word], shift: usize) -> Word {
-    let (word_idx, bit_idx) = (shift / WORD_BITS_USIZE, (shift % WORD_BITS_USIZE) as u32);
-    let lo = match x.get(word_idx) {
-        Some(&w) => w >> bit_idx,
-        None => return 0,
-    };
-    let hi = match x.get(word_idx + 1) {
-        Some(&w) if bit_idx > 0 => w << (WORD_BITS - bit_idx),
-        _ => 0,
-    };
-    lo | hi
-}
-
-/// Extract the double word `x >> shift`, i.e. the bits of `x` at positions
-/// `[shift, shift + 2 * WORD_BITS)`. Returns zero if `x` has no bits at or
-/// above `shift`. The caller must guarantee that the true result fits in a
-/// double word.
-#[inline]
-fn shr_to_dword(x: &[Word], shift: usize) -> DoubleWord {
-    extend_word(shr_to_word(x, shift))
-        | (extend_word(shr_to_word(x, shift + WORD_BITS_USIZE)) << WORD_BITS)
-}
-
 /// Compare two numbers as slices, allowing empty (zero) slices. Unlike
 /// [cmp_in_place], this doesn't require the inputs to be non-zero.
 #[inline]
@@ -446,10 +418,10 @@ pub(crate) fn partial_gcd_in_place(
         // reach the bound.
         let (a, b, c, d) = if x.len() < MIN_DWORD_GUESS_LEN {
             let (x_hi, y_hi, alignment) = highest_word_normalized(x, y);
-            lehmer_guess(x_hi, y_hi, Some(shr_to_word(bound, alignment)))
+            lehmer_guess(x_hi, y_hi, Some(shift::shr_to_word(bound, alignment)))
         } else {
             let (x_hi, y_hi, alignment) = highest_dword_normalized(x, y);
-            lehmer_guess_dword(x_hi, y_hi, Some(shr_to_dword(bound, alignment)))
+            lehmer_guess_dword(x_hi, y_hi, Some(shift::shr_to_dword(bound, alignment)))
         };
 
         if b == 0 {
@@ -753,34 +725,6 @@ mod tests {
         let (x_hi_d, y_hi_d, alignment_d) = highest_dword_normalized(&x3, &x3);
         assert_eq!(alignment_d, 16);
         assert_eq!(x_hi_d, y_hi_d);
-    }
-
-    #[test]
-    fn test_shr_helpers() {
-        // keep the slice within two words, so that the u128 reference value
-        // is portable across 16/32/64-bit word sizes
-        let x = [0x111, 0x9876];
-        let v = u128::from(x[0]) | (u128::from(x[1]) << WORD_BITS);
-
-        assert_eq!(u128::from(shr_to_word(&x, 0)), u128::from(x[0]));
-        assert_eq!(u128::from(shr_to_word(&x, WORD_BITS_USIZE)), u128::from(x[1]));
-        assert_eq!(u128::from(shr_to_word(&x, 4)), (v >> 4) & u128::from(Word::MAX));
-        // funnel across the two words
-        assert_eq!(
-            u128::from(shr_to_word(&x, WORD_BITS_USIZE - 4)),
-            (v >> (WORD_BITS_USIZE - 4)) & u128::from(Word::MAX)
-        );
-        // out of range
-        assert_eq!(shr_to_word(&x, 2 * WORD_BITS_USIZE), 0);
-        assert_eq!(shr_to_word(&[], 0), 0);
-
-        // the dword variant composes the two aligned word extractions
-        let expected_d = extend_word(shr_to_word(&x, 4))
-            | (extend_word(shr_to_word(&x, 4 + WORD_BITS_USIZE)) << WORD_BITS);
-        assert_eq!(shr_to_dword(&x, 4), expected_d);
-        let expected_d0 = extend_word(x[0]) | (extend_word(x[1]) << WORD_BITS);
-        assert_eq!(shr_to_dword(&x, 0), expected_d0);
-        assert_eq!(shr_to_dword(&x, 2 * WORD_BITS_USIZE), 0);
     }
 
     #[test]
