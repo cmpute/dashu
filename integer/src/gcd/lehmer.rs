@@ -110,8 +110,10 @@ fn lehmer_guess(mut xbar: Word, mut ybar: Word, stop: Option<Word>) -> (Word, Wo
 
 /// Get the (aligned) highest bits of x and y with the width of a Word.
 /// If y < x, then y will be padded with leading zeros.
+/// Returns the alignment shift together with the aligned words: the shifted
+/// words are `x >> shift` and `y >> shift` truncated to a Word.
 #[inline]
-fn highest_word_normalized(x: &[Word], y: &[Word]) -> (Word, Word) {
+fn highest_word_normalized(x: &[Word], y: &[Word]) -> (Word, Word, usize) {
     let x_hi2 = highest_dword(x);
     let y_hi2 = match x.len() - y.len() {
         0 => highest_dword(y),
@@ -121,7 +123,8 @@ fn highest_word_normalized(x: &[Word], y: &[Word]) -> (Word, Word) {
     let shift = x_hi2.leading_zeros();
     let (_, x_hi) = split_dword(x_hi2 << shift);
     let (_, y_hi) = split_dword(y_hi2 << shift);
-    (x_hi, y_hi)
+    let alignment = (x.len() - 1) * WORD_BITS_USIZE - shift as usize;
+    (x_hi, y_hi, alignment)
 }
 
 /// Same as [lehmer_guess] but use the highest double word
@@ -197,8 +200,10 @@ fn lehmer_guess_dword(
 
 /// Get the (aligned) highest bits of x and y with the width of a DoubleWord.
 /// If y < x, then y will be padded with leading zeros.
+/// Returns the alignment shift together with the aligned words: the shifted
+/// words are `x >> shift` and `y >> shift` truncated to a DoubleWord.
 #[inline]
-fn highest_dword_normalized(x: &[Word], y: &[Word]) -> (DoubleWord, DoubleWord) {
+fn highest_dword_normalized(x: &[Word], y: &[Word]) -> (DoubleWord, DoubleWord, usize) {
     debug_assert!(x.len() >= 3);
     let (x0, x_lo) = x.split_last().unwrap();
     let x12 = highest_dword(x_lo);
@@ -214,21 +219,8 @@ fn highest_dword_normalized(x: &[Word], y: &[Word]) -> (DoubleWord, DoubleWord) 
     let shift = x0.leading_zeros();
     let x_hi = extend_word(*x0) << (shift + WORD_BITS) | x12 >> (WORD_BITS - shift);
     let y_hi = extend_word(y0) << (shift + WORD_BITS) | y12 >> (WORD_BITS - shift);
-    (x_hi, y_hi)
-}
-
-/// The shift of x so that the result fits exactly in a single Word. This is
-/// the alignment used by [highest_word_normalized].
-#[inline]
-fn normalized_shift_word(x: &[Word]) -> usize {
-    (x.len() - 1) * WORD_BITS_USIZE - x.last().unwrap().leading_zeros() as usize
-}
-
-/// Same as [normalized_shift_word] but for the double word alignment used by
-/// [highest_dword_normalized].
-#[inline]
-fn normalized_shift_dword(x: &[Word]) -> usize {
-    (x.len() - 2) * WORD_BITS_USIZE - x.last().unwrap().leading_zeros() as usize
+    let alignment = (x.len() - 2) * WORD_BITS_USIZE - shift as usize;
+    (x_hi, y_hi, alignment)
 }
 
 /// Extract the word `x >> shift`, i.e. the bits of `x` at positions
@@ -336,10 +328,10 @@ pub(crate) fn gcd_in_place(
     while y.len() > 2 {
         // Guess the coefficients based on the highest words
         let (a, b, c, d) = if x.len() < MIN_DWORD_GUESS_LEN {
-            let (x_hi, y_hi) = highest_word_normalized(x, y);
+            let (x_hi, y_hi, _) = highest_word_normalized(x, y);
             lehmer_guess(x_hi, y_hi, None)
         } else {
-            let (x_hi, y_hi) = highest_dword_normalized(x, y);
+            let (x_hi, y_hi, _) = highest_dword_normalized(x, y);
             lehmer_guess_dword(x_hi, y_hi, None)
         };
 
@@ -453,11 +445,11 @@ pub(crate) fn partial_gcd_in_place(
         // guess stops composing sub-steps before the true remainder can
         // reach the bound.
         let (a, b, c, d) = if x.len() < MIN_DWORD_GUESS_LEN {
-            let (x_hi, y_hi) = highest_word_normalized(x, y);
-            lehmer_guess(x_hi, y_hi, Some(shr_to_word(bound, normalized_shift_word(x))))
+            let (x_hi, y_hi, alignment) = highest_word_normalized(x, y);
+            lehmer_guess(x_hi, y_hi, Some(shr_to_word(bound, alignment)))
         } else {
-            let (x_hi, y_hi) = highest_dword_normalized(x, y);
-            lehmer_guess_dword(x_hi, y_hi, Some(shr_to_dword(bound, normalized_shift_dword(x))))
+            let (x_hi, y_hi, alignment) = highest_dword_normalized(x, y);
+            lehmer_guess_dword(x_hi, y_hi, Some(shr_to_dword(bound, alignment)))
         };
 
         if b == 0 {
@@ -629,10 +621,10 @@ pub fn gcd_ext_in_place(
     while y.len() > 1 {
         // Guess the coefficients based on the highest words
         let (a, b, c, d) = if x.len() < MIN_DWORD_GUESS_LEN {
-            let (x_hi, y_hi) = highest_word_normalized(x, y);
+            let (x_hi, y_hi, _) = highest_word_normalized(x, y);
             lehmer_guess(x_hi, y_hi, None)
         } else {
-            let (x_hi, y_hi) = highest_dword_normalized(x, y);
+            let (x_hi, y_hi, _) = highest_dword_normalized(x, y);
             lehmer_guess_dword(x_hi, y_hi, None)
         };
 
@@ -752,11 +744,15 @@ mod tests {
     use crate::memory::MemoryAllocation;
 
     #[test]
-    fn test_normalized_shift() {
+    fn test_highest_normalized_shift() {
         // the top word 0x89ab has exactly 16 significant bits on any word size
         let x3 = [0x111, 0x222, 0x89ab];
-        assert_eq!(normalized_shift_word(&x3), WORD_BITS_USIZE + 16);
-        assert_eq!(normalized_shift_dword(&x3), 16);
+        let (x_hi, y_hi, alignment) = highest_word_normalized(&x3, &x3);
+        assert_eq!(alignment, WORD_BITS_USIZE + 16);
+        assert_eq!(x_hi, y_hi);
+        let (x_hi_d, y_hi_d, alignment_d) = highest_dword_normalized(&x3, &x3);
+        assert_eq!(alignment_d, 16);
+        assert_eq!(x_hi_d, y_hi_d);
     }
 
     #[test]
