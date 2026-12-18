@@ -55,7 +55,7 @@ forward_ibig_ubig_binop_to_repr!(impl ExtendedGcd, gcd_ext -> (UBig, IBig, IBig)
 fn partial_euclid_checked(a: UBig, b: UBig, bound: &UBig) -> (UBig, UBig) {
     assert!(a > b, "partial_euclid requires a > b");
     assert!(a > *bound, "partial_euclid requires a > bound");
-    let (prev, curr) = repr::partial_euclid_repr(a.into_repr(), b.into_repr(), bound.repr());
+    let (prev, curr) = a.into_repr().partial_euclid(b.into_repr(), &bound.0);
     (UBig(prev), UBig(curr))
 }
 
@@ -291,90 +291,178 @@ mod repr {
         }
     }
 
-    /// Perform the partial Euclidean algorithm, stopping at the first
-    /// adjacent remainder pair `(prev, curr)` of the standard Euclid sequence
-    /// with `curr <= bound`.
-    ///
-    /// The caller must guarantee `lhs > rhs` and `lhs > bound`.
-    pub(super) fn partial_euclid_repr(
-        lhs: TypedRepr,
-        rhs: TypedRepr,
+    /// Shared body for the `PartialEuclid` implementations on two double
+    /// words.
+    fn partial_euclid_dwords(
+        dword0: DoubleWord,
+        dword1: DoubleWord,
+        bound: DoubleWord,
+    ) -> (Repr, Repr) {
+        let (mut x, mut y) = (dword0, dword1);
+        while y > bound {
+            let next = x % y;
+            (x, y) = (y, next);
+        }
+        (Repr::from_dword(x), Repr::from_dword(y))
+    }
+
+    /// Shared body for the `PartialEuclid` implementations on a large number
+    /// with a double-word rhs.
+    fn partial_euclid_large_dword(
+        buffer: Buffer,
+        dword1: DoubleWord,
         bound: TypedReprRef<'_>,
     ) -> (Repr, Repr) {
-        debug_assert!(lhs.as_ref() > rhs.as_ref() && lhs.as_ref() > bound);
-
-        match (lhs, rhs) {
-            (Small(dword0), Small(dword1)) => {
-                let bound = match bound {
-                    RefSmall(dword) => dword,
-                    RefLarge(_) => unreachable!("bound < lhs fits in a double word"),
-                };
-                let (mut x, mut y) = (dword0, dword1);
-                while y > bound {
-                    let r = x % y;
-                    (x, y) = (y, r);
-                }
-                (Repr::from_dword(x), Repr::from_dword(y))
-            }
-            (Large(buffer0), Small(dword1)) => {
-                let bound = match bound {
-                    // a bound above the double word range is above rhs too,
-                    // so the first pair (lhs, rhs) is already the answer
-                    RefLarge(_) => {
-                        return (Repr::from_buffer(buffer0), Repr::from_dword(dword1));
-                    }
-                    RefSmall(dword) => dword,
-                };
+        match bound {
+            // a bound above the double word range is above rhs too, so the
+            // first pair (lhs, rhs) is already the answer
+            RefLarge(_) => (Repr::from_buffer(buffer), Repr::from_dword(dword1)),
+            RefSmall(bound) => {
                 if dword1 <= bound {
                     // the first pair (lhs, rhs) is already the crossing pair
-                    return (Repr::from_buffer(buffer0), Repr::from_dword(dword1));
+                    return (Repr::from_buffer(buffer), Repr::from_dword(dword1));
                 }
                 // one exact step with the large number, then the pair stays
                 // in the double word range (all following values are < rhs)
                 let r = match shrink_dword(dword1) {
-                    Some(word) => extend_word(div::rem_by_word(&buffer0, word)),
-                    None => div::rem_by_dword(&buffer0, dword1),
+                    Some(word) => extend_word(div::rem_by_word(&buffer, word)),
+                    None => div::rem_by_dword(&buffer, dword1),
                 };
-                let (mut x, mut y) = (dword1, r);
-                while y > bound {
-                    let next = x % y;
-                    (x, y) = (y, next);
-                }
-                (Repr::from_dword(x), Repr::from_dword(y))
+                partial_euclid_dwords(dword1, r, bound)
             }
-            (Large(mut lhs), Large(mut rhs)) => {
-                debug_assert!(cmp::cmp_in_place(&lhs, &rhs).is_gt());
-                // spill a small bound into a stack buffer, so that the kernel
-                // can access the bound as a word slice
-                let bound_storage;
-                let bound_words: &[Word] = match bound {
-                    RefLarge(words) => words,
-                    RefSmall(dword) => {
-                        let (lo, hi) = split_dword(dword);
-                        bound_storage = [lo, hi];
-                        &bound_storage[..locate_top_word_plus_one(&bound_storage)]
-                    }
-                };
+        }
+    }
 
-                let mut allocation =
-                    MemoryAllocation::new(gcd::memory_requirement_exact(lhs.len(), rhs.len()));
-                let (prev_len, curr_len, curr_in_rhs) = gcd::partial_gcd_in_place(
-                    &mut lhs,
-                    &mut rhs,
-                    bound_words,
-                    &mut allocation.memory(),
-                );
-                if curr_in_rhs {
-                    rhs.truncate(curr_len);
-                    lhs.truncate(prev_len);
-                    (Repr::from_buffer(lhs), Repr::from_buffer(rhs))
-                } else {
-                    lhs.truncate(curr_len);
-                    rhs.truncate(prev_len);
-                    (Repr::from_buffer(rhs), Repr::from_buffer(lhs))
-                }
+    /// Shared body for the `PartialEuclid` implementations on two large
+    /// numbers.
+    fn partial_euclid_large(
+        mut lhs: Buffer,
+        mut rhs: Buffer,
+        bound: TypedReprRef<'_>,
+    ) -> (Repr, Repr) {
+        debug_assert!(cmp::cmp_in_place(&lhs, &rhs).is_gt());
+        // spill a small bound into a stack buffer, so that the kernel can
+        // access the bound as a word slice
+        let bound_storage;
+        let bound_words: &[Word] = match bound {
+            RefLarge(words) => words,
+            RefSmall(dword) => {
+                let (lo, hi) = split_dword(dword);
+                bound_storage = [lo, hi];
+                &bound_storage[..locate_top_word_plus_one(&bound_storage)]
             }
-            (Small(_), Large(_)) => unreachable!("lhs > rhs is guaranteed by the caller"),
+        };
+
+        let mut allocation =
+            MemoryAllocation::new(gcd::memory_requirement_exact(lhs.len(), rhs.len()));
+        let (prev_len, curr_len, curr_in_rhs) =
+            gcd::partial_gcd_in_place(&mut lhs, &mut rhs, bound_words, &mut allocation.memory());
+        if curr_in_rhs {
+            rhs.truncate(curr_len);
+            lhs.truncate(prev_len);
+            (Repr::from_buffer(lhs), Repr::from_buffer(rhs))
+        } else {
+            lhs.truncate(curr_len);
+            rhs.truncate(prev_len);
+            (Repr::from_buffer(rhs), Repr::from_buffer(lhs))
+        }
+    }
+
+    impl PartialEuclid<TypedRepr> for TypedRepr {
+        type Output = Repr;
+
+        #[inline]
+        fn partial_euclid(self, rhs: TypedRepr, bound: &Repr) -> (Repr, Repr) {
+            let bound = bound.as_typed();
+            match (self, rhs) {
+                (Small(dword0), Small(dword1)) => {
+                    let bound = match bound {
+                        RefSmall(dword) => dword,
+                        RefLarge(_) => unreachable!("bound < lhs fits in a double word"),
+                    };
+                    partial_euclid_dwords(dword0, dword1, bound)
+                }
+                (Large(buffer0), Small(dword1)) => {
+                    partial_euclid_large_dword(buffer0, dword1, bound)
+                }
+                (Large(buffer0), Large(buffer1)) => partial_euclid_large(buffer0, buffer1, bound),
+                (Small(_), Large(_)) => unreachable!("lhs > rhs is guaranteed by the caller"),
+            }
+        }
+    }
+
+    impl<'r> PartialEuclid<TypedReprRef<'r>> for TypedRepr {
+        type Output = Repr;
+
+        #[inline]
+        fn partial_euclid(self, rhs: TypedReprRef<'r>, bound: &Repr) -> (Repr, Repr) {
+            let bound = bound.as_typed();
+            match (self, rhs) {
+                (Small(dword0), RefSmall(dword1)) => {
+                    let bound = match bound {
+                        RefSmall(dword) => dword,
+                        RefLarge(_) => unreachable!("bound < lhs fits in a double word"),
+                    };
+                    partial_euclid_dwords(dword0, dword1, bound)
+                }
+                (Large(buffer0), RefSmall(dword1)) => {
+                    partial_euclid_large_dword(buffer0, dword1, bound)
+                }
+                (Large(buffer0), RefLarge(words1)) => {
+                    partial_euclid_large(buffer0, words1.into(), bound)
+                }
+                (Small(_), RefLarge(_)) => unreachable!("lhs > rhs is guaranteed by the caller"),
+            }
+        }
+    }
+
+    impl<'l> PartialEuclid<TypedRepr> for TypedReprRef<'l> {
+        type Output = Repr;
+
+        #[inline]
+        fn partial_euclid(self, rhs: TypedRepr, bound: &Repr) -> (Repr, Repr) {
+            let bound = bound.as_typed();
+            match (self, rhs) {
+                (RefSmall(dword0), Small(dword1)) => {
+                    let bound = match bound {
+                        RefSmall(dword) => dword,
+                        RefLarge(_) => unreachable!("bound < lhs fits in a double word"),
+                    };
+                    partial_euclid_dwords(dword0, dword1, bound)
+                }
+                (RefLarge(words0), Small(dword1)) => {
+                    partial_euclid_large_dword(words0.into(), dword1, bound)
+                }
+                (RefLarge(words0), Large(buffer1)) => {
+                    partial_euclid_large(words0.into(), buffer1, bound)
+                }
+                (RefSmall(_), Large(_)) => unreachable!("lhs > rhs is guaranteed by the caller"),
+            }
+        }
+    }
+
+    impl<'l, 'r> PartialEuclid<TypedReprRef<'r>> for TypedReprRef<'l> {
+        type Output = Repr;
+
+        #[inline]
+        fn partial_euclid(self, rhs: TypedReprRef<'r>, bound: &Repr) -> (Repr, Repr) {
+            let bound = bound.as_typed();
+            match (self, rhs) {
+                (RefSmall(dword0), RefSmall(dword1)) => {
+                    let bound = match bound {
+                        RefSmall(dword) => dword,
+                        RefLarge(_) => unreachable!("bound < lhs fits in a double word"),
+                    };
+                    partial_euclid_dwords(dword0, dword1, bound)
+                }
+                (RefLarge(words0), RefSmall(dword1)) => {
+                    partial_euclid_large_dword(words0.into(), dword1, bound)
+                }
+                (RefLarge(words0), RefLarge(words1)) => {
+                    partial_euclid_large(words0.into(), words1.into(), bound)
+                }
+                (RefSmall(_), RefLarge(_)) => unreachable!("lhs > rhs is guaranteed by the caller"),
+            }
         }
     }
 
