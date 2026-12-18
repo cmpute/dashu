@@ -152,20 +152,29 @@ pub trait ExtendedGcd<Rhs = Self> {
 /// second element drops below `sqrt(m)`.
 ///
 /// Returns the adjacent remainder pair `(prev, curr)` in the standard Euclid
-/// sequence of `(a, b)` at the first position where `curr <= bound`, i.e.
-/// `prev > bound >= curr`. If `b` already satisfies the bound, `(a, b)` is
-/// returned directly. If the sequence terminates (`curr == 0`) before the
-/// bound is crossed, the pair `(gcd, 0)` is returned.
+/// sequence at the first position where `curr <= bound`, i.e.
+/// `prev > bound >= curr`. If the second operand already satisfies the
+/// bound, `(a, b)` is returned directly. If the sequence terminates
+/// (`curr == 0`) before the bound is crossed, the pair `(gcd, 0)` is
+/// returned.
+///
+/// For signed integers, the sequence runs on the absolute values: both the
+/// returned remainders (and the bound) are unsigned magnitudes.
 ///
 /// # Panics
 ///
-/// Panics if `a <= b` or `a <= bound`.
-pub trait PartialEuclid: Sized {
+/// Panics if the magnitude of `a` does not exceed that of `b`, or if the
+/// magnitude of `a` does not exceed the bound.
+pub trait PartialEuclid<Rhs = Self> {
+    /// The type of the returned remainders (an unsigned magnitude type).
+    type Output;
+
     /// Perform the Euclidean algorithm on `(a, b)` and stop at the first
     /// adjacent remainder pair `(prev, curr)` where `curr <= bound`.
     ///
-    /// Panics if `a <= b` or `a <= bound`
-    fn partial_euclid(self, rhs: Self, bound: &Self) -> (Self, Self);
+    /// Panics if the magnitude of `a` does not exceed that of `b` or the
+    /// bound
+    fn partial_euclid(self, rhs: Rhs, bound: &Self::Output) -> (Self::Output, Self::Output);
 }
 
 /// Computer the floored square root of the number and return the remainder at the same time.

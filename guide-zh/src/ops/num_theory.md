@@ -15,8 +15,8 @@ assert_eq!((&a).gcd(&b), UBig::from(4u8));
 
 ## 部分欧几里得算法
 
-`PartialEuclid` trait（来自 `dashu-base`，已为 `UBig` 实现）在 `(a, b)` 上运行带提前中止的欧
-几里得算法：返回标准欧几里得序列中首个满足 `curr <= bound` 的相邻余数对 `(prev, curr)`，即
+`PartialEuclid` trait（来自 `dashu-base`，已为 `UBig` 和 `IBig` 实现）在 `(a, b)` 的绝对值上
+运行带提前中止的欧几里得算法：返回标准欧几里得序列中首个满足 `curr <= bound` 的相邻余数对 `(prev, curr)`，即
 `prev > bound >= curr`。若 `b` 本身已不超过界，则直接返回 `(a, b)`；若序列先终止，则返回
 `(gcd, 0)`。当 `a <= b` 或 `a <= bound` 时 panic。
 

@@ -470,6 +470,38 @@ fn test_partial_euclid_dword_guess_stress() {
 }
 
 #[test]
+fn test_partial_euclid_ibig() {
+    // IBig runs the sequence on the absolute values; the remainders are
+    // unsigned regardless of the operand signs.
+    for (a, b) in [
+        (ibig!(34889), ibig!(12125)),
+        (ibig!(34889), ibig!(-12125)),
+        (ibig!(-34889), ibig!(12125)),
+        (ibig!(-34889), ibig!(-12125)),
+    ] {
+        let (prev, curr) = a.clone().partial_euclid(b.clone(), &ubig!(186));
+        assert_eq!((prev, curr), (ubig!(237), ubig!(64)));
+
+        // reference receivers
+        let (prev, curr) = (&a).partial_euclid(&b, &ubig!(186));
+        assert_eq!((prev, curr), (ubig!(237), ubig!(64)));
+    }
+
+    // mixed unsigned/signed operands
+    let (prev, curr) = ubig!(34889).partial_euclid(ibig!(-12125), &ubig!(186));
+    assert_eq!((prev, curr), (ubig!(237), ubig!(64)));
+    let (prev, curr) = ibig!(-34889).partial_euclid(ubig!(12125), &ubig!(186));
+    assert_eq!((prev, curr), (ubig!(237), ubig!(64)));
+}
+
+#[test]
+#[should_panic(expected = "partial_euclid requires a > b")]
+fn test_partial_euclid_panic_ibig_abs() {
+    // |5| == |-5| violates the precondition
+    let _ = ibig!(5).partial_euclid(ibig!(-5), &ubig!(1));
+}
+
+#[test]
 #[should_panic(expected = "partial_euclid requires a > b")]
 fn test_partial_euclid_panic_a_le_b() {
     let _ = ubig!(5).partial_euclid(ubig!(5), &ubig!(1));

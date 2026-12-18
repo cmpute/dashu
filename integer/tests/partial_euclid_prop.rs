@@ -14,8 +14,9 @@
 
 mod helpers;
 
-use dashu_int::{UBig, Word};
-use helpers::check_partial_euclid;
+use dashu_int::ops::PartialEuclid;
+use dashu_int::{IBig, UBig, Word};
+use helpers::{check_partial_euclid, partial_euclid_ref};
 use proptest::prelude::*;
 
 /// Bounds covering the interesting crossing points of the sequence.
@@ -37,6 +38,8 @@ proptest! {
         a_words in prop::collection::vec(any::<Word>(), 1..=24),
         b_words in prop::collection::vec(any::<Word>(), 1..=24),
         c_words in prop::collection::vec(any::<Word>(), 1..=24),
+        signed_a in proptest::bool::ANY,
+        signed_b in proptest::bool::ANY,
     ) {
         let mut a_words = a_words;
         *a_words.last_mut().unwrap() |= 1; // a is non-zero
@@ -48,6 +51,14 @@ proptest! {
             check_partial_euclid(&a, &b, &bound);
         }
         check_partial_euclid(&a, &b, &bound);
+
+        // the IBig path runs the sequence on the magnitudes: any sign
+        // combination must return the same unsigned pair
+        let ia = if signed_a { -IBig::from(a.clone()) } else { IBig::from(a.clone()) };
+        let ib = if signed_b { -IBig::from(b.clone()) } else { IBig::from(b.clone()) };
+        let (prev, curr) = ia.partial_euclid(ib, &bound);
+        let (ref_prev, ref_curr) = partial_euclid_ref(&a, &b, &bound);
+        assert_eq!((prev, curr), (ref_prev, ref_curr));
     }
 
     #[test]

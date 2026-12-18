@@ -15,8 +15,8 @@ assert_eq!((&a).gcd(&b), UBig::from(4u8));
 
 ## Partial Euclid
 
-The `PartialEuclid` trait (from `dashu-base`, implemented for `UBig`) runs the Euclidean
-algorithm on `(a, b)` with an early stop: it returns the adjacent remainder pair `(prev, curr)`
+The `PartialEuclid` trait (from `dashu-base`, implemented for `UBig` and `IBig`) runs the
+Euclidean algorithm on the absolute values of `(a, b)` with an early stop: it returns the adjacent remainder pair `(prev, curr)`
 at the first position of the standard Euclid sequence where `curr <= bound`, so
 `prev > bound >= curr`. If `b` is already within the bound, `(a, b)` is returned directly; if
 the sequence terminates first, the pair is `(gcd, 0)`. Panics if `a <= b` or `a <= bound`.

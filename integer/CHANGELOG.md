@@ -3,9 +3,11 @@
 ## Unreleased
 
 ### Add
-- Implement `PartialEuclid::partial_euclid` for `UBig`: the Euclidean algorithm with an early
-  stop, returning the adjacent remainder pair `(prev, curr)` at the first position of the
-  standard sequence where `curr <= bound`. The multi-word kernel reuses the Lehmer machinery of
+- Implement `PartialEuclid::partial_euclid` for `UBig` and `IBig` (owned and borrowed
+  operands, plus the mixed unsigned/signed combinations): the Euclidean algorithm with an
+  early stop, returning the adjacent remainder pair `(prev, curr)` at the first position of
+  the standard sequence where `curr <= bound`. `IBig` runs the sequence on the absolute
+  values and returns unsigned remainders. The multi-word kernel reuses the Lehmer machinery of
   the gcd kernels; the composed guesses carry a certified bound margin so that the returned
   pair is the exact first crossing pair (required by Cornacchia's method).
 

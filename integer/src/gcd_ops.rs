@@ -10,6 +10,7 @@ use crate::{
     Sign,
 };
 use dashu_base::ring::{ExtendedGcd, Gcd, PartialEuclid};
+use dashu_base::UnsignedAbs;
 
 forward_ubig_binop_to_repr!(impl Gcd, gcd);
 macro_rules! impl_ubig_gcd_ext {
@@ -48,7 +49,17 @@ forward_ibig_ubig_binop_to_repr!(impl Gcd, gcd, Output = UBig, impl_ibig_gcd);
 forward_ubig_ibig_binop_to_repr!(impl ExtendedGcd, gcd_ext -> (UBig, IBig, IBig), OutputGcd = UBig, OutputCoeff = IBig, impl_ibig_gcd_ext);
 forward_ibig_ubig_binop_to_repr!(impl ExtendedGcd, gcd_ext -> (UBig, IBig, IBig), OutputGcd = UBig, OutputCoeff = IBig, impl_ibig_gcd_ext);
 
-impl PartialEuclid for UBig {
+/// Validate the preconditions and run the partial Euclidean kernel on the
+/// unsigned magnitudes.
+#[inline]
+fn partial_euclid_checked(a: UBig, b: UBig, bound: &UBig) -> (UBig, UBig) {
+    assert!(a > b, "partial_euclid requires a > b");
+    assert!(a > *bound, "partial_euclid requires a > bound");
+    let (prev, curr) = repr::partial_euclid_repr(a.into_repr(), b.into_repr(), bound.repr());
+    (UBig(prev), UBig(curr))
+}
+
+impl PartialEuclid<UBig> for UBig {
     /// Perform the Euclidean algorithm on `(self, rhs)` and stop at the first
     /// adjacent remainder pair `(prev, curr)` where `curr <= bound`, i.e.
     /// `prev > bound >= curr`. This is useful for Cornacchia's method, which
@@ -74,15 +85,107 @@ impl PartialEuclid for UBig {
     /// # Panics
     ///
     /// Panics if `a <= b` or `a <= bound`.
+    type Output = UBig;
+
     #[inline]
     fn partial_euclid(self, rhs: UBig, bound: &UBig) -> (UBig, UBig) {
-        assert!(self > rhs, "partial_euclid requires a > b");
-        assert!(self > *bound, "partial_euclid requires a > bound");
-        let (prev, curr) =
-            repr::partial_euclid_repr(self.into_repr(), rhs.into_repr(), bound.repr());
-        (UBig(prev), UBig(curr))
+        partial_euclid_checked(self, rhs, bound)
     }
 }
+
+impl PartialEuclid<&UBig> for UBig {
+    type Output = UBig;
+    #[inline]
+    fn partial_euclid(self, rhs: &UBig, bound: &UBig) -> (UBig, UBig) {
+        partial_euclid_checked(self, rhs.clone(), bound)
+    }
+}
+
+impl PartialEuclid<UBig> for &UBig {
+    type Output = UBig;
+    #[inline]
+    fn partial_euclid(self, rhs: UBig, bound: &UBig) -> (UBig, UBig) {
+        partial_euclid_checked(self.clone(), rhs, bound)
+    }
+}
+
+impl PartialEuclid<&UBig> for &UBig {
+    type Output = UBig;
+    #[inline]
+    fn partial_euclid(self, rhs: &UBig, bound: &UBig) -> (UBig, UBig) {
+        partial_euclid_checked(self.clone(), rhs.clone(), bound)
+    }
+}
+/// Implement `PartialEuclid` (with `Output = UBig`) for the four
+/// owned/reference combinations of a (receiver, rhs) magnitude pair. The
+/// four paths convert the receiver / rhs into the owned `UBig` magnitude
+/// (`UBig::from` is the identity, `UBig::clone` clones a reference,
+/// `IBig::unsigned_abs` consumes an owned operand and
+/// `UnsignedAbs::unsigned_abs` accepts both kinds of references).
+macro_rules! impl_partial_euclid_magnitude_pair {
+    ($self_ty:ident, $rhs_ty:ident, $self_owned:path, $self_ref:path, $rhs_owned:path, $rhs_ref:path) => {
+        impl PartialEuclid<$rhs_ty> for $self_ty {
+            type Output = UBig;
+
+            #[inline]
+            fn partial_euclid(self, rhs: $rhs_ty, bound: &UBig) -> (UBig, UBig) {
+                partial_euclid_checked($self_owned(self), $rhs_owned(rhs), bound)
+            }
+        }
+
+        impl PartialEuclid<&$rhs_ty> for $self_ty {
+            type Output = UBig;
+
+            #[inline]
+            fn partial_euclid(self, rhs: &$rhs_ty, bound: &UBig) -> (UBig, UBig) {
+                partial_euclid_checked($self_owned(self), $rhs_ref(rhs), bound)
+            }
+        }
+
+        impl PartialEuclid<$rhs_ty> for &$self_ty {
+            type Output = UBig;
+
+            #[inline]
+            fn partial_euclid(self, rhs: $rhs_ty, bound: &UBig) -> (UBig, UBig) {
+                partial_euclid_checked($self_ref(self), $rhs_owned(rhs), bound)
+            }
+        }
+
+        impl PartialEuclid<&$rhs_ty> for &$self_ty {
+            type Output = UBig;
+
+            #[inline]
+            fn partial_euclid(self, rhs: &$rhs_ty, bound: &UBig) -> (UBig, UBig) {
+                partial_euclid_checked($self_ref(self), $rhs_ref(rhs), bound)
+            }
+        }
+    };
+}
+
+impl_partial_euclid_magnitude_pair!(
+    UBig,
+    IBig,
+    UBig::from,
+    UBig::clone,
+    IBig::unsigned_abs,
+    UnsignedAbs::unsigned_abs
+);
+impl_partial_euclid_magnitude_pair!(
+    IBig,
+    UBig,
+    IBig::unsigned_abs,
+    UnsignedAbs::unsigned_abs,
+    UBig::from,
+    UBig::clone
+);
+impl_partial_euclid_magnitude_pair!(
+    IBig,
+    IBig,
+    IBig::unsigned_abs,
+    UnsignedAbs::unsigned_abs,
+    IBig::unsigned_abs,
+    UnsignedAbs::unsigned_abs
+);
 
 mod repr {
     use super::*;
