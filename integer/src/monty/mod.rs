@@ -46,6 +46,7 @@
 
 pub use convert::IntoMontgomeryRing;
 pub use repr::{Montgomery, MontgomeryRepr};
+pub use sqrt::SqrtPlan;
 
 mod add;
 pub(crate) mod convert;

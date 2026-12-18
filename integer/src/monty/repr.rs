@@ -340,6 +340,23 @@ impl<'a> Montgomery<'a> {
             panic_different_rings();
         }
     }
+
+    /// Panic if `self` and `other` are not from the same ring.
+    #[inline]
+    pub(crate) fn check_same_ring(&self, other: &Self) {
+        match (self.repr(), other.repr()) {
+            (MontgomeryInner::Single(_, ring0), MontgomeryInner::Single(_, ring1)) => {
+                Montgomery::check_same_ring_single(ring0, ring1);
+            }
+            (MontgomeryInner::Double(_, ring0), MontgomeryInner::Double(_, ring1)) => {
+                Montgomery::check_same_ring_double(ring0, ring1);
+            }
+            (MontgomeryInner::Large(_, ring0), MontgomeryInner::Large(_, ring1)) => {
+                Montgomery::check_same_ring_large(ring0, ring1);
+            }
+            _ => panic_different_rings(),
+        }
+    }
 }
 
 impl MontgomeryLargeVal {
