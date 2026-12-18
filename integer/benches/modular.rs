@@ -18,6 +18,8 @@ const SEED: u64 = 1;
 const BITS: &[usize] = &[256, 512, 1024, 2048, 4096, 8192, 16384];
 /// A shorter list for the (expensive) pow benchmark.
 const POW_BITS: &[usize] = &[256, 1024, 4096];
+/// The sizes of the prime moduli in the square-root benchmark.
+const SQRT_BITS: &[usize] = &[1024, 4096];
 
 fn random_ubig<R: Rng + ?Sized>(bits: usize, rng: &mut R) -> UBig {
     rng.random_range(UBig::ONE << (bits - 1)..UBig::ONE << bits)
@@ -140,6 +142,95 @@ fn modular_inv(c: &mut Criterion) {
     group.finish();
 }
 
+/// A prime of `bits` bits with `p ≡ class (mod 8)`, found by a deterministic search: the
+/// candidates are sieved by the primes below 100 and tested with Fermat's little theorem on
+/// the bases below 40.
+///
+/// The class decides how a square root is taken: `p ≡ 1 (mod 8)` runs Tonelli–Shanks, and
+/// `p ≡ 5 (mod 8)` tries two candidates.
+fn prime_mod_8(bits: usize, class: u64) -> UBig {
+    const SMALL_PRIMES: [u64; 24] = [
+        3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97,
+    ];
+    const BASES: [u8; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
+
+    let mut candidate = (UBig::ONE << (bits - 1)) + class;
+    loop {
+        if SMALL_PRIMES
+            .iter()
+            .all(|&p| !candidate.is_multiple_of(&UBig::from(p)))
+        {
+            let ring = MontgomeryRepr::new(candidate.clone());
+            let one = ring.reduce(1u8);
+            let n_minus_one = &candidate - UBig::ONE;
+            if BASES
+                .iter()
+                .all(|&a| ring.reduce(a).pow(&n_minus_one) == one)
+            {
+                return candidate;
+            }
+        }
+        candidate += 8u8;
+    }
+}
+
+/// `sqrt` on each element against `sqrt` through a plan built once per modulus, on a prime
+/// modulus. For `p ≡ 1 (mod 8)` the element's `sqrt` takes three powers and the plan one. For
+/// `p ≡ 5 (mod 8)` the element is the square of a quadratic non-residue, so `sqrt` needs its
+/// second candidate (two powers) and the plan one power and a multiplication.
+fn modular_sqrt(c: &mut Criterion) {
+    let mut group = c.benchmark_group("modular_sqrt");
+
+    for &bits in SQRT_BITS {
+        if bits >= 4096 {
+            group.sample_size(10);
+        }
+        for class in [1u64, 5] {
+            let p = prime_mod_8(bits, class);
+            let barrett = ConstDivisor::new(p.clone());
+            let monty = MontgomeryRepr::new_with_spectra(p.clone());
+            // a quadratic residue: the square of a fixed root
+            let mut root = (UBig::ONE << (bits / 2)) + UBig::from(12345u32);
+            if class == 5 {
+                // Make the root a quadratic non-residue, so that its square is no fourth power
+                // and the first candidate fails.
+                let exp = &(&p - UBig::ONE) >> 1;
+                while barrett.reduce(root.clone()).pow(&exp) == barrett.reduce(UBig::ONE) {
+                    root += 1u8;
+                }
+            }
+            let (ba, ma) = (barrett.reduce(root.clone()).sqr(), monty.reduce(root).sqr());
+            let (barrett_plan, monty_plan) = (barrett.sqrt_plan(), monty.sqrt_plan());
+            let class = format!("{bits} bits, p = {class} (mod 8)");
+
+            group.bench_with_input(BenchmarkId::new("barrett/sqrt", &class), &ba, |b, a| {
+                b.iter(|| a.sqrt())
+            });
+            group.bench_with_input(BenchmarkId::new("barrett/sqrt_plan", &class), &ba, |b, a| {
+                b.iter(|| barrett_plan.sqrt(a.clone()))
+            });
+            group.bench_with_input(
+                BenchmarkId::new("barrett/plan setup", &class),
+                &barrett,
+                |b, ring| b.iter(|| ring.sqrt_plan()),
+            );
+            group.bench_with_input(BenchmarkId::new("monty/sqrt", &class), &ma, |b, a| {
+                b.iter(|| a.sqrt())
+            });
+            group.bench_with_input(BenchmarkId::new("monty/sqrt_plan", &class), &ma, |b, a| {
+                b.iter(|| monty_plan.sqrt(a.clone()))
+            });
+            group.bench_with_input(
+                BenchmarkId::new("monty/plan setup", &class),
+                &monty,
+                |b, ring| b.iter(|| ring.sqrt_plan()),
+            );
+        }
+    }
+
+    group.finish();
+}
+
 /// Larger moduli for the Montgomery reduction: on a 64-bit target these run the fused
 /// per-limb REDC loop (up to ~512 words), the mul_low-based reduction above it, and the
 /// transform band of the products from 4096 words. To compare the two reduction paths,
@@ -200,6 +291,7 @@ criterion_group!(
     modular_sub,
     modular_pow,
     modular_inv,
+    modular_sqrt,
     monty_large_mul,
     monty_large_sqr,
 );
