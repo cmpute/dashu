@@ -748,9 +748,23 @@ mod tests {
         // second sub-step (t=13 <= 30) is not certified and not composed
         assert_eq!(lehmer_guess(144, 89, Some(30)), (2, 3, 1, 2));
 
-        // the dword variant agrees on the same small inputs
+        // the exact margin boundary: the first round's second sub-step
+        // produces the candidate (t, s) = (34, 1). With stop = 33 the
+        // candidate sits exactly on the rejection edge (t - stop == s, one
+        // step below the certification threshold t >= stop + s + 1) and must
+        // not be composed; with stop = 32 it is just certified and is
+        // composed. An off-by-one in the margin comparison breaks this pair
+        // of assertions (with the candidate certified, the guess continues
+        // into the second round before its own margin stops it).
+        assert_eq!(lehmer_guess(144, 89, Some(33)), (1, 1, 0, 1));
+        assert_eq!(lehmer_guess(144, 89, Some(32)), (2, 3, 1, 2));
+
+        // the dword variant agrees on the same small inputs, including the
+        // exact margin boundary
         assert_eq!(lehmer_guess_dword(144, 89, None), (2, 3, 3, 5));
         assert_eq!(lehmer_guess_dword(144, 89, Some(80)), (1, 1, 0, 1));
+        assert_eq!(lehmer_guess_dword(144, 89, Some(33)), (1, 1, 0, 1));
+        assert_eq!(lehmer_guess_dword(144, 89, Some(32)), (2, 3, 1, 2));
     }
 
     #[test]
