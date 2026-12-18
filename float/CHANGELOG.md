@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fix
+- `FBig::from_parts_const` honors `min_precision` for a zero significand, as documented
+  (`from_parts_const(Sign::Positive, 0, -3, Some(4))` has precision 4; the result was the
+  unlimited-precision `ZERO`, whatever the requested precision).
+
 ## 0.6.3
 
 ### Add
