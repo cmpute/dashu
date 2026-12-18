@@ -4,6 +4,7 @@ use crate::{
     add,
     arch::word::{SignedWord, Word},
     div,
+    helper_macros::debug_assert_zero,
     math::FastDivideNormalized2,
     memory::Memory,
     mul,
@@ -89,9 +90,12 @@ fn div_rem_in_place_same_len(
 
     // Divide lhs[..n+n_lo] by rhs, putting the rest of the quotient in lhs[n..n+n_lo] and remainder
     // in lhs[..n]. This is also a 3n/2n division.
-    let overflow_lo =
-        div_rem_in_place_small_quotient(&mut lhs[..n + n_lo], rhs, fast_div_rhs_top, memory);
-    debug_assert!(!overflow_lo);
+    debug_assert_zero!(div_rem_in_place_small_quotient(
+        &mut lhs[..n + n_lo],
+        rhs,
+        fast_div_rhs_top,
+        memory
+    ));
 
     overflow
 }

@@ -2,7 +2,7 @@
 
 use super::repr::{Montgomery, MontgomeryInner, MontgomeryLargeRepr};
 use crate::{
-    add, arch::word::Word, cmp, error::panic_different_rings,
+    add, arch::word::Word, cmp, error::panic_different_rings, helper_macros::debug_assert_zero,
     helper_macros::forward_modular_binop_to_assign,
     helper_macros::impl_modular_binop_ref_ref_by_clone,
     helper_macros::impl_modular_commutative_op_for_ref, shift,
@@ -134,8 +134,7 @@ impl<'a> Montgomery<'a> {
 pub(crate) fn negate_in_place_large(ring: &MontgomeryLargeRepr, raw: &mut [Word]) {
     let modulus = &ring.modulus;
     if !raw.iter().all(|w| *w == 0) {
-        let overflow = add::sub_same_len_in_place_swap(modulus, raw);
-        debug_assert!(!overflow);
+        debug_assert_zero!(add::sub_same_len_in_place_swap(modulus, raw));
     }
 }
 

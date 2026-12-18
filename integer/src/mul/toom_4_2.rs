@@ -26,12 +26,22 @@ use alloc::alloc::Layout;
 pub const MIN_LEN: usize = 32;
 
 /// Exact budget for one Toom-4x2 invocation at (a, b), including the
-/// recursive products' own dispatcher chains. The level peak is 24n + 40
+/// recursive products' own dispatcher chains. The level peak is 18n + 64
 /// (main-chain buffers plus the largest scoped phase); the recursive
 /// products are balanced and dispatch to the Toom-3/Toom-4 ladders, so the
 /// children are accounted through the dispatcher's chain model rather than
 /// a per-word formula.
-pub(crate) fn memory_chain_budget(a: usize, b: usize) -> Layout {
+///
+/// The children are always priced below the transform tier: the execution
+/// dispatches them through [`mul::add_signed_mul_below_fft`] no matter who
+/// asked for the invocation (a top-level product or a pointwise child of
+/// the SS engine). Pricing them with the caller's context instead would
+/// overestimate wherever the tier claims the balanced child shapes — the
+/// Toom-4x2 band sits between those claim windows, the children land
+/// inside one. It would also make the budget recursion a fixed point for
+/// a tuned-low SS threshold (a child `(n, n)` routing back to the SS
+/// budget of the very shape being priced).
+pub(crate) fn memory_chain_budget_with(a: usize, b: usize) -> Layout {
     let (n, s, t) = split_params(a, b).expect("operands not in the Toom-4x2 band");
     // Level peak: main-chain buffers (v0 2n, vinf s+t, pv1/pvm1/pv2/o1
     // 2n+3 each) plus the largest scoped phase (6 evaluation buffers of
@@ -40,11 +50,11 @@ pub(crate) fn memory_chain_budget(a: usize, b: usize) -> Layout {
     // The recursive products run sequentially and share the remaining
     // memory, so the child budget is the max, not the sum.
     let child = crate::mul::max_layout3(
-        crate::mul::memory_chain_budget(n, n),
-        crate::mul::memory_chain_budget(n + 2, n + 1),
+        crate::mul::memory_chain_budget_with(n, n, false),
+        crate::mul::memory_chain_budget_with(n + 2, n + 1, false),
         // The vinf product's operands may have s < t; the budget is for the
         // swapped (dispatcher) order.
-        crate::mul::memory_chain_budget(s.max(t), s.min(t)),
+        crate::mul::memory_chain_budget_with(s.max(t), s.min(t), false),
     );
     memory::add_layout(level, child)
 }
@@ -121,11 +131,20 @@ pub fn add_signed_mul(
 
     // Evaluate at 0: V(0) = x0 * y0 (z0).
     let (v0, mut memory) = memory.allocate_slice_fill(2 * n, 0);
-    debug_assert_zero!(mul::add_signed_mul_same_len(&mut v0[..], Positive, x0, y0, &mut memory));
+    debug_assert_zero!(mul::add_signed_mul_same_len_below_fft(
+        &mut v0[..],
+        Positive,
+        x0,
+        y0,
+        &mut memory
+    ));
 
     // Evaluate at inf: V(inf) = x3 * y1 (z4).
     let (vinf, mut memory) = memory.allocate_slice_fill(s + t, 0);
-    debug_assert_zero!(mul::add_signed_mul(&mut vinf[..], Positive, x3, y1, &mut memory));
+    // the evaluation children always dispatch below the transform tier:
+    // their budgets (this function's own, threaded with the context flag)
+    // price them on the ladder
+    debug_assert_zero!(mul::add_signed_mul_below_fft(&mut vinf[..], Positive, x3, y1, &mut memory));
 
     let (pv1, mut memory) = memory.allocate_slice_fill(2 * n + 3, 0); // -> V(1), then z2
     let (pvm1, mut memory) = memory.allocate_slice_fill(2 * n + 3, 0); // -> |V(-1)|
@@ -149,8 +168,20 @@ pub fn add_signed_mul(
         let (bsm1, mut memory) = memory.allocate_slice_copy_fill(n + 1, y0, 0);
         let sy = add::sub_in_place_with_sign(&mut bsm1[..], y1);
         sigma1 = sx * sy;
-        debug_assert_zero!(mul::add_signed_mul(&mut pv1[..], Positive, as1, bs1, &mut memory));
-        debug_assert_zero!(mul::add_signed_mul(&mut pvm1[..], Positive, asm1, bsm1, &mut memory));
+        debug_assert_zero!(mul::add_signed_mul_below_fft(
+            &mut pv1[..],
+            Positive,
+            as1,
+            bs1,
+            &mut memory
+        ));
+        debug_assert_zero!(mul::add_signed_mul_below_fft(
+            &mut pvm1[..],
+            Positive,
+            asm1,
+            bsm1,
+            &mut memory
+        ));
         // o1 = (V(1) - sigma1*|V(-1)|)/2 = z1 + z3; pv1 -> z2.
         o1.copy_from_slice(pv1);
         debug_assert_zero!(add::add_signed_in_place(&mut o1[..], -sigma1, pvm1));
@@ -170,7 +201,13 @@ pub fn add_signed_mul(
         as2[n] += mul::add_mul_word_in_place(&mut as2[..n], 8, x3);
         let (bs2, mut memory) = memory.allocate_slice_copy_fill(n + 1, y0, 0);
         bs2[n] = mul::add_mul_word_in_place(&mut bs2[..n], 2, y1);
-        debug_assert_zero!(mul::add_signed_mul(&mut pv2[..], Positive, as2, bs2, &mut memory));
+        debug_assert_zero!(mul::add_signed_mul_below_fft(
+            &mut pv2[..],
+            Positive,
+            as2,
+            bs2,
+            &mut memory
+        ));
         debug_assert_zero!(add::sub_in_place(&mut pv2[..], v0));
         {
             // pv2 -= 16 * vinf; 16 * vinf may span s + t + 1 words, so the
@@ -261,7 +298,7 @@ mod tests {
         let expected = schoolbook_mul(&a, &b);
 
         let mut c = vec![0 as Word; xs + ys];
-        let layout = memory_chain_budget(xs, ys);
+        let layout = memory_chain_budget_with(xs, ys);
         let mut alloc = crate::memory::MemoryAllocation::new(layout);
         let mut memory = alloc.memory();
         let carry = add_signed_mul(&mut c, Positive, &a, &b, &mut memory);
@@ -303,7 +340,7 @@ mod tests {
         let b = vec![Word::MAX; 128];
         let expected = schoolbook_mul(&a, &b);
         let mut c = vec![0 as Word; 384];
-        let layout = memory_chain_budget(256, 128);
+        let layout = memory_chain_budget_with(256, 128);
         let mut alloc = crate::memory::MemoryAllocation::new(layout);
         let mut memory = alloc.memory();
         let carry = add_signed_mul(&mut c, Positive, &a, &b, &mut memory);
@@ -316,7 +353,7 @@ mod tests {
         let a = pattern_words(400, 0x9999_9999_9999_999b);
         let b = pattern_words(200, 0x7777_7777_7777_7779);
         let mut c = vec![0 as Word; 600];
-        let layout = memory_chain_budget(400, 200);
+        let layout = memory_chain_budget_with(400, 200);
         let mut alloc = crate::memory::MemoryAllocation::new(layout);
         let mut memory1 = alloc.memory();
         let _c = add_signed_mul(&mut c, Positive, &a, &b, &mut memory1);
@@ -388,7 +425,7 @@ mod tests {
             let mut c0 = vec![0 as Word; xs + ys];
             let mut c1 = vec![0 as Word; xs + ys];
             let l_t = crate::mul::toom_3::memory_requirement_up_to(ys);
-            let l_42 = memory_chain_budget(xs, ys);
+            let l_42 = memory_chain_budget_with(xs, ys);
             let layout = if l_t.size() > l_42.size() { l_t } else { l_42 };
             let warmup = 5;
             let iters = 20;
@@ -424,6 +461,7 @@ mod tests {
                     &b,
                     ys,
                     mem,
+                    true,
                     crate::mul::toom_3::add_signed_mul_same_len,
                 );
             });

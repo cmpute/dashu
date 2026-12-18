@@ -135,7 +135,7 @@ fn div_high_core(out: &mut [Word], words: &mut [Word], d: &[Word], memory: &mut 
         // large, which the certified two-sided band of the final quotient
         // already covers — unlike a `debug_assert_zero!` case, `true` is an
         // expected, benign outcome on this path.
-        mul::mul_high_into(tp, &out[k..], &d[..l], &mut cross_memory);
+        mul::mul_high_into(tp, &out[k..], &d[..l], None, &mut cross_memory);
 
         let mut cy: u32 = add::sub_same_len_in_place(&mut words[n..n + l], &tp[2..l + 2]) as u32;
         if qh != 0 {

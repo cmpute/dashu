@@ -57,15 +57,14 @@ let y = ring.reduce(55443);
 assert_eq!(format!("{}", x - y), "6902 (mod 10000)");
 ```
 
-当被除数远长于模数时（批量试除、乘积树与余数树），请用 `new_with_full_preinv` 构造除数：它预先计算一个除数长度的预逆元，使 `%`、`div_rem` 和 `reduce` 按模数长度的块逐块处理长被除数，而不是运行通用除法。一旦被除数达到模数的数倍长度，约化时间大约减半；代价是构造时多做一次两倍模数长度的除法。
+如果需要反复用同一个模数除较长的被除数（例如构建余数树），可以使用 `new_with_reciprocal`。字长为 64 位时，模数达到 760 个字就会默认预计算倒数，构造时可能需要额外做一次除法。对于长度为 `s` 个字的模数，`%`、`div_rem` 和 `reduce` 每个分块最多可以处理商的 `s - 1` 个字。低于该阈值时，或在使用更短字长的默认配置下，构造过程与 `ConstDivisor::new` 相同。
 
 ```rust
 use dashu::integer::{UBig, fast_div::ConstDivisor};
 
-let m = UBig::from(2u8).pow(4096) - UBig::from(1u8);
-let ring = ConstDivisor::new_with_full_preinv(m.clone());
-let x = UBig::from(2u8).pow(65536);
-assert_eq!(&x % &ring, ring.reduce(x).residue());
+let t = UBig::ONE << 49_152;
+let ring = ConstDivisor::new_with_reciprocal(&t - 3u8);
+assert_eq!(t.sqr() % &ring, UBig::from(9u8));
 ```
 
 对于素数模数，`.sqrt()` 返回二次剩余的两个平方根中较小的那个，非剩余则返回 `None`：

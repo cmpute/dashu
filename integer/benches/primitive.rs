@@ -9,6 +9,7 @@ use criterion::{
 use dashu_base::{DivExact, DivExactAssign, DivRem, Sign};
 use dashu_int::{
     fast_div::ConstDivisor,
+    high,
     ops::{ExtendedGcd, Gcd},
     IBig, UBig,
 };
@@ -315,8 +316,29 @@ add_ibig_binop_benchmark!(ibig_mul, mul, 7);
 add_ibig_binop_benchmark!(ibig_div, div, 6);
 
 /// Reducing a dividend much longer than the divisor through a `ConstDivisor`:
-/// the plain constructor versus the divisor-sized reciprocal (`new_with_full_preinv`),
-/// which the preinverse block kernel engages for dividends ≥ 2× the divisor.
+/// the plain constructor versus the prepared reciprocal (`new_with_reciprocal`),
+/// which the quotient-sized block engine engages for any longer dividend.
+fn ubig_mul_low(criterion: &mut Criterion) {
+    let mut rng = StdRng::seed_from_u64(SEED);
+    let mut group = criterion.benchmark_group("ubig_mul_low");
+    group.plot_config(PlotConfiguration::default().summary_scale(AxisScale::Logarithmic));
+
+    group.sample_size(10);
+    // the block kernel's step-2 shape: the low n+1 words of an (n+1) x n product,
+    // compared against the full multiplication it replaces
+    for &words in &[40usize, 400, 1_000, 4_000, 12_000] {
+        let a = random_ubig(words * 64, &mut rng);
+        let b = random_ubig((words - 1) * 64, &mut rng);
+
+        group.bench_function(BenchmarkId::new("full", words), |bencher| bencher.iter(|| &a * &b));
+        group.bench_function(BenchmarkId::new("low", words), |bencher| {
+            bencher.iter(|| high::mul_low(&a, &b, words + 1))
+        });
+    }
+
+    group.finish();
+}
+
 fn ubig_long_mod(criterion: &mut Criterion) {
     let mut rng = StdRng::seed_from_u64(SEED);
     let mut group = criterion.benchmark_group("ubig_long_mod");
@@ -330,14 +352,14 @@ fn ubig_long_mod(criterion: &mut Criterion) {
         let x = random_ubig(dividend_bits, &mut rng);
         let m = random_ubig(divisor_bits, &mut rng);
         let plain = ConstDivisor::new(m.clone());
-        let preinv = ConstDivisor::new_with_full_preinv(m);
+        let reciprocal = ConstDivisor::new_with_reciprocal(m);
 
         let label = format!("{}/{}", dividend_bits / 1000, divisor_bits / 1000);
         group.bench_function(BenchmarkId::new("new", &label), |bencher| {
             bencher.iter(|| &x % &plain)
         });
-        group.bench_function(BenchmarkId::new("preinv", &label), |bencher| {
-            bencher.iter(|| &x % &preinv)
+        group.bench_function(BenchmarkId::new("reciprocal", &label), |bencher| {
+            bencher.iter(|| &x % &reciprocal)
         });
     }
 
@@ -351,6 +373,7 @@ criterion_group!(
     ubig_mul,
     ubig_div,
     ubig_div_exact,
+    ubig_mul_low,
     ubig_long_mod,
     ubig_gcd,
     ubig_gcd_ext,

@@ -1,10 +1,12 @@
-//! Tests of `Reduced::sqrt` and `Montgomery::sqrt`.
+//! Tests of `Reduced::sqrt`, `Montgomery::sqrt` and their per-modulus `SqrtPlan`s.
 //!
 //! The oracles do not go through the implementation: small moduli are checked residue by
 //! residue against a brute-force search, large primes against squares built beforehand and
-//! against Euler's criterion (`pow`).
+//! against Euler's criterion (`pow`). The plans go through the same oracles, and element by
+//! element against `sqrt`.
 
 use dashu_int::{fast_div::ConstDivisor, monty::MontgomeryRepr, UBig, Word};
+use num_modular::ModularSymbols;
 use proptest::prelude::*;
 
 /// Square roots through `Reduced`.
@@ -15,6 +17,20 @@ fn barrett_sqrt(ring: &ConstDivisor, a: &UBig) -> Option<UBig> {
 /// Square roots through `Montgomery`.
 fn monty_sqrt(ring: &MontgomeryRepr, a: &UBig) -> Option<UBig> {
     ring.reduce(a.clone()).sqrt().map(|r| r.residue())
+}
+
+/// Square roots through the plan of a `ConstDivisor`.
+fn barrett_sqrt_plan(ring: &ConstDivisor, a: &UBig) -> Option<UBig> {
+    ring.sqrt_plan()
+        .sqrt(ring.reduce(a.clone()))
+        .map(|r| r.residue())
+}
+
+/// Square roots through the plan of a `MontgomeryRepr`.
+fn monty_sqrt_plan(ring: &MontgomeryRepr, a: &UBig) -> Option<UBig> {
+    ring.sqrt_plan()
+        .sqrt(ring.reduce(a.clone()))
+        .map(|r| r.residue())
 }
 
 /// Whether `root` is a square root of `a` modulo `n`, and not larger than its negation.
@@ -158,9 +174,21 @@ fn small_primes() {
             1,
             true,
         );
+        check_against_brute_force(
+            &|a| barrett_sqrt_plan(&ConstDivisor::new(UBig::from(p)), a),
+            p,
+            1,
+            true,
+        );
         if p > 2 {
             check_against_brute_force(
                 &|a| monty_sqrt(&MontgomeryRepr::new(UBig::from(p)), a),
+                p,
+                1,
+                true,
+            );
+            check_against_brute_force(
+                &|a| monty_sqrt_plan(&MontgomeryRepr::new(UBig::from(p)), a),
                 p,
                 1,
                 true,
@@ -176,6 +204,18 @@ fn fermat_prime_65537() {
     let n = (UBig::ONE << 16) + UBig::ONE;
     check_against_brute_force(&|a| barrett_sqrt(&ConstDivisor::new(n.clone()), a), 65537, 97, true);
     check_against_brute_force(&|a| monty_sqrt(&MontgomeryRepr::new(n.clone()), a), 65537, 97, true);
+    check_against_brute_force(
+        &|a| barrett_sqrt_plan(&ConstDivisor::new(n.clone()), a),
+        65537,
+        97,
+        true,
+    );
+    check_against_brute_force(
+        &|a| monty_sqrt_plan(&MontgomeryRepr::new(n.clone()), a),
+        65537,
+        97,
+        true,
+    );
 }
 
 /// Every residue of small composite moduli: `None` where there is no root, and otherwise
@@ -199,12 +239,30 @@ fn small_composite_moduli() {
             1,
             false,
         );
+        check_against_brute_force(
+            &|a| barrett_sqrt_plan(&ConstDivisor::new(UBig::from(n)), a),
+            n,
+            1,
+            false,
+        );
+        check_against_brute_force(
+            &|a| monty_sqrt_plan(&MontgomeryRepr::new(UBig::from(n)), a),
+            n,
+            1,
+            false,
+        );
     }
 
     // even moduli exist only for `Reduced`
     for n in [4u64, 6, 8, 12, 16, 100, 1024] {
         check_against_brute_force(
             &|a| barrett_sqrt(&ConstDivisor::new(UBig::from(n)), a),
+            n,
+            1,
+            false,
+        );
+        check_against_brute_force(
+            &|a| barrett_sqrt_plan(&ConstDivisor::new(UBig::from(n)), a),
             n,
             1,
             false,
@@ -248,6 +306,8 @@ fn large_primes_sqrt() {
 
         check_prime(&|a| barrett_sqrt(&ConstDivisor::new(p.clone()), a), &p);
         check_prime(&|a| monty_sqrt(&MontgomeryRepr::new(p.clone()), a), &p);
+        check_prime(&|a| barrett_sqrt_plan(&ConstDivisor::new(p.clone()), a), &p);
+        check_prime(&|a| monty_sqrt_plan(&MontgomeryRepr::new(p.clone()), a), &p);
     }
 }
 
@@ -259,7 +319,9 @@ fn large_square_modulus() {
     let p = (UBig::ONE << 127) - UBig::ONE;
     let n = &p * &p;
     assert!(barrett_sqrt(&ConstDivisor::new(n.clone()), &UBig::from(4u8)).is_none());
-    assert!(monty_sqrt(&MontgomeryRepr::new(n), &UBig::from(4u8)).is_none());
+    assert!(monty_sqrt(&MontgomeryRepr::new(n.clone()), &UBig::from(4u8)).is_none());
+    assert!(barrett_sqrt_plan(&ConstDivisor::new(n.clone()), &UBig::from(4u8)).is_none());
+    assert!(monty_sqrt_plan(&MontgomeryRepr::new(n.clone()), &UBig::from(4u8)).is_none());
 }
 
 /// The two implementations agree on odd moduli, including one `≡ 5 (mod 8)`.
@@ -289,6 +351,131 @@ fn monty_agrees_with_reduced() {
         {
             assert_eq!(barrett_sqrt(&barrett, &a), monty_sqrt(&monty, &a), "sqrt of {a} mod {n}");
         }
+    }
+}
+
+/// Odd moduli for the plans, covering each residue class modulo 8, the single-, double- and
+/// multi-word sizes (with 64-bit words), composite and square moduli, and every 2-adicity of
+/// the prime list.
+fn plan_moduli() -> Vec<UBig> {
+    let mut moduli = large_primes()
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect::<Vec<_>>();
+    moduli.extend([
+        UBig::from(9u8),
+        UBig::from(15u8),
+        UBig::from(21u8),
+        UBig::from(25u8),
+        UBig::from(33u8),
+        UBig::from(45u8),
+        UBig::from(49u8),
+        UBig::from(65u8),
+        UBig::from(91u8),
+        UBig::from(95u8),
+        UBig::from(101u8),
+        UBig::from(121u8),
+        UBig::from(289u16),
+        UBig::from(671u16),
+        UBig::from(0x8000_0001u32),
+        UBig::from(u64::MAX),
+        UBig::from(0x8000_0000_0000_0005u64),
+        (UBig::ONE << 96) + UBig::ONE,
+        (UBig::ONE << 160) + UBig::ONE,
+        // the square of a Mersenne prime: no quadratic non-residue among its units
+        ((UBig::ONE << 61) - UBig::ONE).sqr(),
+    ]);
+    moduli
+}
+
+/// One plan per modulus answers every element exactly as `sqrt` does, through both backends:
+/// the same smaller root where there is one, and the same `None` otherwise, including where a
+/// composite modulus makes the ladder fail.
+#[test]
+fn plan_matches_sqrt() {
+    for n in plan_moduli() {
+        let barrett = ConstDivisor::new(n.clone());
+        let monty = MontgomeryRepr::new(n.clone());
+        let (barrett_plan, monty_plan) = (barrett.sqrt_plan(), monty.sqrt_plan());
+        let residues =
+            (0..300u32)
+                .map(UBig::from)
+                .chain([&n - 2u8, &n - 3u8, &n >> 1, (&n >> 2) * 3u8 + 7u8]);
+        for a in residues {
+            let x = barrett.reduce(a.clone());
+            assert_eq!(
+                barrett_plan.sqrt(x.clone()).map(|r| r.residue()),
+                x.sqrt().map(|r| r.residue()),
+                "plan vs sqrt of {a} mod {n} (ConstDivisor)"
+            );
+            let x = monty.reduce(a.clone());
+            assert_eq!(
+                monty_plan.sqrt(x.clone()).map(|r| r.residue()),
+                x.sqrt().map(|r| r.residue()),
+                "plan vs sqrt of {a} mod {n} (Montgomery)"
+            );
+        }
+    }
+}
+
+/// One plan serves roots from several threads at once: every thread gets the smaller root of
+/// each square and `None` for each non-residue.
+#[test]
+fn plan_shared_across_threads() {
+    const THREADS: usize = 4;
+
+    for (p, _) in large_primes() {
+        let barrett = ConstDivisor::new(p.clone());
+        let monty = MontgomeryRepr::new(p.clone());
+        let (barrett_plan, monty_plan) = (barrett.sqrt_plan(), monty.sqrt_plan());
+
+        // the squares of a few hundred spread-out roots, each with a non-residue twin
+        let z = (2u64..)
+            .find(|&z| UBig::from(z).checked_jacobi(&p) == Some(-1))
+            .unwrap();
+        let cases: Vec<(UBig, UBig)> = (1u32..300)
+            .map(|i| {
+                let x = ((UBig::from(i) << 100) + i * 7u32 + 3u8) % &p;
+                let residue = &x.sqr() % &p;
+                // the smaller of x and -x is the root the plan must return
+                let root = if &x + &x <= p { x } else { &p - &x };
+                (residue, root)
+            })
+            .collect();
+        let non_residues: Vec<UBig> = cases.iter().map(|(residue, _)| residue * z % &p).collect();
+
+        // The threads share the rings and the plans by reference.
+        let (barrett, monty, p) = (&barrett, &monty, &p);
+        let (barrett_plan, monty_plan) = (&barrett_plan, &monty_plan);
+        std::thread::scope(|scope| {
+            for thread in 0..THREADS {
+                let (cases, non_residues) = (&cases, &non_residues);
+                scope.spawn(move || {
+                    for i in (thread..cases.len()).step_by(THREADS) {
+                        let (residue, root) = &cases[i];
+                        assert_eq!(
+                            barrett_plan
+                                .sqrt(barrett.reduce(residue.clone()))
+                                .map(|r| r.residue()),
+                            Some(root.clone()),
+                            "plan root of {residue} mod {p}"
+                        );
+                        assert_eq!(
+                            monty_plan
+                                .sqrt(monty.reduce(residue.clone()))
+                                .map(|r| r.residue()),
+                            Some(root.clone()),
+                            "plan root of {residue} mod {p}"
+                        );
+                        assert_eq!(
+                            barrett_plan.sqrt(barrett.reduce(non_residues[i].clone())),
+                            None
+                        );
+                        assert_eq!(monty_plan.sqrt(monty.reduce(non_residues[i].clone())), None);
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -366,4 +553,39 @@ proptest! {
             prop_assert!(barrett_sqrt(&barrett, &a).is_none() && monty_sqrt(&monty, &a).is_none());
         }
     }
+
+    /// The plan of a prime modulus answers every element exactly as `sqrt` does.
+    #[test]
+    fn sqrt_plan_matches_sqrt_on_prime((p, a) in prime_and_residue()) {
+        prop_assert!(plan_agrees_with_sqrt(&p, &a).is_ok());
+    }
+
+    /// So does the plan of a composite modulus, where both can fail.
+    #[test]
+    fn sqrt_plan_matches_sqrt_on_composite((n, a) in composite_and_residue()) {
+        prop_assert!(plan_agrees_with_sqrt(&UBig::from(n), &a).is_ok());
+    }
+}
+
+/// Check that the plan of `n` answers `a` as `sqrt` does, through both backends.
+fn plan_agrees_with_sqrt(n: &UBig, a: &UBig) -> Result<(), TestCaseError> {
+    let barrett = ConstDivisor::new(n.clone());
+    let x = barrett.reduce(a.clone());
+    prop_assert_eq!(
+        barrett.sqrt_plan().sqrt(x.clone()).map(|r| r.residue()),
+        x.sqrt().map(|r| r.residue()),
+        "plan vs sqrt of {} mod {} (ConstDivisor)",
+        a,
+        n
+    );
+    let monty = MontgomeryRepr::new(n.clone());
+    let x = monty.reduce(a.clone());
+    prop_assert_eq!(
+        monty.sqrt_plan().sqrt(x.clone()).map(|r| r.residue()),
+        x.sqrt().map(|r| r.residue()),
+        "plan vs sqrt of {} mod {} (Montgomery)",
+        a,
+        n
+    );
+    Ok(())
 }

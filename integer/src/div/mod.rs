@@ -14,8 +14,8 @@ use crate::{
 use alloc::alloc::Layout;
 use static_assertions::const_assert;
 
+pub(crate) mod barrett;
 mod divide_conquer;
-pub(crate) mod preinv;
 mod simple;
 pub(crate) use simple::div_rem_highest_word;
 
@@ -23,12 +23,92 @@ pub(crate) use simple::div_rem_highest_word;
 const THRESHOLD_SIMPLE_DEFAULT: usize = 32;
 const_assert!(THRESHOLD_SIMPLE_DEFAULT >= simple::MIN_LEN);
 
-/// Environment-variable override for the division threshold.
+/// Smallest power of the radix, in words, that the formatter divides through
+/// a prepared reciprocal ([`barrett`]); shorter powers keep the regular
+/// division.
+///
+/// The reciprocal costs one regular division of half its power's length,
+/// which the divisions through the power repay: twice per chunk of the
+/// level above, four times of the one above that — and once through the
+/// highest dividing power, whose single division still comes out ahead
+/// (4–5 % of a conversion on its own, from the 8080-word power up). The
+/// powers of the radix double in length (1010, 2020, 4040, ... words in
+/// base 10 with 64-bit words), so every floor from 1011 to 2020 words
+/// selects the same ones.
+///
+/// Measured on a Ryzen 5 7535U (the decimal conversion of random numbers,
+/// three seeds each) against the regular division, default build and
+/// `fma-ntt` build: 4100 words 0 / -6 %, 8300 words -6 / -13 %, 16600 words
+/// -12 / -20 %, 33300 words -19 / -26 %, 133000 words -31 / -39 %, 266000
+/// words -36 / -43 %, `fib(10^8)` -43 / -47 %. With the 1010-word power
+/// included as well, the gains grow by at most 1.4 points and a 2050-word
+/// number converts 4–6 % slower; with the powers down to the 253-word one,
+/// a 4100-word number converts 24 % slower (default build).
+#[cfg(not(any(
+    force_bits = "16",
+    force_bits = "32",
+    target_pointer_width = "16",
+    target_pointer_width = "32"
+)))]
+const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = 2_000;
+
+/// 32-bit words: the radix powers hold half the digits, so the floor rides
+/// two rows lower, at 1000 words. Calibrated with `force_bits="32"` (whose
+/// kernels the 32-bit-pointer targets share), the same way as above:
+/// 4100 words -5 %, 8300 words -12 %, 16600 words -19 %, 33300 words -26 %,
+/// 133000 words -37 %, 266000 words -41 %, `fib(10^8)` -46 %, and no change
+/// below 4100 words — below 2020 words no power of the tree reaches the
+/// floor, so no reciprocal is built at all.
+#[cfg(all(
+    any(force_bits = "32", target_pointer_width = "32"),
+    not(any(force_bits = "16", target_pointer_width = "16"))
+))]
+const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = 1_000;
+/// Not calibrated for 16-bit words: the formatter keeps every split on the
+/// regular division path there.
+#[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+const THRESHOLD_BARRETT_SPLIT_DEFAULT: usize = usize::MAX;
+
+/// The divisor length, in words, at which a [`crate::fast_div::ConstDivisor`]
+/// prepared with a reciprocal (`new_with_reciprocal`) prepares the
+/// quotient-sized kind of [`barrett`]: preparation can cost one regular
+/// division, and where the engine engages it wins from the first
+/// reduction. Below the threshold the plain kernels measure level with or
+/// better than a divisor-sized reciprocal, so none is prepared.
+///
+/// Measured on a Ryzen 5 7535U (64-bit words, reductions of random words,
+/// best of three batches, against both the plain divisor and the
+/// divisor-sized reciprocal): 505 words is a wash (+9 % for the quotient-sized
+/// kind over the plain divisor at twice the length), 640 words a three-way
+/// tie, 760 words −12 % against the plain divisor and −8 % against the
+/// divisor-sized kind, 1010 words −25 % and −18 %, 4040 words −54 % and −24 %
+/// — flat across ratios from twice the length to 32 times it.
+#[cfg(not(any(
+    force_bits = "16",
+    force_bits = "32",
+    target_pointer_width = "16",
+    target_pointer_width = "32"
+)))]
+const THRESHOLD_BARRETT_PREPARE_DEFAULT: usize = 760;
+/// On narrower words preparation is disabled by default.
+#[cfg(any(
+    force_bits = "16",
+    force_bits = "32",
+    target_pointer_width = "16",
+    target_pointer_width = "32"
+))]
+const THRESHOLD_BARRETT_PREPARE_DEFAULT: usize = usize::MAX;
+
+/// Environment-variable overrides for the division thresholds.
 ///
 /// When the `tuning` feature is active the user may set
 /// `DASHU_THRESHOLD_SIMPLE_DIV` to override the compile-time default. Values
 /// below [`simple::MIN_LEN`] are clamped to that constant.
-mod threshold {
+///
+/// `DASHU_THRESHOLD_BARRETT_SPLIT` sets the formatter's reciprocal floor:
+/// `0` keeps every split on the regular division path, other values are
+/// clamped to [`barrett::MIN_WORDS`].
+pub(crate) mod threshold {
     #[inline]
     pub fn simple() -> usize {
         #[cfg(feature = "tuning")]
@@ -40,6 +120,45 @@ mod threshold {
             }
         }
         super::THRESHOLD_SIMPLE_DEFAULT
+    }
+
+    /// The formatter's reciprocal floor, or `0` for no reciprocal splits.
+    #[inline]
+    pub fn barrett_split() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_BARRETT_SPLIT") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return if v == 0 {
+                        0
+                    } else {
+                        v.max(super::barrett::MIN_WORDS)
+                    };
+                }
+            }
+        }
+        super::THRESHOLD_BARRETT_SPLIT_DEFAULT
+    }
+
+    /// The divisor length at which a prepared const divisor takes the
+    /// quotient-sized reciprocal ([`super::barrett`]); smaller divisors keep
+    /// the plain kernels. `0` keeps every divisor on the plain kernels;
+    /// other values are clamped to [`super::barrett::MIN_WORDS`].
+    #[inline]
+    pub fn barrett_prepare() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_BARRETT_PREPARE") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return if v == 0 {
+                        usize::MAX
+                    } else {
+                        v.max(super::barrett::MIN_WORDS)
+                    };
+                }
+            }
+        }
+        super::THRESHOLD_BARRETT_PREPARE_DEFAULT
     }
 }
 

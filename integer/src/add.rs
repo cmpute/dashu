@@ -5,6 +5,7 @@ use crate::{
         add::{add_with_carry, sub_with_borrow},
         word::{DoubleWord, SignedWord, Word},
     },
+    helper_macros::debug_assert_zero,
     primitive::{split_dword, PrimitiveSigned},
     Sign::{self, *},
 };
@@ -176,16 +177,14 @@ pub fn sub_in_place_with_sign(lhs: &mut [Word], rhs: &[Word]) -> Sign {
     }
     match lhs_len.cmp(&rhs_len) {
         Greater => {
-            let overflow = sub_in_place(&mut lhs[..lhs_len], &rhs[..rhs_len]);
-            debug_assert!(!overflow);
+            debug_assert_zero!(sub_in_place(&mut lhs[..lhs_len], &rhs[..rhs_len]));
             Positive
         }
         Less => {
             let borrow = sub_same_len_in_place_swap(&rhs[..lhs_len], &mut lhs[..lhs_len]);
             lhs[lhs_len..rhs_len].copy_from_slice(&rhs[lhs_len..rhs_len]);
             if borrow {
-                let overflow = sub_one_in_place(&mut lhs[lhs_len..rhs_len]);
-                debug_assert!(!overflow);
+                debug_assert_zero!(sub_one_in_place(&mut lhs[lhs_len..rhs_len]));
             }
             Negative
         }
@@ -194,13 +193,11 @@ pub fn sub_in_place_with_sign(lhs: &mut [Word], rhs: &[Word]) -> Sign {
             while n != 0 {
                 match lhs[n - 1].cmp(&rhs[n - 1]) {
                     Greater => {
-                        let overflow = sub_same_len_in_place(&mut lhs[..n], &rhs[..n]);
-                        debug_assert!(!overflow);
+                        debug_assert_zero!(sub_same_len_in_place(&mut lhs[..n], &rhs[..n]));
                         return Positive;
                     }
                     Less => {
-                        let overflow = sub_same_len_in_place_swap(&rhs[..n], &mut lhs[..n]);
-                        debug_assert!(!overflow);
+                        debug_assert_zero!(sub_same_len_in_place_swap(&rhs[..n], &mut lhs[..n]));
                         return Negative;
                     }
                     Equal => {

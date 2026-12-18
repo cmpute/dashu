@@ -61,15 +61,14 @@ let y = ring.reduce(55443);
 assert_eq!(format!("{}", x - y), "6902 (mod 10000)");
 ```
 
-When the dividends are much longer than the modulus — batch trial division, product and remainder trees — construct the divisor with `new_with_full_preinv`: it precomputes a divisor-sized reciprocal, and `%`, `div_rem` and `reduce` then process a long dividend one modulus-length block at a time instead of running the generic division. Once the dividend is a few times the modulus this roughly halves the reduction time; construction pays one extra division at twice the modulus length.
+For repeated divisions of long dividends by the same modulus, such as in a remainder tree, use `new_with_reciprocal`. With 64-bit words, a modulus of at least 760 words enables reciprocal preparation by default. Construction can cost one extra division. For a modulus of `s` words, `%`, `div_rem` and `reduce` then process up to `s - 1` quotient words per block. Below the threshold and by default on narrower words, construction is equivalent to `ConstDivisor::new`.
 
 ```rust
 use dashu::integer::{UBig, fast_div::ConstDivisor};
 
-let m = UBig::from(2u8).pow(4096) - UBig::from(1u8);
-let ring = ConstDivisor::new_with_full_preinv(m.clone());
-let x = UBig::from(2u8).pow(65536);
-assert_eq!(&x % &ring, ring.reduce(x).residue());
+let t = UBig::ONE << 49_152;
+let ring = ConstDivisor::new_with_reciprocal(&t - 3u8);
+assert_eq!(t.sqr() % &ring, UBig::from(9u8));
 ```
 
 For a prime modulus, `.sqrt()` returns the smaller of the two square roots of a quadratic residue, and `None` for a non-residue:

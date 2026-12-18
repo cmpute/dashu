@@ -4,6 +4,7 @@ use crate::{
     add,
     arch::word::Word,
     cmp,
+    helper_macros::debug_assert_zero,
     math::FastDivideNormalized2,
     mul,
     primitive::{double_word, highest_dword, split_dword},
@@ -41,8 +42,7 @@ pub(crate) fn div_rem_in_place(
 
     let quotient_carry = cmp::cmp_same_len(&lhs[lhs_len - n..], rhs).is_ge();
     if quotient_carry {
-        let overflow = add::sub_same_len_in_place(&mut lhs[lhs_len - n..], rhs);
-        debug_assert!(!overflow);
+        debug_assert_zero!(add::sub_same_len_in_place(&mut lhs[lhs_len - n..], rhs));
     }
 
     // keep track of the position of remainder

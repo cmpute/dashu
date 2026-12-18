@@ -6,7 +6,7 @@ use dashu_float::{
         mode::{HalfAway, HalfEven, Up, Zero},
         Rounding::*,
     },
-    DBig, FBig,
+    Context, DBig, FBig, Repr,
 };
 use dashu_int::{IBig, UBig};
 
@@ -163,6 +163,47 @@ fn test_base_change() {
 #[should_panic]
 fn test_base_change_unlimited_precision() {
     let _ = dbig!(1234e-1).with_precision(0).unwrap().with_base::<2>();
+}
+
+// The precision that `with_base` derives is at least one digit, so that a number with a finite
+// precision keeps one. Three bits are worth less than one decimal digit: such a number used to
+// get a result with unlimited precision, or a panic when the conversion was not lossless.
+#[test]
+fn test_base_change_small_precision() {
+    type FBinH = FBig<HalfAway, 2>;
+    // 1.5, with three bits of precision
+    let three_halves = FBin::from_repr(Repr::new(3.into(), -1), Context::new(3));
+    // exact and inexact conversions keep one digit
+    assert_eq!(fbig!(1).with_rounding::<HalfAway>().with_base::<10>(), Exact(dbig!(1)));
+    assert_eq!(fbig!(1).with_base::<10>().value().precision(), 1);
+    assert_eq!(
+        three_halves
+            .clone()
+            .with_rounding::<HalfAway>()
+            .with_base::<10>(),
+        Inexact(dbig!(2), AddOne)
+    );
+    // towards zero, the same number gives 1 instead of 2
+    let towards_zero = three_halves.clone().with_base::<10>().value();
+    assert!(towards_zero == dbig!(1));
+    assert_eq!(towards_zero.precision(), 1);
+    // so the next function has a precision to work with
+    assert_eq!(three_halves.to_decimal().value().sin().precision(), 1);
+
+    // the derived precision for every binary precision from one digit up
+    let expected = [1, 1, 1, 1, 1, 1, 2, 2];
+    for (index, digits) in expected.iter().enumerate() {
+        let precision = index + 1;
+        let context = Context::<HalfAway>::new(precision);
+        let one = FBinH::from_repr(Repr::new(1.into(), 0), context);
+        // 0.01…11, with every digit of the precision
+        let all_ones = FBinH::from_repr(
+            Repr::new((IBig::ONE << precision) - IBig::ONE, -(precision as isize + 2)),
+            context,
+        );
+        assert_eq!(one.with_base::<10>().value().precision(), *digits);
+        assert_eq!(all_ones.with_base::<10>().value().precision(), *digits);
+    }
 }
 
 #[test]

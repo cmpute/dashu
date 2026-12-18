@@ -153,6 +153,7 @@ The README and the user guide each have a Simplified-Chinese mirror — **update
 
 ## Common pitfalls
 
+- **`debug_assert!` and `debug_assert_eq!` compile their whole expression out in release builds** — never place a side-effecting call inside them, or the logic silently disappears from optimized builds (state changes skipped, results wrong, even hangs). Bind the result first, then assert: `let borrow = add::sub_same_len_in_place(...); debug_assert!(!borrow);`. The house macro **`debug_assert_zero!` (integer/src/helper_macros.rs) is the exception: it always evaluates its expression, including in release** — only the zero check is debug-only — so side-effecting calls are safe inside it (its usual use is asserting the carry/borrow returned by an in-place shift).
 - **dashu-python is excluded** from workspace tests and clippy — always add `--exclude dashu-python`
 - **diesel has two major versions** in the dependency tree — use `diesel@2` (not `diesel` or `diesel@2.x.y`) when pinning in CI
 - **MSRV compatibility** — for core crates only: if you add a new dependency to a core crate, check whether it supports the current MSRV; if not, it may need to be stripped for MSRV builds. Secondary crates (dashu-python, benchmarks, fuzz tests) are exempt from this check.

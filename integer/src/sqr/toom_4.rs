@@ -54,11 +54,11 @@ pub fn square(b: &mut [Word], a: &[Word], memory: &mut Memory) {
 
     // Evaluate at 0: V(0) = sqr(a0) (z0).
     let (v0, mut memory) = memory.allocate_slice_fill(2 * n4, 0);
-    sqr::sqr(&mut v0[..], a0, &mut memory);
+    sqr::sqr_below_fft(&mut v0[..], a0, &mut memory);
 
     // Evaluate at inf: V(inf) = sqr(a3) (z6).
     let (vinf, mut memory) = memory.allocate_slice_fill(2 * s, 0);
-    sqr::sqr(&mut vinf[..], a3, &mut memory);
+    sqr::sqr_below_fft(&mut vinf[..], a3, &mut memory);
 
     let (pv2, mut memory) = memory.allocate_slice_fill(2 * n4 + 2, 0); // -> e2, then z4
     let (pv1, mut memory) = memory.allocate_slice_fill(2 * n4 + 2, 0); // -> e1, then z2
@@ -81,10 +81,10 @@ pub fn square(b: &mut [Word], a: &[Word], memory: &mut Memory) {
         let (a2m, mut memory) = memory.allocate_slice_copy_fill(n4 + 1, u, 0);
         debug_assert_zero!(mul::mul_word_in_place(&mut a2m[..], 2));
         let _sign = add::sub_in_place_with_sign(&mut a2m[..], a2p);
-        sqr::sqr(&mut pv2[..], a2p, &mut memory);
+        sqr::sqr_below_fft(&mut pv2[..], a2p, &mut memory);
         {
             let (pvm2, mut mem) = memory.allocate_slice_fill(2 * n4 + 2, 0);
-            sqr::sqr(&mut pvm2[..], a2m, &mut mem);
+            sqr::sqr_below_fft(&mut pvm2[..], a2m, &mut mem);
             // o2 = ((V(2) - V(-2))/2)/2, pv2 -> e2.
             o2.copy_from_slice(pv2);
             debug_assert_zero!(add::sub_in_place(&mut o2[..], pvm2));
@@ -114,10 +114,10 @@ pub fn square(b: &mut [Word], a: &[Word], memory: &mut Memory) {
         debug_assert_zero!(add::add_same_len_in_place(&mut a1p[..], a13));
         let (a1m, mut memory) = memory.allocate_slice_copy_fill(n4 + 1, a02, 0);
         let _sign = add::sub_in_place_with_sign(&mut a1m[..], a13);
-        sqr::sqr(&mut pv1[..], a1p, &mut memory);
+        sqr::sqr_below_fft(&mut pv1[..], a1p, &mut memory);
         {
             let (pvm1, mut mem) = memory.allocate_slice_fill(2 * n4 + 2, 0);
-            sqr::sqr(&mut pvm1[..], a1m, &mut mem);
+            sqr::sqr_below_fft(&mut pvm1[..], a1m, &mut mem);
             // o1 = (V(1) - V(-1))/2, pv1 -> e1.
             o1.copy_from_slice(pv1);
             debug_assert_zero!(add::sub_in_place(&mut o1[..], pvm1));
@@ -135,7 +135,7 @@ pub fn square(b: &mut [Word], a: &[Word], memory: &mut Memory) {
         ah[n4] += mul::add_mul_word_same_len_in_place(&mut ah[..n4], 4, a1);
         ah[n4] += mul::add_mul_word_in_place(&mut ah[..n4], 2, a2);
         ah[n4] += Word::from(add::add_in_place(&mut ah[..n4], a3));
-        sqr::sqr(&mut pvh[..], ah, &mut memory);
+        sqr::sqr_below_fft(&mut pvh[..], ah, &mut memory);
     }
 
     // z4 = (e2 - e1)/3 (in pv2), z2 = e1 - z4 (in pv1).
