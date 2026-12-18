@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Add
+- Implement `PartialEuclid::partial_euclid` for `UBig` and `IBig` (owned and borrowed
+  operands, plus the mixed unsigned/signed combinations): the Euclidean algorithm with an
+  early stop, returning the adjacent remainder pair `(prev, curr)` at the first position of
+  the standard sequence where `curr <= bound`. `IBig` runs the sequence on the absolute
+  values and returns unsigned remainders. The multi-word kernel reuses the Lehmer machinery of
+  the gcd kernels; the composed guesses carry a certified bound margin so that the returned
+  pair is the exact first crossing pair (required by Cornacchia's method).
 - `ConstDivisor::sqrt_plan()` and `MontgomeryRepr::sqrt_plan()`: a `SqrtPlan` holding the part
   of the modular square root that depends on the modulus only, for many roots under one
   modulus. Its `sqrt` answers exactly as `Reduced::sqrt` and `Montgomery::sqrt` do (the smaller

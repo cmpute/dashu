@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Add
+- `PartialEuclid` trait with `partial_euclid(a, b, bound)`, generic over the right operand
+  (the associated `Output` type holds the unsigned magnitude): runs the Euclidean algorithm on
+  the absolute values of `(a, b)` and returns the adjacent remainder pair `(prev, curr)` at
+  the first position of the sequence where `curr <= bound` (with `prev > bound >= curr`).
+  This is the remainder oracle needed by Cornacchia's method for solving `x^2 + d*y^2 = m`.
+
 ## 0.6.2
 
 ### Fix
