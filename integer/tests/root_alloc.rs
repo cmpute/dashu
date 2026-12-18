@@ -2,7 +2,6 @@
 //!
 //! This test installs a global allocator, so it lives in its own test binary.
 
-use dashu_base::BitTest;
 use dashu_int::{UBig, Word};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};

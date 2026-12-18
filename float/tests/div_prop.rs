@@ -18,7 +18,7 @@
 
 use core::fmt;
 
-use dashu_base::{BitTest, UnsignedAbs};
+use dashu_base::UnsignedAbs;
 use dashu_float::{
     round::{mode, Round},
     Context, FBig, FpError, FpResult, Repr, Word,

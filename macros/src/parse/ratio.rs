@@ -3,7 +3,7 @@ use super::{
     int::{quote_ibig, quote_ubig},
 };
 
-use dashu_base::{BitTest, ParseError, Sign};
+use dashu_base::{ParseError, Sign};
 use dashu_int::{IBig, UBig};
 use dashu_ratio::{RBig, Relaxed};
 use proc_macro2::{TokenStream, TokenTree};

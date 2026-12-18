@@ -289,7 +289,7 @@ mod repr {
     use crate::{
         arch::word::DoubleWord,
         buffer::Buffer,
-        math::{self, ceil_div, ones_dword, ones_word},
+        math::{ceil_div, ones_dword, ones_word},
         primitive::{lowest_dword, split_dword, DWORD_BITS_USIZE, WORD_BITS_USIZE},
         repr::{
             Repr,
@@ -311,13 +311,35 @@ mod repr {
             }
         }
 
+        /// Return the magnitude as [u128], or [None] if it requires more than 128 bits.
         #[inline]
-        pub fn bit_len(self) -> usize {
+        #[allow(clippy::unnecessary_cast)] // the cast is needed for the narrow word widths
+        pub const fn try_to_u128(self) -> Option<u128> {
             match self {
-                RefSmall(dword) => math::bit_len(dword) as usize,
+                RefSmall(dword) => Some(dword as u128),
                 RefLarge(words) => {
-                    words.len() * WORD_BITS_USIZE - words.last().unwrap().leading_zeros() as usize
+                    if words.len() * WORD_BITS_USIZE > 128 {
+                        return None;
+                    }
+                    let mut value = 0u128;
+                    let mut i = words.len();
+                    while i > 0 {
+                        i -= 1;
+                        value = (value << WORD_BITS_USIZE) | words[i] as u128;
+                    }
+                    Some(value)
                 }
+            }
+        }
+
+        #[inline]
+        pub const fn bit_len(self) -> usize {
+            match self {
+                RefSmall(dword) => DWORD_BITS_USIZE - dword.leading_zeros() as usize,
+                RefLarge(words) => match words.last() {
+                    Some(&last) => words.len() * WORD_BITS_USIZE - last.leading_zeros() as usize,
+                    None => 0,
+                },
             }
         }
 

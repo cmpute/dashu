@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn test_num_ord_fbig_neg_zero() {
-        let negz: FBin = FBig::from_repr_const(Repr::<2>::neg_zero());
+        let negz: FBin = FBig::from_repr_const(Repr::<2>::neg_zero(), 0);
         let posz = FBin::ZERO;
         assert_eq!(negz.num_cmp(&posz), Ordering::Equal);
         assert_eq!(posz.num_cmp(&negz), Ordering::Equal);
@@ -502,7 +502,7 @@ mod tests {
 
     #[test]
     fn test_num_ord_fbig_cross_base_zero() {
-        let negz: FBin = FBig::from_repr_const(Repr::<2>::neg_zero());
+        let negz: FBin = FBig::from_repr_const(Repr::<2>::neg_zero(), 0);
         assert_eq!(negz.num_cmp(&DBig::ZERO), Ordering::Equal);
         assert_eq!(DBig::ZERO.num_cmp(&negz), Ordering::Equal);
     }
@@ -534,13 +534,13 @@ mod tests {
 
     #[test]
     fn test_num_hash_fbig_neg_zero() {
-        let negz: FBin = FBig::from_repr_const(Repr::<2>::neg_zero());
+        let negz: FBin = FBig::from_repr_const(Repr::<2>::neg_zero(), 0);
         assert_eq!(num_hash(&negz), num_hash(&FBin::ZERO));
     }
 
     #[test]
     fn test_num_hash_fbig_cross_base_zero() {
-        let negz: FBin = FBig::from_repr_const(Repr::<2>::neg_zero());
+        let negz: FBin = FBig::from_repr_const(Repr::<2>::neg_zero(), 0);
         assert_eq!(num_hash(&negz), num_hash(&DBig::ZERO));
     }
 }

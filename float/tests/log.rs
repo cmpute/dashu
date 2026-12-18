@@ -261,7 +261,6 @@ fn test_log2_fbig() {
 // true logarithm (971397245e16777285 got 55732964 for a log2 of 55732964.25).
 #[test]
 fn test_log2_bounds_large_exponent() {
-    use dashu_base::BitTest;
     use dashu_int::{IBig, UBig};
 
     // the reported case: floor(log2(971397245 * 10^16777285)) = 55732964 (the fraction is

@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Change
+- The static float literal macros build their values with `FBig::from_repr_const(repr, precision)`
+  instead of the doc(hidden) constructor `FBig::new`, which becomes `pub(crate)` again. No
+  behaviour change.
 - **(breaking) `static_fbig!` / `static_dbig!` give the number the precision of the literal**, the
   number of significant digits written, like `fbig!` / `dbig!` do and whatever the size of the
   significand. The docs promised unlimited precision, but only literals with more than 32

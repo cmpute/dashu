@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Change
+- **(breaking) `from_repr_const` takes the precision as a parameter**:
+  `from_repr_const(repr, precision)` builds the float at the given precision (`0` means
+  unlimited) instead of always setting unlimited precision. The digit count of the `Repr` is
+  checked by a debug assertion: it panics at run time in builds with debug assertions, and a
+  `const` evaluation that violates it fails to compile. The `#[doc(hidden)]` constructor
+  `FBig::new` is `pub(crate)` again — the literal macros build their static values with
+  `from_repr_const` now.
 - **(breaking)** `Context::add`, `Context::sub`, `Context::fma`, and the `FBig` `+`/`-` operators
   now round strictly to `precision` digits instead of retaining an extra guard digit
   (`precision + 1` digits) on effective subtractions (#152). Results that previously came out with

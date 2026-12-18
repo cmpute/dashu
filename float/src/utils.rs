@@ -1,4 +1,4 @@
-use dashu_base::{BitTest, DivRem, Sign};
+use dashu_base::{DivRem, Sign};
 use dashu_int::{DoubleWord, IBig, UBig, Word};
 
 /// Window size (in words) for a short product or quotient rounded to
@@ -55,6 +55,49 @@ pub fn digit_len<const B: Word>(value: &IBig) -> usize {
         (value.bit_len() + bits_per_digit - 1) / bits_per_digit
     } else {
         value.ilog(&UBig::from_word(B)) + 1
+    }
+}
+
+/// Check in a `const` context whether the base-`B` digit count of `value` exceeds `precision`.
+///
+/// This is the `const` counterpart of the digit-count check in `FBig::from_repr`, guarding the
+/// raw constructor `FBig::from_repr_const`. Counting digits exactly is not always possible in
+/// `const`, so the function is allowed to answer "does not exceed" when the count can not be
+/// determined: for a power-of-two base the count comes from the exact bit length, and for the
+/// other bases the magnitude is counted by repeated division when it fits in a [u128]. In every
+/// case a `true` answer is exact, so that a correct value never trips the debug assertion built
+/// on this function.
+#[cfg(debug_assertions)]
+pub(crate) const fn digits_exceed_precision_const<const B: Word>(
+    value: &IBig,
+    precision: usize,
+) -> bool {
+    if precision == 0 {
+        // unlimited precision accepts any number of digits
+        return false;
+    }
+    let mag_bits = value.bit_len();
+    if mag_bits == 0 {
+        // a zero (including the negative-zero sentinel) has no digits
+        return false;
+    }
+    if B.is_power_of_two() {
+        let bits_per_digit = B.trailing_zeros() as usize;
+        (mag_bits + bits_per_digit - 1) / bits_per_digit > precision
+    } else {
+        let mut mag = match value.try_to_u128() {
+            Some(mag) => mag,
+            // the magnitude is negative (invalid for a Repr significand) or beyond 128 bits:
+            // the digit count can not be determined here, allow the value
+            None => return false,
+        };
+        let base = B as u128;
+        let mut digits = 1usize;
+        while mag >= base {
+            mag /= base;
+            digits += 1;
+        }
+        digits > precision
     }
 }
 
@@ -350,5 +393,39 @@ mod tests {
         let (rlo, rhi) = (&a).unsigned_abs().split_bits(192);
         assert_eq!(-lo, rlo.into());
         assert_eq!(-hi, rhi.into());
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn test_digits_exceed_precision_const() {
+        // unlimited precision and a zero significand never exceed
+        assert!(!digits_exceed_precision_const::<10>(&IBig::ZERO, 0));
+        assert!(!digits_exceed_precision_const::<10>(&IBig::ZERO, 3));
+        assert!(!digits_exceed_precision_const::<2>(&IBig::ZERO, 1));
+        // a negative significand (invalid for a Repr) can not be counted
+        assert!(!digits_exceed_precision_const::<10>(&IBig::from(-255i16), 1));
+
+        // power-of-two bases: exact through the bit length
+        let ff = IBig::from(0xffu8);
+        assert!(digits_exceed_precision_const::<2>(&ff, 7));
+        assert!(!digits_exceed_precision_const::<2>(&ff, 8));
+        assert!(digits_exceed_precision_const::<16>(&ff, 1));
+        assert!(!digits_exceed_precision_const::<16>(&ff, 2));
+
+        // other bases: exact through repeated division within u128
+        let hundred = IBig::from(100u8);
+        assert!(digits_exceed_precision_const::<10>(&hundred, 2));
+        assert!(!digits_exceed_precision_const::<10>(&hundred, 3));
+        let eight = IBig::from(8u8); // 22 in base 3
+        assert!(digits_exceed_precision_const::<3>(&eight, 1));
+        assert!(!digits_exceed_precision_const::<3>(&eight, 2));
+        let nine = IBig::from(9u8); // 100 in base 3
+        assert!(digits_exceed_precision_const::<3>(&nine, 2));
+        assert!(!digits_exceed_precision_const::<3>(&nine, 3));
+
+        // beyond 128 bits the count can not be determined, the value is allowed
+        let huge = IBig::from(10u8).pow(40);
+        assert!(!digits_exceed_precision_const::<10>(&huge, 3));
+        assert_eq!(digit_len::<10>(&huge), 41);
     }
 }

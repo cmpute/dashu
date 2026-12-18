@@ -134,8 +134,6 @@ mod large {
         memory::{self, MemoryAllocation},
         primitive::{double_word, split_dword, PrimitiveUnsigned, WORD_BITS, WORD_BITS_USIZE},
     };
-    use dashu_base::BitTest; // for UBig::bit_len
-
     pub(super) fn pow(
         ring: &MontgomeryLargeRepr,
         raw: &MontgomeryLargeVal,

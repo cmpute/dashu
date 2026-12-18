@@ -34,7 +34,8 @@ the context-based ones let you set it explicitly:
 | `From<integer>` | Inferred from the significant digits of the input (a zero counts as one digit) |
 | `FromStr`, and the literal macros `fbig!`, `dbig!`, … | The digits written: `"2.3450"` has precision 5, `"0.00"` has precision 3 |
 | `TryFrom<f32>` / `TryFrom<f64>` | The number of mantissa bits of the input (a zero counts as one digit) |
-| Constants (`ONE`, `ZERO`, …) / `from_repr_const` | Unlimited (`Context::new(0)`) |
+| Constants (`ONE`, `ZERO`, …) | Unlimited (`Context::new(0)`) |
+| `from_repr_const(repr, precision)` | As given, `0` meaning unlimited |
 | `Context::new(p)` + `Context::max(lhs, rhs)` | The explicit knobs; `max` picks the higher precision of two contexts |
 
 ```rust
@@ -122,7 +123,7 @@ to count — the precision of a zero records where it came from:
 |---|---|
 | written down: `from_str("0.00")`, `dbig!(0.00)` | the number of digits written: 3 |
 | built from a number: `DBig::from(0)`, `from_parts(0, 5)`, `try_from(0.0)` | 1, the single digit `0` |
-| the constant `DBig::ZERO`, or built with `from_repr_const` | unlimited |
+| the constant `DBig::ZERO`, or `from_repr_const(repr, 0)` | unlimited |
 | the result of an operation: `x - x`, `x * DBig::ZERO`, `ln(1)`, `sin(0)` | the operands' precision, as for any other result |
 | the result of rounding every digit away: `DBig::from_str("1.234e-10")?.round()` | 1, never less |
 
@@ -159,6 +160,20 @@ operation rounds to, and division and the transcendental functions panic on an
 unlimited-precision operand (see [Unlimited precision](#unlimited-precision)).
 
 ## Unlimited precision
+
+A value carries unlimited precision only if it was obtained through one of three
+explicit routes:
+
+- the predefined constants (`FBig::ZERO`, `FBig::ONE`, `FBig::INFINITY`, …);
+- `with_precision(0)` on an existing value, or an explicit constructor given an
+  unlimited context, such as `from_repr(repr, Context::new(0))`;
+- `from_repr_const(repr, 0)` in a `const` context, with the `0` written out.
+
+In particular the default value of a variable and the identity of an empty
+iterator (`sum` over no elements) hand out the constant `ZERO`, which is
+unlimited. Every other constructor and every operation result has a finite
+precision, and only a value that is already unlimited can produce an unlimited
+result.
 
 `Context::new(0)` (equivalently `with_precision(0)`) sets **unlimited**
 precision: no cap on the significand, so `+`, `-`, and `*` are exact whenever

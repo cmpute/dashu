@@ -30,7 +30,8 @@ assert_eq!(a.precision(), 20);
 | `From<整数>` | 从输入的有效数位推断（零算作一位） |
 | `FromStr`，以及字面量宏 `fbig!`、`dbig!` 等 | 书写的位数：`"2.3450"` 的精度为 5，`"0.00"` 的精度为 3 |
 | `TryFrom<f32>` / `TryFrom<f64>` | 输入的尾数位数（零算作一位） |
-| 常量（`ONE`、`ZERO`、……）/ `from_repr_const` | 无限制（`Context::new(0)`） |
+| 常量（`ONE`、`ZERO`、……） | 无限制（`Context::new(0)`） |
+| `from_repr_const(repr, precision)` | 调用者给定，`0` 表示无限制 |
 | `Context::new(p)` + `Context::max(lhs, rhs)` | 显式旋钮；`max` 取两个上下文中较高的精度 |
 
 ```rust
@@ -111,7 +112,7 @@ assert_eq!(a.clone().with_precision(5), Exact(DBig::from_str("2.345")?));
 |---|---|
 | 写出来的：`from_str("0.00")`、`dbig!(0.00)` | 书写的位数：3 |
 | 由数构造的：`DBig::from(0)`、`from_parts(0, 5)`、`try_from(0.0)` | 1，即单个数字 `0` |
-| 常量 `DBig::ZERO`，或用 `from_repr_const` 构造 | 无限制 |
+| 常量 `DBig::ZERO`，或 `from_repr_const(repr, 0)` | 无限制 |
 | 某个运算的结果：`x - x`、`x * DBig::ZERO`、`ln(1)`、`sin(0)` | 操作数的精度，与其他结果一样 |
 | 所有数位都被舍掉的结果：`DBig::from_str("1.234e-10")?.round()` | 1，不会再少 |
 
@@ -143,6 +144,17 @@ assert_eq!(b.to_decimal().value().precision(), 1); // 不足一位十进制数�
 无限制精度的操作数会 panic（见[无限制精度](#无限制精度)）。
 
 ## 无限制精度
+
+一个值只有经过以下三条显式途径之一才会带无限制精度：
+
+- 预定义常量（`FBig::ZERO`、`FBig::ONE`、`FBig::INFINITY`、……）；
+- 对已有值调用 `with_precision(0)`，或在显式构造器中传入无限制上下文，
+  例如 `from_repr(repr, Context::new(0))`；
+- 在 `const` 上下文中的 `from_repr_const(repr, 0)`，其中的 `0` 是写出来的。
+
+另外，变量的默认值与空迭代器的单位元（对空集合求 `sum`）交出的是常量
+`ZERO` 本身，因此同样是无限制的。其余一切构造器和一切运算结果都是有限精度，
+只有本身已无限制的值才能产生无限制的结果。
 
 `Context::new(0)`（等价地 `with_precision(0)`）设置**无限制**精度：有效数字没有上限，因此只要真实
 结果在基数是有限可表示的，`+`、`-` 和 `*` 就是精确的——例如在十进制下 `0.1 + 0.2` 保持全部精度，
