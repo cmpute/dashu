@@ -67,7 +67,6 @@ pub fn digit_len<const B: Word>(value: &IBig) -> usize {
 /// other bases the magnitude is counted by repeated division when it fits in a [u128]. In every
 /// case a `true` answer is exact, so that a correct value never trips the debug assertion built
 /// on this function.
-#[cfg(debug_assertions)]
 pub(crate) const fn digits_exceed_precision_const<const B: Word>(
     value: &IBig,
     precision: usize,
@@ -395,7 +394,6 @@ mod tests {
         assert_eq!(-hi, rhi.into());
     }
 
-    #[cfg(debug_assertions)]
     #[test]
     fn test_digits_exceed_precision_const() {
         // unlimited precision and a zero significand never exceed
