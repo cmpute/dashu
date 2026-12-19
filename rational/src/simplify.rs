@@ -156,20 +156,16 @@ impl RBig {
     /// ```
     #[inline]
     pub fn is_simpler_than(&self, other: &Self) -> bool {
-        // first compare denominator
         match self.denominator().cmp(other.denominator()) {
-            Ordering::Less => return true,
-            Ordering::Greater => return false,
-            Ordering::Equal => {}
+            Ordering::Less => true,
+            Ordering::Greater => false,
+            Ordering::Equal => match self.numerator().abs_cmp(other.numerator()) {
+                Ordering::Less => true,
+                Ordering::Greater => false,
+                // equal magnitudes: the positive side is simpler
+                Ordering::Equal => self.sign() == Sign::Positive && other.sign() == Sign::Negative,
+            },
         }
-        // then compare numerator
-        match self.numerator().abs_cmp(other.numerator()) {
-            Ordering::Less => return true,
-            Ordering::Greater => return false,
-            Ordering::Equal => {}
-        }
-        // then compare sign
-        self.sign() == Sign::Positive && other.sign() == Sign::Negative
     }
 
     /// Find the simplest rational number in the rounding interval of the [f32] number.

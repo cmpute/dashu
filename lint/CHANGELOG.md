@@ -7,7 +7,8 @@
   features and targets (excluding dashu-python). Run both lint jobs on PR opening,
   reopening, and commit updates, plus manual dispatch; remove push triggers.
 - Add `manual_sign_from_bool`, `manual_sign_arithmetic`, `manual_is_multiple_of`,
-  `manual_bit_test`, `manual_div_rem`, `redundant_abs`, and `prefer_sqr_cubic`.
+  `manual_bit_test`, `manual_div_rem`, `manual_div_exact`, `redundant_abs`, and
+  `prefer_sqr_cubic`.
 - Add opt-in `unfused_mul_add` advice, explicitly documenting its changed rounding semantics.
 - Add `redundant_big_conversion`: a computed primitive integer that is converted to a Dashu
   integer only to be the right operand of `+`, `-`, `*` or `/`. Literals, tests, and the

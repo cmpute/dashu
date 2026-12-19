@@ -1,3 +1,4 @@
+use dashu_base::Gcd;
 use dashu_int::{IBig, UBig};
 
 fn patterns(n: &UBig, d: &UBig, a: &IBig, b: &IBig) -> Option<UBig> {
@@ -43,7 +44,33 @@ fn negative_cases(mut n: UBig, d: UBig) {
     let _ = (&n % 3u8) == 0;
 }
 
+fn exact_divisions(n: &UBig, d: &UBig, rem: &UBig) -> Option<UBig> {
+    // the divisor is a gcd of the dividend's factors
+    let q = d / rem.gcd(d);
+    // the division is guarded by a divisibility test on the same operands
+    if (n % d).is_zero() {
+        return Some(n / d);
+    }
+    if n % d == UBig::ZERO {
+        std::hint::black_box(n / d);
+    }
+    Some(q)
+}
+
+fn not_exact(x: &UBig, y: &UBig, z: &UBig, g: &UBig) -> UBig {
+    // the gcd is not taken over the dividend, and a gcd held in a binding has no dataflow
+    let q = x / y.gcd(z);
+    let q = x / g;
+    // no division inside the guarded branch
+    if x % y == UBig::ZERO {
+        std::hint::black_box(x + y);
+    }
+    q
+}
+
 fn main() {
     let _ = patterns(&12u8.into(), &3u8.into(), &(-12).into(), &3.into());
     negative_cases(12u8.into(), 3u8.into());
+    let _ = exact_divisions(&12u8.into(), &3u8.into(), &5u8.into());
+    let _ = not_exact(&12u8.into(), &3u8.into(), &5u8.into(), &1u8.into());
 }

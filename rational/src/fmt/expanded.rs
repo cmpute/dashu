@@ -8,7 +8,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{self, Display, Formatter, LowerExp, UpperExp, Write};
-use dashu_base::{DivRem, Gcd, Sign, UnsignedAbs};
+use dashu_base::{DivExact, DivRem, Gcd, Sign, UnsignedAbs};
 use dashu_int::{fast_div::ConstDivisor, UBig, Word};
 
 use crate::rbig::{RBig, Relaxed};
@@ -45,14 +45,6 @@ pub struct InExpanded<'a> {
     num_abs: UBig,
     denominator: &'a UBig,
     radix: u8,
-}
-
-/// Convert an integer into its base-`radix` digits, most-significant first.
-fn to_radix_digits(n: &UBig, radix: u8) -> Vec<u8> {
-    n.to_digits(radix as Word)
-        .into_iter()
-        .map(|d| d as u8)
-        .collect()
 }
 
 /// Exact expansion of the fraction `rem / den` (with `rem < den`), produced one digit at a
@@ -93,19 +85,32 @@ fn expansion_terminates(rem: &UBig, den: &UBig, radix: u8) -> bool {
     if rem.is_zero() {
         return true;
     }
-    let mut d = den / rem.gcd(den);
-    // strip the factors shared with the radix, a word-sized power of the radix at a time
-    let (_, radix_k) = digits_per_word(radix as Word);
+    let g = rem.gcd(den);
+    let mut d = den.div_exact(g, &()).unwrap(); // the gcd of the factors divides the factor
+                                                // strip the factors shared with the radix, a word-sized power of the radix at a time
+    let radix_k = if radix == 10 {
+        DECIMAL_DIGITS_PER_WORD.1
+    } else {
+        digits_per_word(radix as Word).1
+    };
     let radix_k = UBig::from(radix_k);
     loop {
         let g = (&d).gcd(&radix_k);
         if g.is_one() {
             break;
         }
-        d /= g;
+        d = d.div_exact(g, &()).unwrap(); // the gcd divides the remainder of the stripping
     }
     d.is_one()
 }
+
+/// Precomputed value for the common decimal (radix 10) case.
+///
+/// This is a separate constant rather than a `radix == 10` branch inside `digits_per_word`:
+/// the const initializer calls `digits_per_word(10)`, so a self-referential branch there
+/// would form a const-evaluation cycle. Callers read this constant directly on the radix-10
+/// path.
+const DECIMAL_DIGITS_PER_WORD: (usize, Word) = digits_per_word(10);
 
 /// Largest `k` such that `radix^k <= Word::MAX`, together with the value `radix^k`, used to batch
 /// fractional digit extraction.
@@ -131,7 +136,11 @@ const fn digits_per_word(radix: Word) -> (usize, Word) {
 /// This trades `k` big-int divisions for one.
 fn expand_frac(mut rem: UBig, den: &UBig, radix: u8, limit: usize) -> (Vec<u8>, UBig) {
     let radix = radix as Word;
-    let (k, radix_k) = digits_per_word(radix);
+    let (k, radix_k) = if radix == 10 {
+        DECIMAL_DIGITS_PER_WORD
+    } else {
+        digits_per_word(radix)
+    };
     let den_div = ConstDivisor::new(den.clone());
 
     let mut digits: Vec<u8> = Vec::new();
@@ -165,10 +174,6 @@ fn expand_frac(mut rem: UBig, den: &UBig, radix: u8, limit: usize) -> (Vec<u8>, 
 ///
 /// Returns `Word::BITS` digits for all radices. Use `{:.N}` to control
 /// precision explicitly.
-fn default_precision(_radix: u8) -> usize {
-    Word::BITS as usize
-}
-
 /// Propagate a carry of 1 through a mutable slice of radix digits.
 /// Returns `true` if the carry overflowed all digits (all wrapped to 0).
 fn propagate_carry(digits: &mut [u8], radix: u8) -> bool {
@@ -256,9 +261,13 @@ impl InExpanded<'_> {
             return Ok(());
         }
 
-        let prec = precision.unwrap_or_else(|| default_precision(self.radix));
+        let prec = precision.unwrap_or(Word::BITS as usize);
         let (int_part, rem) = (&self.num_abs).div_rem(self.denominator);
-        let mut int_digits = to_radix_digits(&int_part, self.radix);
+        let mut int_digits: Vec<u8> = int_part
+            .to_digits(self.radix as Word)
+            .into_iter()
+            .map(|d| d as u8)
+            .collect();
 
         // With the alternate flag the value is displayed exactly whenever its expansion can
         // be resolved: either it is finite, or the repetend is found within the budget.
@@ -375,7 +384,7 @@ impl InExpanded<'_> {
             return write!(f, "{}0", exp_marker);
         }
 
-        let prec = precision.unwrap_or_else(|| default_precision(self.radix));
+        let prec = precision.unwrap_or(Word::BITS as usize);
 
         // Scale the value by a power of the radix so that its integer part holds exactly
         // the `prec + 1` significant digits, then round on the exact remainder.
@@ -391,7 +400,11 @@ impl InExpanded<'_> {
         if rounds_up(&rem, &den) {
             significand += UBig::ONE;
         }
-        let mut significand_digits = to_radix_digits(&significand, self.radix);
+        let mut significand_digits: Vec<u8> = significand
+            .to_digits(self.radix as Word)
+            .into_iter()
+            .map(|d| d as u8)
+            .collect();
         if significand_digits.len() > prec + 1 {
             // the rounding carried into a new leading digit (e.g. 9.99 -> 10.0)
             significand_digits.truncate(prec + 1);
