@@ -60,7 +60,14 @@ pub fn parse_binary_float(static_: bool, embedded: bool, input: TokenStream) -> 
         let u: u32 = mag.try_into().unwrap();
 
         let value_tt = if neg_zero {
-            quote!( #type_tt::from_repr_const(#repr_tt::neg_zero()) )
+            // the sign of a zero is not carried by the significand; the precision is the
+            // one of the literal, like the non-zero branch
+            quote!(
+                #type_tt::new(
+                    #repr_tt::neg_zero(),
+                    #ns::Context::<#ns::round::mode::Zero>::new(#prec),
+                )
+            )
         } else {
             quote!( #type_tt::from_parts_const(#sign, #u as _, #exp, Some(#prec)) )
         };
@@ -119,8 +126,9 @@ pub fn parse_decimal_float(static_: bool, embedded: bool, input: TokenStream) ->
         let sign = quote_sign(embedded, sign);
 
         let value_tt = if neg_zero {
-            // the sign of a zero is not carried by the significand
-            quote!( #ns::DBig::from_repr_const(#ns::Repr::<10>::neg_zero()) )
+            // the sign of a zero is not carried by the significand; the precision is the
+            // one of the literal, like the non-zero branch
+            quote!( #ns::DBig::new(#ns::Repr::<10>::neg_zero(), #ns::Context::new(#prec)) )
         } else {
             quote!( #ns::DBig::from_parts_const(#sign, #u as _, #exp, Some(#prec)) )
         };
