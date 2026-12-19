@@ -29,6 +29,12 @@
 //! same sub-quadratic Lehmer algorithm in both backends — the difference is the conversion
 //! round-trip.)
 //!
+//! The round trip is a per-batch cost, not a per-element one:
+//! [`MontgomeryRepr::invert_batch`] answers `k` inverses with one extended gcd plus `3(k-1)`
+//! Montgomery multiplications, so for large batches the multiplication dominates and
+//! Montgomery form is competitive again in the band where its multiplication is the faster
+//! reduction.
+//!
 //! [Montgomery form]: https://en.wikipedia.org/wiki/Montgomery_modular_multiplication
 //! [`modular::Reduced`]: crate::modular::Reduced
 //!
@@ -44,6 +50,7 @@
 //! assert_eq!(a.pow(&(p - UBig::ONE)), ring.reduce(1));
 //! ```
 
+pub use crate::modular::Inversion;
 pub use convert::IntoMontgomeryRing;
 pub use repr::{Montgomery, MontgomeryRepr};
 pub use sqrt::SqrtPlan;

@@ -8,6 +8,7 @@
 use criterion::{
     criterion_group, criterion_main, AxisScale, BenchmarkId, Criterion, PlotConfiguration,
 };
+use dashu_base::Gcd;
 use dashu_int::{fast_div::ConstDivisor, monty::MontgomeryRepr, UBig};
 use rand_v010::prelude::*;
 
@@ -127,9 +128,16 @@ fn modular_inv(c: &mut Criterion) {
         let m = random_odd_ubig(bits, &mut rng);
         let barrett = ConstDivisor::new(m.clone());
         let monty = MontgomeryRepr::new_with_spectra(m.clone());
-        // 2 is always coprime to an odd modulus, so the inverse always exists.
-        let ba = barrett.reduce(2u8);
-        let ma = monty.reduce(2u8);
+        // A random unit: the Lehmer guesses on a small element such as 2 finish
+        // immediately, which understates the cost of a typical inverse.
+        let a = loop {
+            let a = random_ubig(bits, &mut rng) % &m;
+            if (&a).gcd(&m).is_one() {
+                break a;
+            }
+        };
+        let ba = barrett.reduce(a.clone());
+        let ma = monty.reduce(a);
 
         group.bench_with_input(BenchmarkId::new("barrett", bits), &ba, |b, a| {
             b.iter(|| a.clone().inv().unwrap())
@@ -137,6 +145,74 @@ fn modular_inv(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::new("monty", bits), &ma, |b, a| {
             b.iter(|| a.clone().inv().unwrap())
         });
+    }
+
+    group.finish();
+}
+
+/// Bit sizes and batch sizes of the batch-inversion benchmark.
+const BATCH_BITS: &[usize] = &[128, 1024, 4096];
+const BATCH_K: &[usize] = &[2, 8, 32, 256];
+
+fn modular_invert_batch(c: &mut Criterion) {
+    let mut rng = StdRng::seed_from_u64(SEED);
+    let mut group = c.benchmark_group("modular_invert_batch");
+    group.plot_config(PlotConfiguration::default().summary_scale(AxisScale::Logarithmic));
+
+    for &bits in BATCH_BITS {
+        let m = random_odd_ubig(bits, &mut rng);
+        let barrett = ConstDivisor::new(m.clone());
+        let monty = MontgomeryRepr::new_with_spectra(m.clone());
+        // 256 random units for the largest batch; a random element of an odd modulus can
+        // share an odd factor with it, so reject until coprime.
+        let mut units = Vec::with_capacity(256);
+        while units.len() < 256 {
+            let a = random_ubig(bits, &mut rng) % &m;
+            if (&a).gcd(&m).is_one() {
+                units.push(a);
+            }
+        }
+
+        for &k in BATCH_K {
+            let bxs: Vec<_> = units[..k]
+                .iter()
+                .map(|x| barrett.reduce(x.clone()))
+                .collect();
+            let mxs: Vec<_> = units[..k].iter().map(|x| monty.reduce(x.clone())).collect();
+            group.sample_size(if bits >= 4096 && k >= 32 { 10 } else { 100 });
+            group.bench_with_input(
+                BenchmarkId::new("barrett/each", format!("{bits}/{k}")),
+                &bxs,
+                |b, xs| {
+                    b.iter(|| {
+                        for x in xs {
+                            std::hint::black_box(x.clone().inv().unwrap());
+                        }
+                    })
+                },
+            );
+            group.bench_with_input(
+                BenchmarkId::new("barrett/batch", format!("{bits}/{k}")),
+                &(&barrett, &bxs),
+                |b, (ring, xs)| b.iter(|| std::hint::black_box(ring.invert_batch(xs))),
+            );
+            group.bench_with_input(
+                BenchmarkId::new("monty/each", format!("{bits}/{k}")),
+                &mxs,
+                |b, xs| {
+                    b.iter(|| {
+                        for x in xs {
+                            std::hint::black_box(x.clone().inv().unwrap());
+                        }
+                    })
+                },
+            );
+            group.bench_with_input(
+                BenchmarkId::new("monty/batch", format!("{bits}/{k}")),
+                &(&monty, &mxs),
+                |b, (ring, xs)| b.iter(|| std::hint::black_box(ring.invert_batch(xs))),
+            );
+        }
     }
 
     group.finish();
@@ -291,6 +367,7 @@ criterion_group!(
     modular_sub,
     modular_pow,
     modular_inv,
+    modular_invert_batch,
     modular_sqrt,
     monty_large_mul,
     monty_large_sqr,

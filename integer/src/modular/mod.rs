@@ -16,6 +16,7 @@
 //! ```
 
 pub use convert::IntoRing;
+pub use div::Inversion;
 pub use repr::Reduced;
 pub use sqrt::SqrtPlan;
 

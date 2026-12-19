@@ -110,3 +110,75 @@ pub fn check_partial_euclid(a: &UBig, b: &UBig, bound: &UBig) {
         bound
     );
 }
+
+/// Batch-invert `xs` in the Barrett ring of `m` and check every answer against the
+/// per-element inverse and the exact gcd: an [`Inversion::Inverse`] must equal the
+/// per-element inverse (and multiply with its element to the identity), and an
+/// [`Inversion::NonInvertible`] must carry `gcd(x, m) > 1` where the per-element inverse
+/// fails.
+pub fn check_batch_barrett(m: &UBig, xs: &[UBig]) {
+    use dashu_base::Gcd;
+    use dashu_int::fast_div::ConstDivisor;
+    use dashu_int::modular::Inversion;
+
+    let ring = ConstDivisor::new(m.clone());
+    let elems: Vec<_> = xs.iter().map(|x| ring.reduce(x.clone())).collect();
+    let results = ring.invert_batch(&elems);
+    assert_eq!(results.len(), xs.len(), "one answer per element modulo {m}");
+    let one = ring.reduce(UBig::ONE);
+    for (i, (x, result)) in xs.iter().zip(results.iter()).enumerate() {
+        let elem = ring.reduce(x.clone());
+        match result {
+            Inversion::Inverse(v) => {
+                assert_eq!(
+                    Some(v.residue()),
+                    elem.inv().map(|w| w.residue()),
+                    "answer #{i} for {x} mod {m} must equal the per-element inverse"
+                );
+                assert_eq!(
+                    (&elem * v).residue(),
+                    one.residue(),
+                    "answer #{i} for {x} mod {m} must multiply to the identity"
+                );
+            }
+            Inversion::NonInvertible(g) => {
+                assert!(elem.inv().is_none(), "{x} unexpectedly inverts modulo {m}");
+                assert_eq!(g, &x.gcd(m), "gcd payload #{i} for {x} mod {m}");
+                assert!(
+                    *g > UBig::ONE,
+                    "gcd payload #{i} for {x} mod {m} must be a proper divisor"
+                );
+            }
+        }
+    }
+}
+
+/// The Montgomery ring of an odd `m > 1` must answer the batch exactly as the Barrett ring
+/// does, element by element. A no-op for other moduli, which are outside the Montgomery
+/// domain.
+pub fn cross_check_batch_monty(m: &UBig, xs: &[UBig]) {
+    use dashu_int::fast_div::ConstDivisor;
+    use dashu_int::modular::Inversion;
+    use dashu_int::monty::MontgomeryRepr;
+
+    if m <= &UBig::ONE || !(m & UBig::ONE).is_one() {
+        return;
+    }
+    let barrett = ConstDivisor::new(m.clone());
+    let monty = MontgomeryRepr::new(m.clone());
+    let bxs: Vec<_> = xs.iter().map(|x| barrett.reduce(x.clone())).collect();
+    let mxs: Vec<_> = xs.iter().map(|x| monty.reduce(x.clone())).collect();
+    let bres = barrett.invert_batch(&bxs);
+    let mres = monty.invert_batch(&mxs);
+    for (i, ((b, r), x)) in bres.iter().zip(mres.iter()).zip(xs.iter()).enumerate() {
+        match (b, r) {
+            (Inversion::Inverse(bv), Inversion::Inverse(mv)) => {
+                assert_eq!(bv.residue(), mv.residue(), "answer #{i} for {x} mod {m}");
+            }
+            (Inversion::NonInvertible(bg), Inversion::NonInvertible(mg)) => {
+                assert_eq!(bg, mg, "gcd payload #{i} for {x} mod {m}");
+            }
+            _ => panic!("existence mismatch for {x} mod {m}"),
+        }
+    }
+}

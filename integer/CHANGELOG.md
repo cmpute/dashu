@@ -3,6 +3,27 @@
 ## Unreleased
 
 ### Add
+- `ConstDivisor::invert_batch(xs)` and `MontgomeryRepr::invert_batch(xs)`: the inverses of
+  many elements under one modulus in one boxed slice of the new `Inversion` enum, by the
+  prefix/suffix product amortization — one extended gcd on the product of the elements plus
+  `3(k-1)` multiplications replaces `k` extended gcds, so the batch pays off for any `k >= 2`.
+  Elements without an inverse do not sink the batch: every element is answered exactly as the
+  per-element inverse answers it, and the `NonInvertible` variant additionally carries the
+  exact `gcd(element, modulus)` (greater than 1, equal to the modulus for the zero element).
+  The gcds are recovered by bisecting the range into the halves whose products share a factor
+  with the modulus — a product of units is a unit — so the good elements of a bad batch keep
+  their inverses and the worst case (all elements bad) costs `O(k log k)` multiplications.
+  For the Montgomery ring the exit/enter round trip of the form is paid once for the whole
+  batch instead of once per element, which makes large inverse batches competitive in
+  Montgomery form where the single-element inverse was not. For a batch of `k` random units
+  against the `k` single inverses (Ryzen 5 7535U, 64-bit words): at 1024 bits with `k = 256`,
+  864 µs → 413 µs in the Barrett ring and 1.03 ms → 0.30 ms in the Montgomery ring (2.1× and
+  3.4×, the Montgomery batch also ahead of the Barrett one); at 4096 bits with `k = 256`,
+  6.62 ms → 4.14 ms and 8.65 ms → 3.51 ms. Small moduli gain the most, since their
+  per-element inverse still runs a plain Euclid loop in the word and double-word
+  representations: at 128 bits with `k = 256`, 436 µs → 18.8 µs (23×). The `modular_inv`
+  benchmark now runs on random units instead of the degenerate `reduce(2)`, whose Lehmer
+  guesses finish immediately.
 - Implement `PartialEuclid::partial_euclid` for `UBig` and `IBig` (owned and borrowed
   operands, plus the mixed unsigned/signed combinations): the Euclidean algorithm with an
   early stop, returning the adjacent remainder pair `(prev, curr)` at the first position of

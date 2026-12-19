@@ -959,6 +959,116 @@ macro_rules! impl_modular_odd_sqrt {
     };
 }
 
+/// Implement the core of batch modular inversion for `$target`, a modular ring element with
+/// a single lifetime parameter (e.g. `Montgomery`, `Reduced`): the inverses of many elements
+/// under one modulus by the prefix/suffix product amortization, replacing `k` inversions by
+/// one inversion of the total product plus `3(k-1)` multiplications.
+///
+/// When the total product turns out to be non-invertible, the range is bisected and only the
+/// halves whose own product is non-invertible are descended into (a product of units is a
+/// unit), so a batch containing bad elements still returns the exact inverse of every good
+/// element and the exact gcd of every bad one, at `O(k log k)` multiplications in the worst
+/// case (all elements bad).
+///
+/// The prefix products are built in the result slots, so the whole batch runs with one
+/// buffer per element beyond the inputs.
+///
+/// `$target` needs `Clone`, `MulAssign<&Self>` and the crate-internal
+/// `inv_or_gcd(&self) -> Inversion<Self>`; `Inversion` must be in scope at the invocation.
+macro_rules! impl_modular_invert_batch {
+    (for $target:ident) => {
+        impl<'a> $target<'a> {
+            /// Batch inversion driver over the elements of one ring. The caller is
+            /// responsible for checking that every element belongs to the ring.
+            pub(crate) fn invert_batch_impl(xs: &[Self]) -> alloc::boxed::Box<[Inversion<Self>]> {
+                enum Slot<'e> {
+                    /// A prefix product of the range being resolved (initially the element
+                    /// itself), consumed by the backward pass.
+                    Prefix($target<'e>),
+                    /// The final answer for one element.
+                    Done(Inversion<$target<'e>>),
+                }
+
+                let k = xs.len();
+                if k == 0 {
+                    return alloc::boxed::Box::new([]);
+                }
+
+                // The slots start as the elements themselves, which is exactly the base of
+                // the top range's prefix products; every revisited range resets its slots.
+                let mut out: alloc::vec::Vec<Slot> =
+                    xs.iter().map(|x| Slot::Prefix(x.clone())).collect();
+                // Ranges still to resolve, as (lo, hi, the slots hold a previous range's
+                // prefixes and must be reset to the elements).
+                let mut stack = alloc::vec![(0usize, k, false)];
+
+                while let Some((lo, hi, reset)) = stack.pop() {
+                    // A single element is answered by its own inversion directly: the exact
+                    // inverse or the exact gcd with the modulus.
+                    if hi - lo == 1 {
+                        out[lo] = Slot::Done(xs[lo].inv_or_gcd());
+                        continue;
+                    }
+                    if reset {
+                        for i in lo..hi {
+                            out[i] = Slot::Prefix(xs[i].clone());
+                        }
+                    }
+                    // out[i] = x_lo * … * x_i, in place on the slot
+                    for i in lo + 1..hi {
+                        let (head, tail) = out.split_at_mut(i);
+                        let rhs = match &head[i - 1] {
+                            Slot::Prefix(v) => v,
+                            Slot::Done(_) => unreachable!("the range is pending"),
+                        };
+                        match &mut tail[0] {
+                            Slot::Prefix(v) => *v *= rhs,
+                            Slot::Done(_) => unreachable!("the range is pending"),
+                        }
+                    }
+
+                    // One inversion decides the range: the inverse of the total product
+                    // unwinds into every element's inverse; a gcd with the modulus sends the
+                    // bisection into both halves (only the bad one will recurse further).
+                    let total = match &out[hi - 1] {
+                        Slot::Prefix(v) => v.inv_or_gcd(),
+                        Slot::Done(_) => unreachable!("the range is pending"),
+                    };
+                    match total {
+                        Inversion::Inverse(mut acc) => {
+                            // out[i] = acc * P_{i-1} and acc *= x_i, descending
+                            for i in (lo + 1..hi).rev() {
+                                let (head, tail) = out.split_at_mut(i);
+                                let rhs = match &head[i - 1] {
+                                    Slot::Prefix(v) => v,
+                                    Slot::Done(_) => unreachable!("the range is pending"),
+                                };
+                                let mut prod = acc.clone();
+                                prod *= rhs;
+                                tail[0] = Slot::Done(Inversion::Inverse(prod));
+                                acc *= &xs[i];
+                            }
+                            out[lo] = Slot::Done(Inversion::Inverse(acc));
+                        }
+                        Inversion::NonInvertible(_) => {
+                            let mid = lo + (hi - lo) / 2;
+                            stack.push((lo, mid, true));
+                            stack.push((mid, hi, true));
+                        }
+                    }
+                }
+
+                out.into_iter()
+                    .map(|slot| match slot {
+                        Slot::Done(inversion) => inversion,
+                        Slot::Prefix(_) => unreachable!("every range is resolved"),
+                    })
+                    .collect()
+            }
+        }
+    };
+}
+
 /// Implement `impl Op<UBig> for IBig` by forwarding to the macro `$impl` with arguments
 /// `(self_sign, self_repr, rhs_repr)`
 macro_rules! forward_ibig_ubig_binop_to_repr {
@@ -1071,4 +1181,5 @@ pub(crate) use impl_binop_with_primitive;
 pub(crate) use impl_commutative_binop_with_primitive;
 pub(crate) use impl_modular_binop_ref_ref_by_clone;
 pub(crate) use impl_modular_commutative_op_for_ref;
+pub(crate) use impl_modular_invert_batch;
 pub(crate) use impl_modular_odd_sqrt;
