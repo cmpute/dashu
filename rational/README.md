@@ -1,4 +1,4 @@
-# dashu-ratio
+# dashu-ratio 🌳
 
 Arbitrary precision rational implementation, as a part of the `dashu` library for arbitrary-precision mathematics. See [Docs.rs](https://docs.rs/dashu-ratio/latest/dashu_ratio/) for the full documentation.
 

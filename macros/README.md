@@ -1,4 +1,4 @@
-# dashu-macros
+# dashu-macros 🌳
 
 Utility macros to create mathematical number literals. See [Docs.rs](https://docs.rs/dashu-macros/latest/dashu_macros/) for the full documentation.
 

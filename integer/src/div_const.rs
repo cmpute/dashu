@@ -12,6 +12,7 @@ use crate::{
     arch::word::{DoubleWord, Word},
     buffer::Buffer,
     div,
+    div::barrett,
     error::panic_divide_by_0,
     helper_macros::debug_assert_zero,
     math::{shl_dword, FastDivideNormalized2},
@@ -31,12 +32,27 @@ pub(crate) struct ConstSingleDivisor(pub(crate) PreMulInv2by1<Word>);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ConstDoubleDivisor(pub(crate) PreMulInv3by2<Word, DoubleWord>);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct ConstLargeDivisor {
     pub(crate) normalized_divisor: Box<[Word]>,
     pub(crate) shift: u32,
     pub(crate) fast_div_top: FastDivideNormalized2,
+    /// A quotient-sized reciprocal of the normalized divisor (`div::barrett`), for
+    /// reducing dividends of any length through blocks against it. `None` for
+    /// divisors below the preparation threshold (see
+    /// `div::threshold::barrett_prepare`), which keep the plain kernels.
+    pub(crate) barrett: Option<Box<barrett::PreparedDivisor>>,
 }
+
+impl PartialEq for ConstLargeDivisor {
+    /// Value equality: the prepared reciprocal is derived from the normalized
+    /// divisor and does not take part.
+    fn eq(&self, other: &Self) -> bool {
+        self.normalized_divisor == other.normalized_divisor && self.shift == other.shift
+    }
+}
+
+impl Eq for ConstLargeDivisor {}
 
 impl ConstSingleDivisor {
     /// Create a single word const divisor
@@ -156,6 +172,24 @@ impl ConstLargeDivisor {
             normalized_divisor: n.into_boxed_slice(),
             shift,
             fast_div_top,
+            barrett: None,
+        }
+    }
+
+    /// Create a const divisor with multiple words, precomputing a truncated
+    /// reciprocal for faster divisions of longer dividends.
+    ///
+    /// The public constructor documents the preparation threshold and cost.
+    pub fn new_with_reciprocal(mut n: Buffer) -> Self {
+        let (shift, fast_div_top) = crate::div::normalize(&mut n);
+        let normalized_divisor = n.into_boxed_slice();
+        let barrett = (normalized_divisor.len() >= div::threshold::barrett_prepare())
+            .then(|| Box::new(barrett::PreparedDivisor::new_for_any_length(&normalized_divisor)));
+        Self {
+            normalized_divisor,
+            shift,
+            fast_div_top,
+            barrett,
         }
     }
 
@@ -166,6 +200,64 @@ impl ConstLargeDivisor {
         buffer
     }
 
+    /// Divide the shifted `words` in place by the normalized divisor,
+    /// dispatching to the quotient-sized reciprocal when prepared.
+    ///
+    /// Afterwards `words = [words % d, words / d]` for the normalized divisor. Returns
+    /// carry in the quotient.
+    fn div_rem_shifted_in_place(&self, words: &mut [Word]) -> bool {
+        let modulus = &self.normalized_divisor;
+        if words.len() > modulus.len() {
+            if let Some(prepared) = &self.barrett {
+                let mut allocation =
+                    MemoryAllocation::new(prepared.memory_requirement_for(words.len()));
+                return barrett::div_rem_shifted_in_place(
+                    words,
+                    prepared,
+                    &mut allocation.memory(),
+                );
+            }
+        }
+        let mut allocation =
+            MemoryAllocation::new(div::memory_requirement_exact(words.len(), modulus.len()));
+        div::div_rem_in_place(words, modulus, self.fast_div_top, &mut allocation.memory())
+    }
+
+    /// Divide the unshifted `words` in place by the normalized divisor,
+    /// dispatching to the quotient-sized reciprocal when prepared.
+    ///
+    /// Afterwards `words = [words % d, words / d]` for the normalized divisor; shift the
+    /// bottom words back down by `self.shift` to recover the true remainder. Returns the
+    /// carry in the quotient (to be pushed as an extra quotient word).
+    fn div_rem_unshifted_in_place(&self, words: &mut [Word]) -> Word {
+        let modulus = &self.normalized_divisor;
+        if words.len() > modulus.len() {
+            if let Some(prepared) = &self.barrett {
+                let lhs_carry = shift::shl_in_place(words, self.shift);
+                let mut q_top = if lhs_carry > 0 {
+                    div::div_rem_highest_word(lhs_carry, words, modulus, self.fast_div_top)
+                } else {
+                    0
+                };
+                let mut allocation =
+                    MemoryAllocation::new(prepared.memory_requirement_for(words.len()));
+                q_top +=
+                    barrett::div_rem_shifted_in_place(words, prepared, &mut allocation.memory())
+                        as Word;
+                return q_top;
+            }
+        }
+        let mut allocation =
+            MemoryAllocation::new(div::memory_requirement_exact(words.len(), modulus.len()));
+        div::div_rem_unshifted_in_place(
+            words,
+            modulus,
+            self.shift,
+            self.fast_div_top,
+            &mut allocation.memory(),
+        )
+    }
+
     /// Calculate (words << self.shift) % self
     #[inline]
     pub fn rem_large(&self, mut words: Buffer) -> Buffer {
@@ -174,17 +266,10 @@ impl ConstLargeDivisor {
         words.push_resizing(carry);
 
         // reduce
-        let modulus = &self.normalized_divisor;
-        if words.len() >= modulus.len() {
-            let mut allocation =
-                MemoryAllocation::new(div::memory_requirement_exact(words.len(), modulus.len()));
-            let _overflow = div::div_rem_in_place(
-                &mut words,
-                modulus,
-                self.fast_div_top,
-                &mut allocation.memory(),
-            );
-            words.truncate(modulus.len());
+        let modulus_len = self.normalized_divisor.len();
+        if words.len() >= modulus_len {
+            let _overflow = self.div_rem_shifted_in_place(&mut words);
+            words.truncate(modulus_len);
         }
         words
     }
@@ -220,6 +305,26 @@ pub(crate) enum ConstDivisorRepr {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConstDivisor(pub(crate) ConstDivisorRepr);
 
+/// Build the divisor representation from `n`; a reciprocal is only prepared for
+/// multi-word divisors, the smaller ones are already driven by per-word reciprocals.
+fn new_repr_from_ubig(n: UBig, with_preinverse: bool) -> ConstDivisorRepr {
+    match n.into_repr() {
+        TypedRepr::Small(0) => panic_divide_by_0(),
+        TypedRepr::Small(dword) => {
+            if let Some(word) = shrink_dword(dword) {
+                ConstDivisorRepr::Single(ConstSingleDivisor::new(word))
+            } else {
+                ConstDivisorRepr::Double(ConstDoubleDivisor::new(dword))
+            }
+        }
+        TypedRepr::Large(words) => ConstDivisorRepr::Large(if with_preinverse {
+            ConstLargeDivisor::new_with_reciprocal(words)
+        } else {
+            ConstLargeDivisor::new(words)
+        }),
+    }
+}
+
 impl ConstDivisor {
     /// Create a [`ConstDivisor`] precomputing the division helper fields for `n`.
     ///
@@ -227,17 +332,36 @@ impl ConstDivisor {
     ///
     /// Panics if `n` is zero.
     pub fn new(n: UBig) -> ConstDivisor {
-        Self(match n.into_repr() {
-            TypedRepr::Small(0) => panic_divide_by_0(),
-            TypedRepr::Small(dword) => {
-                if let Some(word) = shrink_dword(dword) {
-                    ConstDivisorRepr::Single(ConstSingleDivisor::new(word))
-                } else {
-                    ConstDivisorRepr::Double(ConstDoubleDivisor::new(dword))
-                }
-            }
-            TypedRepr::Large(words) => ConstDivisorRepr::Large(ConstLargeDivisor::new(words)),
-        })
+        Self(new_repr_from_ubig(n, false))
+    }
+
+    /// Prepare a divisor for repeated divisions and reductions of long dividends.
+    ///
+    /// With 64-bit words the default threshold is 760 words. At or above
+    /// that length, construction can cost one extra division to compute
+    /// the reciprocal. A divisor of `s` words then processes up to `s - 1`
+    /// quotient words per block. Dividends no longer than the divisor
+    /// still use the ordinary division kernels.
+    ///
+    /// Below the threshold and by default on narrower words, this is
+    /// equivalent to [`ConstDivisor::new`]. The `tuning` feature allows
+    /// overriding the threshold via `DASHU_THRESHOLD_BARRETT_PREPARE`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n` is zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dashu_int::{fast_div::ConstDivisor, UBig};
+    ///
+    /// let t = UBig::ONE << 49_152; // t - 3 occupies 768 words on 64-bit targets
+    /// let m = ConstDivisor::new_with_reciprocal(&t - 3u8);
+    /// assert_eq!(t.sqr() % &m, UBig::from(9u8));
+    /// ```
+    pub fn new_with_reciprocal(n: UBig) -> ConstDivisor {
+        Self(new_repr_from_ubig(n, true))
     }
 
     /// Create a [`ConstDivisor`] from a single word.
@@ -540,17 +664,7 @@ mod repr {
                     if buffer.len() < div_len {
                         Repr::zero()
                     } else {
-                        let mut allocation = MemoryAllocation::new(div::memory_requirement_exact(
-                            buffer.len(),
-                            div_len,
-                        ));
-                        let q_top = div::div_rem_unshifted_in_place(
-                            &mut buffer,
-                            &div.normalized_divisor,
-                            div.shift,
-                            div.fast_div_top,
-                            &mut allocation.memory(),
-                        );
+                        let q_top = div.div_rem_unshifted_in_place(&mut buffer);
                         buffer.erase_front(div_len);
                         buffer.push_resizing(q_top);
                         Repr::from_buffer(buffer)
@@ -653,17 +767,7 @@ mod repr {
                     if buffer.len() < div_len {
                         (Repr::zero(), Repr::from_buffer(buffer))
                     } else {
-                        let mut allocation = MemoryAllocation::new(div::memory_requirement_exact(
-                            buffer.len(),
-                            div_len,
-                        ));
-                        let q_top = div::div_rem_unshifted_in_place(
-                            &mut buffer,
-                            &div.normalized_divisor,
-                            div.shift,
-                            div.fast_div_top,
-                            &mut allocation.memory(),
-                        );
+                        let q_top = div.div_rem_unshifted_in_place(&mut buffer);
 
                         let mut q = Buffer::from(&buffer[div_len..]);
                         q.push_resizing(q_top);
@@ -690,21 +794,13 @@ mod repr {
     }
 
     fn rem_large_large(mut lhs: Buffer, rhs: &ConstLargeDivisor) -> Repr {
-        let modulus = &rhs.normalized_divisor;
+        let modulus_len = rhs.normalized_divisor.len();
 
         // only reduce if lhs can be larger than rhs
-        if lhs.len() >= modulus.len() {
-            let mut allocation =
-                MemoryAllocation::new(div::memory_requirement_exact(lhs.len(), modulus.len()));
-            let _qtop = div::div_rem_unshifted_in_place(
-                &mut lhs,
-                modulus,
-                rhs.shift,
-                rhs.fast_div_top,
-                &mut allocation.memory(),
-            );
+        if lhs.len() >= modulus_len {
+            let _qtop = rhs.div_rem_unshifted_in_place(&mut lhs);
 
-            lhs.truncate(modulus.len());
+            lhs.truncate(modulus_len);
             debug_assert_zero!(shift::shr_in_place(&mut lhs, rhs.shift));
         }
         Repr::from_buffer(lhs)
@@ -754,5 +850,33 @@ mod tests {
         let a = UBig::from(7u8) * &d;
         assert_eq!((&a).div_exact(d.clone(), &pre), Some(UBig::from(7u8)));
         assert_eq!(a, UBig::from(7u8) * d); // unchanged
+    }
+
+    /// A prepared divisor carries the quotient-sized reciprocal exactly at and
+    /// above the preparation threshold, and the plain preparation below it.
+    #[test]
+    fn test_prepared_reciprocal_engagement() {
+        use crate::primitive::WORD_BITS_USIZE;
+
+        let prepare_threshold = div::threshold::barrett_prepare();
+        for words in [3usize, 40, 400, 2600, 3332, 3333, 3334, 6000] {
+            let m = (UBig::ONE << (words * WORD_BITS_USIZE)) - UBig::from(9u8);
+            let plain = ConstDivisor::new(m.clone());
+            let full = ConstDivisor::new_with_reciprocal(m);
+            match (plain.0, full.0) {
+                (ConstDivisorRepr::Large(plain), ConstDivisorRepr::Large(full)) => {
+                    assert!(
+                        plain.barrett.is_none(),
+                        "{words}-word divisor without a prepared reciprocal"
+                    );
+                    assert_eq!(
+                        full.barrett.is_some(),
+                        words >= prepare_threshold,
+                        "{words}-word divisor takes the quotient-sized reciprocal"
+                    );
+                }
+                _ => unreachable!("a multi-word divisor selects the large representation"),
+            }
+        }
     }
 }

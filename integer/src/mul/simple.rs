@@ -16,6 +16,79 @@ pub const CHUNK_LEN: usize = 1024;
 /// Max supported Smaller factor length.
 pub const MAX_SMALLER_LEN: usize = CHUNK_LEN;
 
+/// Min length for which the manually unrolled 8-word sweep of the add kernel
+/// wins over the plain scalar loop: the win starts firmly at 12 words. Below
+/// it the chunks_exact setup dominates and the scalar loop is kept.
+const UNROLL_ADD_MIN_LEN: usize = 12;
+
+/// Min length for the unrolled sweep of the sub kernel: its extra borrow chain
+/// makes the scalar loop costlier, so the unrolled sweep already wins from
+/// 8 words.
+const UNROLL_SUB_MIN_LEN: usize = 8;
+
+/// Min length for unrolling the single-word kernels: their tighter scalar loop
+/// stays ahead up to ~24 words, the unrolled sweep pulls ahead from ~32.
+const UNROLL_WORD_MIN_LEN: usize = 32;
+
+/// One word of the sweep `words[k] += rhs[k] * (mult0 + mult1 * B)`; updates the two
+/// carry accumulators in place. Shared by the scalar, unrolled-chunk and tail
+/// loops so all sweeps stay arithmetically identical.
+#[inline(always)]
+fn add_mul_dword_step(
+    x: &mut Word,
+    y: Word,
+    mult0: Word,
+    mult1: Word,
+    carry_lo: &mut Word,
+    carry_hi: &mut Word,
+) {
+    (*x, *carry_lo) = math::mul_add_2carry(y, mult0, *x, *carry_lo);
+    (*carry_lo, *carry_hi) = math::mul_add_2carry(y, mult1, *carry_lo, *carry_hi);
+}
+
+/// One word of the sweep `words[k] -= rhs[k] * (mult0 + mult1 * B)`; see
+/// [`add_mul_dword_step`].
+#[inline(always)]
+fn sub_mul_dword_step(
+    x: &mut Word,
+    y: Word,
+    mult0: Word,
+    mult1: Word,
+    carry_lo: &mut Word,
+    carry_hi: &mut Word,
+    borrow: &mut Word,
+) {
+    let (prod_word, carry_a) = math::mul_add_carry(y, mult0, *carry_lo);
+    (*carry_lo, *carry_hi) = math::mul_add_2carry(y, mult1, carry_a, *carry_hi);
+    let (t, b1) = (*x).overflowing_sub(prod_word);
+    let (t, b2) = t.overflowing_sub(*borrow);
+    *x = t;
+    *borrow = Word::from(b1 | b2);
+}
+
+/// One word of the sweep `words[k] += mult * rhs[k]`.
+#[inline(always)]
+fn add_mul_word_step(x: &mut Word, y: Word, mult: Word, carry: &mut Word) {
+    let (v_lo, v_hi) = math::mul_add_2carry(mult, y, *x, *carry);
+    *x = v_lo;
+    *carry = v_hi;
+}
+
+/// One word of the sweep `words[k] -= mult * rhs[k]` in the `carry_plus_max`
+/// representation (see [`sub_mul_word_same_len_in_place`]).
+#[inline(always)]
+fn sub_mul_word_step(x: &mut Word, y: Word, mult: Word, borrow: &mut Word) {
+    // x -= mult * y + borrow (mod 2^64); the borrow accumulates the high half
+    // of the product plus the subtraction underflows. The wrap-around form
+    // keeps the per-word dependency to two single-word subtractions instead
+    // of a double-word offset-carry chain.
+    let (plo, phi) = split_dword(extend_word(mult) * extend_word(y));
+    let (v, under1) = x.overflowing_sub(plo);
+    let (v, under2) = v.overflowing_sub(*borrow);
+    *x = v;
+    *borrow = phi + under1 as Word + under2 as Word;
+}
+
 /// words += mult * rhs
 ///
 /// Returns carry.
@@ -27,10 +100,26 @@ pub fn add_mul_word_same_len_in_place(words: &mut [Word], mult: Word, rhs: &[Wor
     }
 
     let mut carry: Word = 0;
-    for (a, b) in words.iter_mut().zip(rhs.iter()) {
-        let (v_lo, v_hi) = math::mul_add_2carry(mult, *b, *a, carry);
-        *a = v_lo;
-        carry = v_hi;
+    if words.len() < UNROLL_WORD_MIN_LEN {
+        for (a, b) in words.iter_mut().zip(rhs.iter()) {
+            add_mul_word_step(a, *b, mult, &mut carry);
+        }
+        return carry;
+    }
+    // Unroll 8 words per iteration to amortize loop overhead on long sweeps.
+    let mut w_chunks = words.chunks_exact_mut(8);
+    let mut r_chunks = rhs.chunks_exact(8);
+    for (wc, rc) in (&mut w_chunks).zip(&mut r_chunks) {
+        for j in 0..8 {
+            add_mul_word_step(&mut wc[j], rc[j], mult, &mut carry);
+        }
+    }
+    for (a, b) in w_chunks
+        .into_remainder()
+        .iter_mut()
+        .zip(r_chunks.remainder().iter())
+    {
+        add_mul_word_step(a, *b, mult, &mut carry);
     }
     carry
 }
@@ -63,24 +152,32 @@ pub fn sub_mul_word_same_len_in_place(words: &mut [Word], mult: Word, rhs: &[Wor
         return 0;
     }
 
-    // carry is in -Word::MAX..0
-    // carry_plus_max = carry + Word::MAX
-    let mut carry_plus_max = Word::MAX;
-    for (a, b) in words.iter_mut().zip(rhs.iter()) {
-        // Compute val = a - mult * b + carry_plus_max - MAX + (MAX << BITS)
-        // val >= 0 - MAX * MAX - MAX + MAX*(MAX+1) = 0
-        // val <= MAX - 0 + MAX - MAX + (MAX<<BITS) = DoubleWord::MAX
-        // This fits exactly in DoubleWord!
-        // We have to be careful to calculate in the correct order to avoid overflow.
-        let v = extend_word(*a)
-            + extend_word(carry_plus_max)
-            + (double_word(0, Word::MAX) - extend_word(Word::MAX))
-            - extend_word(mult) * extend_word(*b);
-        let (v_lo, v_hi) = split_dword(v);
-        *a = v_lo;
-        carry_plus_max = v_hi;
+    // a[i] -= mult * b[i] + borrow (mod 2^64), with the borrow accumulating
+    // the high half of the product plus the subtraction underflows. The
+    // wrap-around subtraction keeps the per-word dependency to two
+    // single-word subtractions instead of a double-word offset-carry chain.
+    let mut borrow = 0;
+    if words.len() < UNROLL_WORD_MIN_LEN {
+        for (a, b) in words.iter_mut().zip(rhs.iter()) {
+            sub_mul_word_step(a, *b, mult, &mut borrow);
+        }
+        return borrow;
     }
-    Word::MAX - carry_plus_max
+    let mut w_chunks = words.chunks_exact_mut(8);
+    let mut r_chunks = rhs.chunks_exact(8);
+    for (wc, rc) in (&mut w_chunks).zip(&mut r_chunks) {
+        for j in 0..8 {
+            sub_mul_word_step(&mut wc[j], rc[j], mult, &mut borrow);
+        }
+    }
+    for (a, b) in w_chunks
+        .into_remainder()
+        .iter_mut()
+        .zip(r_chunks.remainder().iter())
+    {
+        sub_mul_word_step(a, *b, mult, &mut borrow);
+    }
+    borrow
 }
 
 /// c += sign * a * b
@@ -106,6 +203,7 @@ pub fn add_signed_mul(
             b,
             CHUNK_LEN,
             memory,
+            true,
             add_signed_mul_chunk,
         )
     }
@@ -206,9 +304,27 @@ fn add_mul_dword_same_len_in_place_impl(
     debug_assert!(words.len() == rhs.len());
     let mut carry_lo: Word = 0;
     let mut carry_hi: Word = 0;
-    for (x, &y) in words.iter_mut().zip(rhs.iter()) {
-        (*x, carry_lo) = math::mul_add_2carry(y, mult0, *x, carry_lo);
-        (carry_lo, carry_hi) = math::mul_add_2carry(y, mult1, carry_lo, carry_hi);
+    if words.len() < UNROLL_ADD_MIN_LEN {
+        for (x, &y) in words.iter_mut().zip(rhs.iter()) {
+            add_mul_dword_step(x, y, mult0, mult1, &mut carry_lo, &mut carry_hi);
+        }
+        return (carry_lo, carry_hi);
+    }
+    // Unroll 8 words per iteration to amortize loop overhead over the two
+    // carry chains.
+    let mut w_chunks = words.chunks_exact_mut(8);
+    let mut r_chunks = rhs.chunks_exact(8);
+    for (wc, rc) in (&mut w_chunks).zip(&mut r_chunks) {
+        for j in 0..8 {
+            add_mul_dword_step(&mut wc[j], rc[j], mult0, mult1, &mut carry_lo, &mut carry_hi);
+        }
+    }
+    for (x, &y) in w_chunks
+        .into_remainder()
+        .iter_mut()
+        .zip(r_chunks.remainder().iter())
+    {
+        add_mul_dword_step(x, y, mult0, mult1, &mut carry_lo, &mut carry_hi);
     }
     (carry_lo, carry_hi)
 }
@@ -307,13 +423,34 @@ fn sub_mul_dword_same_len_in_place_impl(
     let mut carry_lo: Word = 0;
     let mut carry_hi: Word = 0;
     let mut borrow: Word = 0;
-    for (x, &y) in words.iter_mut().zip(rhs.iter()) {
-        let (prod_limb, carry_a) = math::mul_add_carry(y, mult0, carry_lo);
-        (carry_lo, carry_hi) = math::mul_add_2carry(y, mult1, carry_a, carry_hi);
-        let (t, b1) = (*x).overflowing_sub(prod_limb);
-        let (t, b2) = t.overflowing_sub(borrow);
-        *x = t;
-        borrow = Word::from(b1 | b2);
+    if words.len() < UNROLL_SUB_MIN_LEN {
+        for (x, &y) in words.iter_mut().zip(rhs.iter()) {
+            sub_mul_dword_step(x, y, mult0, mult1, &mut carry_lo, &mut carry_hi, &mut borrow);
+        }
+        let (lo, overflow) = carry_lo.overflowing_add(borrow);
+        return (lo, carry_hi.wrapping_add(overflow as Word));
+    }
+    let mut w_chunks = words.chunks_exact_mut(8);
+    let mut r_chunks = rhs.chunks_exact(8);
+    for (wc, rc) in (&mut w_chunks).zip(&mut r_chunks) {
+        for j in 0..8 {
+            sub_mul_dword_step(
+                &mut wc[j],
+                rc[j],
+                mult0,
+                mult1,
+                &mut carry_lo,
+                &mut carry_hi,
+                &mut borrow,
+            );
+        }
+    }
+    for (x, &y) in w_chunks
+        .into_remainder()
+        .iter_mut()
+        .zip(r_chunks.remainder().iter())
+    {
+        sub_mul_dword_step(x, y, mult0, mult1, &mut carry_lo, &mut carry_hi, &mut borrow);
     }
     let (lo, overflow) = carry_lo.overflowing_add(borrow);
     (lo, carry_hi.wrapping_add(overflow as Word))
@@ -403,7 +540,9 @@ mod tests {
     fn add_mul_dword_matches_reference_and_bmi2() {
         let mut rng = StdRng::seed_from_u64(0x1234_5678_9abc_def0);
         for _ in 0..4000 {
-            let n = rng.gen_range(0..7usize); // 0..=6
+            // Covers the scalar path (n < UNROLL_MIN_LEN), unrolled chunks with
+            // every tail length, and multiple full chunks.
+            let n = rng.gen_range(0..41usize); // 0..=40
             let words: Vec<Word> = (0..n).map(|_| rng.gen()).collect();
             let rhs: Vec<Word> = (0..n).map(|_| rng.gen()).collect();
             let m0: Word = rng.gen();
@@ -438,7 +577,9 @@ mod tests {
     fn sub_mul_dword_bmi2_matches_portable() {
         let mut rng = StdRng::seed_from_u64(0xdead_beef_cafe_babe);
         for _ in 0..4000 {
-            let n = 1 + rng.gen_range(0..6usize); // 1..=6
+            // Covers the scalar path (n < UNROLL_MIN_LEN), unrolled chunks with
+            // every tail length, and multiple full chunks.
+            let n = 1 + rng.gen_range(0..40usize); // 1..=40
             let words: Vec<Word> = (0..n).map(|_| rng.gen()).collect();
             let rhs: Vec<Word> = (0..n).map(|_| rng.gen()).collect();
             let m0: Word = rng.gen();

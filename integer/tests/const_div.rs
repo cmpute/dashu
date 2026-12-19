@@ -104,3 +104,164 @@ fn test_const_div() {
         }
     }
 }
+
+/// Multi-word divisors × much longer dividends: the domain of the preinverse block
+/// kernel. The plain `new` divisor and the `new_with_reciprocal` divisor must both agree
+/// with the plain division operators bit for bit.
+///
+/// The divisors are chosen ≥3 words on every supported word width and exercise the
+/// boundary shapes: all-ones (preinverse = 0), a power of two (remainder shifts), a top
+/// word of 1 (large normalization shift) and carry-rich patterns.
+#[test]
+fn test_const_div_long_dividend() {
+    let divisors = [
+        ubig!(3).pow(120),
+        ubig!(10).pow(50),
+        (ubig!(1) << 192) - ubig!(1),
+        (ubig!(1) << 192) + ubig!(1),
+        ubig!(1) << 255,
+        (ubig!(1) << 256) - ubig!(12345),
+        ubig!(1) << 320,
+        ubig!(3).pow(333),
+    ];
+
+    for d in &divisors {
+        assert!(d.as_words().len() >= 3, "divisor must reach ConstLargeDivisor");
+        let d_len = d.as_words().len();
+        let plain = &(ConstDivisor::new(d.clone()));
+        let prepared = &(ConstDivisor::new_with_reciprocal(d.clone()));
+        assert_eq!(plain, prepared, "value equality must ignore the prepared reciprocal");
+        assert_eq!(prepared.value(), *d);
+
+        // dividend shapes: shorter than 2*d_len (fallback path), twice the divisor length
+        // up, all-ones (maximal carries), quotients of all ones with remainders d−1 and 0,
+        // and a large non-multiple tail
+        let mut numbers = vec![
+            ubig!(0),
+            d - ubig!(1),
+            d.clone(),
+            (d << 1) + ubig!(1),
+            (ubig!(1) << (2 * d_len * 64)) - ubig!(1),
+            (ubig!(1) << (2 * d_len * 64 + 1)) - ubig!(1),
+            (ubig!(1) << (4 * d_len * 64)) - ubig!(1),
+            (ubig!(1) << (8 * d_len * 64)) - ubig!(1),
+            ubig!(3).pow(2 * d_len * 10),
+        ];
+        for rem in [1u32, 0u32] {
+            let quotient = (ubig!(1) << (3 * d_len * 64)) - ubig!(1);
+            numbers.push(&quotient * d + (d - rem));
+        }
+
+        for n in &numbers {
+            assert_eq!(n / d, n / plain, "plain div, d={d:?} n={n:?}");
+            assert_eq!(n / d, n / prepared, "prepared div, d={d:?} n={n:?}");
+            assert_eq!(n % d, n % plain, "plain rem, d={d:?} n={n:?}");
+            assert_eq!(n % d, n % prepared, "prepared rem, d={d:?} n={n:?}");
+            assert_eq!(n.div_rem(d), n.div_rem(prepared));
+            assert_eq!(n % d, prepared.reduce(n.clone()).residue());
+
+            let mut x = n.clone();
+            assert_eq!(x.div_rem_assign(prepared), n % d);
+            assert_eq!(x, n / d);
+        }
+    }
+}
+
+/// Divisors at and above the length where the prepared reciprocal of
+/// `new_with_reciprocal` is the quotient-sized kind (`div::barrett`), with
+/// dividends at every ratio to the divisor. The divisor must agree with the
+/// plain division operators bit for bit, and the value equality must ignore
+/// the prepared reciprocal. One divisor just below the threshold uses the
+/// ordinary division kernels.
+#[test]
+fn test_const_div_barrett() {
+    let divisors = [
+        // one word below the preparation threshold on 64-bit words
+        (ubig!(1) << 48575) + ubig!(1),
+        // at and above the threshold: the quotient-sized reciprocal
+        ubig!(1) << 48639,
+        (ubig!(1) << 48641) - ubig!(1),
+        ubig!(3).pow(31000),
+    ];
+
+    for d in &divisors {
+        assert!(d.as_words().len() >= 300, "divisor must be long enough to route its engine");
+        let d_len = d.as_words().len();
+        let plain = &(ConstDivisor::new(d.clone()));
+        let prepared = &(ConstDivisor::new_with_reciprocal(d.clone()));
+        assert_eq!(plain, prepared, "value equality must ignore the prepared reciprocal");
+        assert_eq!(prepared.value(), *d);
+
+        // dividend shapes: shorter than the divisor (fallback path), barely
+        // above it (a single block), twice the divisor length up, all-ones
+        // (maximal carries), quotients of all ones with remainders d−1 and 0,
+        // and a large non-multiple tail; unoptimized builds stop at four
+        // times the divisor
+        let ratios = [1usize, 2, 3, 5, 8, 16, 32];
+        let mut numbers = vec![
+            ubig!(0),
+            d - ubig!(1),
+            d.clone(),
+            d + ubig!(1),
+            (d << 1) + ubig!(1),
+        ];
+        for ratio in ratios {
+            if ratio > 4 && cfg!(debug_assertions) {
+                break;
+            }
+            numbers.push((ubig!(1) << (ratio * d_len * 64)) - ubig!(1));
+            numbers.push(ubig!(3).pow(2 * ratio * d_len * 10));
+            for rem in [1u32, 0u32] {
+                let quotient = (ubig!(1) << (ratio * d_len * 64)) - ubig!(1);
+                numbers.push(&quotient * d + (d - rem));
+            }
+        }
+
+        for n in &numbers {
+            assert_eq!(n / d, n / prepared, "prepared div, d={d:?} n={n:?}");
+            assert_eq!(n % d, n % prepared, "prepared rem, d={d:?} n={n:?}");
+            assert_eq!(n.div_rem(d), n.div_rem(prepared));
+            assert_eq!(n % d, prepared.reduce(n.clone()).residue());
+
+            let mut x = n.clone();
+            assert_eq!(x.div_rem_assign(prepared), n % d);
+            assert_eq!(x, n / d);
+
+            let mut x = n.clone();
+            x /= prepared;
+            assert_eq!(x, n / d);
+        }
+    }
+}
+
+/// Near a transform-length boundary the estimate for the last block can
+/// require more scratch than either product of a full block.
+#[cfg(all(
+    feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+#[test]
+fn test_const_div_short_block_at_transform_boundary() {
+    use dashu_int::UBig;
+
+    let d = (UBig::ONE << (16_386 * 64 - 1)) + 1u8;
+    let divisor = ConstDivisor::new_with_reciprocal(d.clone());
+    // x = (d - 1) * y = d * (y - 1) + (d - y).
+    for words in [16_383, 16_384, 16_385] {
+        let shift = words * 64 - 1;
+        let y = UBig::ONE << shift;
+        let x = UBig::ONE << (16_386 * 64 - 1 + shift);
+        let (q, r) = (&x).div_rem(&divisor);
+        assert_eq!(q, &y - 1u8);
+        assert_eq!(r, &d - y);
+    }
+}

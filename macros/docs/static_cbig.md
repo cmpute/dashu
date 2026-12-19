@@ -5,9 +5,9 @@ The syntax is the same as [cbig!], but this macro generates a **reference to** a
 are small enough to fit in a [`DoubleWord`][dashu_int::DoubleWord] — [`static_cbig!`] works for
 arbitrarily large coefficients and in any `const`/`static` context.
 
-The generated `CBig` has **unlimited precision**: remember to set a precision (e.g. via
-[`with_precision`][dashu_float::FBig::with_precision] on each part) before operating on it. As
-with [`static_fbig!`], its inline representation also takes extra static memory to support
+The generated `CBig` is the number that [cbig!] creates, whatever the size of the coefficients:
+its precision is determined by the digits of the coefficients (see [cbig!]). As with
+[`static_fbig!`], its inline representation also takes extra static memory to support
 cross-platform definitions.
 
 

@@ -72,6 +72,7 @@ pub fn add_signed_mul(
         b,
         b.len(),
         memory,
+        true,
         add_signed_mul_same_len,
     )
 }
@@ -138,11 +139,23 @@ pub fn add_signed_mul_same_len(
     // Buffers that stay alive until the placement (main allocation chain).
     // Evaluate at 0: V(0) = a0 * b0 (z0).
     let (v0, mut memory) = memory.allocate_slice_fill(2 * n4, 0);
-    debug_assert_zero!(mul::add_signed_mul_same_len(&mut v0[..], Positive, a0, b0, &mut memory));
+    debug_assert_zero!(mul::add_signed_mul_same_len_below_fft(
+        &mut v0[..],
+        Positive,
+        a0,
+        b0,
+        &mut memory
+    ));
 
     // Evaluate at inf: V(inf) = a3 * b3 (z6).
     let (vinf, mut memory) = memory.allocate_slice_fill(2 * s, 0);
-    debug_assert_zero!(mul::add_signed_mul_same_len(&mut vinf[..], Positive, a3, b3, &mut memory));
+    debug_assert_zero!(mul::add_signed_mul_same_len_below_fft(
+        &mut vinf[..],
+        Positive,
+        a3,
+        b3,
+        &mut memory
+    ));
 
     let (pv2, mut memory) = memory.allocate_slice_fill(2 * n4 + 2, 0); // -> e2, then z4
     let (pv1, mut memory) = memory.allocate_slice_fill(2 * n4 + 2, 0); // -> e1, then z2
@@ -176,7 +189,7 @@ pub fn add_signed_mul_same_len(
         let sx = add::sub_in_place_with_sign(&mut xm2a[..], x2a);
         let sy = add::sub_in_place_with_sign(&mut xm2b[..], x2b);
         sigma2 = sx * sy;
-        debug_assert_zero!(mul::add_signed_mul_same_len(
+        debug_assert_zero!(mul::add_signed_mul_same_len_below_fft(
             &mut pv2[..],
             Positive,
             x2a,
@@ -184,7 +197,7 @@ pub fn add_signed_mul_same_len(
             &mut memory
         ));
         let (pvm2, mut memory) = memory.allocate_slice_fill(2 * n4 + 2, 0);
-        debug_assert_zero!(mul::add_signed_mul_same_len(
+        debug_assert_zero!(mul::add_signed_mul_same_len_below_fft(
             &mut pvm2[..],
             Positive,
             xm2a,
@@ -232,7 +245,7 @@ pub fn add_signed_mul_same_len(
         let sx = add::sub_in_place_with_sign(&mut xm1a[..], a13);
         let sy = add::sub_in_place_with_sign(&mut xm1b[..], b13);
         sigma1 = sx * sy;
-        debug_assert_zero!(mul::add_signed_mul_same_len(
+        debug_assert_zero!(mul::add_signed_mul_same_len_below_fft(
             &mut pv1[..],
             Positive,
             x1a,
@@ -240,7 +253,7 @@ pub fn add_signed_mul_same_len(
             &mut memory
         ));
         let (pvm1, mut memory) = memory.allocate_slice_fill(2 * n4 + 2, 0);
-        debug_assert_zero!(mul::add_signed_mul_same_len(
+        debug_assert_zero!(mul::add_signed_mul_same_len_below_fft(
             &mut pvm1[..],
             Positive,
             xm1a,
@@ -269,7 +282,7 @@ pub fn add_signed_mul_same_len(
         yh[n4] += mul::add_mul_word_same_len_in_place(&mut yh[..n4], 4, b1);
         yh[n4] += mul::add_mul_word_in_place(&mut yh[..n4], 2, b2);
         yh[n4] += Word::from(add::add_in_place(&mut yh[..n4], b3));
-        debug_assert_zero!(mul::add_signed_mul_same_len(
+        debug_assert_zero!(mul::add_signed_mul_same_len_below_fft(
             &mut pvh[..],
             Positive,
             xh,

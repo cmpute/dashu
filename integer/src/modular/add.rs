@@ -6,7 +6,7 @@ use crate::{
     div_const::ConstLargeDivisor,
     error::panic_different_rings,
     helper_macros::{
-        forward_modular_binop_to_assign, impl_modular_binop_ref_ref_by_clone,
+        debug_assert_zero, forward_modular_binop_to_assign, impl_modular_binop_ref_ref_by_clone,
         impl_modular_commutative_op_for_ref,
     },
     shift,
@@ -147,8 +147,7 @@ impl<'a> Reduced<'a> {
 pub(crate) fn negate_in_place(ring: &ConstLargeDivisor, raw: &mut ReducedLarge) {
     debug_assert!(raw.is_valid(ring));
     if !raw.0.iter().all(|w| *w == 0) {
-        let overflow = add::sub_same_len_in_place_swap(&ring.normalized_divisor, &mut raw.0);
-        debug_assert!(!overflow);
+        debug_assert_zero!(add::sub_same_len_in_place_swap(&ring.normalized_divisor, &mut raw.0));
     }
 }
 

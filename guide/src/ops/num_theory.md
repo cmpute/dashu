@@ -13,6 +13,36 @@ let b = UBig::from(8u8);
 assert_eq!((&a).gcd(&b), UBig::from(4u8));
 ```
 
+## Partial Euclid
+
+The `PartialEuclid` trait (from `dashu-base`, implemented for `UBig` and `IBig`) runs the
+Euclidean algorithm on the absolute values of `(a, b)` with an early stop: it returns the adjacent remainder pair `(prev, curr)`
+at the first position of the standard Euclid sequence where `curr <= bound`, so
+`prev > bound >= curr`. If `b` is already within the bound, `(a, b)` is returned directly; if
+the sequence terminates first, the pair is `(gcd, 0)`. Panics if `a <= b` or `a <= bound`.
+
+This is the remainder oracle for [Cornacchia's method], which solves $x^2 + d\,y^2 = m$: run
+the partial Euclid on `(m, r)` — where $r^2 \equiv -d \pmod m$ — with `bound = √m`, then check
+whether `m - curr²` is a perfect-square multiple of `d`.
+
+```rust
+use dashu::base::PartialEuclid;
+use dashu::integer::UBig;
+
+// The Euclid sequence of (34889, 12125) is 34889, 12125, 10639, 1486, 237, 64, ...
+let (prev, curr) = UBig::from(34889u32)
+    .partial_euclid(UBig::from(12125u32), &UBig::from(186u32)); // bound = ⌊√34889⌋
+assert_eq!(prev, UBig::from(237u32));
+assert_eq!(curr, UBig::from(64u32));
+```
+
+The multi-word kernel shares the Lehmer machinery with `gcd`. Because one Lehmer step composes
+several Euclid sub-steps, the composed guesses abort with a certified margin before the true
+remainder can reach the bound, so the returned pair is the exact crossing pair even when a
+single step would otherwise jump over it.
+
+[Cornacchia's method]: https://en.wikipedia.org/wiki/Cornacchia%27s_algorithm
+
 ## Exact division
 
 The `DivExact` / `DivExactAssign` traits (re-exported through `dashu-base` from `num-modular`, with the empty precomputation `()`) compute an exact quotient: `div_exact` consumes the dividend and returns `Some(self / rhs)` when `rhs` divides exactly, `None` otherwise; `div_exact_assign` replaces the dividend in place, returning `true` on success (leaving it unchanged otherwise). Both take the precomputation as an extra `&()` argument. On `UBig`, dividing by a single-word factor uses Hensel (2-adic) division and runs in place with no scratch allocation.
@@ -59,6 +89,16 @@ let ring = ConstDivisor::new(UBig::from(10000u32));
 let x = ring.reduce(12345);
 let y = ring.reduce(55443);
 assert_eq!(format!("{}", x - y), "6902 (mod 10000)");
+```
+
+For repeated divisions of long dividends by the same modulus, such as in a remainder tree, use `new_with_reciprocal`. With 64-bit words, a modulus of at least 760 words enables reciprocal preparation by default. Construction can cost one extra division. For a modulus of `s` words, `%`, `div_rem` and `reduce` then process up to `s - 1` quotient words per block. Below the threshold and by default on narrower words, construction is equivalent to `ConstDivisor::new`.
+
+```rust
+use dashu::integer::{UBig, fast_div::ConstDivisor};
+
+let t = UBig::ONE << 49_152;
+let ring = ConstDivisor::new_with_reciprocal(&t - 3u8);
+assert_eq!(t.sqr() % &ring, UBig::from(9u8));
 ```
 
 For a prime modulus, `.sqrt()` returns the smaller of the two square roots of a quadratic residue, and `None` for a non-residue:

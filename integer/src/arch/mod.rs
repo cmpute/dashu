@@ -6,8 +6,26 @@ pub(crate) use arch_impl::add;
 pub(crate) use arch_impl::digits;
 pub(crate) use arch_impl::word;
 
+// Only the FMA-NTT uses the bit-offset helpers. The architecture layer
+// also builds them on 32-bit words and on targets without fused operations.
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-pub(crate) use arch_impl::ntt;
+#[cfg_attr(
+    not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    )),
+    allow(unused_imports)
+)]
+pub(crate) use arch_impl::shift_add;
 
 #[cfg(test)]
 mod tests;

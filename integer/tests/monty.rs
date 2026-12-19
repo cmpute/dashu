@@ -1,7 +1,7 @@
 //! Cross-validation of the Montgomery (`monty`) module against the Barrett-style
 //! `modular::Reduced` implementation.
 
-use dashu_int::{fast_div::ConstDivisor, monty::MontgomeryRepr, UBig};
+use dashu_int::{fast_div::ConstDivisor, monty::MontgomeryRepr, UBig, Word};
 
 /// A spread of odd moduli exercising the Single, Double and Large code paths.
 fn moduli() -> Vec<UBig> {
@@ -262,5 +262,57 @@ fn large_ring_operands_shorter_than_modulus() {
                 assert_eq!(bx.pow(&three).residue(), cube, "barrett pow, {words} words");
             }
         }
+    }
+}
+
+/// Rings straddling the mul_low-REDC threshold (see the `monty::mul` module): below it
+/// the fused per-limb REDC runs, above it the two-product mul_low reduction — and at the
+/// largest size the products themselves cross into the transform band on 64-bit words.
+/// Both reduction paths must agree with the Barrett backend.
+#[test]
+fn cross_check_mul_low_threshold_rings() {
+    for words in [40usize, 130, 300, 1100, 4000, 4001, 4200] {
+        // An odd modulus with a nonzero top word at every word width.
+        let m = (UBig::ONE << (Word::BITS as usize * words)) - UBig::from(9u8);
+        // The transform-band sizes ride the packed spectra (the realistic large-ring
+        // construction), the smaller ones carry none.
+        let monty = MontgomeryRepr::new_with_spectra(m.clone());
+        let barrett = ConstDivisor::new(m.clone());
+
+        let pairs = if words <= 300 {
+            let vs = values(&m);
+            vs.iter()
+                .flat_map(|a| vs.iter().map(move |b| (a.clone(), b.clone())))
+                .collect::<Vec<_>>()
+        } else {
+            vec![
+                (&m - UBig::ONE, &m - UBig::from(2u8)),
+                (UBig::from(123456789u32), &m - UBig::ONE),
+                (UBig::from(123456789u32), UBig::from(987654321u32)),
+            ]
+        };
+        for (a, b) in pairs {
+            let (ma, mb) = (monty.reduce(a.clone()), monty.reduce(b.clone()));
+            let (ba, bb) = (barrett.reduce(a.clone()), barrett.reduce(b.clone()));
+            let ab = (&a * &b) % &m;
+            assert_eq!((&ma * &mb).residue(), ab, "mul, {words} words");
+            assert_eq!((&ba * &bb).residue(), ab, "barrett mul, {words} words");
+            let aa = (&a * &a) % &m;
+            assert_eq!(ma.sqr().residue(), aa, "sqr, {words} words");
+            assert_eq!(ba.sqr().residue(), aa, "barrett sqr, {words} words");
+            // The residue exit round-trips through the reduction as well.
+            assert_eq!(ma.residue(), &a % &m, "residue, {words} words");
+            assert_eq!(ba.residue(), &a % &m, "barrett residue, {words} words");
+        }
+
+        // A short exponentiation rides the same reduction.
+        let e = if words <= 300 {
+            UBig::from(50u8)
+        } else {
+            UBig::from(3u8)
+        };
+        let a = &m - UBig::from(5u8);
+        let (ma, ba) = (monty.reduce(a.clone()), barrett.reduce(a.clone()));
+        assert_eq!(ma.pow(&e).residue(), ba.pow(&e).residue(), "pow, {words} words");
     }
 }
