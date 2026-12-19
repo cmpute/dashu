@@ -105,8 +105,6 @@ impl_mod_pow_for_primitive!(single, ConstSingleDivisor, ReducedWord);
 impl_mod_pow_for_primitive!(double, ConstDoubleDivisor, ReducedDword);
 
 mod large {
-    use dashu_base::BitTest;
-
     use super::{
         super::mul::{mul_memory_requirement, mul_normalized, sqr_in_place},
         *,

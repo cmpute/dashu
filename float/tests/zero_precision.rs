@@ -207,7 +207,7 @@ fn test_zero_constructors() {
     }
 
     assert_eq!(FBin::ZERO.precision(), 0);
-    assert_eq!(FBin::from_repr_const(Repr::neg_zero()).precision(), 0);
+    assert_eq!(FBin::from_repr_const(Repr::neg_zero(), 0).precision(), 0);
     assert_eq!(FBin::from_str("0").unwrap().precision(), 1);
     assert_eq!(FBin::from_str("0.00").unwrap().precision(), 3);
     assert_eq!(DBig::from_str("0.000").unwrap().precision(), 4);

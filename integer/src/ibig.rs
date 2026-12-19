@@ -219,6 +219,24 @@ impl IBig {
         Self(Repr::from_static_words(words).with_sign(sign))
     }
 
+    /// Return the length of the magnitude of the integer in bits (the sign is not counted).
+    ///
+    /// This is an inherent `const` counterpart of the [`BitTest::bit_len`](dashu_base::BitTest::bit_len) trait method, which can
+    /// not be called in `const` contexts.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_int::IBig;
+    /// assert_eq!(IBig::ZERO.bit_len(), 0);
+    /// assert_eq!(IBig::NEG_ONE.bit_len(), 1);
+    /// assert_eq!(IBig::from(-0xffi16).bit_len(), 8);
+    /// ```
+    #[inline]
+    pub const fn bit_len(&self) -> usize {
+        self.0.as_sign_typed().1.bit_len()
+    }
+
     /// [IBig] with value 0
     pub const ZERO: Self = Self(Repr::zero());
     /// [IBig] with value 1

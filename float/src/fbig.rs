@@ -2,7 +2,7 @@ use crate::{
     error::panic_unlimited_precision,
     repr::{Context, Repr, Word},
     round::{mode, Round},
-    utils::digit_len,
+    utils::{digit_len, digits_exceed_precision_const},
 };
 use dashu_base::Sign;
 use dashu_int::{DoubleWord, IBig};
@@ -76,9 +76,8 @@ pub struct FBig<RoundingMode: Round = mode::Zero, const BASE: Word = 2> {
 
 impl<R: Round, const B: Word> FBig<R, B> {
     /// Create a [FBig] instance from raw parts, internal use only
-    #[doc(hidden)]
     #[inline]
-    pub const fn new(repr: Repr<B>, context: Context<R>) -> Self {
+    pub(crate) const fn new(repr: Repr<B>, context: Context<R>) -> Self {
         Self { repr, context }
     }
 
@@ -109,23 +108,33 @@ impl<R: Round, const B: Word> FBig<R, B> {
         Self { repr, context }
     }
 
-    /// Create a [FBig] instance from [Repr]. Due to the limitation of const operations,
-    /// the precision of the float is set to unlimited.
+    /// Create a [FBig] instance from [Repr] with the given precision in a `const` context.
+    ///
+    /// This is the `const` counterpart of [`from_repr`](Self::from_repr) without its exact
+    /// digit-count check: counting the digits of a [Repr] is not possible in `const`, so it's
+    /// the caller's responsibility to keep the digits of the [Repr] within `precision` (see the
+    /// panics section of [`from_repr`](Self::from_repr)). In builds with debug assertions, a
+    /// violation is checked by a debug assertion: it panics at run time, and a `const`
+    /// evaluation with a violation fails to compile. Pass `0` for unlimited precision.
     ///
     /// # Examples
     ///
     /// ```
     /// # use dashu_float::DBig;
-    /// use dashu_float::{Repr, Context};
+    /// use dashu_float::Repr;
     ///
-    /// assert_eq!(DBig::from_repr_const(Repr::one()), DBig::ONE);
-    /// assert_eq!(DBig::from_repr_const(Repr::infinity()), DBig::INFINITY);
+    /// // unlike `from_repr_const(repr, 0)`, the precision is the one given by the argument
+    /// const A: DBig = DBig::from_repr_const(Repr::one(), 8);
+    /// assert_eq!(A, DBig::ONE);
+    /// assert_eq!(A.precision(), 8);
+    /// assert_eq!(DBig::from_repr_const(Repr::one(), 0).precision(), 0);
     /// ```
     #[inline]
-    pub const fn from_repr_const(repr: Repr<B>) -> Self {
+    pub const fn from_repr_const(repr: Repr<B>, precision: usize) -> Self {
+        debug_assert!(!digits_exceed_precision_const::<B>(&repr.significand, precision));
         Self {
             repr,
-            context: Context::new(0),
+            context: Context::new(precision),
         }
     }
 

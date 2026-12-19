@@ -12,7 +12,7 @@ use core::{
 };
 
 use dashu_base::Sign::{self, *};
-use dashu_base::{AbsOrd, BitTest, EstimatedLog2, UnsignedAbs};
+use dashu_base::{AbsOrd, EstimatedLog2, UnsignedAbs};
 use dashu_int::{IBig, UBig};
 
 /// Whether `|value| == B^(precision - 1)` — the smallest magnitude that still carries

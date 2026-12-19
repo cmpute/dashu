@@ -228,6 +228,23 @@ impl UBig {
         self.0.is_zero()
     }
 
+    /// Return the length of the integer in bits.
+    ///
+    /// This is an inherent `const` counterpart of the [`BitTest::bit_len`](dashu_base::BitTest::bit_len) trait method, which can
+    /// not be called in `const` contexts.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_int::UBig;
+    /// assert_eq!(UBig::ZERO.bit_len(), 0);
+    /// assert_eq!(UBig::from(0xffu8).bit_len(), 8);
+    /// ```
+    #[inline]
+    pub const fn bit_len(&self) -> usize {
+        self.0.as_typed().bit_len()
+    }
+
     /// Check whether the value is 1
     ///
     /// # Examples
@@ -393,5 +410,14 @@ mod tests {
         assert_eq!(DMAX.capacity(), 2);
         assert_eq!(CONST_TMAX.capacity(), 3);
         assert_eq!(STATIC_TMAX.capacity(), 3);
+    }
+
+    #[test]
+    fn test_bit_len() {
+        assert_eq!(UBig::ZERO.bit_len(), 0);
+        assert_eq!(UBig::from(0xffu8).bit_len(), 8);
+        assert_eq!(UBig::from(u128::MAX).bit_len(), 128);
+        let big = UBig::from(u128::MAX) * UBig::from(4u8);
+        assert_eq!(big.bit_len(), 130);
     }
 }

@@ -6,7 +6,7 @@
 use super::common::quote_sign;
 use super::float::{gen_binary_fbig_value, gen_binary_repr_const};
 use core::str::FromStr;
-use dashu_base::{BitTest, Sign};
+use dashu_base::Sign;
 use dashu_float::round::mode::Zero;
 use dashu_float::{FBig, Repr};
 use proc_macro2::TokenStream;

@@ -4,7 +4,7 @@ use super::{
 };
 use core::str::FromStr;
 
-use dashu_base::{BitTest, Signed};
+use dashu_base::Signed;
 use dashu_float::{DBig, FBig};
 use dashu_int::{IBig, Sign};
 use proc_macro2::TokenStream;
@@ -72,9 +72,9 @@ pub fn parse_binary_float(static_: bool, embedded: bool, input: TokenStream) -> 
         quote! {{
             static DATA: &'static [#ns::Word] = #data_defs;
             static VALUE: #type_tt = unsafe {
-                #type_tt::new(
+                #type_tt::from_repr_const(
                     #repr_tt::from_static_words(#sign, DATA, #exp),
-                    #ns::Context::<#ns::round::mode::Zero>::new(#prec),
+                    #prec,
                 )
             };
             &VALUE
@@ -127,9 +127,9 @@ pub fn parse_decimal_float(static_: bool, embedded: bool, input: TokenStream) ->
         quote! {{
             static DATA: &'static [#ns::Word] = #data_defs;
             static VALUE: #ns::DBig = unsafe {
-                #ns::DBig::new(
+                #ns::DBig::from_repr_const(
                     #ns::Repr::<10>::from_static_words(#sign, DATA, #exp),
-                    #ns::Context::new(#prec),
+                    #prec,
                 )
             };
             &VALUE

@@ -289,7 +289,7 @@ mod repr {
     use crate::{
         arch::word::DoubleWord,
         buffer::Buffer,
-        math::{self, ceil_div, ones_dword, ones_word},
+        math::{ceil_div, ones_dword, ones_word},
         primitive::{lowest_dword, split_dword, DWORD_BITS_USIZE, WORD_BITS_USIZE},
         repr::{
             Repr,
@@ -312,12 +312,13 @@ mod repr {
         }
 
         #[inline]
-        pub fn bit_len(self) -> usize {
+        pub const fn bit_len(self) -> usize {
             match self {
-                RefSmall(dword) => math::bit_len(dword) as usize,
-                RefLarge(words) => {
-                    words.len() * WORD_BITS_USIZE - words.last().unwrap().leading_zeros() as usize
-                }
+                RefSmall(dword) => DWORD_BITS_USIZE - dword.leading_zeros() as usize,
+                RefLarge(words) => match words.last() {
+                    Some(&last) => words.len() * WORD_BITS_USIZE - last.leading_zeros() as usize,
+                    None => 0,
+                },
             }
         }
 

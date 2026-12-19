@@ -13,7 +13,7 @@ use crate::round::mode::{Down, Up};
 #[cfg(feature = "num-order")]
 use crate::utils::ilog_exact;
 #[cfg(feature = "num-order")]
-use dashu_base::{BitTest, UnsignedAbs};
+use dashu_base::UnsignedAbs;
 
 use crate::{
     fbig::FBig,

@@ -1,4 +1,4 @@
-use dashu_base::{BitTest, DivRem, Sign};
+use dashu_base::{DivRem, Sign};
 use dashu_int::{DoubleWord, IBig, UBig, Word};
 
 /// Window size (in words) for a short product or quotient rounded to
@@ -55,6 +55,39 @@ pub fn digit_len<const B: Word>(value: &IBig) -> usize {
         (value.bit_len() + bits_per_digit - 1) / bits_per_digit
     } else {
         value.ilog(&UBig::from_word(B)) + 1
+    }
+}
+
+/// Check in a `const` context whether the base-`B` digit count of `value` exceeds `precision`.
+///
+/// This is the `const` counterpart of the digit-count check in `FBig::from_repr`, guarding the
+/// raw constructor `FBig::from_repr_const`. Counting digits exactly is not always possible in
+/// `const`, so the function is allowed to answer "does not exceed" when the count can not be
+/// determined: for a power-of-two base the count comes from the exact bit length, and for the
+/// base 10 it comes from a proven lower bound (`log10(2) = 0.30103.. > 1233/4096`, so
+/// `floor((bits - 1) * 1233 / 4096) + 1` can only under-estimate the count). The other bases
+/// are not covered. A `true` answer is always certain, so that a correct value never trips the
+/// debug assertion built on this function.
+pub(crate) const fn digits_exceed_precision_const<const B: Word>(
+    value: &IBig,
+    precision: usize,
+) -> bool {
+    if precision == 0 {
+        // unlimited precision accepts any number of digits
+        return false;
+    }
+    let mag_bits = value.bit_len();
+    if mag_bits == 0 {
+        // a zero (including the negative-zero sentinel) has no digits
+        return false;
+    }
+    if B.is_power_of_two() {
+        let bits_per_digit = B.trailing_zeros() as usize;
+        (mag_bits + bits_per_digit - 1) / bits_per_digit > precision
+    } else if B == 10 {
+        ((mag_bits as u64 - 1) * 1233 / 4096 + 1) > precision as u64
+    } else {
+        false
     }
 }
 
@@ -350,5 +383,40 @@ mod tests {
         let (rlo, rhi) = (&a).unsigned_abs().split_bits(192);
         assert_eq!(-lo, rlo.into());
         assert_eq!(-hi, rhi.into());
+    }
+
+    #[test]
+    fn test_digits_exceed_precision_const() {
+        // unlimited precision and a zero significand never exceed
+        assert!(!digits_exceed_precision_const::<10>(&IBig::ZERO, 0));
+        assert!(!digits_exceed_precision_const::<10>(&IBig::ZERO, 3));
+        assert!(!digits_exceed_precision_const::<2>(&IBig::ZERO, 1));
+        // a negative significand is invalid for a Repr anyway; firing on it is fine
+        assert!(digits_exceed_precision_const::<10>(&IBig::from(-255i16), 1));
+
+        // power-of-two bases: exact through the bit length
+        let ff = IBig::from(0xffu8);
+        assert!(digits_exceed_precision_const::<2>(&ff, 7));
+        assert!(!digits_exceed_precision_const::<2>(&ff, 8));
+        assert!(digits_exceed_precision_const::<16>(&ff, 1));
+        assert!(!digits_exceed_precision_const::<16>(&ff, 2));
+
+        // base 10: a proven lower bound of the digit count (never over-estimates)
+        let ten_digits = IBig::from(1234567890u32); // 31 bits, 10 digits, the bound is exact
+        assert!(!digits_exceed_precision_const::<10>(&ten_digits, 10));
+        assert!(digits_exceed_precision_const::<10>(&ten_digits, 9));
+        assert!(digits_exceed_precision_const::<10>(&ten_digits, 8));
+
+        // the other non-power-of-two bases are not covered
+        let nine = IBig::from(9u8); // 100 in base 3
+        assert!(!digits_exceed_precision_const::<3>(&nine, 2));
+
+        // the bound works at any magnitude: 10^40 has 133 bits, lower bound 40
+        let huge = IBig::from(10u8).pow(40);
+        assert!(digits_exceed_precision_const::<10>(&huge, 3));
+        assert!(digits_exceed_precision_const::<10>(&huge, 39));
+        assert!(!digits_exceed_precision_const::<10>(&huge, 40)); // misses off-by-one
+        assert!(!digits_exceed_precision_const::<10>(&huge, 41));
+        assert_eq!(digit_len::<10>(&huge), 41);
     }
 }

@@ -25,7 +25,7 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use core::convert::{TryFrom, TryInto};
 use dashu_base::{
     Approximation::{self, *},
-    BitTest, ConversionError, FloatEncoding, ParseError, PowerOfTwo, Sign,
+    ConversionError, FloatEncoding, ParseError, PowerOfTwo, Sign,
 };
 use static_assertions::const_assert;
 

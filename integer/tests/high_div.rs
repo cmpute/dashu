@@ -1,5 +1,5 @@
 //! Exact-integer validation of the public short-division error contract.
-use dashu_base::{Abs, BitTest};
+use dashu_base::Abs;
 use dashu_int::{high::div_high, IBig, UBig, Word};
 use proptest::prelude::*;
 

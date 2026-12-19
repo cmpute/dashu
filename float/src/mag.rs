@@ -853,7 +853,6 @@ mod tests {
                 // e > 0 and sh = −e−bits for e < 0; the one-bit round-up can touch the
                 // upper end
                 let bits = {
-                    use dashu_base::BitTest as _;
                     dashu_int::UBig::from_word(BASE)
                         .pow(e.unsigned_abs())
                         .bit_len()

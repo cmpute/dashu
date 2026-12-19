@@ -4,7 +4,7 @@ use core::{
     hash::{Hash, Hasher},
 };
 use dashu_base::{
-    AbsOrd, BitTest, EstimatedLog2,
+    AbsOrd, EstimatedLog2,
     Sign::{self, *},
 };
 use dashu_int::{IBig, UBig};

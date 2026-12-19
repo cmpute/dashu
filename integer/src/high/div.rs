@@ -14,7 +14,6 @@ use crate::{
     ubig::UBig,
 };
 use alloc::alloc::Layout;
-use dashu_base::BitTest;
 use static_assertions::const_assert;
 
 /// If the window length is at or below this, the window is divided exactly
