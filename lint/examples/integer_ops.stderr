@@ -1,5 +1,5 @@
 warning: these integer operands are divided separately for quotient and remainder
-  --> $DIR/integer_ops.rs:11:13
+  --> $DIR/integer_ops.rs:12:13
    |
 LL |     let r = n % d;
    |             ^^^^^
@@ -8,7 +8,7 @@ LL |     let r = n % d;
    = note: `#[warn(manual_div_rem)]` on by default
 
 warning: these integer operands are divided separately for quotient and remainder
-  --> $DIR/integer_ops.rs:14:13
+  --> $DIR/integer_ops.rs:15:13
    |
 LL |     let q = n / d;
    |             ^^^^^
@@ -16,7 +16,7 @@ LL |     let q = n / d;
    = help: compute both with `dashu_base::DivRem::div_rem`; for a checked exact quotient, consider `DivExact`
 
 warning: these integer operands are divided separately for quotient and remainder
-  --> $DIR/integer_ops.rs:20:13
+  --> $DIR/integer_ops.rs:21:13
    |
 LL |     let q = n / d;
    |             ^^^^^
@@ -24,7 +24,7 @@ LL |     let q = n / d;
    = help: compute both with `dashu_base::DivRem::div_rem`; for a checked exact quotient, consider `DivExact`
 
 warning: this remainder is only used to test divisibility
-  --> $DIR/integer_ops.rs:4:13
+  --> $DIR/integer_ops.rs:5:13
    |
 LL |     let _ = (n % d).is_zero();
    |             ^^^^^^^^^^^^^^^^^
@@ -33,7 +33,7 @@ LL |     let _ = (n % d).is_zero();
    = note: `#[warn(manual_is_multiple_of)]` on by default
 
 warning: this remainder is only used to test divisibility
-  --> $DIR/integer_ops.rs:5:13
+  --> $DIR/integer_ops.rs:6:13
    |
 LL |     let _ = UBig::ZERO == n % d;
    |             ^^^^^^^^^^^^^^^^^^^
@@ -41,7 +41,7 @@ LL |     let _ = UBig::ZERO == n % d;
    = help: use `dividend.is_multiple_of(&divisor)` (or its negation)
 
 warning: this remainder is only used to test divisibility
-  --> $DIR/integer_ops.rs:6:13
+  --> $DIR/integer_ops.rs:7:13
    |
 LL |     let _ = a % b != IBig::ZERO;
    |             ^^^^^^^^^^^^^^^^^^^
@@ -49,7 +49,7 @@ LL |     let _ = a % b != IBig::ZERO;
    = help: use `dividend.is_multiple_of(&divisor)` (or its negation)
 
 warning: this integer mask only tests the least significant bit
-  --> $DIR/integer_ops.rs:7:13
+  --> $DIR/integer_ops.rs:8:13
    |
 LL |     let _ = (a & IBig::ONE).is_zero();
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -58,7 +58,7 @@ LL |     let _ = (a & IBig::ONE).is_zero();
    = note: `#[warn(manual_bit_test)]` on by default
 
 warning: this integer mask only tests the least significant bit
-  --> $DIR/integer_ops.rs:8:13
+  --> $DIR/integer_ops.rs:9:13
    |
 LL |     let _ = (a & IBig::ONE).is_one();
    |             ^^^^^^^^^^^^^^^^^^^^^^^^
@@ -66,12 +66,61 @@ LL |     let _ = (a & IBig::ONE).is_one();
    = help: use `value.bit(0)` (or its negation) with `dashu_base::BitTest`
 
 warning: this integer mask only tests the least significant bit
-  --> $DIR/integer_ops.rs:9:13
+  --> $DIR/integer_ops.rs:10:13
    |
 LL |     let _ = (UBig::ONE & n) != UBig::ZERO;
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = help: use `value.bit(0)` (or its negation) with `dashu_base::BitTest`
 
-warning: 9 warnings emitted
+warning: this division by a gcd of the dividend is exact
+  --> $DIR/integer_ops.rs:49:13
+   |
+LL |     let q = d / rem.gcd(d);
+   |             ^^^^^^^^^^^^^^
+   |
+   = help: use `DivExact::div_exact` (`dashu_base`), which needs no remainder computation
+   = note: `#[warn(manual_div_exact)]` on by default
+
+warning: this division is guarded by a divisibility test on the same operands
+  --> $DIR/integer_ops.rs:52:21
+   |
+LL |         return Some(n / d);
+   |                     ^^^^^
+   |
+   = help: use `DivExact::div_exact` (`dashu_base`); the guard proves the divisibility
+
+warning: this remainder is only used to test divisibility
+  --> $DIR/integer_ops.rs:51:8
+   |
+LL |     if (n % d).is_zero() {
+   |        ^^^^^^^^^^^^^^^^^
+   |
+   = help: use `dividend.is_multiple_of(&divisor)` (or its negation)
+
+warning: this division is guarded by a divisibility test on the same operands
+  --> $DIR/integer_ops.rs:55:30
+   |
+LL |         std::hint::black_box(n / d);
+   |                              ^^^^^
+   |
+   = help: use `DivExact::div_exact` (`dashu_base`); the guard proves the divisibility
+
+warning: this remainder is only used to test divisibility
+  --> $DIR/integer_ops.rs:54:8
+   |
+LL |     if n % d == UBig::ZERO {
+   |        ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `dividend.is_multiple_of(&divisor)` (or its negation)
+
+warning: this remainder is only used to test divisibility
+  --> $DIR/integer_ops.rs:65:8
+   |
+LL |     if x % y == UBig::ZERO {
+   |        ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `dividend.is_multiple_of(&divisor)` (or its negation)
+
+warning: 15 warnings emitted
 
