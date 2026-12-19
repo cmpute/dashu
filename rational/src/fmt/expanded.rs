@@ -22,11 +22,15 @@ use crate::rbig::{RBig, Relaxed};
 ///
 /// - `{}` — default expansion with a fixed number of fractional digits.
 /// - `{:.N}` — exactly N digits after the radix point.
-/// - `{:#}` — exact display: a finite expansion is printed in full (padded with zeros up to
-///   the precision), and a repeating one is printed with its repetend in parentheses
-///   (e.g., `0.(3)`). The repetend is found when the non-repeating digits and the period
-///   together are at most `max(N + 1, 128)` digits long, where `N` is the precision;
-///   otherwise the output falls back to the rounded form of `{:.N}`.
+/// - `{:#}` — exact display: a repeating expansion is printed with its repetend in
+///   parentheses (e.g., `0.(3)`), and a finite expansion is printed in full, padded with
+///   zeros up to the precision when the precision does not cut its digits (`{:#.5}` of 1/8
+///   is `0.12500`); a precision that would cut the digits rounds the output instead, like
+///   `{:.N}` (`{:#.2}` of 1/8 is `0.13`). Without a precision the expansion is printed in
+///   full, so the output reads back through `from_str_expanded`. The repetend is found when
+///   the non-repeating digits and the period together are at most `max(N + 1, 128)` digits
+///   long, where `N` is the precision; otherwise the output falls back to the rounded form
+///   of `{:.N}`.
 /// - `{:e}` / `{:E}` — scientific notation. `#` has no effect in this mode. The exponent
 ///   marker is `e` / `E` for radix 10 and `@` for every other radix (where `e` can be a digit).
 /// - `{:.Ne}` / `{:.NE}` — scientific notation with N digits of precision.
@@ -275,23 +279,27 @@ impl InExpanded<'_> {
                 resolved => resolved,
             };
 
+            // A finite expansion is printed in full only when the precision does not cut
+            // its digits; a smaller precision rounds the output like `{:.N}` does.
             if let Some((frac_prefix, repetend)) = exact {
-                write_digits(f, &int_digits, self.radix, false)?;
-                if !repetend.is_empty() {
-                    f.write_char('.')?;
-                    write_digits(f, &frac_prefix, self.radix, false)?;
-                    f.write_char('(')?;
-                    write_digits(f, &repetend, self.radix, false)?;
-                    f.write_char(')')?;
-                } else if !frac_prefix.is_empty() || prec > 0 {
-                    // all the digits of the finite expansion, padded up to the precision
-                    f.write_char('.')?;
-                    write_digits(f, &frac_prefix, self.radix, false)?;
-                    for _ in frac_prefix.len()..prec {
-                        f.write_char('0')?;
+                if !repetend.is_empty() || precision.map_or(true, |p| frac_prefix.len() <= p) {
+                    write_digits(f, &int_digits, self.radix, false)?;
+                    if !repetend.is_empty() {
+                        f.write_char('.')?;
+                        write_digits(f, &frac_prefix, self.radix, false)?;
+                        f.write_char('(')?;
+                        write_digits(f, &repetend, self.radix, false)?;
+                        f.write_char(')')?;
+                    } else if !frac_prefix.is_empty() || precision.unwrap_or(0) > 0 {
+                        // all the digits of the finite expansion, padded up to the precision
+                        f.write_char('.')?;
+                        write_digits(f, &frac_prefix, self.radix, false)?;
+                        for _ in frac_prefix.len()..precision.unwrap_or(0) {
+                            f.write_char('0')?;
+                        }
                     }
+                    return Ok(());
                 }
-                return Ok(());
             }
         }
 

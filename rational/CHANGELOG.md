@@ -3,10 +3,14 @@
 ## Unreleased
 
 ### Change
-- With the alternate flag, `in_expanded` prints a finite expansion in full, also when it is
-  longer than the precision (`{:#.2}` of 1/8 is `0.125`; it was rounded to `0.13`). In this mode
-  the precision only pads the output and sets the repetend-detection budget, so that the output
-  reads back through `from_str_expanded`, as documented.
+- With the alternate flag, `in_expanded` without a precision prints the exact expansion: a
+  finite one in full (`{:#}` of 3/2^200 shows all 200 fractional digits; it was rounded to the
+  default 64), a repeating one with its repetend in parentheses. A given precision keeps the
+  output exact when it does not cut the digits (`{:#.5}` of 1/8 is `0.12500`) and rounds like
+  `{:.N}` when it does (`{:#.2}` of 1/8 is `0.13`). In this mode the precision also sets the
+  repetend-detection budget, so exact output reads back through `from_str_expanded`, as
+  documented. (Intentionally diverging from #129, which printed the full digits whatever the
+  precision.)
 - The `+` flag, the width, the fill, the alignment and the `0` flag apply to the number as a
   whole, as they do for the primitive numbers:
   - for the fraction formats `Display`, `Binary`, `Octal`, `LowerHex`, `UpperHex` and `in_radix`

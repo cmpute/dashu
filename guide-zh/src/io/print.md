@@ -50,7 +50,7 @@ assert_eq!(format!("{}", RBig::from_str("22/7")?), "22/7");
 assert_eq!(format!("{}", RBig::from_str("5/1")?), "5");
 ```
 
-对于位置（十进制）展开，请使用 `in_expanded(10)`。`{:.N}` 打印恰好 `N` 位小数（舍入到最接近的值）；`#` 标志则打印精确值——有限展开会完整打印，循环展开会检测循环节并用括号括起：
+对于位置（十进制）展开，请使用 `in_expanded(10)`。`{:.N}` 打印恰好 `N` 位小数（舍入到最接近的值）。`#` 标志请求精确值：循环展开会检测循环节并用括号括起；有限展开会完整打印——除非给定的精度会截断其位数，此时输出像 `{:.N}` 一样舍入：
 
 ```rust
 use dashu::rational::RBig;
@@ -58,6 +58,10 @@ use dashu::rational::RBig;
 let x = RBig::from_parts(1.into(), 3u8.into());
 assert_eq!(format!("{:.4}", x.in_expanded(10)), "0.3333");
 assert_eq!(format!("{:#}", x.in_expanded(10)), "0.(3)");
+
+let eighth = RBig::from_parts(1.into(), 8u8.into());
+assert_eq!(format!("{:#}", eighth.in_expanded(10)), "0.125");
+assert_eq!(format!("{:#.2}", eighth.in_expanded(10)), "0.13");
 ```
 
 ## 复数格式化

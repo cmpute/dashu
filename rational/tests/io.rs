@@ -351,10 +351,12 @@ fn test_rbig_in_expanded_width_fill_alignment() {
     assert_eq!(format!("{:>8.1e}", rbig!(0).in_expanded(16)), "   0.0@0");
     assert_eq!(format!("{:>8.3}", rbig!(~5/16).in_expanded(2)), "   0.011");
 
-    // the exact (`#`) form is padded as well
+    // the exact (`#`) form is padded as well; a precision that cuts the digits of a
+    // finite expansion rounds like without `#`
     assert_eq!(format!("{:>#8}", rbig!(1 / 3).in_expanded(10)), "   0.(3)");
     assert_eq!(format!("{:<#8}|", rbig!(-1 / 6).in_expanded(10)), "-0.1(6) |");
-    assert_eq!(format!("{:>#8.1}", rbig!(1 / 8).in_expanded(10)), "   0.125");
+    assert_eq!(format!("{:>#8.3}", rbig!(1 / 8).in_expanded(10)), "   0.125");
+    assert_eq!(format!("{:>#8.1}", rbig!(1 / 8).in_expanded(10)), "     0.1");
 
     // sign-aware zero padding
     assert_eq!(format!("{:010.2}", half.in_expanded(10)), "0000000.50");
@@ -419,19 +421,13 @@ fn test_rbig_in_expanded_rounding_odd_radix() {
 
 #[test]
 fn test_rbig_in_expanded_alternate_long_terminating() {
-    // `{:#}` is exact: a finite expansion is printed in full even when it is longer than
-    // the default precision or the repetend detection budget.
+    // `{:#}` without a precision is exact: a finite expansion is printed in full however
+    // long it is, longer than the default precision or the repetend detection budget.
     for radix in [2u8, 3, 10, 16] {
         for k in [63usize, 64, 65, 100, 127, 128, 129, 300] {
             let x = RBig::from_parts(1.into(), UBig::from(radix).pow(k));
             let printed = format!("{:#}", x.in_expanded(radix));
-            // (padded with zeros up to the default precision, one digit per bit of a `Word`)
-            let default_precision = dashu_int::Word::BITS as usize;
-            assert_eq!(
-                printed.len(),
-                2 + k.max(default_precision),
-                "radix {radix}, k {k}: {printed}"
-            );
+            assert_eq!(printed.len(), 2 + k, "radix {radix}, k {k}: {printed}");
             assert_eq!(RBig::from_str_expanded(&printed, radix).unwrap(), x, "{printed}");
 
             let relaxed = Relaxed::from_parts(3.into(), UBig::from(radix).pow(k) * 3u8);
@@ -443,9 +439,11 @@ fn test_rbig_in_expanded_alternate_long_terminating() {
     let printed = format!("{:#}", x.in_expanded(10));
     assert_eq!(printed.len(), 202);
     assert_eq!(RBig::from_str_decimal(&printed).unwrap(), x);
-    // the precision is only a minimal width for exact output
-    assert_eq!(format!("{:#.2}", rbig!(1 / 8).in_expanded(10)), "0.125");
+    // without a precision the finite expansion is printed in full
+    assert_eq!(format!("{:#}", rbig!(1 / 8).in_expanded(10)), "0.125");
+    // a precision pads exact output, and rounds a finite expansion it would cut
     assert_eq!(format!("{:#.5}", rbig!(1 / 8).in_expanded(10)), "0.12500");
+    assert_eq!(format!("{:#.2}", rbig!(1 / 8).in_expanded(10)), "0.13");
     assert_eq!(format!("{:#.0}", rbig!(7).in_expanded(10)), "7");
     assert_eq!(format!("{:#.2}", rbig!(7).in_expanded(10)), "7.00");
     // without the alternate flag the output is rounded as before
