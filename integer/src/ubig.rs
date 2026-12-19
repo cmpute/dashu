@@ -245,23 +245,6 @@ impl UBig {
         self.0.as_typed().bit_len()
     }
 
-    /// Return the magnitude of the integer as [u128], or [None] if it requires more than 128
-    /// bits.
-    ///
-    /// This method is `const` and is intended to be used in `const` contexts.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use dashu_int::UBig;
-    /// assert_eq!(UBig::from(0xffu8).try_to_u128(), Some(255u128));
-    /// assert_eq!((UBig::ONE << 128usize).try_to_u128(), None);
-    /// ```
-    #[inline]
-    pub const fn try_to_u128(&self) -> Option<u128> {
-        self.0.as_typed().try_to_u128()
-    }
-
     /// Check whether the value is 1
     ///
     /// # Examples
@@ -430,12 +413,11 @@ mod tests {
     }
 
     #[test]
-    fn test_bit_len_and_try_to_u128() {
+    fn test_bit_len() {
+        assert_eq!(UBig::ZERO.bit_len(), 0);
         assert_eq!(UBig::from(0xffu8).bit_len(), 8);
         assert_eq!(UBig::from(u128::MAX).bit_len(), 128);
-        assert_eq!(UBig::from(u128::MAX).try_to_u128(), Some(u128::MAX));
         let big = UBig::from(u128::MAX) * UBig::from(4u8);
         assert_eq!(big.bit_len(), 130);
-        assert_eq!(big.try_to_u128(), None);
     }
 }

@@ -311,27 +311,6 @@ mod repr {
             }
         }
 
-        /// Return the magnitude as [u128], or [None] if it requires more than 128 bits.
-        #[inline]
-        #[allow(clippy::unnecessary_cast)] // the cast is needed for the narrow word widths
-        pub const fn try_to_u128(self) -> Option<u128> {
-            match self {
-                RefSmall(dword) => Some(dword as u128),
-                RefLarge(words) => {
-                    if words.len() * WORD_BITS_USIZE > 128 {
-                        return None;
-                    }
-                    let mut value = 0u128;
-                    let mut i = words.len();
-                    while i > 0 {
-                        i -= 1;
-                        value = (value << WORD_BITS_USIZE) | words[i] as u128;
-                    }
-                    Some(value)
-                }
-            }
-        }
-
         #[inline]
         pub const fn bit_len(self) -> usize {
             match self {

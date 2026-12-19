@@ -4,10 +4,8 @@
 
 ### Add
 - `UBig::bit_len()` / `IBig::bit_len()` as inherent `const` methods (the `BitTest` trait
-  counterpart can not be `const`), and `UBig::try_to_u128()` / `IBig::try_to_u128()` returning
-  the magnitude as `u128` (`None` when it needs more than 128 bits, or — for `IBig` — when the
-  value is negative). `dashu-float` uses them for the const digit-count check of
-  `FBig::from_repr_const`.
+  counterpart can not be `const`). `dashu-float` uses the bit length for the const digit-count
+  check of `FBig::from_repr_const`.
 - `ConstDivisor::sqrt_plan()` and `MontgomeryRepr::sqrt_plan()`: a `SqrtPlan` holding the part
   of the modular square root that depends on the modulus only, for many roots under one
   modulus. Its `sqrt` answers exactly as `Reduced::sqrt` and `Montgomery::sqrt` do (the smaller
