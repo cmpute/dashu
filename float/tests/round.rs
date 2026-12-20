@@ -3,7 +3,7 @@ use core::str::FromStr;
 use dashu_base::{Approximation::*, ParseError};
 use dashu_float::{round::Rounding::*, DBig};
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 #[rustfmt::skip::macros(fbig)]
@@ -298,4 +298,64 @@ fn test_quantize_ulp_invariant() -> Result<(), ParseError> {
 #[should_panic]
 fn test_quantize_inf() {
     let _ = DBig::INFINITY.quantize(0);
+}
+
+// Regression: `ulp()`/`ulp_lb()` compute the exponent as `e + digits - precision`, which
+// underflows near `isize::MIN` (e.g. a `powi` result at the edge of the representable range).
+// The arithmetic is saturating, so an extreme exponent yields a saturated (smallest-representable)
+// ulp instead of panicking.
+#[test]
+fn ulp_extreme_exponent_does_not_overflow() {
+    use dashu_float::{round::mode::HalfEven, Context, FBig, Repr};
+    use dashu_int::IBig;
+    // 1 x 2^(isize::MIN + 8) at precision 53: ulp exponent = (isize::MIN+8) + 1 - 53, which
+    // underflows isize::MIN without the saturating arithmetic.
+    let ctx = Context::<HalfEven>::new(53);
+    let v = FBig::new(Repr::<2>::new(IBig::ONE, isize::MIN + 8), ctx);
+    let _ = v.ulp(); // must not panic
+    let _ = v.ulp_lb(); // must not panic
+                        // Same check near the top end of the exponent range.
+    let v = FBig::new(Repr::<2>::new(IBig::ONE, isize::MAX - 8), ctx);
+    let _ = v.ulp();
+    let _ = v.ulp_lb();
+}
+
+// A result of which all digits are rounded away keeps a single digit, so that the next
+// operation has a precision to work with; only an unlimited-precision number rounds to a
+// result with unlimited precision.
+#[test]
+fn test_remaining_precision() {
+    use core::str::FromStr;
+    use dashu_float::{round::mode::HalfEven, FBig};
+    type D = FBig<HalfEven, 10>;
+    // below one half (precision 4): every integer rounding drops all the digits
+    let x = D::from_str("1.234e-10").unwrap();
+    // 0.12 (precision 2): both digits are fractional, so the integer part has none left
+    let z = D::from_parts(12.into(), -2);
+    let neg_x = -x.clone();
+    for result in [x.round(), x.trunc(), x.floor(), z.trunc(), z.round()] {
+        assert!(result.repr().is_pos_zero(), "{result:?}");
+        assert_eq!(result.precision(), 1);
+    }
+    assert!(neg_x.round().repr().is_neg_zero());
+    for result in [x.ceil(), z.ceil()] {
+        assert!(result.repr().is_one());
+        assert_eq!(result.precision(), 1);
+    }
+    // the integer part of a number below one, and the fractional part of an integer
+    assert_eq!(x.clone().split_at_point().0.precision(), 1);
+    let (int_part, fract_part) = z.clone().split_at_point();
+    assert_eq!((int_part.precision(), fract_part.precision()), (1, 2));
+    assert_eq!(D::from_str("12").unwrap().fract().precision(), 1);
+    let zero = x.quantize(0).value();
+    assert!(zero.repr().is_pos_zero());
+    assert_eq!(zero.precision(), 1);
+
+    // an unlimited precision is kept
+    let unlimited = D::from_str("1.234e-10").unwrap().with_precision(0).value();
+    let integer = D::from_str("12").unwrap().with_precision(0).value();
+    for result in [unlimited.round(), unlimited.trunc(), integer.fract()] {
+        assert_eq!(result.precision(), 0);
+    }
+    assert_eq!(unlimited.quantize(0).value().precision(), 0);
 }

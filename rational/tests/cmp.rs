@@ -12,7 +12,7 @@ use std::{
 
 type FBin = FBig;
 
-mod helper_macros;
+mod helpers;
 
 fn hash<T>(x: &T) -> u64
 where

@@ -10,6 +10,7 @@
 //! Portable across `Word` = u16/u32/u64: sizes are chosen in words and values are built
 //! with `Word` slices, so no bit width or word count is hardcoded.
 
+mod helpers;
 use dashu_base::DivRem;
 use dashu_int::fast_div::ConstDivisor;
 use dashu_int::{IBig, UBig, Word};
@@ -93,12 +94,10 @@ fn assert_long_division(x: &UBig, d: &UBig) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+const BASE_CASES_UNIFORM: u32 = 4096;
+
 proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: 128,
-        max_shrink_iters: 1024,
-        ..ProptestConfig::default()
-    })]
+    #![proptest_config(helpers::proptest_config(BASE_CASES_UNIFORM))]
 
     #[test]
     fn uniform_long_division(
@@ -122,12 +121,10 @@ proptest! {
     }
 }
 
+const BASE_CASES_BOUNDARIES: u32 = 14;
+
 proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: 6,
-        max_shrink_iters: 32,
-        ..ProptestConfig::default()
-    })]
+    #![proptest_config(helpers::proptest_config(BASE_CASES_BOUNDARIES))]
 
     #[test]
     fn reciprocal_block_boundaries(

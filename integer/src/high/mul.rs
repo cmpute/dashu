@@ -605,13 +605,33 @@ mod tests {
             let _ = mul_high_into(&mut buffer, &a, &b, None, &mut allocation.memory());
         }
     }
+}
 
-    /// Compare the windowed sweep against the recursive composition to find the
-    /// base-case threshold. Run with:
-    ///   cargo test -p dashu-int --release -- high::mul::tests::crossover_mulhigh --ignored --nocapture
-    #[test]
-    #[ignore]
-    #[cfg(feature = "std")] // std::time::Instant; a manual tuning aid, not a CI test
+#[cfg(feature = "tuning")]
+pub(crate) mod tuning {
+    use super::*;
+    use crate::{arch::word::Word, buffer::Buffer, memory::MemoryAllocation};
+
+    /// Same fixed dense pattern as the test helper: word `i` is
+    /// `(i+1)*step + i`, with a nonzero top word.
+    fn pattern_words(len: usize, step: u64) -> Vec<Word> {
+        (0..len)
+            .map(|i| {
+                let w = (i as u64 + 1).wrapping_mul(step).wrapping_add(i as u64) as Word;
+                if i + 1 == len && w == 0 {
+                    1
+                } else {
+                    w
+                }
+            })
+            .collect()
+    }
+
+    /// Compare the windowed sweep against the recursive composition to find
+    /// `THRESHOLD_SIMPLE_DEFAULT`. Run with:
+    ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_mulhigh
+    #[cfg(feature = "std")]
+    #[allow(clippy::let_underscore_must_use)]
     fn crossover_mulhigh() {
         use std::time::Instant;
 
@@ -663,5 +683,13 @@ mod tests {
                 t_recurse / t_sweep
             );
         }
+    }
+
+    pub(crate) fn run(name: &str) -> Result<(), String> {
+        match name {
+            "crossover_mulhigh" => crossover_mulhigh(),
+            _ => return Err(format!("{name} is unavailable on this target or feature set")),
+        }
+        Ok(())
     }
 }

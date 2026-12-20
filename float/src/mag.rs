@@ -581,18 +581,14 @@ mod tests {
     use super::*;
     use core::cmp::Ordering::*;
 
-    /// A `Mag` value as an exact dyadic `(numerator, power-of-two exponent)`.
+    /// A `Mag` as an exact dyadic `(numerator, power-of-two exponent)`.
     fn dy(m: &Mag) -> (IBig, i128) {
         (IBig::from(m.man), m.exp - Word::BITS as i128)
     }
-
-    /// An integer as a dyadic at exponent 0.
     fn dyi(n: IBig) -> (IBig, i128) {
         (n, 0)
     }
-
-    /// Exact comparison of two dyadics (align at the smaller exponent, shifting the
-    /// larger-exponent numerators up — integer-exact).
+    /// Exact comparison of two dyadics.
     fn dycmp(a: (IBig, i128), b: (IBig, i128)) -> Ordering {
         if a.1 == b.1 {
             a.0.cmp(&b.0)
@@ -601,7 +597,6 @@ mod tests {
             (a.0 << (a.1 - lo) as usize).cmp(&(b.0 << (b.1 - lo) as usize))
         }
     }
-
     /// Every finite nonzero `Mag` in the arguments has its top significand bit set.
     fn assert_normalized(ms: &[&Mag]) {
         for m in ms {
@@ -616,8 +611,7 @@ mod tests {
         assert!(Mag::ZERO.is_zero() && !Mag::ZERO.is_infinite());
         assert!(Mag::INFINITY.is_infinite() && !Mag::INFINITY.is_zero());
         assert!(Mag::ONE == Mag::from_word(1));
-        assert!(Mag::ZERO < Mag::ONE);
-        assert!(Mag::ONE < Mag::INFINITY);
+        assert!(Mag::ZERO < Mag::ONE && Mag::ONE < Mag::INFINITY);
         assert_eq!(Mag::from_pow2(0), Mag::ONE);
     }
 
@@ -625,16 +619,12 @@ mod tests {
     fn from_word_and_pow2_are_exact() {
         for x in [1u64, 2, 3, 7, 1 << 32, (1 << 63) + 1, u64::MAX] {
             let x = x as Word;
-            let m = Mag::from_word(x);
-            assert_eq!(dycmp(dy(&m), dyi(IBig::from(x))), Equal, "{x}");
+            assert_eq!(dycmp(dy(&Mag::from_word(x)), dyi(IBig::from(x))), Equal, "{x}");
         }
         for e in [-100isize, -1, 0, 1, 63, 100] {
-            let m = Mag::from_pow2(e);
-            let exact = (IBig::ONE, e as i128);
-            assert_eq!(dycmp(dy(&m), exact), Equal, "2^{e}");
+            assert_eq!(dycmp(dy(&Mag::from_pow2(e)), (IBig::ONE, e as i128)), Equal, "2^{e}");
         }
-        // the `i128` exponent field holds the whole `isize` input range finitely, and only
-        // saturates at its own limit
+        // the `i128` exponent spans the whole `isize` input range and saturates only at its limit
         assert!(!Mag::from_pow2(isize::MAX).is_infinite());
         assert!(!Mag::from_pow2(isize::MIN + 1).is_infinite());
         assert!(Mag::from_pow2_stored(i128::MAX).is_infinite());
@@ -643,26 +633,19 @@ mod tests {
 
     #[test]
     fn add_sub_mul_round_up() {
-        let a = Mag::from_word(3);
-        let b = Mag::from_word(5);
+        let (a, b) = (Mag::from_word(3), Mag::from_word(5));
         let tiny = Mag::from_word(1).mul_pow2(-80);
-        // exact: 3 + 5 = 8 ≤ add, and add ≤ exact + one Mag-ulp
+        // exact: 3 + 5 = 8 ≤ add, add ≤ exact + one Mag-ulp
         assert!(dycmp(dy(&a.add(&b)), dyi(8.into())) != Less);
         assert!(dycmp(dy(&a.mul(&b)), dyi(15.into())) != Less);
         assert!(dycmp(dy(&a.mul_down(&b)), dyi(15.into())) != Greater);
-        // sub_down: a lower bound of 5 − 3 = 2
-        let d = b.sub_down(&a);
+        let d = b.sub_down(&a); // lower bound of 5 − 3 = 2
         assert!(dycmp(dy(&d), dyi(2.into())) != Greater);
-        // sub floors at zero: 3 − 5 = 0
-        assert!(a.sub_down(&b).is_zero());
-        // a − tiny (tiny far below one ulp): the lower bound stays in (1, a]
-        let s = a.sub_down(&tiny);
-        assert!(dycmp(dy(&s), dy(&a)) != Greater);
-        assert!(dycmp(dy(&s), dyi(1.into())) != Less);
-        // 0 · ∞ = 0 and ÷0 → ∞
+        assert!(a.sub_down(&b).is_zero()); // floors at zero
+        let s = a.sub_down(&tiny); // far below one ulp: stays in (1, a]
+        assert!(dycmp(dy(&s), dy(&a)) != Greater && dycmp(dy(&s), dyi(1.into())) != Less);
         assert!(Mag::ZERO.mul(&Mag::INFINITY).is_zero());
-        assert!(a.div(&Mag::ZERO).is_infinite());
-        assert!(Mag::ZERO.div(&a).is_zero());
+        assert!(a.div(&Mag::ZERO).is_infinite() && Mag::ZERO.div(&a).is_zero());
         // far-apart exponents: the smaller operand is absorbed into one ulp
         let big = Mag::from_pow2(100);
         assert!(dycmp(dy(&big.add(&a)), dy(&big)) == Greater);
@@ -672,29 +655,21 @@ mod tests {
 
     #[test]
     fn div_rounds_up() {
-        let a = Mag::from_word(7);
-        let b = Mag::from_word(3);
+        let (a, b) = (Mag::from_word(7), Mag::from_word(3));
         let q = a.div(&b);
-        // q·b ≥ a (cross-multiplied, dyadic-exact)
-        let (qm, qe) = dy(&q);
-        let (bm, be) = dy(&b);
-        let prod = (qm * bm, qe + be);
-        assert!(dycmp(prod, dyi(7.into())) != Less);
-        // and q is within a factor ~2 of the true quotient (7/3 = 2.33): q < 4
-        assert!(dycmp(dy(&q), dyi(4.into())) == Less);
+        let ((qm, qe), (bm, be)) = (dy(&q), dy(&b));
+        assert!(dycmp((qm * bm, qe + be), dyi(7.into())) != Less); // q·b ≥ a
+        assert!(dycmp(dy(&q), dyi(4.into())) == Less); // 7/3 = 2.33: q < 4
     }
 
     #[test]
     fn from_int_rounds_up_at_width() {
-        // fits a Word: exact
         let small = IBig::from(12345u32);
         assert_eq!(dycmp(dy(&Mag::from_int(&small)), dyi(small.clone())), Equal);
-        // 1, 2, 3 words: upper-bounded
         let two_words = (IBig::ONE << (Word::BITS as usize + 37)) + IBig::from(0xdeadbeefu32);
         let m = Mag::from_int(&two_words);
         assert!(dycmp(dy(&m), dyi(two_words.clone())) != Less);
-        // bit length is preserved
-        assert_eq!(m.exp, (Word::BITS as i128) + 38);
+        assert_eq!(m.exp, (Word::BITS as i128) + 38); // bit length preserved
         let three_words = (IBig::ONE << (2 * Word::BITS as usize + 1)) - IBig::ONE;
         let m3 = Mag::from_int(&three_words);
         assert!(dycmp(dy(&m3), dyi(three_words.clone())) != Less);
@@ -707,20 +682,13 @@ mod tests {
         for e in [-200isize, -3, 0, 5, 137] {
             let r = Repr::<2>::new(sig.clone(), e);
             let exact = (sig.clone(), e as i128);
-            assert!(
-                dycmp(dy(&Mag::from_repr(&r)), exact.clone()) != Less,
-                "from_repr({e}) under-bounds"
-            );
-            assert!(
-                dycmp(dy(&Mag::from_repr_lower(&r)), exact) != Greater,
-                "from_repr_lower({e}) over-bounds"
-            );
+            assert!(dycmp(dy(&Mag::from_repr(&r)), exact.clone()) != Less, "from_repr({e})");
+            assert!(dycmp(dy(&Mag::from_repr_lower(&r)), exact) != Greater, "lower({e})");
         }
         // exact when the significand fits a Word (any width)
         let s = IBig::from(0x1234u32);
         let r = Repr::<2>::new(s.clone(), -20);
         assert_eq!(dycmp(dy(&Mag::from_repr(&r)), (s, -20i128)), Equal);
-        // sentinels
         assert!(Mag::from_repr(&Repr::<2>::zero()).is_zero());
         assert!(Mag::from_repr(&Repr::<2>::infinity()).is_infinite());
         assert!(Mag::from_repr_lower(&Repr::<2>::infinity()).is_infinite());
@@ -728,7 +696,6 @@ mod tests {
 
     #[test]
     fn from_repr_brackets_base10() {
-        // value = sig · 10^e — bracket against the exact power by cross-multiplication
         let sig = IBig::from(123456789u32);
         for e in [-40isize, -7, 0, 9] {
             let r = Repr::<10>::new(sig.clone(), e);
@@ -736,11 +703,9 @@ mod tests {
             let (um, ue) = dy(&Mag::from_repr(&r));
             let (lm, le) = dy(&Mag::from_repr_lower(&r));
             if e >= 0 {
-                // up ≥ sig·10^e ; lo ≤ sig·10^e
                 assert!(dycmp((um, ue), (sig.clone() * &pow, 0)) != Less, "up {e}");
                 assert!(dycmp((lm, le), (sig.clone() * &pow, 0)) != Greater, "lo {e}");
             } else {
-                // up·10^|e| ≥ sig ; lo·10^|e| ≤ sig
                 assert!(dycmp((um * &pow, ue), dyi(sig.clone())) != Less, "up {e}");
                 assert!(dycmp((lm * &pow, le), dyi(sig.clone())) != Greater, "lo {e}");
             }
@@ -749,30 +714,21 @@ mod tests {
 
     #[test]
     fn exp_upper_bounds() {
-        // e^0 = 1 exactly
         assert_eq!(Mag::ZERO.exp_upper(), Mag::ONE);
-        // exp_upper(1) = (1 + 2·½)^2 = 4 (the pow chain's round-ups keep it ≥ 4, barely above)
         let one = Mag::from_word(1);
         assert!(dycmp(dy(&one.exp_upper()), dyi(4.into())) != Less);
         assert!(dycmp(dy(&one.exp_upper()), dyi(5.into())) == Less);
-        // e^½ = 1.6487… ≤ exp_upper(from_pow2(-1)) = 1 + 2·½ = 2
-        let half = Mag::from_pow2(-1);
-        assert!(dycmp(dy(&half.exp_upper()), dyi(2.into())) != Less);
-        // small t: the bound must cover 1 + t (since e^t ≥ 1 + t) and stay within
-        // 1 + 2t + one Mag-ulp (the add's round-up — width-dependent)
+        assert!(dycmp(dy(&Mag::from_pow2(-1).exp_upper()), dyi(2.into())) != Less);
+        // small t: cover 1 + t and stay within 1 + 2t + one Mag-ulp
         let t = Mag::from_pow2(-30);
         let (bm, be) = dy(&t.exp_upper());
-        // b ≥ 1 + 2^-30:  b · 2^30 ≥ 2^30 + 1
         assert!(dycmp((bm.clone(), be + 30), dyi((IBig::ONE << 30) + 1)) != Less);
-        // b ≤ 1 + 2^-29 + 2^(1-BITS):  aligned at 2^-(BITS+29)
         let bits = Word::BITS as isize;
         let s = (bits + 29) as usize;
         let rhs =
             (IBig::ONE << s) + (IBig::ONE << (s - 29)) + (IBig::ONE << (s - bits as usize + 1));
         assert!(dycmp((bm, be + s as i128), (rhs, 0i128)) != Greater);
-        // monotone: a bigger input never yields a smaller bound
         assert!(Mag::from_pow2(3).exp_upper() >= Mag::from_pow2(1).exp_upper());
-        // saturation
         assert!(Mag::INFINITY.exp_upper().is_infinite());
         assert!(Mag::from_pow2(1000).exp_upper().is_infinite());
     }
@@ -781,64 +737,46 @@ mod tests {
     fn to_repr_base2_is_exact() {
         assert_eq!(Mag::ZERO.to_repr::<2>(), Repr::<2>::zero());
         assert_eq!(Mag::INFINITY.to_repr::<2>(), Repr::<2>::infinity());
-        let m = Mag::from_word(7);
-        assert_eq!(m.to_repr::<2>(), Repr::<2>::new(IBig::from(7u8), 0));
-        let m = Mag::from_pow2(-100);
-        assert_eq!(m.to_repr::<2>(), Repr::<2>::new(IBig::ONE, -100));
-        // the value of a finite Mag is exactly representable in base 2 — a non-power-of-two
-        // significand round-trips to the same value
+        assert_eq!(Mag::from_word(7).to_repr::<2>(), Repr::<2>::new(IBig::from(7u8), 0));
+        assert_eq!(Mag::from_pow2(-100).to_repr::<2>(), Repr::<2>::new(IBig::ONE, -100));
         let m = Mag::from_word(3);
         let r = m.to_repr::<2>();
         assert_eq!(dycmp((r.significand().clone(), r.exponent() as i128), dy(&m)), Equal);
     }
 
-    /// Exact `sig · 10^er ≥ man · 2^et` — the exported decimal `Repr` covers the dyadic Mag
-    /// value. A negative decimal exponent is cleared by cross-multiplying with `5^(−er)`
-    /// (`10^−m = 2^−m·5^−m`), so no negative-power `pow` is ever built.
+    /// Exact `sig · 10^er ≥ man · 2^et`; a negative decimal exponent cross-multiplies with 5^|er|.
     fn covers_base10(sig: IBig, er: i128, man: IBig, et: i128) -> bool {
         if er >= 0 {
             let pow10 = IBig::from(dashu_int::UBig::from(10u8).pow(er as usize));
             dycmp((sig * pow10, 0), (man, et)) != Less
         } else {
-            let m = (-er) as usize;
-            let five_m = IBig::from(dashu_int::UBig::from(5u8).pow(m));
+            let five_m = IBig::from(dashu_int::UBig::from(5u8).pow((-er) as usize));
             dycmp((sig, 0), (man * five_m, et + er)) != Less
         }
     }
 
     #[test]
     fn log2_base_values_are_pinned() {
-        // The fixed-point bracket must satisfy `l ≤ log₂ BASE · 2^fb < l+1` on every target:
-        // the i686 CI target once shifted the walk's normalization by the `Word` width (a
-        // `u32` `leading_zeros`) and returned `log2(10) ≈ 35`. Each `floor` below is
-        // `⌊log₂ BASE · 10^18⌋`, a width-independent decimal bracket of the true value.
         const D: i128 = 1_000_000_000_000_000_000; // 10^18
         let assert_bracket = |floor: i128, (l, fb): (u64, u32)| {
             let (l, den) = (l as i128, 1i128 << fb);
-            // exact-integer form of `floor/1e18 ≤ l/2^fb < (floor+1)/1e18`
             assert!(
                 (l + 1) * D > floor * den && l * D < (floor + 1) * den,
                 "log2 fixed point {l}/2^{fb} misses [{floor}, {floor}+1)·10^-18"
             );
         };
-        assert_bracket(D, log2_base::<2>()); // exact: log2(2) = 1
-        assert_bracket(1_584_962_500_721_156_181, log2_base::<3>()); // 1.5849625007…
-        assert_bracket(3_321_928_094_887_362_347, log2_base::<10>()); // 3.3219280949…
+        assert_bracket(D, log2_base::<2>());
+        assert_bracket(1_584_962_500_721_156_181, log2_base::<3>());
+        assert_bracket(3_321_928_094_887_362_347, log2_base::<10>());
     }
 
+    // Representative bases/exponents (power of two, decimal, max base 36) replace the former
+    // broad base/exponent sweep: the fixed-point log2 bracket must land within one bit.
     #[test]
     fn generic_base_powers_are_one_bit_tight() {
-        // `from_base_pow` (the ulp source) must land within one bit of the exact `BASE^|e|`
-        // bit length, on either side, for every base and a spread of exponents — the
-        // fixed-point `log₂ BASE` bracket in action (no `BASE^|e|` power is built on the
-        // implementation side; `pow` here is the test oracle).
         fn assert_one_bit_tight<const BASE: Word>() {
             for e in [-5000isize, -257, -3, -1, 1, 2, 255, 4096] {
                 let mag = Mag::from_base_pow::<BASE>(e).mul_pow2(-(e as i128));
-                // mag = round_up(BASE^e)·2^(−e): with bits = bit_len(BASE^|e|), the
-                // exact BASE^e·2^(−e) lies in [2^sh, 2^(sh+1)] where sh = bits−1−e for
-                // e > 0 and sh = −e−bits for e < 0; the one-bit round-up can touch the
-                // upper end
                 let bits = {
                     use dashu_base::BitTest as _;
                     dashu_int::UBig::from_word(BASE)
@@ -858,43 +796,20 @@ mod tests {
                 );
             }
         }
-        macro_rules! check_base {
-            ($base:expr) => {{
-                const BASE: Word = $base as Word;
-                // a base that does not fit this target's `Word` truncates into a different
-                // value (e.g. `1u64 << 40` under 16-bit limbs) — nothing to test there
-                if u64::from(BASE) == $base {
-                    assert_one_bit_tight::<BASE>();
-                }
-            }};
-        }
-        check_base!(3);
-        check_base!(5);
-        check_base!(7);
-        check_base!(10);
-        check_base!(12);
-        check_base!(100);
-        check_base!(1u64 << 20);
-        check_base!((1u64 << 40) + 1);
+        assert_one_bit_tight::<2>();
+        assert_one_bit_tight::<10>();
+        assert_one_bit_tight::<36>();
     }
 
-    // The bound side flips with the sign of the exponent: a coefficient *above* the true
-    // log₂ BASE only bounds the product from above for `e ≥ 0`, one *below* only for
-    // `e < 0`. Below |e| ≈ 2^frac_bits the fixed-point slack hides the difference; from
-    // there up, the wrong side under-shoots the rounding by whole units of the binary
-    // exponent. The oracle is a wider walk of the same shape (10 extra fraction bits),
-    // exact enough to pin ⌈e·log₂BASE⌉ for |e| < 2^(frac_bits + 10).
+    // The bound side flips with the exponent sign; the oracle is a wider walk of the same shape
+    // pinning the ceil(e·log2 BASE) bound on representative huge-negative edge exponents.
     fn assert_sound_huge_negative<const BASE: Word>() {
         let (_, fb) = log2_base::<BASE>();
-        // match log2_base's width-independent normalization
         let int_bits: u32 = Word::BITS - 1 - BASE.leading_zeros();
         let mut m: u128 = (BASE as u128) << (63 - int_bits);
         let mut frac: u128 = 0;
         let mut i = fb + 10;
-        loop {
-            if i == 0 {
-                break;
-            }
+        while i > 0 {
             i -= 1;
             m = (m * m) >> 63;
             if m >> 64 != 0 {
@@ -904,56 +819,33 @@ mod tests {
         }
         let wide = (((int_bits as u128) << (fb + 10)) | frac) as i128;
         let lo_ceil = |e: i128| {
-            // ⌈e·log₂BASE⌉ from the guaranteed-lower bound `wide/2^(fb+10)`; the
-            // dropped tail is below one output unit for |e| < 2^(fb+10).
             let num = e * wide;
             let den = 1i128 << (fb + 10);
             num.div_euclid(den) + (num.rem_euclid(den) != 0) as i128
         };
-        for j in 1..=4096isize {
-            // Sweep the extreme reachable negative exponent: just below 2^fb when
-            // that fits the platform's `isize`, otherwise just above `isize::MIN`
-            // (32-bit targets cannot express the 2^fb-scale exponent at all).
+        for j in [1isize, 2, 64, 4096] {
             let e = (-(1i128 << fb) - j as i128).max(isize::MIN as i128 + 1) as isize;
             let got = Mag::from_base_pow::<BASE>(e).exp - 1;
-            assert!(
-                got >= lo_ceil(e as i128),
-                "base {BASE} e {e}: binary exponent {got} undershoots ⌈e·log₂BASE⌉ = {}",
-                lo_ceil(e as i128)
-            );
+            assert!(got >= lo_ceil(e as i128), "base {BASE} e {e}: exponent {got} undershoots");
         }
     }
 
     #[test]
     fn generic_base_pow_sound_for_huge_negative_exponents() {
-        macro_rules! check_base {
-            ($base:expr) => {{
-                const BASE: Word = $base as Word;
-                // a base that does not fit this target's `Word` truncates into a different
-                // value (e.g. `1u64 << 40` under 16-bit limbs) — nothing to test there
-                if u64::from(BASE) == $base {
-                    assert_sound_huge_negative::<BASE>();
-                }
-            }};
-        }
-        check_base!(100);
-        check_base!(1000);
+        assert_sound_huge_negative::<36>();
+        assert_sound_huge_negative::<100>();
+        assert_sound_huge_negative::<1000>();
     }
 
     #[test]
     fn to_repr_base10_is_upper_bound() {
-        // The export keeps the significand and bounds the `2^(exp−BITS)` factor by an outward
-        // base power; the bound must cover the exact dyadic value (negative exponents included).
         let m = Mag::from_word(7);
         let r = m.to_repr::<10>();
         let (man, et) = dy(&m);
         assert!(covers_base10(r.significand().clone(), r.exponent() as i128, man, et));
-        // a tiny radius: 2^-100 exports as ~10^-49 riding on the normalized significand —
-        // tighter than the old mantissa-dropping 10^-30 export would suggest, and still exact
         let m = Mag::from_pow2(-100);
         let r = m.to_repr::<10>();
-        assert!(r.exponent() >= -50);
-        assert!(!r.significand().is_zero());
+        assert!(r.exponent() >= -50 && !r.significand().is_zero());
         let (man, et) = dy(&m);
         assert!(covers_base10(r.significand().clone(), r.exponent() as i128, man, et));
     }

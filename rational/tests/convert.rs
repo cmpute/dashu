@@ -1,7 +1,8 @@
 use dashu_base::{Approximation::*, ConversionError::*, Sign::*};
+use dashu_int::UBig;
 use dashu_ratio::RBig;
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_from_integers() {
@@ -320,7 +321,9 @@ fn test_to_float_fast_accuracy() {
         assert!(ulps_apart_f32((-r).to_f32_fast(), -exact) <= 1, "-{n}/{d}");
     }
 
-    // pseudo random operands of various sizes (xorshift, fixed seed)
+    // Pseudo-random operands of various sizes (xorshift, fixed seed). This bounded
+    // deterministic sweep is intentionally kept in the fixed test (no prop file):
+    // it also checks the mismatch rate of the fast conversion against the exact one.
     let mut state = 0x9e3779b97f4a7c15u64;
     let mut next = move || {
         state ^= state << 13;
@@ -411,4 +414,97 @@ fn test_to_float_fast_accuracy() {
             }
         }
     }
+}
+
+#[test]
+fn test_ubig_try_from_repr() {
+    // Integer values (reduced denominator == 1) convert to their magnitude.
+    assert_eq!(UBig::try_from(RBig::from_parts(5.into(), UBig::ONE)), Ok(UBig::from(5u8)));
+    assert_eq!(UBig::try_from(RBig::ZERO), Ok(UBig::ZERO));
+    // A proper fraction is not an integer — must not silently succeed as the numerator.
+    assert_eq!(UBig::try_from(RBig::from_parts(1.into(), 2u8.into())), Err(LossOfPrecision));
+    // A negative integer is out of the unsigned range.
+    assert_eq!(UBig::try_from(RBig::from_parts((-3).into(), UBig::ONE)), Err(OutOfBounds));
+}
+
+#[test]
+fn test_rbig_to_f64_without_double_rounding() {
+    let input =
+        RBig::from_parts((-10534148920556696739i128).into(), 73786976294838206464u128.into());
+
+    assert_eq!(input.to_f64(), Inexact(f64::from_bits(0xbfc2_461a_1430_9b17), Negative));
+    assert_eq!((-input).to_f64(), Inexact(f64::from_bits(0x3fc2_461a_1430_9b17), Positive));
+}
+
+#[test]
+fn test_rbig_to_float_midpoints_tie_to_even() {
+    assert_eq!(
+        RBig::from_parts(((1u64 << 24) + 1).into(), (1u64 << 24).into()).to_f32(),
+        Inexact(1.0, Negative)
+    );
+    assert_eq!(
+        RBig::from_parts(((1u64 << 24) + 3).into(), (1u64 << 24).into()).to_f32(),
+        Inexact(f32::from_bits(0x3f80_0002), Positive)
+    );
+
+    assert_eq!(
+        RBig::from_parts(((1u64 << 53) + 1).into(), (1u64 << 53).into()).to_f64(),
+        Inexact(1.0, Negative)
+    );
+    assert_eq!(
+        RBig::from_parts(((1u64 << 53) + 3).into(), (1u64 << 53).into()).to_f64(),
+        Inexact(f64::from_bits(0x3ff0_0000_0000_0002), Positive)
+    );
+}
+
+#[test]
+fn test_rbig_to_float_around_midpoints() {
+    assert_eq!(
+        RBig::from_parts(((1u64 << 25) + 1).into(), (1u64 << 25).into()).to_f32(),
+        Inexact(1.0, Negative)
+    );
+    assert_eq!(
+        RBig::from_parts(((1u64 << 25) + 3).into(), (1u64 << 25).into()).to_f32(),
+        Inexact(f32::from_bits(0x3f80_0001), Positive)
+    );
+
+    assert_eq!(
+        RBig::from_parts(((1u128 << 54) + 1).into(), (1u128 << 54).into()).to_f64(),
+        Inexact(1.0, Negative)
+    );
+    assert_eq!(
+        RBig::from_parts(((1u128 << 54) + 3).into(), (1u128 << 54).into()).to_f64(),
+        Inexact(f64::from_bits(0x3ff0_0000_0000_0001), Positive)
+    );
+}
+
+#[test]
+fn test_rbig_to_float_subnormal_rounding_boundaries() {
+    assert_eq!(RBig::from_parts(1.into(), UBig::ONE << 150).to_f32(), Inexact(0.0, Negative));
+    assert_eq!(
+        RBig::from_parts((-1).into(), UBig::ONE << 150).to_f32(),
+        Inexact(-0.0, Positive)
+    );
+    assert_eq!(
+        RBig::from_parts(3.into(), UBig::ONE << 151).to_f32(),
+        Inexact(f32::from_bits(1), Positive)
+    );
+    assert_eq!(
+        RBig::from_parts(3.into(), UBig::ONE << 150).to_f32(),
+        Inexact(f32::from_bits(2), Positive)
+    );
+
+    assert_eq!(RBig::from_parts(1.into(), UBig::ONE << 1075).to_f64(), Inexact(0.0, Negative));
+    assert_eq!(
+        RBig::from_parts((-1).into(), UBig::ONE << 1075).to_f64(),
+        Inexact(-0.0, Positive)
+    );
+    assert_eq!(
+        RBig::from_parts(3.into(), UBig::ONE << 1076).to_f64(),
+        Inexact(f64::from_bits(1), Positive)
+    );
+    assert_eq!(
+        RBig::from_parts(3.into(), UBig::ONE << 1075).to_f64(),
+        Inexact(f64::from_bits(2), Positive)
+    );
 }

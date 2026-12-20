@@ -10,6 +10,7 @@
 //! the guard digit — therefore shows up as a disagreement; that was the defect reported in
 //! issue #125.
 
+mod helpers;
 use core::{cmp::Ordering, fmt};
 
 use dashu_base::{Approximation::*, BitTest, DivRem, Sign};
@@ -397,8 +398,10 @@ fn rbig(num: &str, den: &str) -> RBig {
     RBig::from_parts(num.parse().unwrap(), den.parse().unwrap())
 }
 
+const BASE_CASES: u32 = 4096;
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 256, ..Default::default() })]
+    #![proptest_config(helpers::proptest_config(BASE_CASES))]
 
     /// Random reduced rationals of every shape.
     #[test]

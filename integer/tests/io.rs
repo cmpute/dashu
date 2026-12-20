@@ -1,7 +1,7 @@
 use dashu_base::ParseError;
 use dashu_int::{IBig, UBig, Word};
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_default() {
@@ -284,8 +284,10 @@ fn test_radix_round_trip() {
     let x: UBig = "1287912837409187345908734509873240897234".parse().unwrap();
     assert_eq!(x.to_string(), "1287912837409187345908734509873240897234");
 
-    // 1000..000, 999.999
-    for i in 0..1000 {
+    // 1000..000, 999..999 at representative exponent boundaries
+    for &i in &[
+        0usize, 1, 2, 5, 10, 16, 32, 63, 64, 65, 127, 128, 200, 500, 999,
+    ] {
         let x = ubig!(10).pow(i);
         let y: UBig = x.to_string().parse().unwrap();
         assert_eq!(x, y);
@@ -293,8 +295,8 @@ fn test_radix_round_trip() {
         assert_eq!(&x - ubig!(1), y);
     }
 
-    // hex 1000...000, fff...fff
-    for i in 0..100 {
+    // hex 1000...000, fff...fff at word boundaries
+    for &i in &[0usize, 1, 2, 4, 8, 16, 32, 64, 99] {
         let x: UBig = ubig!(1) << (64 * i);
         let y: UBig = x.to_string().parse().unwrap();
         assert_eq!(x, y);

@@ -3,7 +3,7 @@ use core::ops::{Div, DivAssign, Rem, RemAssign};
 
 use dashu_base::{DivEuclid, DivRemEuclid, RemEuclid};
 
-mod helper_macros;
+mod helpers;
 
 fn test_div<'a, T>(a: &'a T, b: &'a T, c: &'a T)
 where

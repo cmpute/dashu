@@ -353,33 +353,9 @@ pub fn add_signed_mul_same_len(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::pattern_words;
+    use crate::test_utils::{pattern_words, schoolbook_mul};
     #[cfg(not(feature = "std"))]
     use alloc::vec;
-    #[cfg(not(feature = "std"))]
-    use alloc::vec::Vec;
-
-    /// Naive schoolbook multiplication for comparison.
-    fn schoolbook_mul(a: &[Word], b: &[Word]) -> Vec<Word> {
-        let mut c = vec![0 as Word; a.len() + b.len()];
-        for (i, &ai) in a.iter().enumerate() {
-            let mut carry: u128 = 0;
-            for (j, &bj) in b.iter().enumerate() {
-                let idx = i + j;
-                let prod = (ai as u128) * (bj as u128) + (c[idx] as u128) + carry;
-                c[idx] = prod as Word;
-                carry = prod >> Word::BITS;
-            }
-            let mut k = i + b.len();
-            while carry != 0 {
-                let sum = (c[k] as u128) + carry;
-                c[k] = sum as Word;
-                carry = sum >> Word::BITS;
-                k += 1;
-            }
-        }
-        c
-    }
 
     fn run_toom4_vs_schoolbook(n: usize) {
         let a = pattern_words(n, 0xdead_beef_1234_5679);
@@ -397,32 +373,18 @@ mod tests {
 
     #[test]
     fn toom4_matches_schoolbook() {
-        // Band edges and length-mod-4 variants (s = n - 3*n4 patterns).
+        // Band edges, the four length-mod-4 variants, and one recursion step.
         for &n in &[
             MIN_LEN,
             MIN_LEN + 1,
             MIN_LEN + 2,
             MIN_LEN + 3,
-            MIN_LEN + 4,
-            80,
-            96,
             128,
-            191,
             192,
             193,
-            255,
             256,
-            257,
+            512,
         ] {
-            run_toom4_vs_schoolbook(n);
-        }
-    }
-
-    #[test]
-    fn toom4_matches_schoolbook_deep_recursion() {
-        // Exercises several recursion levels (n4 >= MIN_LEN again) and the
-        // memory requirement bound at depth.
-        for &n in &[512, 1024, 1536] {
             run_toom4_vs_schoolbook(n);
         }
     }

@@ -5,7 +5,7 @@ use core::cmp::Ordering;
 use dashu_base::{AbsOrd, Sign};
 use dashu_int::{IBig, UBig};
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_eq_and_cmp() {

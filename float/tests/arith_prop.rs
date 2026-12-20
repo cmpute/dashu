@@ -1,26 +1,37 @@
-//! Differential / fuzz tests for FBig arithmetic (add/sub/mul/div/sqr/cubic) at limited precision.
+//! Property tests for FBig arithmetic consistency (add/sub/mul/div/sqr/cubic/fma) at
+//! limited precision.
 //!
-//! add/sub/mul/sqr/cubic are checked against an EXACT-then-round oracle: the exact result at
-//! unlimited precision (sum, difference, product, square, or cube — all finite) re-rounded with
-//! `FBig::with_precision`,
-//! which uses the simple `repr_round` path rather than the limited-precision `repr_round_sum` /
-//! product-rounding paths. The two must agree for every rounding mode, base, precision, operand.
+//! add/sub/mul/sqr/cubic are checked against an exact-then-round oracle: the exact result at
+//! unlimited precision (sum, difference, product, square, or cube -- all finite) re-rounded
+//! with `FBig::with_precision`, which uses the simple `repr_round` path rather than the
+//! limited-precision `repr_round_sum` / product-rounding paths. The two must agree for every
+//! rounding mode, base, precision, and operand.
 //!
 //! div has no finite exact form (quotients are generally non-terminating), so it is checked
 //! against a high-precision quotient (`precision + 50` guard digits/bits) re-rounded to the
-//! target, and must agree EXACTLY: an ulp-based tolerance would also mask a wrong-binade
+//! target, and must agree exactly: an ulp-based tolerance would also mask a wrong-binade
 //! result, because the ulp scales with the wrong value. A zero divisor is skipped.
 //!
 //! Proptest-driven so a mismatch shrinks to a minimal `(a, b, precision)` counterexample.
-//!
-//! Run with: `cargo test --manifest-path fuzz/Cargo.toml --test float_random -- --ignored --nocapture`
+//! Run deeper campaigns with e.g.
+//! `DASHU_PROPTEST_SCALE=4 cargo test -p dashu-float --test arith_prop`.
 
-use dashu::base::{EstimatedLog2, Sign};
-use dashu::float::round::Round;
-use dashu::float::round::mode::*;
-use dashu::float::{Context, FBig, Repr, Word};
-use dashu::integer::{IBig, UBig};
+use dashu_base::{EstimatedLog2, Sign};
+use dashu_float::round::mode::*;
+use dashu_float::round::Round;
+use dashu_float::{Context, FBig, Repr, Word};
+use dashu_int::{IBig, UBig};
 use proptest::prelude::*;
+
+mod helpers;
+
+/// A random signed `IBig` of up to `max_words` words (matches the fuzz-crate strategy).
+fn ibig_strategy(max_words: usize) -> impl Strategy<Value = IBig> {
+    (any::<bool>(), prop::collection::vec(any::<Word>(), 0..max_words)).prop_map(|(neg, words)| {
+        let sign = Sign::from(neg);
+        IBig::from_sign_words(sign, &words)
+    })
+}
 
 /// Round the exact result to `precision` and `precision + 1` digits, returning both.
 ///
@@ -197,7 +208,11 @@ fn short_quotient_case<const B: Word>() -> impl Strategy<Value = (IBig, IBig, us
                     words[0] |= 1;
                     *words.last_mut().unwrap() |= 1 << (Word::BITS - 1);
                     let value = IBig::from(UBig::from_words(&words));
-                    if negative { -value } else { value }
+                    if negative {
+                        -value
+                    } else {
+                        value
+                    }
                 },
             )
         };
@@ -226,14 +241,15 @@ fn check_short_quotient<const B: Word>(a: &Repr<B>, b: &Repr<B>, precision: usiz
     check_inverse::<HalfAway, B>(b, precision);
 }
 
+const BASE_CASES: u32 = 2200;
+
 proptest! {
-    #![proptest_config(fuzz::fuzz_config())]
+    #![proptest_config(helpers::proptest_config(BASE_CASES))]
 
     #[test]
-    #[ignore]
     fn fbig_arithmetic_binary_fuzz(
-        a_sig in fuzz::ibig_strategy(5), a_exp in -1500isize..1500,
-        b_sig in fuzz::ibig_strategy(5), b_exp in -1500isize..1500,
+        a_sig in ibig_strategy(5), a_exp in -1500isize..1500,
+        b_sig in ibig_strategy(5), b_exp in -1500isize..1500,
         precision in precision_strategy(),
     ) {
         let a = Repr::<2>::new(a_sig, a_exp);
@@ -242,10 +258,9 @@ proptest! {
     }
 
     #[test]
-    #[ignore]
     fn fbig_arithmetic_decimal_fuzz(
-        a_sig in fuzz::ibig_strategy(5), a_exp in -1500isize..1500,
-        b_sig in fuzz::ibig_strategy(5), b_exp in -1500isize..1500,
+        a_sig in ibig_strategy(5), a_exp in -1500isize..1500,
+        b_sig in ibig_strategy(5), b_exp in -1500isize..1500,
         precision in precision_strategy(),
     ) {
         let a = Repr::<10>::new(a_sig, a_exp);
@@ -253,25 +268,9 @@ proptest! {
         check_all_modes::<10>(&a, &b, precision);
     }
 
-    /// Wide operands (up to ~300 words) with a target precision far below their
-    /// width: this is the regime where mul/sqr/cubic take the certified
-    /// high-product fast path (windowed sweep and recursive composition), so
-    /// this suite differential-tests that path against the exact oracle.
-    #[test]
-    #[ignore]
-    fn fbig_short_product_fuzz(
-        a_sig in fuzz::ibig_strategy(300), a_exp in -1500isize..1500,
-        b_sig in fuzz::ibig_strategy(300), b_exp in -1500isize..1500,
-        precision in wide_precision_strategy(),
-    ) {
-        check_all_modes::<2>(&Repr::<2>::new(a_sig.clone(), a_exp), &Repr::<2>::new(b_sig.clone(), b_exp), precision);
-        check_all_modes::<10>(&Repr::<10>::new(a_sig, a_exp), &Repr::<10>::new(b_sig, b_exp), precision);
-    }
-
     /// Long-running self-consistency checks in the short-quotient engagement
     /// band. Crate integration tests separately validate exact rational rounding.
     #[test]
-    #[ignore]
     fn fbig_short_quotient_binary_fuzz(
         (a, b, precision) in short_quotient_case::<2>(),
         a_exp in -1500isize..1500, b_exp in -1500isize..1500,
@@ -279,22 +278,12 @@ proptest! {
         check_short_quotient(&Repr::<2>::new(a, a_exp), &Repr::<2>::new(b, b_exp), precision);
     }
 
-    #[test]
-    #[ignore]
-    fn fbig_short_quotient_decimal_fuzz(
-        (a, b, precision) in short_quotient_case::<10>(),
-        a_exp in -1500isize..1500, b_exp in -1500isize..1500,
-    ) {
-        check_short_quotient(&Repr::<10>::new(a, a_exp), &Repr::<10>::new(b, b_exp), precision);
-    }
-
     /// fma (fused multiply-add, `c + sign·(a·b)`) under all modes and both signs, in bases 2 and 10.
     #[test]
-    #[ignore]
     fn fbig_fma_fuzz(
-        a_sig in fuzz::ibig_strategy(5), a_exp in -1500isize..1500,
-        b_sig in fuzz::ibig_strategy(5), b_exp in -1500isize..1500,
-        c_sig in fuzz::ibig_strategy(5), c_exp in -1500isize..1500,
+        a_sig in ibig_strategy(5), a_exp in -1500isize..1500,
+        b_sig in ibig_strategy(5), b_exp in -1500isize..1500,
+        c_sig in ibig_strategy(5), c_exp in -1500isize..1500,
         precision in precision_strategy(),
     ) {
         check_fma_all_modes::<2>(
@@ -309,5 +298,47 @@ proptest! {
             &Repr::<10>::new(c_sig, c_exp),
             precision,
         );
+    }
+}
+
+const BASE_CASES_SHORT_PRODUCT: u32 = 50;
+
+proptest! {
+    #![proptest_config(helpers::proptest_config(BASE_CASES_SHORT_PRODUCT))]
+
+    /// Wide operands (up to ~300 words) with a target precision far below their
+    /// width: this is the regime where mul/sqr/cubic take the certified
+    /// high-product fast path (windowed sweep and recursive composition), so
+    /// this suite differential-tests that path against the exact oracle.
+    #[test]
+    fn fbig_short_product_fuzz(
+        a_sig in ibig_strategy(300), a_exp in -1500isize..1500,
+        b_sig in ibig_strategy(300), b_exp in -1500isize..1500,
+        precision in wide_precision_strategy(),
+    ) {
+        check_all_modes::<2>(
+            &Repr::<2>::new(a_sig.clone(), a_exp),
+            &Repr::<2>::new(b_sig.clone(), b_exp),
+            precision,
+        );
+        check_all_modes::<10>(
+            &Repr::<10>::new(a_sig, a_exp),
+            &Repr::<10>::new(b_sig, b_exp),
+            precision,
+        );
+    }
+}
+
+const BASE_CASES_QUOTIENT_DECIMAL: u32 = 200;
+
+proptest! {
+    #![proptest_config(helpers::proptest_config(BASE_CASES_QUOTIENT_DECIMAL))]
+
+    #[test]
+    fn fbig_short_quotient_decimal_fuzz(
+        (a, b, precision) in short_quotient_case::<10>(),
+        a_exp in -1500isize..1500, b_exp in -1500isize..1500,
+    ) {
+        check_short_quotient(&Repr::<10>::new(a, a_exp), &Repr::<10>::new(b, b_exp), precision);
     }
 }

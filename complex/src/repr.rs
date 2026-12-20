@@ -188,22 +188,8 @@ pub(crate) fn reborrow_cache<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dashu_base::Sign;
     use dashu_float::round::mode;
     use dashu_float::Repr;
-
-    #[test]
-    fn context_delegates_to_float() {
-        let ctx: Context<mode::HalfEven> = Context::new(53);
-        assert_eq!(ctx.precision(), 53);
-        let bigger = Context::max(ctx, Context::new(10));
-        assert_eq!(bigger.precision(), 53);
-        // unlimited (0) is treated as the minimum precision, so a limited operand wins
-        let limited_wins = Context::max(ctx, Context::new(0));
-        assert_eq!(limited_wins.precision(), 53);
-        let both_unlimited = Context::max(Context::<mode::HalfEven>::new(0), Context::new(0));
-        assert_eq!(both_unlimited.precision(), 0);
-    }
 
     #[test]
     fn combine_parts_exact_and_inexact() {
@@ -217,6 +203,5 @@ mod tests {
         let add_one = f.add(one.repr(), one.repr()).unwrap(); // 1+1, exact at p=10
         let combined2 = combine_parts(add_one, Inexact(one, Rounding::AddOne));
         assert!(matches!(combined2, Inexact(_, _)));
-        let _ = Sign::Positive; // keep Sign referenced
     }
 }

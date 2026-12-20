@@ -6,6 +6,7 @@
 //! The checks set process-wide environment variables, so this file must
 //! contain exactly one `#[test]` function.
 
+mod helpers;
 use std::env;
 use std::str::FromStr as _;
 
@@ -115,8 +116,10 @@ fn zero_and_small_unaffected() {
     assert_eq!(got, &a * &b);
 }
 
+const BASE_CASES: u32 = 256;
+
 fn matches_ladder_proptest() {
-    proptest!(|(seed in any::<u64>(), la in 4usize..300usize, lb in 4usize..300usize)| {
+    proptest!(helpers::proptest_config(BASE_CASES), |(seed in any::<u64>(), la in 4usize..300usize, lb in 4usize..300usize)| {
         let a = rand_words(seed, la);
         let b = rand_words(seed ^ 0xDEAD_BEEF, lb);
 

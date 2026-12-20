@@ -1,7 +1,6 @@
 use dashu_int::ops::{ExtendedGcd, Gcd, PartialEuclid};
 use dashu_int::UBig;
 
-mod helper_macros;
 mod helpers;
 
 use helpers::{check_partial_euclid, euclid_sequence};
@@ -199,30 +198,20 @@ fn test_gcd_large_lopsided_reduction() {
     assert_eq!((&a).gcd(&b), ubig!(1));
 }
 
+/// Fixed-width deterministic regression subset for the bounded gcd property
+/// suite in `gcd_prop.rs`.
 #[test]
-fn test_gcd_random_bounded() {
+fn test_gcd_ext_fixed_widths() {
     use dashu_int::UBig;
-    use rand_v08::{rngs::StdRng, RngCore, SeedableRng};
 
-    let mut rng = StdRng::seed_from_u64(3);
-    // Each width has its own budget, independent of the arithmetic tests. Bytes
-    // keep the inputs identical across Word widths; the top bit fixes their size.
-    for bits in [16, 32, 64, 128, 512, 2_048, 8_192] {
-        let mut bytes = vec![0u8; bits / 8];
-        for _ in 0..16 {
-            rng.fill_bytes(&mut bytes);
-            *bytes.last_mut().unwrap() |= 0x80;
-            let a = UBig::from_le_bytes(&bytes);
-            rng.fill_bytes(&mut bytes);
-            *bytes.last_mut().unwrap() |= 0x80;
-            let b = UBig::from_le_bytes(&bytes);
-
-            let (g, ca, cb) = (&a).gcd_ext(&b);
-            assert_eq!(g, (&a).gcd(&b));
-            assert_eq!(&a % &g, UBig::ZERO);
-            assert_eq!(&b % &g, UBig::ZERO);
-            assert_eq!(a * ca + b * cb, g.into());
-        }
+    for bits in [16usize, 32, 64, 128, 512, 2_048] {
+        let a = (UBig::ONE << bits) + UBig::from(0x1234_5679u32) + 1u8;
+        let b = (UBig::ONE << (bits / 2)) + UBig::from(0x9876_5431u32) + 1u8;
+        let (g, ca, cb) = (&a).gcd_ext(&b);
+        assert_eq!(g, (&a).gcd(&b));
+        assert_eq!(&a % &g, UBig::ZERO);
+        assert_eq!(&b % &g, UBig::ZERO);
+        assert_eq!(a * ca + b * cb, g.into());
     }
 }
 
@@ -345,37 +334,6 @@ fn test_partial_euclid_fixed() {
 
     for (a, b, bound) in &test_cases {
         check_partial_euclid(a, b, bound);
-    }
-}
-
-#[test]
-fn test_partial_euclid_random_bounded() {
-    use rand_v08::{rngs::StdRng, RngCore, SeedableRng};
-
-    let mut rng = StdRng::seed_from_u64(42);
-    for bits in [16, 32, 64, 128, 512, 2_048] {
-        let mut bytes = vec![0u8; bits / 8];
-        for _ in 0..8 {
-            rng.fill_bytes(&mut bytes);
-            *bytes.last_mut().unwrap() |= 0x80;
-            let a = UBig::from_le_bytes(&bytes);
-            rng.fill_bytes(&mut bytes);
-            *bytes.last_mut().unwrap() &= 0x7f; // b < a
-            let mut b = UBig::from_le_bytes(&bytes);
-            if b >= a {
-                b >>= 1;
-            }
-
-            for shift in [1usize, 2, bits / 8, bits / 2, bits - 1] {
-                let bound = &a >> shift;
-                check_partial_euclid(&a, &b, &bound);
-            }
-            // boundary bounds around b itself
-            if b > UBig::ZERO {
-                check_partial_euclid(&a, &b, &(&b - UBig::ONE));
-            }
-            check_partial_euclid(&a, &b, &b);
-        }
     }
 }
 
@@ -532,7 +490,9 @@ fn test_partial_euclid_cornacchia() {
         r
     }
 
-    for m in 2u64..400 {
+    for m in [
+        5u64, 13, 17, 25, 29, 37, 41, 53, 61, 65, 73, 85, 89, 97, 101, 109,
+    ] {
         let isq = isqrt(m);
         for d in [1u64, 2, 3, 5, 7, 13] {
             if d >= m || gcd_u64(m, d) != 1 {

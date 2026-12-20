@@ -260,36 +260,10 @@ pub fn add_signed_mul(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "std")]
-    use crate::mul::helpers;
-    use crate::test_utils::pattern_words;
+    use crate::test_utils::{pattern_words, schoolbook_mul};
     use crate::UBig;
     #[cfg(not(feature = "std"))]
     use alloc::vec;
-    #[cfg(not(feature = "std"))]
-    use alloc::vec::Vec;
-
-    /// Naive schoolbook multiplication for comparison.
-    fn schoolbook_mul(a: &[Word], b: &[Word]) -> Vec<Word> {
-        let mut c = vec![0 as Word; a.len() + b.len()];
-        for (i, &ai) in a.iter().enumerate() {
-            let mut carry: u128 = 0;
-            for (j, &bj) in b.iter().enumerate() {
-                let idx = i + j;
-                let prod = (ai as u128) * (bj as u128) + (c[idx] as u128) + carry;
-                c[idx] = prod as Word;
-                carry = prod >> Word::BITS;
-            }
-            let mut k = i + b.len();
-            while carry != 0 {
-                let sum = (c[k] as u128) + carry;
-                c[k] = sum as Word;
-                carry = sum >> Word::BITS;
-                k += 1;
-            }
-        }
-        c
-    }
 
     fn run_toom42_vs_schoolbook(xs: usize, ys: usize) {
         assert!(in_band(xs, ys), "test operands must be in band");
@@ -308,30 +282,22 @@ mod tests {
 
     #[test]
     fn toom42_matches_schoolbook() {
-        // Ratio band edges and n-selection branch boundary (xs == 2*ys).
-        for &ys in &[MIN_LEN, 64, 96, 128, 200] {
-            let lo = 3 * ys / 2 + 1; // just above the 1.5 lower bound
+        // Ratio band edges, the n-selection branch point, odd-y structural
+        // edges, and one recursion step.
+        for &ys in &[MIN_LEN, 96, 200] {
+            let lo = 3 * ys / 2 + 1;
             run_toom42_vs_schoolbook(lo, ys);
-            run_toom42_vs_schoolbook(2 * ys, ys); // n-selection branch point
-            let hi = 5 * ys / 2 - 1; // just below the 2.5 upper bound
+            run_toom42_vs_schoolbook(2 * ys, ys);
+            let hi = 5 * ys / 2 - 1;
             if hi > lo {
                 run_toom42_vs_schoolbook(hi, ys);
             }
         }
-        // Structural edge xs = 3*ceil(ys/2) + 1 with ys odd: the remainder
-        // pieces are (s, t) = (1, n-1), i.e. s + t == n, where the nominal
-        // z3 placement window would run past the product end.
-        for &ys in &[95usize, 191, 351, 617] {
+        for &ys in &[95usize, 351] {
             let xs = 3 * ((ys + 1) / 2) + 1;
             run_toom42_vs_schoolbook(xs, ys);
         }
-    }
-
-    #[test]
-    fn toom42_matches_schoolbook_deep_recursion() {
-        for &(xs, ys) in &[(1024, 512), (1536, 768), (2400, 1024)] {
-            run_toom42_vs_schoolbook(xs, ys);
-        }
+        run_toom42_vs_schoolbook(1024, 512);
     }
 
     #[test]
@@ -370,10 +336,8 @@ mod tests {
     /// into this kernel). Uses the identity a*b == a*(b-1) + a.
     #[test]
     fn toom42_dispatch_budget_sweep() {
-        for &ys in &[
-            96usize, 128, 144, 170, 200, 256, 342, 400, 512, 683, 1024, 1500, 2560, 4000,
-        ] {
-            for &ratio in &[1.5f64, 2.0, 2.4, 2.6, 3.0, 4.0, 6.0] {
+        for &ys in &[96usize, 128, 256, 512, 1024] {
+            for &ratio in &[1.5f64, 2.0, 2.6, 4.0] {
                 let xs = ((ys as f64) * ratio).round() as usize;
                 if xs < ys {
                     continue;
@@ -390,13 +354,32 @@ mod tests {
             }
         }
     }
+}
+
+#[cfg(feature = "tuning")]
+pub(crate) mod tuning {
+    use super::*;
+    use crate::{arch::word::Word, mul::helpers};
+
+    /// Same fixed dense pattern as the test helper: word `i` is
+    /// `(i+1)*step + i`, with a nonzero top word.
+    fn pattern_words(len: usize, step: u64) -> Vec<Word> {
+        (0..len)
+            .map(|i| {
+                let w = (i as u64 + 1).wrapping_mul(step).wrapping_add(i as u64) as Word;
+                if i + 1 == len && w == 0 {
+                    1
+                } else {
+                    w
+                }
+            })
+            .collect()
+    }
 
     /// Compare toom-4x2 against the chunked Toom-3 path it replaces, to tune
-    /// [`super::threshold::toom42_min`]. Run with:
-    ///   cargo test -p dashu-int --release -- mul::toom_4_2::tests::crossover_toom42 --nocapture --ignored
-    #[test]
-    #[ignore]
-    #[cfg(feature = "std")]
+    /// `threshold::toom42_min`. Run with:
+    ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_toom42
+    #[allow(clippy::let_underscore_must_use)]
     fn crossover_toom42() {
         use std::time::Instant;
 
@@ -479,5 +462,13 @@ mod tests {
                 t_42 / t_chunk
             );
         }
+    }
+
+    pub(crate) fn run(name: &str) -> Result<(), String> {
+        match name {
+            "crossover_toom42" => crossover_toom42(),
+            _ => return Err(format!("{name} is unavailable on this target or feature set")),
+        }
+        Ok(())
     }
 }

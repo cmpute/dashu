@@ -3,9 +3,13 @@ use core::{
     ops::{Add, AddAssign, Sub, SubAssign},
 };
 use dashu_base::Approximation::*;
-use dashu_float::{round::Rounding::*, Context};
+use dashu_base::Sign::{Negative, Positive};
+use dashu_float::round::mode::{self, HalfAway, HalfEven};
+use dashu_float::round::{Round, Rounding::*};
+use dashu_float::{Context, FBig, FpError, Repr, Word};
+use dashu_int::IBig;
 
-mod helper_macros;
+mod helpers;
 
 /// Test a + b = c in various ways.
 fn test_add<'a, T>(a: &'a T, b: &'a T, c: &'a T)
@@ -619,4 +623,357 @@ fn test_add_sub_exponent_gap_beyond_isize() {
     assert_eq!(context.add(&small, &large), Err(FpError::Overflow(Positive)));
     assert_eq!(context.sub(&large, &small), Err(FpError::Overflow(Positive)));
     assert_eq!(context.sub(&small, &large), Err(FpError::Overflow(Negative)));
+}
+
+// ---- regression tests moved from float/src/add.rs ----
+
+// Build a normalized Repr from a small integer significand and an exponent.
+fn r<const B: Word>(sig: i128, exp: isize) -> Repr<B> {
+    Repr::new(IBig::from(sig), exp)
+}
+
+// Severe cancellation must not collapse a genuinely small difference to 0.
+// Pristine returned `0` for the first two rows: the trimmed alignment path
+// keeps only a bounded low tail and its single re-expand can't recover the
+// lost leading digits.
+#[test]
+fn sub_severe_cancellation_decimal() {
+    let ctx = Context::<HalfAway>::new(3);
+    // 1.00 - 0.99999999 = 1e-8 (exactly representable at precision 3)
+    assert_eq!(
+        ctx.sub(&r::<10>(100, -2), &r::<10>(99999999, -8))
+            .unwrap()
+            .value()
+            .repr(),
+        &r::<10>(1, -8)
+    );
+    // 1.00 - 0.99950001 = 4.9999e-4, rounds to 5.00e-4 (HalfAway)
+    assert_eq!(
+        ctx.sub(&r::<10>(100, -2), &r::<10>(99950001, -8))
+            .unwrap()
+            .value()
+            .repr(),
+        &r::<10>(500, -6)
+    );
+}
+
+#[test]
+fn sub_severe_cancellation_binary() {
+    let ctx = Context::<HalfEven>::new(10);
+    // 2^20 - (2^20 - 1) = 1, with the operands 20 exponent positions apart
+    assert_eq!(
+        ctx.sub(&r::<2>(1, 20), &r::<2>((1i128 << 20) - 1, 0))
+            .unwrap()
+            .value()
+            .repr(),
+        &r::<2>(1, 0)
+    );
+    // same magnitude gap but the smaller-exponent operand is on the left
+    assert_eq!(
+        ctx.sub(&r::<2>((1i128 << 20) - 1, 0), &r::<2>(1, 20))
+            .unwrap()
+            .value()
+            .repr(),
+        &r::<2>(-1, 0)
+    );
+    // 2^30 - (2^30 - 1) = 1
+    assert_eq!(
+        ctx.sub(&r::<2>(1, 30), &r::<2>((1i128 << 30) - 1, 0))
+            .unwrap()
+            .value()
+            .repr(),
+        &r::<2>(1, 0)
+    );
+}
+
+// Effective subtraction reached through `Context::add` (opposite signs) must
+// be fixed as well.
+#[test]
+fn add_effective_severe_cancellation() {
+    let ctx = Context::<HalfEven>::new(10);
+    // 2^20 + (-(2^20 - 1)) = 1
+    assert_eq!(
+        ctx.add(&r::<2>(1, 20), &r::<2>(-((1i128 << 20) - 1), 0))
+            .unwrap()
+            .value()
+            .repr(),
+        &r::<2>(1, 0)
+    );
+}
+
+// The public operator path (`a - b`) routes through the same kernel.
+#[test]
+fn sub_operator_severe_cancellation() {
+    let a = FBig::<HalfEven, 2>::from_parts(IBig::from(1), 20);
+    let b = FBig::<HalfEven, 2>::from_parts(IBig::from((1i128 << 20) - 1), 0);
+    assert_eq!((a - b).repr(), &r::<2>(1, 0));
+}
+
+// Mild subtractions — the smaller operand stays below the larger's precision
+// window — must keep their existing behavior and not be diverted to the
+// full-width path.
+#[test]
+fn sub_mild_unchanged() {
+    let ctx = Context::<HalfAway>::new(3);
+    // 101 - 0.2 = 100.8, kept as 1008 * 10^-1 (one guard digit, as before)
+    assert_eq!(
+        ctx.sub(&r::<10>(101, 0), &r::<10>(2, -1))
+            .unwrap()
+            .value()
+            .repr(),
+        &r::<10>(1008, -1)
+    );
+}
+
+// Regression for the branch-1 signum-proxy bug (SUM-BUG.md §2c): when the larger
+// operand has fewer digits than the precision and a negligible operand is added,
+// the sticky proxy must be positioned at the operand's *real* magnitude (`ediff`),
+// not at `precision - ldigits`. The old positioning let the re-expand drag the
+// sticky up to the LSB, where for base 2 + round-to-nearest it equals exactly half
+// and injected a spurious ULP: `1 + 2^-100` at precision 10 gave `513*2^-9` (=
+// 1.00195…) instead of `1`.
+#[test]
+fn add_negligible_short_operand_no_spurious_ulp() {
+    // base 2 + HalfAway: the exact tie case
+    let ctx = Context::<HalfAway>::new(10);
+    assert_eq!(
+        ctx.add(&r::<2>(1, 0), &r::<2>(1, -100))
+            .unwrap()
+            .value()
+            .repr(),
+        &r::<2>(1, 0)
+    );
+    assert_eq!(
+        ctx.sub(&r::<2>(1, 0), &r::<2>(1, -100))
+            .unwrap()
+            .value()
+            .repr(),
+        &r::<2>(1, 0)
+    );
+    // larger short operand (digits < precision), negligible addend
+    let ctx = Context::<HalfAway>::new(50);
+    assert_eq!(
+        ctx.add(&r::<2>(0x12345, 0), &r::<2>(1, -200))
+            .unwrap()
+            .value()
+            .repr(),
+        &r::<2>(0x12345, 0)
+    );
+    // base 10 was never affected (1 < ½·10), but check it stays correct
+    let ctx = Context::<HalfAway>::new(10);
+    assert_eq!(
+        ctx.add(&r::<10>(1, 0), &r::<10>(1, -100))
+            .unwrap()
+            .value()
+            .repr(),
+        &r::<10>(1, 0)
+    );
+}
+
+// The four ownership-aware `addsub_*` variants must produce the same value as
+// each other (and therefore as `Context::add`/`sub`, which delegate to
+// `addsub_rr`) across every input shape. The absolute correctness of
+// `addsub_rr` is covered by the `ctx.add`/`ctx.sub` tests above; this guards
+// that consuming vs borrowing an operand never changes the result.
+fn assert_addsub_variants_agree<R: Round, const B: Word>(
+    ctx: &Context<R>,
+    a: &Repr<B>,
+    b: &Repr<B>,
+) {
+    let add = ctx.addsub_rr(a, b, Positive).value();
+    let sub = ctx.addsub_rr(a, b, Negative).value();
+    assert_eq!(&ctx.addsub_vv(a.clone(), b.clone(), Positive).value(), &add);
+    assert_eq!(&ctx.addsub_vr(a.clone(), b, Positive).value(), &add);
+    assert_eq!(&ctx.addsub_rv(a, b.clone(), Positive).value(), &add);
+    assert_eq!(&ctx.addsub_vv(a.clone(), b.clone(), Negative).value(), &sub);
+    assert_eq!(&ctx.addsub_vr(a.clone(), b, Negative).value(), &sub);
+    assert_eq!(&ctx.addsub_rv(a, b.clone(), Negative).value(), &sub);
+}
+
+#[test]
+fn addsub_variants_agree() {
+    let ctx = Context::<HalfAway>::new(3);
+    // lhs has the larger exponent
+    assert_addsub_variants_agree(&ctx, &r::<10>(1234, -2), &r::<10>(567, -5));
+    // rhs has the larger exponent
+    assert_addsub_variants_agree(&ctx, &r::<10>(567, -5), &r::<10>(1234, -2));
+    // equal exponents
+    assert_addsub_variants_agree(&ctx, &r::<10>(123, -2), &r::<10>(456, -2));
+    // lhs is +0 (exercises the lhs-zero short-circuit in every variant)
+    assert_addsub_variants_agree(&ctx, &r::<10>(0, 0), &r::<10>(123, -2));
+    // rhs is +0
+    assert_addsub_variants_agree(&ctx, &r::<10>(123, -2), &r::<10>(0, 0));
+    // a negative operand (effective subtraction reached through `add`)
+    assert_addsub_variants_agree(&ctx, &r::<10>(-123, -2), &r::<10>(456, -2));
+}
+
+// Severe cancellation must recover through every ownership path — especially
+// `addsub_rv`, which bakes the sign into the owned rhs and routes it as the
+// kernel's by-value (first) operand, a structurally different path from
+// vv/vr/rr.
+#[test]
+fn addsub_severe_cancellation_all_variants() {
+    let ctx = Context::<HalfEven>::new(10);
+    let big = r::<2>(1, 20); // 2^20
+    let near = r::<2>((1i128 << 20) - 1, 0); // 2^20 - 1
+                                             // 2^20 - (2^20 - 1) = 1
+    assert_eq!(&ctx.addsub_vv(big.clone(), near.clone(), Negative).value(), &r::<2>(1, 0));
+    assert_eq!(&ctx.addsub_vr(big.clone(), &near, Negative).value(), &r::<2>(1, 0));
+    assert_eq!(&ctx.addsub_rr(&big, &near, Negative).value(), &r::<2>(1, 0));
+    // reversed: (2^20 - 1) - 2^20 = -1, through both rhs-owned and lhs-owned paths
+    assert_eq!(&ctx.addsub_rv(&near, big.clone(), Negative).value(), &r::<2>(-1, 0));
+    assert_eq!(&ctx.addsub_vv(near, big, Negative).value(), &r::<2>(-1, 0));
+}
+
+/// `x + (-0) == x` (and the same through `sub`), for a magnitude small enough that the
+/// exponent gap to `-0`'s sentinel exponent reaches past the end of `x`'s significand.
+///
+/// Regression: the kernels tested only `is_pos_zero()` for their zero short-circuit, so
+/// `-0` fell into the alignment path — where its sentinel exponent `-1` makes it look like
+/// the *larger* operand, shifting `x`'s significand out entirely. `1e-16 + (-0)` returned
+/// `0`, and the same for every `|x|` whose significand is shorter than the gap.
+#[test]
+fn addsub_neg_zero_is_identity_for_tiny_operands() {
+    fn check<R: Round>(name: &str) {
+        let ctx = Context::<R>::new(12);
+        for (sig, exp) in [(1i128, -16), (1, -30), (12345, -40), (7, -3), (5, -2)] {
+            let x = r::<10>(sig, exp);
+            let neg_zero = Repr::<10>::neg_zero();
+            let expected = r::<10>(sig, exp);
+            assert_eq!(
+                ctx.addsub_rr(&x, &neg_zero, Positive).value(),
+                expected,
+                "{name}: {sig}e{exp} + (-0)"
+            );
+            assert_eq!(
+                ctx.addsub_rr(&neg_zero, &x, Positive).value(),
+                expected,
+                "{name}: (-0) + {sig}e{exp}"
+            );
+            // `x - (+0)` and `x - (-0)` are the same identity
+            assert_eq!(
+                ctx.addsub_rr(&x, &Repr::<10>::zero(), Negative).value(),
+                expected,
+                "{name}: {sig}e{exp} - (+0)"
+            );
+            assert_eq!(
+                ctx.addsub_rr(&x, &neg_zero, Negative).value(),
+                expected,
+                "{name}: {sig}e{exp} - (-0)"
+            );
+            assert_addsub_variants_agree(&ctx, &x, &neg_zero);
+        }
+    }
+    check::<HalfAway>("HalfAway");
+    check::<HalfEven>("HalfEven");
+    check::<mode::Down>("Down");
+    check::<mode::Up>("Up");
+    check::<mode::Zero>("Zero");
+}
+
+/// IEEE 754 §6.3 conformance for a sum/difference whose *both* operands are zero: the sign
+/// of the exact zero. `x + x` (and `x − (−x)`) retains `x`'s sign even when `x` is zero;
+/// an exact zero of mixed signs is `+0`, except under roundTowardNegative where it is `-0`.
+///
+/// Written as the explicit table rather than re-deriving the rule, so the test is an
+/// independent restatement of the standard.
+#[test]
+fn addsub_signed_zero_results_match_ieee754() {
+    // (lhs is -0, rhs is -0, sign of `lhs + rhs`, sign of `lhs - rhs`) under the ordinary
+    // rounding modes, and the same under roundTowardNegative.
+    let cases: [(bool, bool, bool, bool, bool, bool); 4] = [
+        //  lhs-0  rhs-0 | add/normal  sub/normal | add/rtn  sub/rtn
+        (true, true, true, false, true, true),
+        (true, false, false, true, true, true),
+        // `(+0) − (−0)` is `(+0) + (+0)`: the like-sign clause keeps it `+0` under *every*
+        // mode, roundTowardNegative included.
+        (false, true, false, false, true, false),
+        (false, false, false, false, false, true),
+    ];
+
+    fn check<R: Round, const B: Word>(name: &str, cases: &[(bool, bool, bool, bool, bool, bool)]) {
+        let ctx = Context::<R>::new(5);
+        for &(lhs_neg, rhs_neg, add_neg, sub_neg, add_rtn, sub_rtn) in cases {
+            let z = |neg: bool| {
+                if neg {
+                    Repr::<B>::neg_zero()
+                } else {
+                    Repr::<B>::zero()
+                }
+            };
+            let (lhs, rhs) = (z(lhs_neg), z(rhs_neg));
+
+            let add = ctx.addsub_rr(&lhs, &rhs, Positive).value();
+            let neg = R::IS_ROUND_TOWARD_NEGATIVE;
+            let want_add_neg = if neg { add_rtn } else { add_neg };
+            assert_eq!(add.is_neg_zero(), want_add_neg, "{name}: (-0={lhs_neg}) + (-0={rhs_neg})");
+            assert!(add.significand().is_zero());
+
+            let sub = ctx.addsub_rr(&lhs, &rhs, Negative).value();
+            let want_sub_neg = if neg { sub_rtn } else { sub_neg };
+            assert_eq!(sub.is_neg_zero(), want_sub_neg, "{name}: (-0={lhs_neg}) - (-0={rhs_neg})");
+            assert!(sub.significand().is_zero());
+
+            // every ownership path agrees on the signed zero
+            assert_addsub_variants_agree(&ctx, &lhs, &rhs);
+        }
+    }
+
+    check::<HalfAway, 10>("HalfAway", &cases);
+    check::<HalfEven, 10>("HalfEven", &cases);
+    check::<mode::Up, 10>("Up", &cases);
+    check::<mode::Zero, 10>("Zero", &cases);
+    check::<mode::Down, 10>("Down", &cases); // roundTowardNegative
+    check::<HalfEven, 2>("HalfEven base 2", &cases);
+}
+
+// An astronomically large exponent gap (here ~10⁹ digits) must not try to materialize the
+// digit alignment: the smaller operand is a pure sticky below the rounding window, and the
+// result is just the larger operand (rounded to nearest). Before the sticky collapse in
+// `repr_round_sum`, base-10 inputs here died on an out-of-memory allocation (e.g. via
+// `sinh(1e14)`, whose two exponentials sit ~10¹⁵ digits apart).
+#[test]
+fn addsub_astronomical_exponent_gap() {
+    let ctx = Context::<HalfEven>::new(20);
+    let big = r::<10>(12345, 1_000_000_000);
+    let tiny = r::<10>(54321, -1_000_000_000);
+    // big + tiny ≈ big (the tiny term is far below the window, but keeps the sum inexact:
+    // both round-to-nearest and the directed modes round back to big itself)
+    let sum = ctx.add(&big, &tiny).unwrap().value();
+    assert_eq!(sum.repr().exponent(), big.exponent());
+    // big - tiny likewise
+    let diff = ctx.sub(&big, &tiny).unwrap().value();
+    assert_eq!(diff.repr().exponent(), big.exponent());
+    // tiny - big ≈ -big
+    let neg = ctx.sub(&tiny, &big).unwrap().value();
+    assert_eq!(neg.repr().sign(), dashu_base::Sign::Negative);
+    assert_eq!(neg.repr().exponent(), big.exponent());
+}
+
+// Padding a short significand up to the context precision shifts the
+// aligned exponent down; when the sum lands exactly on the underflow
+// sentinel exponent with a nonzero significand, the operation must
+// report `Underflow` instead of returning a repr that collides with the
+// `-inf` sentinel encoding.
+#[test]
+fn addsub_exponent_underflow_saturation() {
+    let ctx = Context::<HalfEven>::new(500);
+    let tiny = r::<2>(0x1234_5678_9abc_def0u64 as i128, isize::MIN + 1);
+    let tinier = r::<2>(3, isize::MIN);
+    assert_eq!(ctx.add(&tiny, &tinier), Err(FpError::Underflow(Positive)));
+    assert_eq!(ctx.sub(&tiny, &tinier), Err(FpError::Underflow(Positive)));
+}
+
+// Severe cancellation at the four required base-2 precision settings:
+// 2^p - (2^p - 1) = 1 through the exact full-difference branch.
+#[test]
+fn test_severe_cancellation_precision_settings() {
+    for p in [20usize, 50, 100, 500] {
+        let ctx = Context::<HalfEven>::new(p);
+        let big = Repr::<2>::new(IBig::ONE << p, 0);
+        let near = Repr::<2>::new((IBig::ONE << p) - IBig::ONE, 0);
+        let got = ctx.sub(&big, &near).unwrap().value();
+        assert_eq!(got.repr(), &Repr::<2>::new(IBig::ONE, 0), "p={p}");
+        assert_eq!(got.precision(), p);
+    }
 }

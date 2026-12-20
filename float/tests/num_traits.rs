@@ -5,7 +5,7 @@ use dashu_float::{
     round::mode::{HalfEven, Zero},
     DBig, FBig,
 };
-use num_traits_v02::{FromPrimitive, Signed, ToPrimitive};
+use num_traits_v02::{FromPrimitive, One, Signed, ToPrimitive, Zero as NumZero};
 
 // `Signed::abs_sub` is the *positive difference*: zero when `self <= other`. It used to
 // return `|self - other|`.
@@ -109,3 +109,19 @@ fn test_to_primitive_out_of_range() {
 // bits) and of the signed zeros here once `with_base` handles them — cross-base conversion
 // of a subnormal is inexact, and at unlimited precision it panics instead of rounding, so
 // the decimal rows of this test fail until the base-conversion kernel is fixed.
+
+// ---- constants / From conversions moved from float/src/third_party/num_traits.rs ----
+
+#[test]
+fn test_zero_one_and_from_primitives() {
+    assert_eq!(DBig::from(0), DBig::zero());
+    assert_eq!(DBig::from(1), DBig::one());
+
+    assert!(DBig::from(0).is_zero());
+    assert!(!DBig::from(0).is_one());
+    assert!(!DBig::from(1).is_zero());
+    assert!(DBig::from(1).is_one());
+
+    assert_eq!(DBig::from_usize(1), Some(DBig::one()));
+    assert_eq!(DBig::from_isize(-1), Some(-DBig::one()));
+}

@@ -152,7 +152,7 @@ pub fn unwrap_with_error_msg<T>(result: Result<T, ParseError>) -> T {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
     #[test]
     fn test_bytes_convert() {

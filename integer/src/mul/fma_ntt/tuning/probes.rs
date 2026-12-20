@@ -151,19 +151,11 @@ pub(super) fn add_signed_product_chunked_4_probe(
     )
 }
 
-/// Correctness gate for the probe executor: forced three-prime
-/// chunked multiplies against schoolbook.
-#[test]
-fn test_chunked_3_probe_matches_schoolbook() {
-    let mut state = 0x3c_04_9e_5f_u64.wrapping_mul(3);
-    let mut words = |n: usize| -> Vec<Word> {
-        (0..n)
-            .map(|_| {
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(7);
-                state.rotate_right(16)
-            })
-            .collect()
-    };
+/// Tuning-tool self-check for the probe executors: forced three-prime and
+/// four-prime chunked multiplies against schoolbook. This is not a
+/// correctness gate for production dispatch; crate tests and fuzz own that.
+pub(super) fn probe_chunked_3_schoolbook() {
+    let words = |n: usize| -> Vec<Word> { pattern_words(n, 0x3c04_9e5f_0000_0007) };
     for &(la, lb) in &[
         (12usize, 3usize),
         (24, 6),

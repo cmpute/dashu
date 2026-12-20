@@ -7,7 +7,7 @@ use core::fmt::Debug;
 use dashu_ratio::RBig;
 use num_traits_v02::Pow;
 
-mod helper_macros;
+mod helpers;
 
 /// Assert both the owned and the by-ref `Pow<isize>` paths agree with `expected`.
 fn check_pow_isize<T>(base: &T, exp: isize, expected: &T)

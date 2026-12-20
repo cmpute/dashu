@@ -3,7 +3,7 @@ use dashu_int::{
     Sign,
 };
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 // Old name `clippy::double_neg` was renamed in newer clippy to the rustc

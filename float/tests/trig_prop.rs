@@ -5,35 +5,17 @@
 //! The strong rug/MPFR differential lives in the excluded `fuzz/` crate and is run
 //! manually before a release.
 
+mod helpers;
 use dashu_float::ops::Abs;
 use dashu_float::DBig;
 use dashu_int::IBig;
+use helpers::{one, tol, x_in};
 use proptest::prelude::*;
 
-// Precision in decimal digits. 10^50 ≈ 166 bits, so the significand exceeds the
-// native u128 width and exercises the true arbitrary-precision code paths.
-const P: usize = 50;
-
-/// `10^(-P + slack)` — a tolerance measured in ulp at precision `P` (base 10).
-fn tol(slack: isize) -> DBig {
-    DBig::from_parts(IBig::from(1), -(P as isize) + slack)
-}
-
-/// Random `DBig` at precision `P` with value `m * 10^-4` for `m in [min, max]`.
-fn x_in(min: i64, max: i64) -> impl Strategy<Value = DBig> {
-    (min..=max).prop_map(|m| {
-        DBig::from_parts(IBig::from(m), -4)
-            .with_precision(P)
-            .value()
-    })
-}
-
-fn one() -> DBig {
-    DBig::ONE.with_precision(P).value()
-}
+const BASE_CASES: u32 = 448;
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 64, ..Default::default() })]
+    #![proptest_config(helpers::proptest_config(BASE_CASES))]
 
     /// sin^2(x) + cos^2(x) == 1 across precisions {20, 50, 100}
     /// (consolidated from the former fuzz `test_pythagorean_identity_fuzz`).
@@ -64,7 +46,7 @@ proptest! {
     /// atan(x) + atan(1/x) == pi/2  (x > 0)
     #[test]
     fn atan_reciprocal(x in x_in(1, 200_000)) {
-        let half_pi = DBig::pi(P) / 2i32;
+        let half_pi = DBig::pi(helpers::PROP_PRECISION) / 2i32;
         let inv = one() / &x;
         let resid = (x.atan() + inv.atan()) - half_pi;
         prop_assert!(resid.abs() < tol(2));

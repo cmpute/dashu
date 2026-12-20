@@ -2,7 +2,7 @@ use dashu_int::UBig;
 use dashu_ratio::{RBig, Relaxed};
 use zeroize::Zeroize;
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_zeroize_gives_zero() {

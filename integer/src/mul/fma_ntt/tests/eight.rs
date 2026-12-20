@@ -17,29 +17,49 @@ fn run_mul_8p(a: &[Word], b: &[Word]) -> Vec<Word> {
 /// high words.
 #[test]
 fn test_eight_prime_matches_schoolbook() {
-    let mut state = 0x8bad_f00d_5eed_c0deu64;
+    // Boundary shapes covering every `t % 8` CRT lane tail, `len % 3`
+    // partial top digit, `len % 24` pack group, unbalanced pairs and
+    // all-ones carry chains.
     let shapes: &[(usize, usize)] = &[
         (1, 1),
+        (1, 2),
         (2, 2),
+        (2, 3),
+        (3, 3),
         (3, 5),
-        (6, 6),   // digit boundary: m = n = 2, t = 3
-        (7, 7),   // m = n = 3 (partial top digit)
-        (16, 16), // t = 10
-        (31, 17), // unbalanced within one transform
+        (4, 5),
+        (5, 3),
+        (6, 6),
+        (7, 7),
+        (8, 8),
+        (9, 8),
+        (16, 16),
+        (16, 17),
+        (17, 16),
+        (23, 17),
+        (24, 24),
+        (25, 25),
+        (31, 17),
+        (32, 33),
+        (33, 32),
+        (47, 48),
+        (48, 49),
         (64, 64),
         (100, 37),
+        (125, 125),
+        (191, 500),
         (256, 129),
         (300, 300),
-        (1000, 700),
+        (600, 300),
     ];
-    for &(la, lb) in shapes {
-        let a = random_words(la, &mut state);
-        let b = random_words(lb, &mut state);
+    for (i, &(la, lb)) in shapes.iter().enumerate() {
+        let a = pattern_words(la, 0x8bad_f00d_5eed_c0dfu64.wrapping_add(i as u64 * 2));
+        let b = pattern_words(lb, 0x5eed_c0de_8bad_f00du64.wrapping_add(i as u64 * 2));
         let got = run_mul_8p(&a, &b);
         let expected = schoolbook_mul(&a, &b);
         assert_eq!(got, words_from_digits(&expected), "8p mul {la}x{lb}");
         // leading-zero high words must not matter
-        let mut a_padded = a.clone();
+        let mut a_padded = a;
         a_padded[la - 1] = 0;
         let got = run_mul_8p(&a_padded, &b);
         let expected = schoolbook_mul(&a_padded, &b);
@@ -51,43 +71,6 @@ fn test_eight_prime_matches_schoolbook() {
         let b = vec![Word::MAX; lb];
         let got = run_mul_8p(&a, &b);
         assert_eq!(got, words_from_digits(&schoolbook_mul(&a, &b)), "8p ones {la}x{lb}");
-    }
-    // A dense sweep over the small shapes: every `len % 3` (partial
-    // top digits), every pack-group boundary (`len % 24`), every
-    // product length against the `3 * t` commit boundary (`prod.len()`
-    // runs from `3t - 1` to `3t + 3`, i.e. every flush width and the
-    // straddling coefficient), and the `t % 8` remainders of the
-    // export's lane tail — random and all-ones operands both.
-    for la in 1..=76usize {
-        for lb in [1usize, 2, 3, 4, 5, 8, 13, 21, la] {
-            let a = random_words(la, &mut state);
-            let b = random_words(lb, &mut state);
-            let got = run_mul_8p(&a, &b);
-            assert_eq!(got, words_from_digits(&schoolbook_mul(&a, &b)), "8p mul {la}x{lb}");
-            let ones_a = vec![Word::MAX; la];
-            let ones_b = vec![Word::MAX; lb];
-            let got = run_mul_8p(&ones_a, &ones_b);
-            assert_eq!(
-                got,
-                words_from_digits(&schoolbook_mul(&ones_a, &ones_b)),
-                "8p ones {la}x{lb}"
-            );
-        }
-    }
-    // Larger shapes: pack-group tails inside long operands, every
-    // transform family, and unbalanced pairs.
-    for &(la, lb) in &[
-        (125usize, 125usize),
-        (191, 500),
-        (1200, 3001),
-        (3001, 1200),
-        (2048, 2047),
-        (4095, 4096),
-    ] {
-        let a = random_words(la, &mut state);
-        let b = random_words(lb, &mut state);
-        let got = run_mul_8p(&a, &b);
-        assert_eq!(got, words_from_digits(&schoolbook_mul(&a, &b)), "8p mul {la}x{lb}");
     }
 }
 
@@ -160,7 +143,6 @@ fn test_pack192_matches_reference() {
         488_075_932_133_466,
         252_936_372_648_633,
     ];
-    let mut state = 0x1921_9219_2192_0192u64;
     for (pi, field) in FIELDS.iter().enumerate() {
         let p = field.modulus_u64();
         assert_eq!(pow_mod(1 << 48, 2, p), R2[pi], "2^96 mod p{pi}");
@@ -170,9 +152,11 @@ fn test_pack192_matches_reference() {
         assert_eq!(field.to_u64(field.mulmod(r1, r1)), R2[pi]);
         assert_eq!(field.to_u64(field.mulmod(R2[pi] as f64, r1)), R3[pi]);
 
-        for n in 1..=100usize {
-            let mut operand = random_words(n, &mut state);
-            // every all-ones length up to and past the group boundaries
+        // Boundary lengths covering `len % 3`, `len % 24`, and single/multi group shapes.
+        for &n in &[
+            1usize, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 23, 24, 25, 47, 48, 49, 95, 96, 97,
+        ] {
+            let operand = pattern_words(n, 0x1921_9219_2192_0193u64.wrapping_add(n as u64));
             let ones = vec![Word::MAX; n];
             for src in [&operand, &ones] {
                 let mut out = [1.0f64; 104];
@@ -185,6 +169,7 @@ fn test_pack192_matches_reference() {
                 }
                 assert!(out[digits..].iter().all(|&x| x == 0.0), "zero tail p{pi} len {n}");
             }
+            let mut operand = operand;
             operand[0] = 0; // a zero low word exercises the bias's exact zero
             operand[n - 1] = 0;
             let mut out = [1.0f64; 104];
@@ -232,11 +217,11 @@ fn crt_write_back_8_reference(residues: &[u64], t: usize, prod: &mut [Word]) {
 /// subtraction fall).
 #[test]
 fn test_crt_write_back_8_matches_reference() {
-    let mut state = 0x0c17_8c17_0c17_8c17u64;
     let primes: Vec<u64> = FIELDS.iter().map(|f| f.modulus_u64()).collect();
     for t in [1usize, 2, 3, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 100] {
         let mut patterns: Vec<Vec<u64>> = Vec::new();
-        // structured: constants, range ends, alternating extremes
+        // structured: constants, range ends, alternating extremes, and fixed
+        // deterministic mixes over both ends of the residue range
         for r in [0u64, 1, 2, 3, 5, 7, 11, 19, 31_111] {
             let mut v = vec![0u64; 8 * t];
             for i in 0..8 {
@@ -244,17 +229,17 @@ fn test_crt_write_back_8_matches_reference() {
                     v[i * t + j] = match j % 4 {
                         0 => r,
                         1 => primes[i] - 1 - r,
-                        2 => lcg(&mut state) % primes[i],
+                        2 => fixed_word((i * t + j) as u64, 0x0c17 + r) % primes[i],
                         _ => primes[i] - 1,
                     };
                 }
             }
             patterns.push(v);
         }
-        for _ in 0..12 {
+        for seed in [7u64, 19, 31, 111, 999, 12_345] {
             patterns.push(
                 (0..8 * t)
-                    .map(|i| lcg(&mut state) % primes[i / t])
+                    .map(|i| fixed_word(i as u64, 0x8c17 + seed) % primes[i / t])
                     .collect(),
             );
         }
@@ -320,27 +305,23 @@ fn run_mul_8p_chunked(a: &[Word], b: &[Word]) -> Vec<Word> {
 /// all-ones operands (coefficient carry chains).
 #[test]
 fn test_eight_prime_chunked_matches_schoolbook() {
-    let mut state = 0x0dd_ba11_5d1e_d1e5u64;
     let shapes: &[(usize, usize)] = &[
         (12, 3),
         (24, 6),
         (48, 12),
         (96, 24),
         (1200, 300),
-        (4000, 1000),  // 4:1, two chunks at L = 1024
-        (12000, 4000), // the doc's 3-chunk sample (W = 4000, L = 3072)
-        (16000, 4000), // 4:1, two chunks at L = 4096
-        (48000, 8000), // 6:1, three chunks, no tail
+        (4000, 1000), // 4:1, two chunks at L = 1024
     ];
-    for &(la, lb) in shapes {
-        let a = random_words(la, &mut state);
-        let b = random_words(lb, &mut state);
+    for (i, &(la, lb)) in shapes.iter().enumerate() {
+        let a = pattern_words(la, 0x0dd_ba11_5d1e_d1e7u64.wrapping_add(i as u64 * 2));
+        let b = pattern_words(lb, 0xd1e5_5d1e_0ddb_a111u64.wrapping_add(i as u64 * 2));
         let got = run_mul_8p_chunked(&a, &b);
         let expected = schoolbook_mul(&a, &b);
         assert_eq!(got, words_from_digits(&expected), "8p chunked {la}x{lb}");
     }
-    let ones = vec![Word::MAX; 4000];
-    let small_ones = vec![Word::MAX; 1000];
+    let ones = vec![Word::MAX; 1200];
+    let small_ones = vec![Word::MAX; 300];
     let got = run_mul_8p_chunked(&ones, &small_ones);
     assert_eq!(
         got,

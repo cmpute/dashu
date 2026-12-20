@@ -1,11 +1,9 @@
 //! Integration tests for `MontgomeryRepr::lucas_uv`.
 
+mod helpers;
 use dashu_base::{BitTest, DivRemEuclid};
-use dashu_int::{
-    monty::{Montgomery, MontgomeryRepr},
-    IBig, UBig, Word,
-};
-use proptest::prelude::*;
+use dashu_int::{monty::MontgomeryRepr, IBig, UBig, Word};
+use helpers::{lucas_by_value_api, monty_residues as residues};
 
 /// Reduced Lucas terms `(U_k, V_k, Q^k) mod n` computed directly from the defining recurrence
 /// `X_{k+1} = P·X_k − Q·X_{k−1}` in exact `IBig` arithmetic.
@@ -33,45 +31,65 @@ fn lucas_by_recurrence(n: &UBig, p: i32, q: i32, max_k: usize) -> Vec<(UBig, UBi
     out
 }
 
-/// Independent `(U, V)` ladder built solely from the existing `Montgomery` value API.
-fn lucas_by_value_api<'a>(
-    ring: &'a MontgomeryRepr,
-    p: i32,
-    q: i32,
-    k: &UBig,
-) -> (Montgomery<'a>, Montgomery<'a>, Montgomery<'a>) {
-    if k.is_zero() {
-        return (ring.reduce(0u8), ring.reduce(2u8), ring.reduce(1u8));
-    }
-    if k.is_one() {
-        return (ring.reduce(1u8), ring.reduce(p), ring.reduce(q));
-    }
-    let m = ring.reduce(1u8).modulus();
-    let inv2 = ring.reduce((&m + UBig::ONE) >> 1usize);
-    let pm = ring.reduce(p);
-    let qm = ring.reduce(q);
-    let dm = ring.reduce(p as i64 * p as i64 - 4 * q as i64);
+/// Fixed small-index values across the three representation classes, independent of word
+/// width: Fibonacci `U_k(1,-1)`/`V_k(1,-1)` and Pell `U_k(2,-1)`/`V_k(2,-1)` modulo a
+/// single-word, double-word and multi-word modulus.
+#[test]
+fn lucas_small_indices_across_size_classes() {
+    const FIBONACCI: [u32; 13] = [0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144];
+    const LUCAS: [u32; 13] = [2, 1, 3, 4, 7, 11, 18, 29, 47, 76, 123, 199, 322];
+    const PELL: [u32; 6] = [0, 1, 2, 5, 12, 29];
+    const PELL_LUCAS: [u32; 6] = [2, 2, 6, 14, 34, 82];
 
-    let (mut u, mut v, mut qk) = (ring.reduce(1u8), pm.clone(), qm.clone());
-    for i in (0..k.bit_len() - 1).rev() {
-        let u2 = &u * &v;
-        let v2 = v.sqr() - qk.clone().dbl();
-        qk = qk.sqr();
-        u = u2;
-        v = v2;
-        if k.bit(i) {
-            let u_next = &(&(&pm * &u) + &v) * &inv2;
-            let v_next = &(&(&dm * &u) + &(&pm * &v)) * &inv2;
-            u = u_next;
-            v = v_next;
-            qk = &qk * &qm;
+    let word_bits = Word::BITS as usize;
+    let moduli = [
+        UBig::from(101u8),
+        (UBig::ONE << (word_bits * 3 / 2)) | UBig::ONE,
+        (UBig::ONE << (3 * word_bits)) + UBig::from(19u8),
+    ];
+
+    for m in &moduli {
+        let ring = MontgomeryRepr::new(m.clone());
+        // k = 0 and k = 1
+        assert_eq!(
+            residues(ring.lucas_uv(1, -1, &UBig::ZERO)),
+            (UBig::ZERO, UBig::from(2u8), UBig::ONE)
+        );
+        assert_eq!(
+            residues(ring.lucas_uv(1, -1, &UBig::ONE)),
+            (UBig::ONE, UBig::ONE, m - UBig::ONE)
+        );
+        assert_eq!(
+            residues(ring.lucas_uv(-2, 7, &UBig::ONE)),
+            (UBig::ONE, m - UBig::from(2u8), UBig::from(7u8))
+        );
+
+        // Fibonacci & Pell across k = 2..
+        for k in 2..13 {
+            let expected = (
+                UBig::from(FIBONACCI[k]) % m,
+                UBig::from(LUCAS[k]) % m,
+                if k % 2 == 0 { UBig::ONE } else { m - UBig::ONE },
+            );
+            assert_eq!(
+                residues(ring.lucas_uv(1, -1, &UBig::from(k as u32))),
+                expected,
+                "m = {m:?}, k = {k}"
+            );
+        }
+        for k in 2..6 {
+            let expected = (
+                UBig::from(PELL[k]) % m,
+                UBig::from(PELL_LUCAS[k]) % m,
+                if k % 2 == 0 { UBig::ONE } else { m - UBig::ONE },
+            );
+            assert_eq!(
+                residues(ring.lucas_uv(2, -1, &UBig::from(k as u32))),
+                expected,
+                "m = {m:?}, k = {k}"
+            );
         }
     }
-    (u, v, qk)
-}
-
-fn residues(res: (Montgomery<'_>, Montgomery<'_>, Montgomery<'_>)) -> (UBig, UBig, UBig) {
-    (res.0.residue(), res.1.residue(), res.2.residue())
 }
 
 /// Against the defining linear recurrence on small prime and composite moduli, hitting V-chain,
@@ -294,64 +312,5 @@ fn strong_lucas_primality_sanity() {
         &m127 * &m89,
     ] {
         assert!(!strong_lucas(&c), "composite {c:?} passed strong Lucas");
-    }
-}
-
-/// Generate a random odd modulus spanning Single, Double, and Large representations.
-fn arb_odd_modulus() -> impl Strategy<Value = UBig> {
-    prop::collection::vec(any::<u32>(), 1..=10).prop_map(|limbs| {
-        let mut n = UBig::ZERO;
-        for limb in limbs {
-            n = (n << 32) | UBig::from(limb);
-        }
-        n |= UBig::ONE;
-        if n <= UBig::ONE {
-            UBig::from(3u8)
-        } else {
-            n
-        }
-    })
-}
-
-fn arb_index() -> impl Strategy<Value = UBig> {
-    prop::collection::vec(any::<u32>(), 0..=6).prop_map(|limbs| {
-        let mut k = UBig::ZERO;
-        for limb in limbs {
-            k = (k << 32) | UBig::from(limb);
-        }
-        k
-    })
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
-
-    #[test]
-    fn lucas_matches_value_api_random(
-        m in arb_odd_modulus(),
-        p in prop_oneof![
-            Just(0i32),
-            Just(1i32),
-            Just(-1i32),
-            Just(2i32),
-            Just(-2i32),
-            -20i32..=20i32,
-            any::<i32>(),
-        ],
-        q in prop_oneof![
-            Just(0i32),
-            Just(1i32),
-            Just(-1i32),
-            Just(2i32),
-            Just(-2i32),
-            -20i32..=20i32,
-            any::<i32>(),
-        ],
-        k in arb_index(),
-    ) {
-        let ring = MontgomeryRepr::new(m);
-        let got = residues(ring.lucas_uv(p, q, &k));
-        let exp = residues(lucas_by_value_api(&ring, p, q, &k));
-        prop_assert_eq!(got, exp);
     }
 }

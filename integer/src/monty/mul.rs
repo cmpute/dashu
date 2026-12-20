@@ -208,7 +208,7 @@ pub(crate) fn mul_memory_requirement(ring: &MontgomeryLargeRepr) -> Layout {
 
 /// The budget of both reduction routes (tests invoke the kernels directly,
 /// regardless of the route a ring's size would select).
-#[cfg(test)]
+#[cfg(any(test, feature = "tuning"))]
 pub(crate) fn mul_memory_requirement_any_route(ring: &MontgomeryLargeRepr) -> Layout {
     let s = ring.modulus.len();
     memory::add_layout(
@@ -907,8 +907,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "std"))]
-mod threshold_tests {
+#[cfg(feature = "tuning")]
+pub(crate) mod tuning {
     use super::{
         fill_mul_product, mul_memory_requirement_any_route, redc_fused_in_place,
         redc_mul_low_in_place,
@@ -924,11 +924,9 @@ mod threshold_tests {
     use std::time::Instant;
 
     /// Compare the fused per-limb REDC loop against the mul_low-based reduction at various
-    /// modulus sizes to find [`super::THRESHOLD_REDC_MUL_LOW_DEFAULT`]. Run with:
-    ///   cargo test -p dashu-int --release --features tuning \
-    ///     monty::mul::threshold_tests::crossover_redc_mul_low -- --nocapture --ignored
-    #[test]
-    #[ignore]
+    /// modulus sizes to find `THRESHOLD_REDC_MUL_LOW_DEFAULT`. Run with:
+    ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_redc_mul_low
+    #[allow(clippy::let_underscore_must_use)]
     fn crossover_redc_mul_low() {
         let sizes: &[usize] = &[
             96, 128, 192, 256, 384, 512, 576, 640, 704, 768, 1024, 1536, 2048, 3072, 4096, 6144,
@@ -978,5 +976,13 @@ mod threshold_tests {
                 t_fused / t_mul_low,
             );
         }
+    }
+
+    pub(crate) fn run(name: &str) -> Result<(), String> {
+        match name {
+            "crossover_redc_mul_low" => crossover_redc_mul_low(),
+            _ => return Err(format!("{name} is unavailable on this target or feature set")),
+        }
+        Ok(())
     }
 }

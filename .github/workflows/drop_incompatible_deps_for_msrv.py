@@ -32,7 +32,16 @@ if not fma_only:
 
     # Strip the postgres/diesel feature flags + optional deps from
     # float's manifest, and the `[[test]] name = "postgres"` entry.
+    # The `postgres-tests` gate is multi-line and references the removed
+    # `dep:postgres`/diesel features, so it must be stripped as a block.
     text = open('float/Cargo.toml').read()
+    text = re.sub(
+        r'^# Test-only gate for the external PostgreSQL.*\n'
+        r'(?:^#.*\n)*'
+        r'^postgres-tests = \[\n'
+        r'(?:^[ \t]+.*\n)*'
+        r'^\]\n',
+        '', text, flags=re.MULTILINE)
     for pat in [
         r'^diesel = \["diesel_v2"\]\n',
         r'^postgres-types = \["postgres-types_v02"\]\n',

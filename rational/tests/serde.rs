@@ -2,7 +2,7 @@ use dashu_ratio::{RBig, Relaxed};
 use postcard::{from_bytes, to_allocvec};
 use serde_json::{from_str, to_string};
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_rbig_serde() {

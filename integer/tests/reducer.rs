@@ -1,7 +1,7 @@
 use dashu_int::fast_div::ConstDivisor;
 use num_modular::Reducer;
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_reducer_add() {

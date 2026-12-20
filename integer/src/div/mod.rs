@@ -374,13 +374,30 @@ pub(crate) const fn fast_rem_by_normalized_dword(
     rem
 }
 
+/// The division kernel selected for a shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DivRoute {
+    Simple,
+    DivideConquer,
+}
+
+/// Divide-and-conquer is taken when both the divisor and the quotient are
+/// longer than the simple threshold; shared by the router and memory budget.
+#[inline]
+fn div_rem_route(lhs_len: usize, rhs_len: usize) -> DivRoute {
+    if rhs_len <= threshold::simple() || lhs_len - rhs_len <= threshold::simple() {
+        DivRoute::Simple
+    } else {
+        DivRoute::DivideConquer
+    }
+}
+
 /// Memory requirement for division.
 pub fn memory_requirement_exact(lhs_len: usize, rhs_len: usize) -> Layout {
     assert!(lhs_len >= rhs_len && rhs_len >= 2);
-    if rhs_len <= threshold::simple() || lhs_len - rhs_len <= threshold::simple() {
-        memory::zero_layout()
-    } else {
-        divide_conquer::memory_requirement_exact(lhs_len, rhs_len)
+    match div_rem_route(lhs_len, rhs_len) {
+        DivRoute::Simple => memory::zero_layout(),
+        DivRoute::DivideConquer => divide_conquer::memory_requirement_exact(lhs_len, rhs_len),
     }
 }
 
@@ -402,10 +419,11 @@ pub(crate) fn div_rem_in_place(
 ) -> bool {
     debug_assert!(lhs.len() >= rhs.len() && rhs.len() >= 2);
 
-    if rhs.len() <= threshold::simple() || lhs.len() - rhs.len() <= threshold::simple() {
-        simple::div_rem_in_place(lhs, rhs, fast_div_rhs_top)
-    } else {
-        divide_conquer::div_rem_in_place(lhs, rhs, fast_div_rhs_top, memory)
+    match div_rem_route(lhs.len(), rhs.len()) {
+        DivRoute::Simple => simple::div_rem_in_place(lhs, rhs, fast_div_rhs_top),
+        DivRoute::DivideConquer => {
+            divide_conquer::div_rem_in_place(lhs, rhs, fast_div_rhs_top, memory)
+        }
     }
 }
 
@@ -436,4 +454,68 @@ pub(crate) fn div_rem_unshifted_in_place(
     let overflow = div_rem_in_place(lhs, rhs, fast_div_rhs_top, memory);
     q_top += overflow as Word;
     q_top
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arch::word::Word;
+    use crate::memory::MemoryAllocation;
+    use crate::test_utils::pattern_words;
+    use crate::ubig::UBig;
+
+    /// Dispatch engagement: both sides of the simple/divide-conquer switch
+    /// (on either criterion), matching memory layouts, and fixed-operand
+    /// quotient/remainder reconstruction.
+    #[test]
+    fn div_dispatch_engages_both_sides() {
+        let t = threshold::simple();
+        let long = 2 * t + 10;
+        let long_rhs = t + 1;
+
+        // Short divisor criterion.
+        assert_eq!(div_rem_route(long, t), DivRoute::Simple);
+        assert_eq!(memory_requirement_exact(long, t).size(), 0);
+        // Short quotient criterion with a long divisor.
+        assert_eq!(div_rem_route(long_rhs + t, long_rhs), DivRoute::Simple);
+        // Both divisor and quotient exceed the threshold.
+        assert_eq!(div_rem_route(2 * long_rhs, long_rhs), DivRoute::DivideConquer);
+        let dc_rhs = 2 * t + 1;
+        let dc_lhs = 2 * dc_rhs;
+        assert_eq!(div_rem_route(dc_lhs, dc_rhs), DivRoute::DivideConquer);
+        assert_eq!(
+            memory_requirement_exact(dc_lhs, dc_rhs),
+            divide_conquer::memory_requirement_exact(dc_lhs, dc_rhs)
+        );
+        assert!(memory_requirement_exact(dc_lhs, dc_rhs).size() > 0);
+
+        for (lhs_len, rhs_len, expected) in [
+            (long, t, DivRoute::Simple),
+            (2 * long_rhs, long_rhs, DivRoute::DivideConquer),
+        ] {
+            let mut rhs = pattern_words(rhs_len, 0x0123_4567_89ab_cdef);
+            let top = rhs.last_mut().unwrap();
+            *top |= 1 << (Word::BITS - 1); // normalized divisor
+            let mut lhs = pattern_words(lhs_len, 0xfedc_ba98_7654_3211);
+            let original = UBig::from_words(&lhs);
+            let denom = UBig::from_words(&rhs);
+
+            let mut allocation = MemoryAllocation::new(memory_requirement_exact(lhs_len, rhs_len));
+            let carry = div_rem_in_place(
+                &mut lhs,
+                &rhs,
+                FastDivideNormalized2::new(highest_dword(&rhs)),
+                &mut allocation.memory(),
+            );
+            assert_eq!(div_rem_route(lhs_len, rhs_len), expected);
+
+            let remainder = UBig::from_words(&lhs[..rhs_len]);
+            let mut quotient = UBig::from_words(&lhs[rhs_len..]);
+            if carry {
+                quotient += UBig::ONE << (WORD_BITS as usize * (lhs_len - rhs_len));
+            }
+            assert!(remainder < denom, "remainder too large for {lhs_len}/{rhs_len}");
+            assert_eq!(quotient * &denom + &remainder, original);
+        }
+    }
 }

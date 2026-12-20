@@ -17,10 +17,8 @@ use super::*;
 /// decide the default thresholds: only ranges where the FMA-NTT column
 /// beats the default-dispatch column end to end get written into
 /// `THRESHOLD_FMA_NTT_MUL_DEFAULT`.
-#[test]
-#[ignore]
 #[allow(clippy::let_underscore_must_use)]
-fn crossover_fma_ntt() {
+pub(super) fn crossover_fma_ntt() {
     use crate::Sign::Positive;
     use std::time::Instant;
 
@@ -241,11 +239,9 @@ fn crossover_fma_ntt() {
 /// routes three-prime, > 1 wherever it keeps two-prime.
 ///
 /// Run in release with native FMA enabled:
-/// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::benches::crossover_fma_ntt_window -- --ignored --nocapture --exact`
-#[test]
-#[ignore]
+/// `RUSTFLAGS="-C target-cpu=native" cargo bench -p dashu-int --features tuning,fma-ntt --bench tuning -- crossover_fma_ntt`
 #[allow(clippy::let_underscore_must_use)]
-fn crossover_fma_ntt_window() {
+pub(super) fn crossover_fma_ntt_window() {
     use crate::memory::MemoryAllocation;
     use crate::Sign::Positive;
     use std::time::Instant;
@@ -361,10 +357,8 @@ fn crossover_fma_ntt_window() {
 /// perfectly filled lengths — so the window does not override it. In the
 /// chunked band the plain three-prime convolution loses 6-17% on seven of
 /// nine shapes (two wins: 16384×49152 and the 4:1 hole 13000×52000).
-#[test]
-#[ignore]
 #[allow(clippy::let_underscore_must_use)]
-fn crossover_fma_ntt_three_prime() {
+pub(super) fn crossover_fma_ntt_three_prime() {
     use crate::Sign::Positive;
     use std::time::Instant;
 

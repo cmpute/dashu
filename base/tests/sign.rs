@@ -1,7 +1,7 @@
 // Tests for the sign related traits on primitive types.
 
 use core::cmp::Ordering;
-use dashu_base::{Abs, AbsOrd};
+use dashu_base::{Abs, AbsOrd, Sign, Signed};
 
 #[test]
 fn test_abs_cmp_signed_min() {
@@ -24,6 +24,30 @@ fn test_abs_cmp_signed_min() {
             assert_eq!(a.abs_cmp(&b), (a as i16).abs().cmp(&(b as i16).abs()));
         }
     }
+}
+
+#[test]
+fn test_signed() {
+    assert_eq!(0i32.sign(), Sign::Positive);
+    assert_eq!(1i32.sign(), Sign::Positive);
+    assert_eq!((-1i32).sign(), Sign::Negative);
+
+    assert_eq!(0f32.sign(), Sign::Positive);
+    assert_eq!((-0f32).sign(), Sign::Positive);
+    assert_eq!(1f32.sign(), Sign::Positive);
+    assert_eq!((-1f32).sign(), Sign::Negative);
+}
+
+#[test]
+#[should_panic]
+fn test_signed_nan() {
+    let _ = f32::NAN.sign();
+}
+
+#[test]
+#[should_panic]
+fn test_abs_cmp_nan() {
+    let _ = f32::NAN.abs_cmp(&f32::NAN);
 }
 
 #[test]

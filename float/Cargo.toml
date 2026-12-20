@@ -46,6 +46,15 @@ rand_v09 = ["dep:rand_v09", "dashu-int/rand_v09"]
 rand_v010 = ["dep:rand_v010", "dashu-int/rand_v010"]
 postgres-types = ["postgres-types_v02"]
 postgres-types_v02 = ["dep:postgres-types_v02", "dep:_bytes", "std"]
+# Test-only gate for the external PostgreSQL integration tests; not a
+# third-party integration feature, so it carries no version suffix.
+postgres-tests = [
+    "dep:postgres",
+    "postgres-types",
+    "diesel_v1",
+    "diesel_v2",
+    "diesel_v2/postgres",
+]
 
 [dependencies]
 dashu-base = { version = "0.6.2", default-features = false, path = "../base" }
@@ -59,6 +68,8 @@ zeroize = { optional = true, version = "1.5.7", default-features = false }
 diesel_v1 = { optional = true, version = "1.4.0", package = "diesel", default-features = false, features = ["postgres"]}
 diesel_v2 = { optional = true, version = "2", package = "diesel", default-features = false, features = ["postgres_backend"]}
 _bytes = { optional = true, version = "1.0", package = "bytes", default-features = false }
+# test-only external-service client; keep out of default builds
+postgres = { optional = true, version = "0.19.4" }
 
 # unstable dependencies
 rand_v08 = { optional = true, version = "0.8.3", package = "rand", default-features = false }
@@ -77,7 +88,6 @@ rand_v010 = { version = "0.10", package = "rand" }
 postcard = { version = "1.0.2", features = ["alloc"] }
 serde_test = { version = "1.0.130" }
 serde_json = { version = "1.0" }
-postgres = { version = "0.19.4" }
 proptest = "~1.7"
 rkyv_v07 = { version = "0.7", package = "rkyv", default-features = false, features = ["alloc", "size_32"] }
 
@@ -101,11 +111,10 @@ required-features = ["num-order", "dashu-int/num-order"]
 
 [[test]]
 name = "postgres"
-required-features = ["postgres-types", "diesel_v1", "diesel_v2", "diesel_v2/postgres"]
+required-features = ["postgres-tests"]
 
 [[test]]
 name = "rkyv"
-required-features = ["rkyv"]
 
 [[bench]]
 name = "primitive"

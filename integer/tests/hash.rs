@@ -3,7 +3,7 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-mod helper_macros;
+mod helpers;
 
 fn hash<T>(x: &T) -> u64
 where

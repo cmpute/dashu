@@ -87,6 +87,14 @@ required-features = ["serde"]
 name = "num_order"
 required-features = ["num-order"]
 
+[[test]]
+name = "zeroize"
+required-features = ["zeroize"]
+
+[[test]]
+name = "tuning_bench"
+required-features = ["tuning"]
+
 [[bench]]
 name = "primitive"
 required-features = ["rand"]
@@ -105,4 +113,9 @@ harness = false
 [[bench]]
 name = "shift"
 required-features = ["rand"]
+harness = false
+
+[[bench]]
+name = "tuning"
+required-features = ["tuning"]
 harness = false

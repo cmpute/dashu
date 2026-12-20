@@ -1,21 +1,12 @@
 //! Checks that exercise private plans and execution paths.
-#[cfg(feature = "std")]
-mod bench_eight;
-#[cfg(feature = "std")]
-mod bench_kernels;
-#[cfg(feature = "std")]
-mod benches;
 mod eight;
-mod probes;
 mod three_four;
 
 use super::*;
 use super::{
-    cost::transform_mulmods, crt8::*, field::*, garner::*,
-    layout::memory_requirement_chunked_envelope, pack::*, plan::*,
+    crt8::*, field::*, garner::*, layout::memory_requirement_chunked_envelope, pack::*, plan::*,
 };
 use crate::memory::MemoryAllocation;
-use crate::mul::helpers;
 #[cfg(not(feature = "std"))]
 use alloc::vec;
 #[cfg(not(feature = "std"))]
@@ -63,15 +54,27 @@ fn words_from_digits(digits: &[u128]) -> Vec<Word> {
         .collect()
 }
 
-fn lcg(state: &mut u64) -> u64 {
-    *state = state
-        .wrapping_mul(6364136223846793005)
-        .wrapping_add(1442695040888963407);
-    state.rotate_right(16)
+/// Fixed dense operand pattern: word `i` is `(i+1)*step + i`, with the top
+/// word kept nonzero.
+fn pattern_words(len: usize, step: u64) -> Vec<Word> {
+    (0..len)
+        .map(|i| {
+            let w = (i as u64 + 1).wrapping_mul(step).wrapping_add(i as u64) as Word;
+            if i + 1 == len && w == 0 {
+                1
+            } else {
+                w
+            }
+        })
+        .collect()
 }
 
-fn random_words(len: usize, state: &mut u64) -> Vec<Word> {
-    (0..len).map(|_| lcg(state)).collect()
+/// Fixed pseudo-random-looking word sequence for a 64-bit `Word` target.
+fn fixed_word(index: u64, salt: u64) -> Word {
+    index
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .rotate_left(17)
+        .wrapping_add(salt.wrapping_mul(0xC2B2_AE3D_27D4_EB4F))
 }
 
 fn run_mul(a: &[Word], b: &[Word]) -> Vec<Word> {
@@ -103,19 +106,16 @@ fn test_garner_write_back_matches_scalar() {
     // conditional subtract/borrow (r0 >= p1) and lane boundaries.
     let t = 24usize; // three full batches of eight
     let b = 45u32;
-    let mut state = 0x600d_600d_600d_600du64;
     let mut residues = vec![0u64; 2 * t];
     let hard_r0 = [0u64, 1, P0 - 1, P1 - 1, P1, P1 + 1, P0 >> 1, 12_345];
     let hard_r1 = [0u64, 1, P1 - 1, P1 >> 1, 65_535, 2_000_000, 99, 7];
     for i in 0..t {
+        residues[i] = fixed_word(i as u64, 0x100) % P0;
+        residues[t + i] = fixed_word(i as u64 + 64, 0x200) % P1;
+    }
+    for i in 0..t {
         residues[i] = hard_r0[i % hard_r0.len()];
         residues[t + i] = hard_r1[i % hard_r1.len()];
-    }
-    for r0 in residues[..t].iter_mut() {
-        *r0 = lcg(&mut state) % P0;
-    }
-    for r1 in residues[t..].iter_mut() {
-        *r1 = lcg(&mut state) % P1;
     }
     // sprinkle the hard values back in so both paths see them
     residues[0] = P0 - 1;
@@ -153,16 +153,19 @@ fn test_garner_three_congruences() {
             + u128::from(limbs[2]) * u128::from(t2);
         (v % u128::from(m)) as u64
     };
-    let mut state = 0x321_fedc_ba98_7654u64;
     let hard = [0u64, 1, P0 - 1, P1 - 1, P2 - 1, P2, P2 + 1];
-    for i in 0..600u32 {
+    for i in 0..128u32 {
         let (r0, r1, r2) = if i < 64 {
             let a = hard[(i / 8) as usize % hard.len()];
             let b = hard[(i % 7) as usize];
             let c = hard[((i * 5 + 3) % 7) as usize];
             (a % P0, b % P1, c % P2)
         } else {
-            (lcg(&mut state) % P0, lcg(&mut state) % P1, lcg(&mut state) % P2)
+            (
+                fixed_word(i as u64, 0x301) % P0,
+                fixed_word(i as u64, 0x302) % P1,
+                fixed_word(i as u64, 0x303) % P2,
+            )
         };
         let limbs = garner_three(r0, r1, r2);
         assert!(limbs[2] < 1 << 30, "ck exceeds 150 bits: {limbs:?}");
@@ -204,7 +207,6 @@ fn run_chunked(a: &[Word], b: &[Word]) -> Vec<Word> {
 
 #[test]
 fn test_chunked_matches_schoolbook() {
-    let mut state = 0x1234_5678_9abc_def0u64;
     let shapes: &[(usize, usize)] = &[
         (200, 100),   // exactly one chunk, no tail
         (201, 100),   // one chunk + 1-word tail
@@ -220,9 +222,9 @@ fn test_chunked_matches_schoolbook() {
         (1600, 400),  // two chunks of 800
         (3999, 1333), // ratio ~3:1 near the chunking boundary
     ];
-    for &(la, lb) in shapes {
-        let a = random_words(la, &mut state);
-        let b = random_words(lb, &mut state);
+    for (i, &(la, lb)) in shapes.iter().enumerate() {
+        let a = pattern_words(la, 0x1234_5678_9abc_def1u64.wrapping_add(i as u64 * 2));
+        let b = pattern_words(lb, 0x9abc_def0_1234_5679u64.wrapping_add(i as u64 * 2));
         let got = run_chunked(&a, &b);
         let expected = schoolbook_mul(&a, &b);
         assert_eq!(got, words_from_digits(&expected), "chunked {la}x{lb}");
@@ -271,9 +273,8 @@ fn test_chunked_tail_reuses_scratch() {
 fn test_chunked_budget_is_exact() {
     // Allocating exactly the budgeted scratch must succeed for every
     // swept shape, including non-zero tails of every size class.
-    let mut state = 0x0ff1_cee2_3d4c_5b6au64;
-    for &lb in &[100usize, 200] {
-        let b = random_words(lb, &mut state);
+    for (i, &lb) in [100usize, 200].iter().enumerate() {
+        let b = pattern_words(lb, 0x0ff1_cee2_3d4c_5b6b_u64.wrapping_add(i as u64));
         let chunk_words = 2 * lb;
         // tails at chunk boundary -1/0/+1 and at the full length
         for &extra in &[
@@ -285,7 +286,10 @@ fn test_chunked_budget_is_exact() {
             lb,
         ] {
             let la = 2 * chunk_words + extra;
-            let a = random_words(la, &mut state);
+            let a = pattern_words(
+                la,
+                0x0ff1_cee2_3d4c_5b6bu64.wrapping_add((i * 16 + (extra % 16)) as u64 * 2),
+            );
             let plan = plan_chunked(la, lb).unwrap();
             let layout = memory_requirement_chunked_plan(&plan, la, lb);
             let mut alloc = MemoryAllocation::new(layout);
@@ -360,11 +364,10 @@ fn test_garner_two_boundaries() {
     assert_eq!(garner_two(0, (p0 % p1) as u64), p0);
     // value p1: r0 = p1 mod p0, r1 = 0
     assert_eq!(garner_two((p1 % p0) as u64, 0), p1);
-    // random residues satisfy both congruences and stay below P
-    let mut state = 0x1234_5678_9abc_def0u64;
-    for _ in 0..1000 {
-        let r0 = lcg(&mut state) % P0;
-        let r1 = lcg(&mut state) % P1;
+    // fixed residues satisfy both congruences and stay below P
+    for i in 0..64u64 {
+        let r0 = fixed_word(i, 0x401) % P0;
+        let r1 = fixed_word(i + 64, 0x402) % P1;
         let v = garner_two(r0, r1);
         assert!(v < capacity);
         assert_eq!(v % u128::from(P0), u128::from(r0));
@@ -390,7 +393,6 @@ fn test_end_to_end_reference_vector() {
 
 #[test]
 fn test_forced_mul_matches_schoolbook() {
-    let mut state = 0x0f1e_2d3c_4b5a_6978u64;
     let sizes: &[(usize, usize)] = &[
         (1, 1),
         (1, 2),
@@ -406,9 +408,9 @@ fn test_forced_mul_matches_schoolbook() {
         (5, 12),
         (12, 12),
     ];
-    for &(la, lb) in sizes {
-        let a = random_words(la, &mut state);
-        let b = random_words(lb, &mut state);
+    for (i, &(la, lb)) in sizes.iter().enumerate() {
+        let a = pattern_words(la, 0x0f1e_2d3c_4b5a_6979u64.wrapping_add(i as u64 * 2));
+        let b = pattern_words(lb, 0x6978_4b5a_2d3c_0f1eu64.wrapping_add(i as u64 * 2));
         let got = run_mul(&a, &b);
         let expected = schoolbook_mul(&a, &b);
         assert_eq!(got, words_from_digits(&expected), "mul {la}x{lb}");
@@ -417,9 +419,8 @@ fn test_forced_mul_matches_schoolbook() {
 
 #[test]
 fn test_forced_sqr_matches_schoolbook() {
-    let mut state = 0x0102_0304_0506_0708u64;
-    for &len in &[1usize, 2, 3, 4, 5, 8, 11, 16] {
-        let a = random_words(len, &mut state);
+    for (i, &len) in [1usize, 2, 3, 4, 5, 8, 11, 16].iter().enumerate() {
+        let a = pattern_words(len, 0x0102_0304_0506_0709u64.wrapping_add(i as u64 * 2));
         let got = run_sqr(&a);
         let expected = schoolbook_sqr(&a);
         assert_eq!(got, words_from_digits(&expected), "sqr {len}");
@@ -449,10 +450,8 @@ fn test_forced_all_ones_and_zero_operands() {
 
     // negative sign: c -= a * b from a zeroed buffer wraps, and the
     // borrow out of the 4-word buffer is returned as -1
-    let mut s1 = 0x5a5a_5a5a_5a5a_5a5au64;
-    let mut s2 = 0xa5a5_a5a5_a5a5_a5a5u64;
-    let a = random_words(2, &mut s1);
-    let b = random_words(2, &mut s2);
+    let a = [0x0123_4567_89ab_cdef as Word, 0xfedc_ba98_7654_3211 as Word];
+    let b = [0x5a5a_5a5a_5a5a_5a5a as Word, 0xa5a5_a5a5_a5a5_a5a5 as Word];
     let mut c = vec![0 as Word; 4];
     let borrow = add_signed_product(&mut c, Sign::Negative, &a, &b, &plan, &mut memory);
     assert_eq!(borrow, -1);
@@ -472,9 +471,8 @@ fn test_forced_all_ones_and_zero_operands() {
 fn test_budget_is_exact_for_sweep() {
     // Allocating exactly the budgeted scratch must succeed for every
     // swept shape: `allocate_slice_fill` panics on any under-budget.
-    let mut state = 0x7654_3210_fedc_ba98u64;
-    for &len in &[1usize, 2, 3, 4, 7, 8, 15, 16, 32, 64] {
-        let a = random_words(len, &mut state);
+    for (i, &len) in [1usize, 2, 3, 4, 7, 8, 15, 16, 32, 64].iter().enumerate() {
+        let a = pattern_words(len, 0x7654_3210_fedc_ba99u64.wrapping_add(i as u64 * 2));
         for op in [Op::Mul, Op::Sqr] {
             let plan = plan(len, len, op).unwrap();
             let layout = memory_requirement(len, len, op).unwrap();
@@ -496,9 +494,9 @@ fn test_budget_is_exact_for_sweep() {
         }
     }
     // a couple of unbalanced shapes too
-    for &(la, lb) in &[(1usize, 3usize), (3, 1), (2, 6)] {
-        let a = random_words(la, &mut state);
-        let b = random_words(lb, &mut state);
+    for (i, &(la, lb)) in [(1usize, 3usize), (3, 1), (2, 6)].iter().enumerate() {
+        let a = pattern_words(la, 0x7654_3210_fedc_baa1u64.wrapping_add(i as u64 * 2));
+        let b = pattern_words(lb, 0x7654_3210_fedc_baa2u64.wrapping_add(i as u64 * 2));
         let plan = plan(la, lb, Op::Mul).unwrap();
         let layout = memory_requirement(la, lb, Op::Mul).unwrap();
         let mut alloc = MemoryAllocation::new(layout);

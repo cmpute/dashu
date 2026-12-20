@@ -358,9 +358,8 @@ mod tests {
         let a = exact(1049, -3); // 1.049
         let b = exact(-1000, -3); // −1.000
         let sum = a.add(&b, p).unwrap();
-        assert_covers(&sum, &Repr::new(IBig::from(49), -3)); // exact 0.049
-                                                             // 0.049 fits precision 10 exactly, and both operands are exact, so the sum is exact —
-                                                             // the conditional-ε rule keeps rad = 0 (the old code always folded one ulp).
+        assert_covers(&sum, &Repr::new(IBig::from(49), -3));
+        // exact sum fits precision 10: rad stays 0
         assert!(sum.is_exact());
 
         // exact chain: same-exponent integers that fit the precision
@@ -384,7 +383,6 @@ mod tests {
         let prod = exact(3, 0).mul(&exact(4, 0), p).unwrap();
         assert!(prod.is_exact());
 
-        // a rounded operand propagates through the exact product: (x ± ε)·exact
         let x = Ball::from_rounded(
             Context::<mode::HalfEven>::new(p).repr_round(exact(1234567, 0).mid),
             p,
@@ -408,7 +406,6 @@ mod tests {
         assert!((&mid3 - &rad3).cmp(&one) != core::cmp::Ordering::Greater);
         assert!((&mid3 + &rad3).cmp(&one) != core::cmp::Ordering::Less);
 
-        // zero numerator: |r| ≤ rad_a/LB(|b|) — a finite, sound radius (old special case)
         let z = Ball {
             mid: Repr::zero(),
             rad: crate::mag::Mag::ONE.mul_pow2(-20),
@@ -421,8 +418,7 @@ mod tests {
     #[test]
     fn sqr_covers_both_corners() {
         let p = 20;
-        // mid = 1 exactly, rad = 2^-10: (m ± r)² = 1 ± 2^-9 + 2^-20 — the ± 2^-9 cross term
-        // is what a single |m|·rad fold (the factor-2 bug) fails to cover.
+        // mid = 1, rad = 2^-10: the ±2^-9 cross term must be covered
         let ball = Ball {
             mid: Repr::new(IBig::ONE, 0),
             rad: crate::mag::Mag::ONE.mul_pow2(-10),
@@ -499,9 +495,7 @@ mod tests {
             p,
         );
         let r = base.pow(&UBig::from(1024u32), p + 8).unwrap();
-        // true value ∈ ((1), (1+2^-7)^512)·... — check the ball covers (1 + 2^-8)^1024 via
-        // its own magnitude: (mid − rad) ≤ true ≤ (mid + rad) with true = (257/256)^1024
-        // ≈ 54.98 — compare against a rough dyadic bracket 32 < mid+rad, mid−rad < 128
+        // true value (257/256)^1024 ≈ 54.98: check hi lies in (32, 128)
         let rad = r.rad.to_repr::<2>();
         let hi = &r.mid + &rad;
         assert!(hi.cmp(&Repr::new(IBig::from(128), 0)) == core::cmp::Ordering::Less);
@@ -517,7 +511,6 @@ mod tests {
         let (value, radius) = sq.to_value_radius::<mode::HalfEven>(&ctx);
         assert_eq!(value.context.precision, p);
         assert_eq!(radius.context.precision, 0);
-        // (1±2^-10-ish)² covers 1/9 — exact-value containment on reprs
         let rad = radius.repr.clone();
         let hi = &value.repr + &rad;
         let lo = &value.repr - &rad;

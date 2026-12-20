@@ -1,6 +1,6 @@
 // Regression and oracle tests for `FloatEncoding::encode`.
 
-use core::cmp::Ordering;
+use core::{cmp::Ordering, num::FpCategory};
 use dashu_base::{
     Approximation::{self, *},
     FloatEncoding,
@@ -60,6 +60,112 @@ fn test_encode_sticky_bits() {
         Inexact(4611686018427388928f64, Positive)
     );
     assert_eq!(f64::encode((1 << 62) | (1 << 8), 0), Inexact(4611686018427387904f64, Negative));
+}
+
+#[test]
+fn test_decode_special_values_and_roundtrip() {
+    // special values
+    assert_eq!(f32::INFINITY.decode(), Err(FpCategory::Infinite));
+    assert_eq!(f32::NEG_INFINITY.decode(), Err(FpCategory::Infinite));
+    assert_eq!(f32::NAN.decode(), Err(FpCategory::Nan));
+    assert_eq!(f64::INFINITY.decode(), Err(FpCategory::Infinite));
+    assert_eq!(f64::NEG_INFINITY.decode(), Err(FpCategory::Infinite));
+    assert_eq!(f64::NAN.decode(), Err(FpCategory::Nan));
+
+    // round trip test
+    let f32_cases = [
+        0.,
+        -1.,
+        1.,
+        f32::MIN,
+        f32::MAX,
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        f32::EPSILON,
+        f32::from_bits(0x1),      // smallest f32
+        f32::from_bits(0x7ff),    // some subnormal value
+        f32::from_bits(0x7fffff), // largest subnormal number
+        f32::from_bits(0x800000), // smallest normal number
+        -123.4567,
+        core::f32::consts::PI,
+    ];
+    for f in f32_cases {
+        let (man, exp) = f.decode().unwrap();
+        assert_eq!(f32::encode(man, exp), Exact(f));
+    }
+
+    let f64_cases = [
+        0.,
+        -1.,
+        1.,
+        f64::MIN,
+        f64::MAX,
+        f64::MIN_POSITIVE,
+        -f64::MIN_POSITIVE,
+        f64::EPSILON,
+        f64::from_bits(0x1),              // smallest f64
+        f64::from_bits(0x7fffff),         // largest subnormal number
+        f64::from_bits(0xfffffffffffff),  // some subnormal value
+        f64::from_bits(0x10000000000000), // smallest normal number
+        -123456.789012345,
+        core::f64::consts::PI,
+    ];
+    for f in f64_cases {
+        let (man, exp) = f.decode().unwrap();
+        assert_eq!(f64::encode(man, exp), Exact(f));
+    }
+}
+
+#[test]
+fn test_encode_out_of_range_and_huge_exponent() {
+    // out-of-range cases (the (1, -150) f32 and (1, -1075) f64 rows are already
+    // covered by test_encode_near_smallest_subnormal)
+    assert_eq!(f32::encode(1, 128), Inexact(f32::INFINITY, Sign::Positive));
+    assert_eq!(f32::encode(-1, 128), Inexact(f32::NEG_INFINITY, Sign::Negative));
+    assert_eq!(f32::encode(-1, -150), Inexact(-0f32, Sign::Positive));
+    assert_eq!(f64::encode(1, 1024), Inexact(f64::INFINITY, Sign::Positive));
+    assert_eq!(f64::encode(-1, 1024), Inexact(f64::NEG_INFINITY, Sign::Negative));
+    assert_eq!(f64::encode(-1, -1075), Inexact(-0f64, Sign::Positive));
+
+    // regression: a very large positive exponent must overflow to infinity rather than
+    // produce NaN. The `top_bit = (BITS - zeros) + exponent` bound is computed in i32
+    // precisely so that huge exponents route to the overflow branch (an earlier i16
+    // computation wrapped and misrouted them, e.g. encode(256, 32759) -> NaN).
+    assert_eq!(f32::encode(256, 32759), Inexact(f32::INFINITY, Sign::Positive));
+    assert_eq!(f64::encode(256, 32759), Inexact(f64::INFINITY, Sign::Positive));
+}
+
+#[test]
+fn test_encode_rounded_and_exact_regressions() {
+    // rounding rows not already covered by test_encode_near_smallest_subnormal
+    assert_eq!(f32::encode(-5, -150), Inexact(f32::from_bits(0x80000002), Sign::Positive));
+    assert_eq!(f32::encode(i32::MAX, 50), Inexact(f32::from_bits(0x68000000), Sign::Positive));
+    assert_eq!(f32::encode(i32::MAX, -150), Inexact(f32::from_bits(0x04000000), Sign::Positive));
+    assert_eq!(f32::encode(i32::MAX, -160), Inexact(f32::from_bits(0x00100000), Sign::Positive));
+    assert_eq!(f32::encode(i32::MAX, -170), Inexact(f32::from_bits(0x00000400), Sign::Positive));
+    assert_eq!(
+        f64::encode(-5, -1075),
+        Inexact(f64::from_bits(0x8000000000000002), Sign::Positive)
+    );
+    assert_eq!(
+        f64::encode(i64::MAX, 500),
+        Inexact(f64::from_bits(0x6320000000000000), Sign::Positive)
+    );
+    assert_eq!(
+        f64::encode(i64::MAX, -1075),
+        Inexact(f64::from_bits(0x00b0000000000000), Sign::Positive)
+    );
+    assert_eq!(
+        f64::encode(i64::MAX, -1095),
+        Inexact(f64::from_bits(0x0000040000000000), Sign::Positive)
+    );
+    assert_eq!(f64::encode(i64::MAX, -1115), Inexact(f64::from_bits(0x400000), Sign::Positive));
+
+    // other cases
+    assert_eq!(f32::encode(1, 0), Exact(1f32));
+    assert_eq!(f64::encode(1, 0), Exact(1f64));
+    assert_eq!(f32::encode(0x1000000, -173), Exact(f32::from_bits(0x1)));
+    assert_eq!(f64::encode(0x40000000000000, -1128), Exact(f64::from_bits(0x1)));
 }
 
 #[test]

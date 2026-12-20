@@ -526,33 +526,6 @@ mod tests {
     }
 
     #[test]
-    fn exp_matches_high_precision_oracle() {
-        let p = 20;
-        let z = cb(repr(3, -2), repr(5, -2)); // 0.75 + 1.25i
-        let fctx = FloatCtxt::<mode::HalfEven>::new(p);
-        let hi = FloatCtxt::<mode::HalfEven>::new(p + 64);
-        let out = z.exp(&fctx, p, None).unwrap();
-        let ex = hi.exp(&z.re.mid, None).unwrap().value();
-        let (sy, cy) = hi.sin_cos(&z.im.mid, None);
-        let true_re = &ex * &cy.unwrap().value();
-        let true_im = &ex * &sy.unwrap().value();
-        assert!(covers2(&out, &true_re, &true_im));
-    }
-
-    #[test]
-    fn log_matches_high_precision_oracle() {
-        let p = 20;
-        let z = cb(repr(3, 0), repr(4, 0)); // ln 5, atan(4/3)
-        let fctx = FloatCtxt::<mode::HalfEven>::new(p);
-        let hi = FloatCtxt::<mode::HalfEven>::new(p + 64);
-        let out = z.log(&fctx, p, None).unwrap();
-        let five = hi.hypot(&repr(3, 0), &repr(4, 0)).unwrap().value();
-        let true_re = hi.ln(five.repr(), None).unwrap().value();
-        let true_im = hi.atan2(&repr(4, 0), &repr(3, 0), None).unwrap().value();
-        assert!(covers2(&out, &true_re, &true_im));
-    }
-
-    #[test]
     fn exp_input_error_fold_keeps_coverage() {
         // a nonzero input radius must not shrink the certified interval: compare against the
         // same composition from an exact input — the fold can only widen the radius

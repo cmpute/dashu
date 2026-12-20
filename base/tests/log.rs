@@ -44,6 +44,47 @@ fn test_u128_log2_est_near_max() {
 }
 
 #[test]
+fn test_log2_bounds() {
+    assert_eq!(0u8.log2_bounds(), (f32::NEG_INFINITY, f32::NEG_INFINITY));
+    assert_eq!(0i8.log2_bounds(), (f32::NEG_INFINITY, f32::NEG_INFINITY));
+    assert_eq!(0f32.log2_bounds(), (f32::NEG_INFINITY, f32::NEG_INFINITY));
+
+    // small tests (representatives of the original 1..1000 sweep)
+    for i in [1u16, 2, 3, 4, 7, 15, 16, 17, 255, 256, 257, 999] {
+        let (lb, ub) = i.log2_bounds();
+        assert!(2f64.powf(lb as f64) <= i as f64);
+        assert!(2f64.powf(ub as f64) >= i as f64);
+        assert_eq!((-(i as i16)).log2_bounds(), (lb, ub));
+
+        let (lb, ub) = (i as f32).log2_bounds();
+        assert!(2f64.powf(lb as f64) <= i as f64);
+        assert!(2f64.powf(ub as f64) >= i as f64);
+
+        let (lb, ub) = (i as f64).log2_bounds();
+        assert!(2f64.powf(lb as f64) <= i as f64);
+        assert!(2f64.powf(ub as f64) >= i as f64);
+    }
+
+    // large tests (representatives of the original 0x4000..0x400000 step 0x1001 sweep)
+    for k in [0u32, 1, 2, 0x100, 1019] {
+        let i = 0x4000u32 + k * 0x1001;
+        let (lb, ub) = i.log2_bounds();
+        assert!(2f64.powf(lb as f64) <= i as f64);
+        assert!(2f64.powf(ub as f64) >= i as f64);
+    }
+
+    let (lb, ub) = 1e20f32.log2_bounds();
+    assert!(2f64.powf(lb as f64) <= 1e20);
+    assert!(2f64.powf(ub as f64) >= 1e20);
+    assert_eq!((-1e20f32).log2_bounds(), (lb, ub));
+
+    let (lb, ub) = 1e40f64.log2_bounds();
+    assert!(2f64.powf(lb as f64) <= 1e40);
+    assert!(2f64.powf(ub as f64) >= 1e40);
+    assert_eq!((-1e40f64).log2_bounds(), (lb, ub));
+}
+
+#[test]
 fn test_float_log2_bounds_subnormal() {
     // log2(3), log2(5), log2(7)
     const LOG2_3: f64 = 1.584962500721156;

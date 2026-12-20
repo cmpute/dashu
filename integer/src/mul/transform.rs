@@ -96,9 +96,8 @@ pub(crate) enum TransformPlan {
 /// must agree, so both call this one function. The engines are
 /// substitutes: on a target with the FMA-NTT available, its measured
 /// shape windows decide (Apple M1, NEON, native codegen — the benchmark
-/// tables in the library tests, runnable via the `#[ignore]`d crossover
-/// tests); without it, the SS FFT takes every shape above its own
-/// threshold.
+/// tables runnable via the tuning harness); without it, the SS FFT takes
+/// every shape above its own threshold.
 pub(crate) fn candidate(a: usize, b: usize, op: Op) -> Option<TransformPlan> {
     #[cfg(all(
         feature = "fma-ntt",

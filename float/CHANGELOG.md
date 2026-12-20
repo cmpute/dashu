@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Change
+- Added the test-only `postgres-tests` feature: the optional `postgres` client dependency and the
+  external PostgreSQL integration tests in `tests/postgres.rs` are no longer compiled in default
+  test builds. They are gated behind `postgres-tests` and run by a dedicated `test-postgres` CI
+  job.
+- Reorganized the float test suite: public inline tests moved to matching `tests/` modules,
+  self-oracle multi-precision sweeps were replaced by fixed directed regression anchors, the
+  arithmetic property suite moved from the excluded `fuzz/` crate to `tests/arith_prop.rs`, and
+  the `rkyv_v08` tests moved into the single cfg-gated `tests/rkyv.rs`.
 - A result no longer gets unlimited precision because of its value. An exact zero or one from a
   transcendental function (`ln(1)`, `log2(1)`, `log10(1)`, `ln_1p(±0)`, `exp(±0)`, `exp_m1(±0)`,
   `powi(x, 0)`, `powf(x, 0)`, `powf(1, y)`, `powf(±0, y)`, `exp_m1(-∞)`) has the precision of

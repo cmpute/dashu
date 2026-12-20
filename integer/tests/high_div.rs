@@ -1,7 +1,7 @@
 //! Exact-integer validation of the public short-division error contract.
-use dashu_base::{Abs, BitTest};
+
+mod helpers;
 use dashu_int::{high::div_high, IBig, UBig, Word};
-use proptest::prelude::*;
 
 fn pattern_words(len: usize, step: u64) -> Vec<Word> {
     (0..len)
@@ -24,23 +24,7 @@ const CASES: [(u64, u64); 3] = [
     (0x1357_9bdf_2468_ace1, 0x0f0f_0f0f_0f0f_0f0f),
 ];
 
-/// Check the full public contract with an exact integer comparison:
-/// `|q·denom·2^down − numer·2^up| <= E·denom·2^down` is precisely the
-/// documented band `|q − (numer/denom)·2^sigma| <= E` scaled to integers
-/// (multiplying by `denom·2^down`), with `up = max(sigma, 0)` and
-/// `down = max(−sigma, 0)`.
-fn check_case(numer: &[Word], denom: &[Word], n: usize) -> (IBig, IBig) {
-    let (numer, denom) = (UBig::from_words(numer), UBig::from_words(denom));
-    let q = div_high(&numer, &denom, n).expect("in-band inputs must be accepted");
-
-    let sigma = n as isize * (Word::BITS as usize) as isize + denom.bit_len() as isize
-        - numer.bit_len() as isize;
-    let (up, down) = (sigma.max(0) as usize, (-sigma).max(0) as usize);
-    let bound = IBig::from(2 * n as u64 + 2) * IBig::from(&denom << down);
-    let diff = (IBig::from((&q * &denom) << down) - IBig::from(&numer << up)).abs();
-    assert!(diff <= bound, "error bound violated: |diff|={diff:?} n={n} sigma={sigma}");
-    (diff, bound)
-}
+use helpers::check_div_high_case as check_case;
 
 /// A numerator pinned to a band edge: [`in_band_numer`] shifted so that
 /// its bit-length offset from the denominator is exactly
@@ -209,24 +193,3 @@ fn test_div_high_empirical_error_headroom() {
 
 // Generate the denominator directly at a valid width. The numerator is resized
 // to the required bit length at every band edge, including after shrinking.
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 64, max_shrink_iters: 1024, ..Default::default() })]
-    #[test]
-    fn quotient_error_bound(
-        (n, mut denominator, numerator) in (2usize..97).prop_flat_map(|n| (
-            Just(n),
-            prop::collection::vec(any::<Word>(), 2..=n),
-            prop::collection::vec(any::<Word>(), 2 * n + 1),
-        ))
-    ) {
-        *denominator.last_mut().unwrap() |= 1;
-        let denom = UBig::from_words(&denominator);
-        let raw = UBig::from_words(&numerator);
-        for sigma in -2..=2isize {
-            let bits = (denom.bit_len() + n * Word::BITS as usize) as isize - sigma;
-            let top = UBig::ONE << (bits as usize - 1);
-            let numer = (&raw & (&top - UBig::ONE)) | top;
-            check_case(numer.as_words(), &denominator, n);
-        }
-    }
-}

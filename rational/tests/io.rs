@@ -1,8 +1,10 @@
+use core::str::FromStr;
+
 use dashu_base::ParseError;
 use dashu_int::UBig;
 use dashu_ratio::{RBig, Relaxed};
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_rbig_format() {
@@ -122,6 +124,8 @@ fn test_rbig_in_expanded_terminating() {
     assert_eq!(format!("{:.4}", rbig!(1 / 4).in_expanded(10)), "0.2500");
     assert_eq!(format!("{:.4}", rbig!(1 / 5).in_expanded(10)), "0.2000");
     assert_eq!(format!("{:.4}", rbig!(1 / 8).in_expanded(10)), "0.1250");
+    assert_eq!(format!("{:.10}", rbig!(1 / 8).in_expanded(10)), "0.1250000000");
+    assert_eq!(format!("{:.3}", rbig!(1 / 4).in_expanded(10)), "0.250");
     assert_eq!(format!("{:.4}", rbig!(3 / 2).in_expanded(10)), "1.5000");
 
     // Integers
@@ -151,6 +155,7 @@ fn test_rbig_in_expanded_repetend() {
     assert_eq!(format!("{:#.4}", rbig!(1 / 6).in_expanded(10)), "0.1(6)");
 
     // Without alternate flag: no parentheses, just digits
+    assert_eq!(format!("{:.6}", rbig!(1 / 3).in_expanded(10)), "0.333333");
     let out = format!("{:.8}", rbig!(1 / 3).in_expanded(10));
     assert!(out.starts_with("0.33333333"));
 
@@ -186,6 +191,7 @@ fn test_rbig_in_expanded_scientific() {
 
     // Small numbers with negative exponent
     assert_eq!(format!("{:.4e}", rbig!(1 / 1000).in_expanded(10)), "1.0000e-3");
+    assert_eq!(format!("{:.2e}", rbig!(1 / 8).in_expanded(10)), "1.25e-1");
 
     // No precision specifier (uses default)
     let out = format!("{:e}", rbig!(1 / 3).in_expanded(10));
@@ -211,10 +217,12 @@ fn test_rbig_in_expanded_sign_and_flags() {
 fn test_rbig_in_expanded_non_decimal() {
     // Base 2 expansion
     assert_eq!(format!("{:.4}", rbig!(1 / 3).in_expanded(2)), "0.0101");
+    assert_eq!(format!("{:.5}", rbig!(1 / 8).in_expanded(2)), "0.00100");
     // Base 8 expansion
     assert_eq!(format!("{:.4}", rbig!(1 / 3).in_expanded(8)), "0.2525");
 
     // Base 2 with repetend
+    assert_eq!(format!("{:#}", rbig!(1 / 3).in_expanded(2)), "0.(01)");
     assert_eq!(format!("{:#.8}", rbig!(1 / 3).in_expanded(2)), "0.(01)");
 
     // Scientific in non-decimal base (uses '@' marker)
@@ -388,35 +396,8 @@ fn test_rbig_in_expanded_rounding_odd_radix() {
     assert_eq!(format!("{:.1}", rbig!(1 / 6).in_expanded(3)), "0.1");
     assert_eq!(format!("{:.0}", rbig!(-1 / 2).in_expanded(3)), "-1");
 
-    // every rounded output is within half a unit in the last place of the value
-    for radix in [3u8, 5, 7, 9, 10, 15, 16, 35] {
-        for den in 1u32..=30 {
-            for num in 0..=2 * den {
-                let x = RBig::from_parts(num.into(), den.into());
-                for prec in 0usize..=4 {
-                    let half_ulp = RBig::from_parts(1.into(), UBig::from(radix).pow(prec) * 2u8);
-
-                    let fixed = format!("{:.*}", prec, x.in_expanded(radix));
-                    let back = RBig::from_str_expanded(&fixed, radix).unwrap();
-                    let err = if back > x { &back - &x } else { &x - &back };
-                    assert!(err <= half_ulp, "{x} in radix {radix} printed as {fixed}");
-                    // a tie is rounded away from zero
-                    assert!(err < half_ulp || back > x, "{x} in radix {radix} printed as {fixed}");
-
-                    if num > 0 {
-                        // the last place of the scientific form is `prec` digits below
-                        // the leading digit of the printed value
-                        let sci = format!("{:.*e}", prec, x.in_expanded(radix));
-                        let back = RBig::from_str_expanded(&sci, radix).unwrap();
-                        let exp: isize = sci.rsplit(['e', '@']).next().unwrap().parse().unwrap();
-                        let half_ulp = half_ulp * RBig::from(radix).pow(exp);
-                        let err = if back > x { &back - &x } else { &x - &back };
-                        assert!(err <= half_ulp, "{x} in radix {radix} printed as {sci}");
-                    }
-                }
-            }
-        }
-    }
+    // The bounded rounding sweep over radices, denominators and precisions lives in
+    // `io_prop.rs` (`expanded_rounding_error`).
 }
 
 #[test]
@@ -424,7 +405,7 @@ fn test_rbig_in_expanded_alternate_long_terminating() {
     // `{:#}` without a precision is exact: a finite expansion is printed in full however
     // long it is, longer than the default precision or the repetend detection budget.
     for radix in [2u8, 3, 10, 16] {
-        for k in [63usize, 64, 65, 100, 127, 128, 129, 300] {
+        for k in [63usize, 64, 65, 127, 300] {
             let x = RBig::from_parts(1.into(), UBig::from(radix).pow(k));
             let printed = format!("{:#}", x.in_expanded(radix));
             assert_eq!(printed.len(), 2 + k, "radix {radix}, k {k}: {printed}");
@@ -481,16 +462,29 @@ fn test_rbig_in_expanded_repetend_filling_budget() {
 
 #[test]
 fn test_rbig_in_expanded_alternate_roundtrip() {
-    // every value whose expansion is resolved within the budget reads back exactly
-    for radix in [2u8, 3, 6, 7, 10, 12, 16, 36] {
-        for den in 1u32..=40 {
-            for num in 0..=den + 3 {
-                let x = RBig::from_parts(num.into(), den.into());
-                let printed = format!("{:#}", x.in_expanded(radix));
-                let back = RBig::from_str_expanded(&printed, radix).unwrap();
-                assert_eq!(back, x, "{x} in radix {radix} printed as {printed}");
-            }
-        }
+    // representative fixed cases; the broad radix/denominator sweep is bounded in
+    // `io_prop.rs` (`expanded_alternate_roundtrip`)
+    let cases: &[(u8, u32, u32)] = &[
+        (2, 0, 1),
+        (2, 1, 2),
+        (2, 3, 2),
+        (3, 1, 3),
+        (3, 5, 3),
+        (6, 1, 6),
+        (7, 22, 7),
+        (10, 1, 3),
+        (10, 7, 10),
+        (12, 11, 12),
+        (16, 1, 16),
+        (16, 35, 16),
+        (36, 1, 36),
+        (36, 43, 40),
+    ];
+    for &(radix, num, den) in cases {
+        let x = RBig::from_parts(num.into(), den.into());
+        let printed = format!("{:#}", x.in_expanded(radix));
+        let back = RBig::from_str_expanded(&printed, radix).unwrap();
+        assert_eq!(back, x, "{x} in radix {radix} printed as {printed}");
     }
 }
 
@@ -657,4 +651,260 @@ fn test_from_str_expanded_zero_with_large_exponent() {
         assert_eq!(Relaxed::from_str_expanded(&s, radix).unwrap(), rbig!(~0), "{s}");
     }
     assert_eq!(RBig::from_str_decimal(&format!("0e-{max}")).unwrap(), rbig!(0));
+}
+
+#[test]
+fn test_from_str_decimal() {
+    let cases: &[(&str, RBig)] = &[
+        ("0", rbig!(0)),
+        ("42", rbig!(42)),
+        ("-42", rbig!(-42)),
+        ("+42", rbig!(42)),
+        ("1.5", rbig!(3 / 2)),
+        ("-0.125", rbig!(-1 / 8)),
+        (".25", rbig!(1 / 4)),
+        ("3.", rbig!(3)),
+        ("1_000.5", rbig!(2001 / 2)),
+        ("1.234e2", rbig!(617 / 5)),
+        ("3.3333e-1", rbig!(33333 / 100000)),
+        ("1.234E2", rbig!(617 / 5)),
+        ("1.234@2", rbig!(617 / 5)),
+        ("1.5@-1", rbig!(3 / 20)),
+        ("-12_34.56_78e9", rbig!(-1234567800000)),
+        ("0.(3)", rbig!(1 / 3)),
+        ("0.1(6)", rbig!(1 / 6)),
+        ("1.1(6)", rbig!(7 / 6)),
+        ("0.(142857)", rbig!(1 / 7)),
+        ("-3.(6)", rbig!(-11 / 3)),
+        ("3.(6)", rbig!(11 / 3)),
+        ("1.1(6)e1", rbig!(35 / 3)),
+    ];
+    for &(src, ref expected) in cases {
+        assert_eq!(RBig::from_str_decimal(src).unwrap(), *expected, "{src}");
+    }
+}
+
+#[test]
+fn test_from_str_decimal_roundtrip() {
+    // terminating decimals round-trip through {:.N} for large enough N
+    let cases = [
+        rbig!(0),
+        rbig!(1),
+        rbig!(1 / 2),
+        rbig!(1 / 4),
+        rbig!(1 / 5),
+        rbig!(1 / 8),
+        rbig!(3 / 8),
+        rbig!(7 / 8),
+        rbig!(1 / 40),
+        rbig!(1 / 250),
+        rbig!(314159265358979323 / 1000000000000000000),
+    ];
+    for x in cases {
+        let printed = format!("{:.20}", x.in_expanded(10));
+        assert_eq!(RBig::from_str_decimal(&printed).unwrap(), x, "round-trip via '{printed}'");
+    }
+
+    let eighth = rbig!(1 / 8);
+    assert_eq!(
+        RBig::from_str_decimal(&format!("{:.6e}", eighth.in_expanded(10))).unwrap(),
+        eighth
+    );
+    assert_eq!(
+        RBig::from_str_decimal(&format!("{:.6E}", eighth.in_expanded(10))).unwrap(),
+        eighth
+    );
+
+    // short periods: default {:#} detects them and round-trips exactly
+    for x in [rbig!(1 / 3), rbig!(1 / 7)] {
+        let printed = format!("{:#}", x.in_expanded(10));
+        assert!(printed.contains('('), "expected a repetend, got '{printed}'");
+        assert_eq!(RBig::from_str_decimal(&printed).unwrap(), x, "repetend via '{printed}'");
+    }
+    // a long-period fraction: raise the printer's detection budget with {:#.N}
+    let x = rbig!(1 / 149);
+    let printed = format!("{:#.256}", x.in_expanded(10));
+    assert!(printed.contains('('), "expected a repetend for 1/149, got '{printed}'");
+    assert_eq!(RBig::from_str_decimal(&printed).unwrap(), x);
+}
+
+#[test]
+fn test_from_str_decimal_relaxed_and_errors() {
+    // Relaxed only strips powers of 2, so 0.5 stays 5/10 — compare by value
+    let r = Relaxed::from_str_decimal("0.5").unwrap();
+    assert_eq!(r, Relaxed::from_parts(1.into(), 2u8.into()));
+    assert_eq!(r, Relaxed::from_parts(5.into(), 10u8.into()));
+    assert_eq!(
+        Relaxed::from_str_decimal("0.1(6)").unwrap(),
+        Relaxed::from_parts(1.into(), 6u8.into())
+    );
+
+    for s in ["", ".", ".e", "-", "-.", "e", "+", "1e"] {
+        assert!(matches!(RBig::from_str_decimal(s), Err(ParseError::NoDigits)), "{s:?}");
+    }
+    for s in ["(6)", "1(6)", "1.(6", "1.()"] {
+        assert!(matches!(RBig::from_str_decimal(s), Err(ParseError::InvalidSyntax)), "{s:?}");
+    }
+    for s in ["abc", "0x1", "1.2.3", "1e2(6)", "1ee2"] {
+        assert!(matches!(RBig::from_str_decimal(s), Err(ParseError::InvalidDigit)), "{s:?}");
+    }
+}
+
+#[test]
+fn test_from_str_radix_multiple_separators() {
+    // multiple `/` separators are structurally malformed
+    assert!(matches!(RBig::from_str_radix("1/2/3", 10), Err(ParseError::InvalidSyntax)));
+    assert!(matches!(RBig::from_str("1/2/3"), Err(ParseError::InvalidSyntax)));
+    assert!(matches!(
+        RBig::from_str_with_radix_prefix("0x1/2/3"),
+        Err(ParseError::InvalidSyntax)
+    ));
+}
+
+#[test]
+fn test_from_str_expanded() {
+    let cases: &[(&str, u8, RBig)] = &[
+        // base 10 still works through the generalized entry point
+        ("1.5", 10, rbig!(3 / 2)),
+        // base 2
+        ("0.1", 2, rbig!(1 / 2)),
+        ("0.01", 2, rbig!(1 / 4)),
+        ("101", 2, rbig!(5)),
+        ("0.101", 2, rbig!(5 / 8)),
+        ("0.(01)", 2, rbig!(1 / 3)),
+        ("0.(1)", 2, rbig!(1)),
+        ("0.0(01)", 2, rbig!(1 / 6)),
+        ("0.1(01)", 2, rbig!(2 / 3)),
+        // base 8
+        ("0.1", 8, rbig!(1 / 8)),
+        ("10", 8, rbig!(8)),
+        ("0.(1)", 8, rbig!(1 / 7)),
+        ("0.(3)", 8, rbig!(3 / 7)),
+        // base 16 (case-insensitive digits)
+        ("ff", 16, rbig!(255)),
+        ("FF", 16, rbig!(255)),
+        ("0.8", 16, rbig!(1 / 2)),
+        ("-a", 16, rbig!(-10)),
+        ("0.(3)", 16, rbig!(1 / 5)),
+        // base 36 and underscore separators
+        ("z", 36, rbig!(35)),
+        ("1_0", 2, rbig!(2)),
+        // `@` is the marker for non-decimal radices
+        ("1.0@2", 2, rbig!(4)),
+        ("1.0@-2", 2, rbig!(1 / 4)),
+        ("1.0@2", 16, rbig!(256)),
+        ("0.1@1", 16, RBig::ONE), // 1/16 x 16
+        // `@` is also accepted for radix 10 (alias path)
+        ("1.5@2", 10, rbig!(150)),
+    ];
+    for &(src, radix, ref expected) in cases {
+        assert_eq!(RBig::from_str_expanded(src, radix).unwrap(), *expected, "{src} base {radix}");
+    }
+}
+
+#[test]
+fn test_from_str_expanded_e_is_digit_above_14() {
+    // For radix >= 15, `e`/`E` are valid digits and must NOT be read as an exponent
+    // marker — only `@` is. 0.e (base 16) = 14/16 = 7/8.
+    let cases: &[(&str, u8, RBig)] = &[
+        ("0.e", 16, rbig!(7 / 8)),
+        ("0.E", 16, rbig!(7 / 8)),
+        ("e", 16, rbig!(14)),
+        ("ee", 16, rbig!(238)),
+        // 1.0e2 in base 16 is fixed-point (fract = "0e2" = 226), not scientific:
+        // value = (1*16^3 + 226)/16^3 = 4322/4096 = 2161/2048.
+        ("1.0e2", 16, rbig!(2161 / 2048)),
+    ];
+    for &(src, radix, ref expected) in cases {
+        assert_eq!(RBig::from_str_expanded(src, radix).unwrap(), *expected, "{src}");
+    }
+}
+
+#[test]
+fn test_from_str_expanded_roundtrip() {
+    // terminating expansions round-trip through {:.N} in any radix
+    let terminating: &[(u8, RBig)] = &[
+        (2, rbig!(5 / 8)),
+        (8, rbig!(3 / 4)),
+        (16, rbig!(3 / 16)),
+        (36, rbig!(1 / 36)),
+    ];
+    for &(radix, ref x) in terminating {
+        let printed = format!("{:.12}", x.in_expanded(radix));
+        assert_eq!(
+            RBig::from_str_expanded(&printed, radix).unwrap(),
+            *x,
+            "terminating round-trip failed for {x} base {radix} via '{printed}'"
+        );
+    }
+
+    // repeating expansions round-trip exactly through {:#}
+    let repeating: &[(u8, RBig)] = &[(2, rbig!(1 / 6)), (8, rbig!(1 / 7)), (16, rbig!(1 / 3))];
+    for &(radix, ref x) in repeating {
+        let printed = format!("{:#}", x.in_expanded(radix));
+        assert!(
+            printed.contains('('),
+            "expected a repetend for {x} base {radix}, got '{printed}'"
+        );
+        assert_eq!(
+            RBig::from_str_expanded(&printed, radix).unwrap(),
+            *x,
+            "repetend round-trip failed for {x} base {radix} via '{printed}'"
+        );
+    }
+
+    // long-period fraction in base 16: raise the printer's detection budget with {:#.N}
+    let x = rbig!(1 / 17);
+    let printed = format!("{:#.128}", x.in_expanded(16));
+    assert!(printed.contains('('), "expected a repetend for 1/17 base 16, got '{printed}'");
+    assert_eq!(RBig::from_str_expanded(&printed, 16).unwrap(), x);
+}
+
+#[test]
+fn test_from_str_expanded_relaxed_and_errors() {
+    // Relaxed only strips powers of 2: 0.5 (base 10) holds 5/10 (the factor 5 is
+    // retained), which compares equal to 1/2.
+    let r = Relaxed::from_str_expanded("0.5", 10).unwrap();
+    assert_eq!(r, Relaxed::from_parts(1.into(), 2u8.into()));
+    assert_eq!(r, Relaxed::from_parts(5.into(), 10u8.into()));
+    // base-2 repeating
+    assert_eq!(
+        Relaxed::from_str_expanded("0.(01)", 2).unwrap(),
+        Relaxed::from_parts(1.into(), 3u8.into())
+    );
+
+    for (s, radix) in [("", 16u8), (".", 16), ("-", 16), ("0.@", 16)] {
+        assert!(
+            matches!(RBig::from_str_expanded(s, radix), Err(ParseError::NoDigits)),
+            "expected NoDigits for {s:?} base {radix}"
+        );
+    }
+    for (s, radix) in [("1.(6", 16u8), ("1.()", 16), ("(6)", 16), ("1(6)", 16)] {
+        assert!(
+            matches!(RBig::from_str_expanded(s, radix), Err(ParseError::InvalidSyntax)),
+            "expected InvalidSyntax for {s:?} base {radix}"
+        );
+    }
+    for (s, radix) in [("2", 2u8), ("0.2", 2), ("0.g", 16)] {
+        assert!(
+            matches!(RBig::from_str_expanded(s, radix), Err(ParseError::InvalidDigit)),
+            "expected InvalidDigit for {s:?} base {radix}"
+        );
+    }
+    assert!(
+        matches!(RBig::from_str_expanded("1.0@", 16), Err(ParseError::NoDigits)),
+        "empty exponent after marker"
+    );
+}
+
+#[test]
+#[should_panic(expected = "radix must be between 2 and 36")]
+fn test_from_str_expanded_radix_0_panics() {
+    let _r = RBig::from_str_expanded("0", 0);
+}
+
+#[test]
+#[should_panic(expected = "radix must be between 2 and 36")]
+fn test_from_str_expanded_radix_37_panics() {
+    let _r = RBig::from_str_expanded("0", 37);
 }

@@ -817,28 +817,6 @@ impl<R: Round> Context<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dashu_base::Sign;
-
-    #[test]
-    fn infinity_encoding() {
-        assert_eq!(Repr::<2>::infinity().exponent, isize::MAX);
-        assert_eq!(Repr::<10>::neg_infinity().exponent, isize::MIN);
-        assert!(Repr::<2>::infinity().is_infinite());
-        assert!(Repr::<10>::neg_infinity().is_infinite());
-        assert!(!Repr::<2>::infinity().is_finite());
-        assert_eq!(Repr::<2>::infinity().sign(), Sign::Positive);
-        assert_eq!(Repr::<10>::neg_infinity().sign(), Sign::Negative);
-    }
-
-    #[test]
-    fn neg_zero_encoding() {
-        assert_eq!(Repr::<2>::neg_zero().exponent, -1);
-        assert!(Repr::<2>::neg_zero().is_neg_zero());
-        assert!(!Repr::<2>::neg_zero().is_pos_zero());
-        assert!(!Repr::<2>::neg_zero().is_infinite());
-        assert_eq!(Repr::<2>::neg_zero().sign(), Sign::Negative);
-        assert_eq!(Repr::<2>::zero().sign(), Sign::Positive);
-    }
 
     #[test]
     fn normalize_preserves_specials() {

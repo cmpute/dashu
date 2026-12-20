@@ -1,8 +1,11 @@
 use dashu_base::Approximation::*;
-use dashu_float::{round::Rounding::*, DBig, FBig};
-use dashu_int::Word;
+use dashu_base::Sign;
+use dashu_float::round::mode;
+use dashu_float::round::Rounding::*;
+use dashu_float::{Context, DBig, FBig, FpError, FpResult, Repr};
+use dashu_int::{IBig, Word};
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 #[rustfmt::skip::macros(fbig)]
@@ -478,4 +481,707 @@ fn test_pow_with_rounding() {
         test_powf_with_error::<_, HalfAway, 2>(&base, &exp, &target, &target.ulp());
         test_powf_with_error::<_, HalfEven, 2>(&base, &exp, &target, &target.ulp());
     }
+}
+
+// ---- regression tests moved from float/src/exp.rs ----
+
+#[test]
+fn test_exp_overflow_is_infinity() {
+    let ctx = Context::<mode::HalfEven>::new(53);
+    // exp(huge) overflows the isize exponent range -> Overflow at Context level.
+    // Need x large enough that floor(x/ln2) > isize::MAX, i.e. x > ~2^62.5.
+    let huge = Repr::new(IBig::from(1) << 63, 0);
+    assert_eq!(ctx.exp::<2>(&huge, None), Err(FpError::Overflow(Sign::Positive)));
+
+    // exp(huge −) is a positive value below the smallest representable -> Underflow at the
+    // Context layer; the directed endpoint is +0 under HalfEven (nearest), smallest-positive
+    // under Up.
+    let neg = Repr::new(-(IBig::from(1) << 63), 0);
+    assert_eq!(ctx.exp::<2>(&neg, None), Err(FpError::Underflow(Sign::Positive)));
+    assert!(ctx.unwrap_fp(ctx.exp::<2>(&neg, None)).repr().is_pos_zero(), "HalfEven -> +0");
+    let up = Context::<mode::Up>::new(53);
+    let up_val = up.unwrap_fp(up.exp::<2>(&neg, None));
+    assert_eq!(up_val.repr().significand(), &IBig::from(1), "Up -> smallest positive");
+    assert_eq!(up_val.repr().exponent(), isize::MIN);
+
+    // exp_m1(huge negative) -> -1 (a finite value, not an error)
+    let m1 = ctx.exp_m1::<2>(&neg, None).unwrap().value();
+    assert_eq!(m1, -FBig::<mode::HalfEven>::ONE);
+}
+
+// Directed rounding at the extreme-negative underflow: exp(x) for huge negative x is
+// a positive value below the smallest representable FBig; exp_m1(x) = exp(x) − 1 is just above
+// −1. The blanket +0 / Exact(−1) saturation was mode-blind — it returned +0 under Up and
+// Exact(−1) under Up for exp_m1, violating Up ≥ Down.
+#[test]
+fn test_exp_extreme_negative_directed() {
+    // x = -2^63, precision 1 (exactly representable).
+    let up = FBig::<mode::Up>::from_parts(-IBig::ONE, 63);
+    let down = FBig::<mode::Down>::from_parts(-IBig::ONE, 63);
+    assert_eq!(up.precision(), 1);
+
+    // exp(-2^63): Up → smallest positive (1 × 2^{isize::MIN}); Down → +0.
+    let up_exp = up.exp();
+    let down_exp = down.exp();
+    assert_eq!(up_exp.repr().significand(), &IBig::from(1));
+    assert_eq!(up_exp.repr().exponent(), isize::MIN);
+    assert!(down_exp.repr().is_pos_zero(), "Down exp(huge −) is +0");
+    assert!(up_exp > down_exp, "Up(exp) > Down(exp)");
+
+    // exp_m1(-2^63) ∈ (-1, -1/2): at precision 1, Up → -1/2 (next above -1); Down → -1.
+    let up_m1 = up
+        .context()
+        .exp_m1(up.repr(), None)
+        .expect("finite exp_m1 input");
+    let down_m1 = down
+        .context()
+        .exp_m1(down.repr(), None)
+        .expect("finite exp_m1 input");
+    let expected_up = FBig::<mode::Up>::from_parts(-IBig::ONE, -1); // -1/2
+    assert!(!matches!(up_m1, Exact(_)), "exp_m1(huge −) is inexact under Up");
+    assert!(!matches!(down_m1, Exact(_)), "exp_m1(huge −) is inexact under Down too");
+    assert_eq!(up_m1.value().repr(), expected_up.repr());
+    assert_eq!(down_m1.value(), -FBig::<mode::Down>::ONE);
+}
+
+// exp_m1 of a large negative x where the reduction quotient still fits isize (so the overflow
+// short-circuit doesn't fire) but exp(x) is below the result precision. The true value is
+// -1 + (sub-ulp residual), so directed/nearest rounding is fully determined; the directed
+// preimage being one-sided means Ziv cannot certify it, so it is short-circuited to the
+// mode-aware endpoint. Verifies the result matches the directed saturation at several
+// magnitudes/precisions (and that it does not regress to a many-retry Ziv loop).
+#[test]
+fn test_exp_m1_large_negative_directed_saturation() {
+    for &(e, p) in &[(50i32, 2usize), (50, 53), (100, 53), (1000, 53), (100, 128)] {
+        let up = FBig::<mode::Up, 2>::from_parts(IBig::from(-1), e as isize)
+            .with_precision(p)
+            .value()
+            .exp_m1();
+        let down = FBig::<mode::Down, 2>::from_parts(IBig::from(-1), e as isize)
+            .with_precision(p)
+            .value()
+            .exp_m1();
+        // Up -> next representable above -1 = -(2^p - 1) * 2^-p; Down -> -1.
+        let next_up_mag = (IBig::from(1) << p) - IBig::from(1);
+        let expected_up = FBig::<mode::Up, 2>::from_parts(-next_up_mag, -(p as isize));
+        assert_eq!(up.repr(), expected_up.repr(), "Up exp_m1(-2^{e}) p={p}");
+        assert_eq!(down.repr(), FBig::<mode::Down, 2>::NEG_ONE.repr(), "Down exp_m1(-2^{e}) p={p}");
+        // The endpoint must carry the input precision: a precision-0 result would make a
+        // downstream op panic via `assert_limited_precision(0)`.
+        assert_eq!(up.precision(), p, "Up exp_m1(-2^{e}) p={p} lost precision");
+        assert_eq!(down.precision(), p, "Down exp_m1(-2^{e}) p={p} lost precision");
+        assert!(up > down, "Up > Down for exp_m1(-2^{e}) p={p}");
+    }
+}
+
+// exp(huge −) saturates to +0 (or the smallest positive under Up/Away). The endpoint must
+// carry the input precision too — the precision-0 `FBig::ZERO` previously returned here
+// tripped `assert_limited_precision(0)` on a downstream op.
+#[test]
+fn test_exp_extreme_negative_endpoint_precision() {
+    for &(e, p) in &[(50i32, 53usize), (100, 53), (1000, 53), (100, 128)] {
+        let up = FBig::<mode::Up, 2>::from_parts(-IBig::ONE, e as isize)
+            .with_precision(p)
+            .value()
+            .exp();
+        let down = FBig::<mode::Down, 2>::from_parts(-IBig::ONE, e as isize)
+            .with_precision(p)
+            .value()
+            .exp();
+        assert_eq!(up.precision(), p, "Up exp(-2^{e}) p={p} lost precision");
+        assert_eq!(down.precision(), p, "Down exp(-2^{e}) p={p} lost precision");
+        // A downstream op must not panic on the saturated endpoint.
+        let _ = down.sqrt();
+        assert!(up > down, "Up > Down for exp(-2^{e}) p={p}");
+    }
+}
+
+// The exact results of the special cases carry the context's precision like every other
+// result. They used to be the precision-0 constants `FBig::ONE`/`FBig::ZERO`, so a
+// transcendental function on them panicked for want of a precision.
+#[test]
+fn test_exact_shortcuts_keep_precision() {
+    let ctx = Context::<mode::HalfEven>::new(53);
+    let one = Repr::<2>::new(1.into(), 0);
+    let two = Repr::<2>::new(2.into(), 0);
+    let neg_one = Repr::<2>::new((-1).into(), 0);
+    let neg_zero = Repr::<2>::neg_zero();
+    let check =
+        |name: &str, result: FpResult<FBig<mode::HalfEven, 2>>, is: fn(&Repr<2>) -> bool| {
+            let result = result.unwrap();
+            assert!(matches!(result, Exact(_)), "{name} should be exact");
+            let result = result.value();
+            assert!(is(result.repr()), "{name}: got {:?}", result.repr());
+            assert_eq!(result.precision(), 53, "{name} lost the context precision");
+        };
+    check("(-1)^0", ctx.powi::<2>(&neg_one, 0.into()), |r| r.is_one());
+    check("(-1)^(-0)", ctx.powf::<2>(&neg_one, &neg_zero, None), |r| r.is_one());
+    check("1^(-1)", ctx.powf::<2>(&one, &neg_one, None), |r| r.is_one());
+    check("(-0)^2", ctx.powf::<2>(&neg_zero, &two, None), |r| r.is_pos_zero());
+    check("exp(-0)", ctx.exp::<2>(&neg_zero, None), |r| r.is_one());
+    check("exp_m1(+0)", ctx.exp_m1::<2>(&Repr::<2>::zero(), None), |r| r.is_pos_zero());
+    check("exp_m1(-0)", ctx.exp_m1::<2>(&neg_zero, None), |r| r.is_neg_zero());
+    check("exp_m1(-inf)", ctx.exp_m1::<2>(&Repr::<2>::neg_infinity(), None), |r| {
+        r == &Repr::<2>::neg_one()
+    });
+
+    // with an unlimited precision, the exact results keep it
+    let unlimited = Context::<mode::HalfEven>::new(0);
+    assert_eq!(
+        unlimited
+            .powi::<2>(&neg_one, 0.into())
+            .unwrap()
+            .value()
+            .precision(),
+        0
+    );
+    assert_eq!(
+        unlimited
+            .exp::<2>(&neg_zero, None)
+            .unwrap()
+            .value()
+            .precision(),
+        0
+    );
+    assert_eq!(
+        unlimited
+            .exp_m1::<2>(&Repr::<2>::neg_infinity(), None)
+            .unwrap()
+            .value()
+            .precision(),
+        0
+    );
+}
+
+// Directed underflow through `powi`/`powf` must match `exp` (pow(x,y) = exp(y·ln x)) so the
+// `Up ≥ Down` invariant holds across them. Previously `pow` saturated to signed zero under
+// every mode, so `Up(pow(10, huge−))` was `+0` while `Up(exp(huge−·ln 10))` was the smallest
+// positive — the two disagreed on the same mathematical value.
+#[test]
+fn test_pow_directed_underflow() {
+    let p = 53;
+    // |exp| · log2(10) > isize::MAX ⇒ the result exponent falls below isize::MIN (underflow).
+    let huge_neg = IBig::from(-9_000_000_000_000_000_000_i64);
+
+    // powi(10, huge−): positive tiny result. Up → smallest positive, Down/Zero → +0.
+    let up = FBig::<mode::Up, 2>::from_parts(IBig::from(10), 0)
+        .with_precision(p)
+        .value()
+        .powi(huge_neg.clone());
+    let down = FBig::<mode::Down, 2>::from_parts(IBig::from(10), 0)
+        .with_precision(p)
+        .value()
+        .powi(huge_neg.clone());
+    let zero = FBig::<mode::Zero, 2>::from_parts(IBig::from(10), 0)
+        .with_precision(p)
+        .value()
+        .powi(huge_neg.clone());
+    assert_eq!(up.repr().significand(), &IBig::from(1));
+    assert_eq!(up.repr().exponent(), isize::MIN);
+    assert!(down.repr().is_pos_zero());
+    assert!(zero.repr().is_pos_zero());
+    assert!(up > down);
+
+    // powi(-10, huge odd −): negative tiny result. Up → -0, Down → smallest negative.
+    let odd = IBig::from(-9_000_000_000_000_000_001_i64);
+    let nup = FBig::<mode::Up, 2>::from_parts(IBig::from(-10), 0)
+        .with_precision(p)
+        .value()
+        .powi(odd.clone());
+    let ndown = FBig::<mode::Down, 2>::from_parts(IBig::from(-10), 0)
+        .with_precision(p)
+        .value()
+        .powi(odd.clone());
+    assert!(nup.repr().is_neg_zero());
+    assert!(ndown.repr().sign() == Sign::Negative && ndown.repr().exponent() == isize::MIN);
+    assert!(nup > ndown);
+
+    // powf(2, y) with |y| > isize::MAX underflows and agrees with exp(y·ln 2).
+    let ymag = IBig::from(-10_000_000_000_000_000_000_i128);
+    let y_up = FBig::<mode::Up, 2>::from_parts(ymag.clone(), 0)
+        .with_precision(p)
+        .value();
+    let y_down = FBig::<mode::Down, 2>::from_parts(ymag.clone(), 0)
+        .with_precision(p)
+        .value();
+    let pf_up = FBig::<mode::Up, 2>::from_parts(IBig::from(2), 0)
+        .with_precision(p)
+        .value()
+        .powf(&y_up);
+    let pf_down = FBig::<mode::Down, 2>::from_parts(IBig::from(2), 0)
+        .with_precision(p)
+        .value()
+        .powf(&y_down);
+    assert_eq!(pf_up.repr().significand(), &IBig::from(1));
+    assert_eq!(pf_up.repr().exponent(), isize::MIN);
+    assert!(pf_down.repr().is_pos_zero());
+    // Same value as exp(y·ln 2) under the same mode.
+    let ln2 = FBig::<mode::Up, 2>::from_parts(IBig::from(2), 0)
+        .with_precision(p)
+        .value()
+        .ln();
+    let exp_up = (&y_up * &ln2)
+        .with_precision(p)
+        .value()
+        .with_rounding::<mode::Up>()
+        .exp();
+    assert_eq!(exp_up.repr(), pf_up.repr(), "powf and exp disagree on directed underflow");
+}
+
+// Directed overflow through `exp`/`powi`: outward modes reach ±∞, inward modes (toward-zero,
+// opposite-infinity) saturate to the largest finite `(Bᵖ−1) × B^{isize::MAX}` — the all-ones
+// significand at the output precision, mirroring MPFR's `mpfr_setmax`. (Hyperbolic `sinh`/`cosh`
+// overflow under nearest is unchanged — still ±∞.)
+#[test]
+fn test_directed_overflow() {
+    let p = 53usize;
+    let max_sig = (IBig::ONE << p) - IBig::ONE;
+
+    // exp(2^63): overflows. Up -> +∞, Zero/Down -> largest finite.
+    let huge = FBig::<mode::HalfEven, 2>::from_parts(IBig::ONE << 63, 0)
+        .with_precision(p)
+        .value();
+    let up = huge.clone().with_rounding::<mode::Up>().exp();
+    let zero = huge.clone().with_rounding::<mode::Zero>().exp();
+    let down = huge.clone().with_rounding::<mode::Down>().exp();
+    assert!(up.repr().is_infinite() && up.repr().sign() == Sign::Positive, "Up -> +∞");
+    assert_eq!(zero.repr().significand(), &max_sig, "Zero -> largest finite significand");
+    assert_eq!(zero.repr().exponent(), isize::MAX, "Zero -> largest finite exponent");
+    assert_eq!(down.repr().significand(), &max_sig, "Down -> largest finite");
+    assert_eq!(down.repr().exponent(), isize::MAX);
+    assert!(up > zero, "Up(+∞) > largest finite");
+
+    // powi(-2, huge odd): negative overflow. Down -> -∞, Up -> largest finite negative.
+    let odd = IBig::from(10_000_000_000_000_000_001_i128);
+    let n_up = FBig::<mode::Up, 2>::from_parts(IBig::from(-2), 0)
+        .with_precision(p)
+        .value()
+        .powi(odd.clone());
+    let n_down = FBig::<mode::Down, 2>::from_parts(IBig::from(-2), 0)
+        .with_precision(p)
+        .value()
+        .powi(odd.clone());
+    assert!(
+        n_down.repr().is_infinite() && n_down.repr().sign() == Sign::Negative,
+        "Down -> -∞"
+    );
+    assert_eq!(
+        n_up.repr().significand(),
+        &(-max_sig.clone()),
+        "Up -> largest finite negative significand"
+    );
+    assert_eq!(n_up.repr().exponent(), isize::MAX);
+    assert_eq!(n_up.repr().sign(), Sign::Negative);
+}
+
+// Overflow at unlimited precision panics: the largest finite is undefined (no precision cap),
+// so the directed endpoint can't be formed. Reached via `powi` with a positive exponent, which
+// skips the limited-precision assertion and lets the overflow reach `unwrap_fp`.
+#[test]
+#[should_panic(expected = "precision cannot be 0")]
+fn test_overflow_at_unlimited_precision_panics() {
+    let base = FBig::<mode::Zero, 2>::from_repr(Repr::<2>::new(IBig::from(2), 0), Context::new(0));
+    let _ = base.powi(IBig::from(10_000_000_000_000_000_000_i128));
+}
+
+// Exponents past `i64` (bit length > `MAX_POWI_CHAIN_BITS`) can't use the squaring chain: for a
+// base near 1 the magnitude overflows the finite range mid-computation, and the chain's growing
+// working precision exhausts memory. The `exp(y·ln x)` fallback computes these without scaling
+// the working precision with the exponent's bit length, returning the correct directed endpoint.
+#[test]
+fn test_powi_huge_exponent_fallback() {
+    let p = 53usize;
+    let max_sig = (IBig::ONE << p) - IBig::ONE;
+    // base = 1 + 2^-52 (just above 1); exponent 2^200 has bit length 201.
+    let near1 = 0x3ff0_0000_0000_0001u64;
+    let huge_pos = IBig::ONE << 200usize;
+    let huge_neg = -(IBig::ONE << 200usize);
+
+    // positive base, positive huge exp -> positive overflow. Up -> +∞, Down -> largest finite.
+    let up = FBig::<mode::Up, 2>::try_from(f64::from_bits(near1))
+        .unwrap()
+        .with_precision(p)
+        .value()
+        .powi(huge_pos.clone());
+    let down = FBig::<mode::Down, 2>::try_from(f64::from_bits(near1))
+        .unwrap()
+        .with_precision(p)
+        .value()
+        .powi(huge_pos.clone());
+    let he = FBig::<mode::HalfEven, 2>::try_from(f64::from_bits(near1))
+        .unwrap()
+        .with_precision(p)
+        .value()
+        .powi(huge_pos.clone());
+    assert!(up.repr().is_infinite() && up.repr().sign() == Sign::Positive, "Up -> +∞");
+    assert_eq!(down.repr().significand(), &max_sig, "Down -> largest finite");
+    assert_eq!(down.repr().exponent(), isize::MAX);
+    assert!(he.repr().is_infinite() && he.repr().sign() == Sign::Positive, "nearest -> +∞");
+    assert!(up > down);
+
+    // positive base, negative huge exp -> underflow. Up -> smallest positive, Down -> +0.
+    let u_up = FBig::<mode::Up, 2>::try_from(f64::from_bits(near1))
+        .unwrap()
+        .with_precision(p)
+        .value()
+        .powi(huge_neg.clone());
+    let u_down = FBig::<mode::Down, 2>::try_from(f64::from_bits(near1))
+        .unwrap()
+        .with_precision(p)
+        .value()
+        .powi(huge_neg.clone());
+    assert_eq!(u_up.repr().significand(), &IBig::from(1));
+    assert_eq!(u_up.repr().exponent(), isize::MIN);
+    assert!(u_down.repr().is_pos_zero());
+    assert!(u_up > u_down);
+
+    // negative base near -1, huge exponent: sign follows the exponent's parity. The magnitude
+    // overflows, so nearest reaches ±∞ with the parity sign.
+    let neg_near1 = 0xbff0_0000_0000_0001u64;
+    let even = huge_pos.clone();
+    let odd = (IBig::ONE << 200usize) + IBig::ONE;
+    let he_even = FBig::<mode::HalfEven, 2>::try_from(f64::from_bits(neg_near1))
+        .unwrap()
+        .with_precision(p)
+        .value()
+        .powi(even);
+    let he_odd = FBig::<mode::HalfEven, 2>::try_from(f64::from_bits(neg_near1))
+        .unwrap()
+        .with_precision(p)
+        .value()
+        .powi(odd.clone());
+    assert!(
+        he_even.repr().is_infinite() && he_even.repr().sign() == Sign::Positive,
+        "even exponent -> +∞"
+    );
+    assert!(
+        he_odd.repr().is_infinite() && he_odd.repr().sign() == Sign::Negative,
+        "odd exponent -> -∞"
+    );
+    // Down of a negative overflow rounds toward -∞.
+    let down_odd = FBig::<mode::Down, 2>::try_from(f64::from_bits(neg_near1))
+        .unwrap()
+        .with_precision(p)
+        .value()
+        .powi(odd);
+    assert!(
+        down_odd.repr().is_infinite() && down_odd.repr().sign() == Sign::Negative,
+        "Down(negative overflow) -> -∞"
+    );
+}
+
+// Directed `powi` on a tiny base with a large negative exponent: base ≈ -3.6e-5, exponent
+// -2^31. The result (≈2^3.17e10) is representable on 64-bit `isize` (MAX ≈ 9.2e18), so this
+// exercises the squaring chain (bit length 32 ≤ MAX_POWI_CHAIN_BITS) and must return a finite
+// value promptly — a regression guard for the chain path. On 32-bit `isize` (MAX ≈ 2.1e9) the
+// same result overflows and is short-circuited by the range guard, so the guard is 64-bit-only.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn test_powi_reproducer_small_base_representable() {
+    let base_bits = 0xbf02e3ff24ffff1fu64;
+    let exp = IBig::from(-(1i64 << 31));
+    for p in [20usize, 50, 100, 500] {
+        let v = FBig::<mode::HalfEven, 2>::try_from(f64::from_bits(base_bits))
+            .unwrap()
+            .with_precision(p)
+            .value()
+            .powi(exp.clone());
+        assert!(!v.repr().is_infinite(), "finite at p={p}");
+        assert_eq!(v.repr().sign(), Sign::Positive, "even exponent -> positive at p={p}");
+        // magnitude ≈ 2^3.17e10, far from 1 — the chain computed the huge representable value.
+        assert!(v.repr().exponent() > 1_000_000_000, "huge magnitude at p={p}");
+    }
+}
+
+// `powi(2, exp)` for `exp` just below `isize::MAX`: the result `2^exp` is representable (its
+// exponent is `exp ≤ isize::MAX`), so the range guard correctly does not short-circuit it and
+// the squaring chain computes it. The Ziv containment test then compares Reprs at that extreme
+// magnitude — `repr_cmp_same_base` used to do `exponent + digits` in plain `isize`, which
+// overflows near the ceiling and aborted (the raw-backend `backend_float_extremes` crash).
+#[test]
+fn test_powi_power_of_two_near_ceiling() {
+    for offset in [1isize, 2, 60, 100, 1000] {
+        let exp = IBig::from(isize::MAX - offset);
+        let up = FBig::<mode::Up, 2>::from_parts(IBig::ONE, 1)
+            .with_precision(53)
+            .value()
+            .powi(exp.clone());
+        let down = FBig::<mode::Down, 2>::from_parts(IBig::ONE, 1)
+            .with_precision(53)
+            .value()
+            .powi(exp.clone());
+        // 2^exp is an exact power of two: significand 1 at exponent exp, identical under Up/Down.
+        assert!(!up.repr().is_infinite(), "finite for offset {offset}");
+        assert_eq!(up.repr().significand(), &IBig::from(1), "sig 1 for offset {offset}");
+        assert_eq!(up.repr().exponent(), isize::MAX - offset, "exponent for offset {offset}");
+        assert_eq!(down.repr().exponent(), isize::MAX - offset);
+        assert!(!up.repr().is_infinite() && !down.repr().is_infinite());
+    }
+
+    // Symmetric floor: `powi(2, -exp)` for `exp` just below `isize::MAX` gives `2^-exp`, whose
+    // exponent sits just above `isize::MIN`. The containment test compares Reprs there too — the
+    // saturating `cmp` shortcuts cover the floor as well as the ceiling (this is the negative-
+    // exponent half of the range-handling TODO).
+    for offset in [1isize, 2, 60, 100, 1000] {
+        let exp = IBig::from(-(isize::MAX - offset));
+        let up = FBig::<mode::Up, 2>::from_parts(IBig::ONE, 1)
+            .with_precision(53)
+            .value()
+            .powi(exp.clone());
+        let down = FBig::<mode::Down, 2>::from_parts(IBig::ONE, 1)
+            .with_precision(53)
+            .value()
+            .powi(exp);
+        assert!(!up.repr().is_infinite(), "finite for floor offset {offset}");
+        assert_eq!(up.repr().significand(), &IBig::from(1), "sig 1 for floor offset {offset}");
+        assert_eq!(up.repr().exponent(), -(isize::MAX - offset));
+        assert!(!down.repr().is_infinite());
+    }
+}
+
+// `powi(2, isize::MAX)`: the result `2^isize::MAX` normalizes to significand 1 at the `+inf`
+// sentinel exponent, so it is genuine overflow. This used to panic — the squaring chain absorbed
+// the overflow into an infinity and the Ziv closure then choked on `res.ulp()` of an infinity.
+// Now the chain propagates the range error and `powi` returns the directed endpoint for every
+// mode. `isize::MAX` is the sentinel on both pointer widths, so this test is arch-independent.
+#[test]
+fn test_powi_exact_ceiling_overflow_directed() {
+    let max_sig = |p: usize| (IBig::ONE << p) - IBig::ONE;
+    let exp = IBig::from(isize::MAX);
+    for p in [20usize, 50, 100, 500] {
+        // Context layer: genuine overflow, positive sign.
+        let ctx = Context::<mode::HalfEven>::new(p);
+        let base = Repr::<2>::new(IBig::from(2), 0);
+        assert_eq!(
+            ctx.powi::<2>(&base, exp.clone()),
+            Err(FpError::Overflow(Sign::Positive)),
+            "Overflow at p={p}"
+        );
+
+        // Convenience layer: directed endpoints (outward → +∞, inward → largest finite).
+        let he = FBig::<mode::HalfEven, 2>::from_parts(IBig::ONE, 1)
+            .with_precision(p)
+            .value()
+            .powi(exp.clone());
+        let up = FBig::<mode::Up, 2>::from_parts(IBig::ONE, 1)
+            .with_precision(p)
+            .value()
+            .powi(exp.clone());
+        let down = FBig::<mode::Down, 2>::from_parts(IBig::ONE, 1)
+            .with_precision(p)
+            .value()
+            .powi(exp.clone());
+        let zero = FBig::<mode::Zero, 2>::from_parts(IBig::ONE, 1)
+            .with_precision(p)
+            .value()
+            .powi(exp.clone());
+        assert!(
+            he.repr().is_infinite() && he.repr().sign() == Sign::Positive,
+            "HalfEven -> +∞ at p={p}"
+        );
+        assert!(
+            up.repr().is_infinite() && up.repr().sign() == Sign::Positive,
+            "Up -> +∞ at p={p}"
+        );
+        assert_eq!(down.repr().significand(), &max_sig(p), "Down -> largest finite at p={p}");
+        assert_eq!(down.repr().exponent(), isize::MAX, "Down exponent at p={p}");
+        assert_eq!(zero.repr().significand(), &max_sig(p), "Zero -> largest finite at p={p}");
+        assert!(up > down, "Up >= Down at p={p}");
+    }
+}
+
+// Underflow propagation through the chain: a tiny base `2^(isize::MIN/2)` squared reaches the
+// `-inf` sentinel exponent (`isize::MIN`) on the first squaring, so the chain underflows and
+// `powi` routes it to the directed endpoint instead of panicking. (Note `powi(2, -isize::MAX)` is
+// *not* underflow — `2^-isize::MAX` sits at exponent `isize::MIN+1`, still representable — so this
+// case uses a base whose square genuinely crosses the floor.) `isize::MIN/2` scales with the
+// pointer width, keeping the test arch-independent.
+#[test]
+fn test_powi_chain_underflow_propagates() {
+    let half_floor = isize::MIN / 2;
+    let ctx = Context::<mode::HalfEven>::new(53);
+    let tiny = Repr::<2>::new(IBig::ONE, half_floor);
+    assert_eq!(
+        ctx.powi::<2>(&tiny, IBig::from(2)),
+        Err(FpError::Underflow(Sign::Positive)),
+        "base^2 underflows to the floor sentinel"
+    );
+
+    // Convenience layer: directed endpoints (outward → smallest positive, inward/nearest → +0).
+    let he = FBig::<mode::HalfEven, 2>::from_parts(IBig::ONE, half_floor)
+        .with_precision(53)
+        .value()
+        .powi(IBig::from(2));
+    let up = FBig::<mode::Up, 2>::from_parts(IBig::ONE, half_floor)
+        .with_precision(53)
+        .value()
+        .powi(IBig::from(2));
+    let down = FBig::<mode::Down, 2>::from_parts(IBig::ONE, half_floor)
+        .with_precision(53)
+        .value()
+        .powi(IBig::from(2));
+    assert!(he.repr().is_pos_zero(), "HalfEven -> +0");
+    assert_eq!(up.repr().significand(), &IBig::from(1), "Up -> smallest positive");
+    assert_eq!(up.repr().exponent(), isize::MIN, "Up exponent");
+    assert!(down.repr().is_pos_zero(), "Down -> +0");
+    assert!(up > down, "Up >= Down");
+}
+
+// Significand != 1 and negative-base sign handling at the ceiling: the magnitude overflows just
+// the same and must propagate (not panic), with the overflow sign following base sign × parity.
+#[test]
+fn test_powi_significand_nonunit_ceiling() {
+    let ctx = Context::<mode::HalfEven>::new(53);
+    // base 3: 3^isize::MAX overflows with a positive sign.
+    let base3 = Repr::<2>::new(IBig::from(3), 0);
+    assert_eq!(
+        ctx.powi::<2>(&base3, IBig::from(isize::MAX)),
+        Err(FpError::Overflow(Sign::Positive)),
+        "3^MAX overflows positive"
+    );
+    // base -2, odd exponent isize::MAX: (-2)^odd is negative -> Overflow(Negative).
+    let neg2 = Repr::<2>::new(IBig::from(-2), 0);
+    assert_eq!(
+        ctx.powi::<2>(&neg2, IBig::from(isize::MAX)),
+        Err(FpError::Overflow(Sign::Negative)),
+        "(-2)^MAX overflows negative"
+    );
+}
+
+// Regression guard: a negative base with an *even* exponent just below the ceiling is
+// representable (positive, magnitude 2^(isize::MAX-1)) and must still compute to a finite value
+// — the overflow propagation must not over-broaden and treat near-ceiling representable results
+// as overflow. `isize::MAX - 1` is even on both 32- and 64-bit.
+#[test]
+fn test_powi_negative_base_even_exp_near_ceiling() {
+    let exp = IBig::from(isize::MAX - 1);
+    for p in [20usize, 50, 100, 500] {
+        let v = FBig::<mode::HalfEven, 2>::try_from(-2.0f64)
+            .unwrap()
+            .with_precision(p)
+            .value()
+            .powi(exp.clone());
+        assert!(!v.repr().is_infinite(), "finite at p={p}");
+        assert_eq!(v.repr().sign(), Sign::Positive, "even exponent -> positive at p={p}");
+        assert_eq!(v.repr().significand(), &IBig::from(1), "sig 1 at p={p}");
+        assert_eq!(v.repr().exponent(), isize::MAX - 1, "exponent at p={p}");
+    }
+}
+
+// A sharp OOM regression needs an exponent gap large enough that 2^gap exceeds any
+// memory (gap ≳ 1e11), yet with floor(x/ln2) still fitting isize so the overflow
+// branch is not taken. That window only exists where isize is 64-bit: on 32-bit,
+// isize tops out at ~2.1e9 — below any OOM-inducing gap — so the overflow branch
+// always intervenes first. The fix itself (log2_bounds in round_fract) is
+// arch-independent; only this dedicated sharp test is 64-bit-only.
+#[test]
+fn test_exact_results_on_unlimited_precision() {
+    // Regression test: values carrying precision 0 (unlimited) — produced by
+    // `try_from(0.0)` and the `FBig::ONE`/`ZERO` constants — must still compute
+    // their exact-result special cases instead of panicking in
+    // assert_limited_precision before reaching the shortcut.
+    type F = FBig<mode::HalfEven, 2>;
+
+    let zero = F::try_from(0.0_f64).unwrap();
+    assert_eq!(zero.exp(), F::ONE);
+    assert_eq!(zero.exp_m1(), F::ZERO);
+    assert_eq!(zero.sqrt(), F::ZERO);
+    assert_eq!(zero.ln_1p(), F::ZERO);
+
+    // -0.0 preserves its sign through exp_m1 and sqrt.
+    let neg_zero = F::try_from(-0.0_f64).unwrap();
+    assert!(neg_zero.exp_m1().repr().is_neg_zero());
+    assert!(neg_zero.sqrt().repr().is_neg_zero());
+
+    // FBig::ONE carries unlimited precision; ln(1) = 0 is exact.
+    assert_eq!(F::ONE.ln(), F::ZERO);
+}
+
+#[test]
+fn test_zero_base_negative_exponent_is_exact_infinity() {
+    // powi(±0, n) and powf(±0, y) with a negative exponent are divisions by zero. Like every
+    // result that is infinite by mathematics, their infinity is `Exact`: `Inexact` is for a
+    // finite result that overflows.
+    let ctx = Context::<mode::HalfEven>::new(9);
+    let flag = |r: FpResult<FBig<mode::HalfEven, 2>>| r.map(|r| r.map(FBig::into_repr));
+    let (pos, neg) = (Repr::<2>::zero(), Repr::<2>::neg_zero());
+    let (inf, ninf) = (Repr::<2>::infinity(), Repr::<2>::neg_infinity());
+    // (-0)^(-odd) = -inf; an even exponent makes the sign positive
+    assert_eq!(flag(ctx.powi(&pos, IBig::from(-1))), Ok(Exact(inf.clone())));
+    assert_eq!(flag(ctx.powi(&pos, IBig::from(-3))), Ok(Exact(inf.clone())));
+    assert_eq!(flag(ctx.powi(&neg, IBig::from(-1))), Ok(Exact(ninf.clone())));
+    assert_eq!(flag(ctx.powi(&neg, IBig::from(-3))), Ok(Exact(ninf.clone())));
+    assert_eq!(flag(ctx.powi(&neg, IBig::from(-2))), Ok(Exact(inf.clone())));
+    // powf returns the positive result on a zero base
+    let (third, half) = (Repr::new(IBig::from(-3), -1), Repr::new(IBig::from(-1), 1));
+    assert_eq!(flag(ctx.powf(&pos, &third, None)), Ok(Exact(inf.clone())));
+    assert_eq!(flag(ctx.powf(&pos, &half, None)), Ok(Exact(inf.clone())));
+    assert_eq!(flag(ctx.powf(&neg, &third, None)), Ok(Exact(inf.clone())));
+    assert_eq!(flag(ctx.powf(&neg, &half, None)), Ok(Exact(inf)));
+}
+
+#[test]
+fn test_powf_zero_base() {
+    use dashu_float::DBig;
+    // powf with a float exponent returns the *positive* result on a zero base
+    // (matching the common float-pow convention); use powi for the signed result.
+    let ctx = Context::<mode::HalfEven>::new(53);
+    // powf(-0, 2.0) = +0 (NOT -0)
+    let r = ctx
+        .powf::<2>(&Repr::<2>::neg_zero(), &Repr::new(2.into(), 0), None)
+        .unwrap()
+        .value();
+    assert!(r.repr().is_pos_zero(), "expected +0");
+    assert!(!r.repr().is_neg_zero(), "powf(-0, x) should be +0, not -0");
+    // powf(0, -1) = +inf
+    let r = ctx
+        .powf::<2>(&Repr::<2>::zero(), &Repr::new((-1i32).into(), 0), None)
+        .unwrap()
+        .value();
+    assert!(r.repr().is_infinite());
+    assert_eq!(r.repr().sign(), Sign::Positive);
+    // powi(-0, 3) = -0 (the sign-correct, integer-exponent variant)
+    let r = ctx
+        .powi::<2>(&Repr::<2>::neg_zero(), 3.into())
+        .unwrap()
+        .value();
+    assert!(r.repr().is_neg_zero());
+    let _ = DBig::ZERO;
+}
+
+#[test]
+fn test_powf_integer_exponent() {
+    use dashu_float::DBig;
+    let ctx = Context::<mode::HalfEven>::new(53);
+    // integer-valued float exponent delegates to powi and supports a negative base (its sign
+    // is fixed by the exponent's parity): (-5)^3 = -125.
+    let neg_base = &Repr::<2>::new((-5).into(), 0);
+    let exp3 = &Repr::<2>::new(3.into(), 0);
+    let via_powf = ctx.powf::<2>(neg_base, exp3, None).unwrap().value();
+    let via_powi = ctx.powi::<2>(neg_base, 3.into()).unwrap().value();
+    assert_eq!(via_powf.repr(), via_powi.repr());
+    assert_eq!(via_powf.repr().sign(), Sign::Negative);
+
+    // a non-integer exponent on a negative base is out of domain (no real value)
+    let exp_half = &Repr::<2>::new(5.into(), -1); // 2.5
+    assert_eq!(ctx.powf::<2>(neg_base, exp_half, None), Err(FpError::OutOfDomain));
+
+    // positive base, integer exponent: also routes through powi
+    let pos_base = &Repr::<2>::new(3.into(), 0);
+    let exp4 = &Repr::<2>::new(4.into(), 0);
+    let r = ctx.powf::<2>(pos_base, exp4, None).unwrap().value();
+    assert_eq!(r.repr(), ctx.powi::<2>(pos_base, 4.into()).unwrap().value().repr());
+    let _ = DBig::ZERO;
+}
+
+// Fixed generic-base (base 3) exp anchor: exp_3(1) = e rounded to 30 ternary digits
+// under HalfEven (the ternary digits `220110112122110201101222210201` * 3^-29).
+#[test]
+fn test_exp_generic_base_fixed_anchor() {
+    use dashu_float::round::mode::HalfEven;
+    let ctx = Context::<HalfEven>::new(30);
+    let x = Repr::<3>::new(IBig::from(1), 0);
+    let got = ctx.exp::<3>(&x, None).unwrap().value();
+    let sig = IBig::from_str_radix("220110112122110201101222210201", 3).unwrap();
+    assert_eq!(got.repr(), &Repr::<3>::new(sig, -29));
 }

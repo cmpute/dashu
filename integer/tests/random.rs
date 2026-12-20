@@ -1,7 +1,7 @@
 use dashu_int::{fast_div::ConstDivisor, ops::DivRem, rand::UniformBits, IBig, UBig};
 use rand_v08::{distributions::uniform::Uniform, prelude::*};
 
-mod helper_macros;
+mod helpers;
 
 // Keep routine coverage bounded even when force_bits changes Word but not usize.
 // The 100,000- and 1,000,000-bit campaigns live in fuzz/tests/integer_stress.rs.

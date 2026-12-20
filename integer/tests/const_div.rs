@@ -1,7 +1,7 @@
 use dashu_base::{DivRem, DivRemAssign, Sign::Negative};
 use dashu_int::fast_div::ConstDivisor;
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_value() {
@@ -264,4 +264,47 @@ fn test_const_div_short_block_at_transform_boundary() {
         assert_eq!(q, &y - 1u8);
         assert_eq!(r, &d - y);
     }
+}
+
+/// `DivExact` / `DivExactAssign` with a `ConstDivisor` precompute: exact quotients agree with
+/// `div_rem`, non-divisible cases return `None` (leaving the dividend unchanged for the
+/// in-place form).
+#[test]
+fn test_div_exact_with_const_divisor() {
+    use dashu_base::{DivExact, DivExactAssign};
+    use dashu_int::UBig;
+
+    for d in [
+        UBig::from(1001u32),      // single word
+        (UBig::ONE << 64) + 3u8,  // double word on 64-bit
+        UBig::from(10u8).pow(50), // multi word
+    ] {
+        let pre = ConstDivisor::new(d.clone());
+        for i in 1..5usize {
+            let n = d.clone().pow(i) * 7u8;
+            let (q, r) = (&n).div_rem(&d);
+            assert!(r.is_zero(), "d={d:?} i={i}");
+            assert_eq!(n.clone().div_exact(d.clone(), &pre), Some(q.clone()), "d={d:?} i={i}");
+
+            // in-place form, exact division
+            let mut m = n;
+            assert!(m.div_exact_assign(d.clone(), &pre), "d={d:?} i={i}");
+            assert_eq!(m, q, "d={d:?} i={i}");
+        }
+
+        // not divisible → None / unchanged
+        let n = d.clone().pow(2) + 1u8;
+        assert_eq!(n.clone().div_exact(d.clone(), &pre), None, "d={d:?}");
+        let mut m = n;
+        let before = m.clone();
+        assert!(!m.div_exact_assign(d.clone(), &pre), "d={d:?}");
+        assert_eq!(m, before, "d={d:?}");
+    }
+
+    // reference receiver keeps the dividend borrowable
+    let d = UBig::from(1001u32);
+    let pre = ConstDivisor::new(d.clone());
+    let a = UBig::from(7u8) * &d;
+    assert_eq!((&a).div_exact(d.clone(), &pre), Some(UBig::from(7u8)));
+    assert_eq!(a, UBig::from(7u8) * d); // unchanged
 }

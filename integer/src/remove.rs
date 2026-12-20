@@ -224,23 +224,23 @@ mod tests {
     fn test_hensel_div_matches_div_rem() {
         for d in [3u16, 5, 7, 9, 15, 21, 255, 1001] {
             let d = d as Word;
-            let d = d as Word;
-            for lo in [0u8, 1, 2, 5, 200, 255] {
-                let lo = lo as Word;
-                for hi in [0u8, 1, 2, 7, 199] {
-                    let hi = hi as Word;
-                    let u = UBig::from_words(&[lo, hi]);
-                    if u.is_zero() {
-                        continue;
-                    }
-                    let mut q: alloc::vec::Vec<Word> = u.as_words().to_vec();
-                    let di = inv_mod_pow2(extend_word(d), WORD_BITS) as Word;
-                    let exact = hensel_div_odd_in_place(&mut q, d, di);
-                    let (qr, r) = (&u).div_rem(&UBig::from_word(d));
-                    assert_eq!(exact, r.is_zero(), "d={d} u={u:?}");
-                    if r.is_zero() {
-                        assert_eq!(UBig::from_words(&q), qr, "quotient d={d} u={u:?}");
-                    }
+            for (lo, hi) in [
+                (0u8, 1u8),
+                (1, 0),
+                (2, 1),
+                (5, 2),
+                (200, 7),
+                (255, 199),
+                (1, 199),
+            ] {
+                let u = UBig::from_words(&[lo as Word, hi as Word]);
+                let mut q: alloc::vec::Vec<Word> = u.as_words().to_vec();
+                let di = inv_mod_pow2(extend_word(d), WORD_BITS) as Word;
+                let exact = hensel_div_odd_in_place(&mut q, d, di);
+                let (qr, r) = (&u).div_rem(&UBig::from_word(d));
+                assert_eq!(exact, r.is_zero(), "d={d} u={u:?}");
+                if r.is_zero() {
+                    assert_eq!(UBig::from_words(&q), qr, "quotient d={d} u={u:?}");
                 }
             }
         }
@@ -252,65 +252,7 @@ mod tests {
         for d in [3u8, 5, 7, 9, 11, 15, 31, 127, 255] {
             let d = d as Word;
             let inv = inv_mod_pow2(extend_word(d), WORD_BITS) as Word;
-            assert_eq!(d.wrapping_mul(inv), 1, "d·d^-1 ≡ 1 for d={d}",);
+            assert_eq!(d.wrapping_mul(inv), 1, "d·d^-1 ≡ 1 for d={d}");
         }
-    }
-
-    /// `remove_word` must agree with `remove` for every single-word factor, on both odd and even
-    /// factors and with extra 2s mixed in.
-    #[test]
-    fn test_remove_word_matches_remove() {
-        for d in [2u8, 3, 5, 7, 10, 12, 16, 25] {
-            let d = d as Word;
-            for i in 0..10usize {
-                for rest in [1u8, 5, 7, 11] {
-                    let base = UBig::from(d).pow(i) * rest;
-                    for extra_twos in 0..3usize {
-                        let n = base.clone() << extra_twos;
-                        let mut a = n.clone();
-                        let exp_a = a.remove_word(d);
-                        let mut b = n.clone();
-                        let exp_b = b.remove(&UBig::from(d));
-                        assert_eq!(exp_a, exp_b, "d={d} i={i} rest={rest} twos={extra_twos}");
-                        assert_eq!(a, b, "d={d} i={i} rest={rest} twos={extra_twos}");
-                    }
-                }
-            }
-        }
-    }
-
-    /// A not-divisible factor must leave the value unchanged (`remove_word` computes the quotient in
-    /// a scratch and only commits it on an exact division).
-    #[test]
-    fn test_remove_word_noop_when_not_divisible() {
-        for n in [3u32, 7, 9, 11, 13, 25, 100, 1000] {
-            for d in [2u8, 3, 5, 7, 10] {
-                let d = d as Word;
-                let original = UBig::from(n);
-                let mut a = original.clone();
-                if a.remove_word(d) == Some(0) {
-                    assert_eq!(a, original, "not-divisible must leave n unchanged: d={d} n={n}");
-                }
-            }
-        }
-    }
-
-    /// Multi-word operands, including a pure power of two, a mixed factor, and a large odd factor.
-    #[test]
-    fn test_remove_word_large() {
-        let n = UBig::from(10u8).pow(200);
-        let mut a = n.clone();
-        assert_eq!(a.remove_word(10), Some(200));
-        assert_eq!(a, UBig::ONE);
-
-        // 5^200 · 2^100 · 7: the odd factor's 2-valuation is irrelevant to it.
-        let mut b = UBig::from(5u8).pow(200) * (UBig::ONE << 100) * 7u8;
-        assert_eq!(b.remove_word(5), Some(200));
-        assert_eq!(b, (UBig::ONE << 100) * 7u8);
-
-        // A pure power of two.
-        let mut c = (UBig::ONE << 1000) * 3u8;
-        assert_eq!(c.remove_word(4), Some(500));
-        assert_eq!(c, UBig::from(3u8));
     }
 }

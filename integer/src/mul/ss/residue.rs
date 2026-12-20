@@ -719,18 +719,23 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::mul::ss::testing::{random_residue, scratch, Ref, TestRng, W};
+    use crate::mul::ss::testing::{fixed_residue, pattern_words, scratch, Ref, W};
     use crate::UBig;
 
     #[test]
     fn test_negate_mod() {
         for s in [2usize, 5] {
             let r = Ref::new(s);
-            let mut rng = TestRng(0xA11CE);
-            let mut cases: Vec<UBig> = (0..200)
-                .map(|_| r.unpack(&random_residue(&mut rng, &r)))
-                .collect();
-            cases.push(UBig::from(0u8));
+            let mut cases: Vec<UBig> = vec![
+                UBig::ZERO,
+                UBig::ONE,
+                UBig::from(2u8),
+                &r.m - UBig::ONE,
+                &r.m - UBig::from(2u8),
+            ];
+            for i in 0..24 {
+                cases.push(r.unpack(&fixed_residue(&r, i, 0xA11CE)));
+            }
             for a in &cases {
                 if a.is_zero() {
                     continue;
@@ -747,7 +752,6 @@ mod tests {
         for s in [2usize, 3, 5, 9] {
             let r = Ref::new(s);
             let n = (s as u64) * W;
-            let mut rng = TestRng(0xB0B);
             let exponents: Vec<u64> = [
                 0,
                 1,
@@ -774,32 +778,43 @@ mod tests {
                 2 * n + 1,
                 3 * n + 17,
             ]
-            .into_iter()
-            .chain((0..40).map(|_| rng.below(4 * n)))
-            .collect();
+            .to_vec();
 
-            // full residues
-            for _ in 0..60 {
-                let res = random_residue(&mut rng, &r);
-                let v = r.unpack(&res);
+            // full residues: boundary values and fixed dense patterns
+            let mut cases: Vec<Vec<Word>> = vec![
+                r.pack(&UBig::ZERO),
+                r.pack(&UBig::ONE),
+                r.pack(&(&r.m - UBig::ONE)),
+                r.pack(&(&r.m - UBig::from(2u8))),
+            ];
+            for i in 0..12 {
+                cases.push(fixed_residue(&r, i + 8, 0xB0B));
+            }
+            for res in &cases {
+                let v = r.unpack(res);
                 for &t in &exponents {
                     let mut out = vec![0xCD as Word; s + 1];
                     let (mut unit, _) = scratch(s);
-                    mul_pow2(&mut out, &res, t, &mut unit);
+                    mul_pow2(&mut out, res, t, &mut unit);
                     assert_eq!(r.unpack(&out), r.rot(&v, t), "mul_pow2 v={v} t={t} (s={s})");
                 }
             }
 
-            // short operand blocks (zero-extended)
-            for _ in 0..60 {
-                let l = 1 + rng.below(s as u64 - 1) as usize;
-                let w = rng.words(l);
-                let v = UBig::from_words(&w);
-                for &t in &exponents {
-                    let mut out = vec![0xCD as Word; s + 1];
-                    let (mut unit, _) = scratch(s);
-                    mul_pow2(&mut out, &w, t, &mut unit);
-                    assert_eq!(r.unpack(&out), r.rot(&v, t), "mul_pow2 block v={v} t={t} (s={s})");
+            // short operand blocks (zero-extended), fixed lengths and patterns
+            for l in [1usize, 2, s / 2, s] {
+                for step in [0x0101_0101_0101_0101u64, 0xfefc_badc_0de1_2345] {
+                    let w = pattern_words(l, step);
+                    let v = UBig::from_words(&w);
+                    for &t in &exponents {
+                        let mut out = vec![0xCD as Word; s + 1];
+                        let (mut unit, _) = scratch(s);
+                        mul_pow2(&mut out, &w, t, &mut unit);
+                        assert_eq!(
+                            r.unpack(&out),
+                            r.rot(&v, t),
+                            "mul_pow2 block v={v} t={t} (s={s})"
+                        );
+                    }
                 }
             }
         }
@@ -810,8 +825,7 @@ mod tests {
         for s in [2usize, 3, 5, 9] {
             let r = Ref::new(s);
             let n = (s as u64) * W;
-            let mut rng = TestRng(0xF00D);
-            let mut exponents: Vec<u64> = [
+            let exponents: Vec<u64> = [
                 0,
                 1,
                 63,
@@ -828,11 +842,20 @@ mod tests {
                 4 * n + 5,
             ]
             .to_vec();
-            exponents.extend((0..60).map(|_| rng.below(4 * n)));
+            let pairs = [
+                (0usize, 1usize),
+                (1, 2),
+                (2, 3),
+                (3, 0),
+                (4, 5),
+                (5, 6),
+                (6, 7),
+                (7, 4),
+            ];
 
-            for _ in 0..150 {
-                let mut u = random_residue(&mut rng, &r);
-                let mut v = random_residue(&mut rng, &r);
+            for &(ua, vb) in &pairs {
+                let mut u = fixed_residue(&r, ua + 8, 0xF00D);
+                let mut v = fixed_residue(&r, vb + 8, 0xF00D);
                 let (uv, vv) = (r.unpack(&u), r.unpack(&v));
                 for &t in &exponents {
                     let (mut tmp, mut unit) = scratch(s);
@@ -852,15 +875,14 @@ mod tests {
         }
     }
 
-    /// Every exponent at widths straddling [`BLOCK`]: the shape of the pass
-    /// follows `t mod W` (word shift and bit shift), and `s` decides where
-    /// the block loops end and the word-at-a-time tails begin.
+    /// Boundary exponents at widths straddling [`BLOCK`]: the shape of the
+    /// pass follows `t mod W` (word shift and bit shift), and `s` decides
+    /// where the block loops end and the word-at-a-time tails begin.
     #[test]
     fn test_butterfly_exponent_sweep() {
-        for s in [3usize, 4, 5, 8, 9, 12] {
+        for s in [3usize, 4, 5, 9] {
             let r = Ref::new(s);
             let n = (s as u64) * W;
-            let mut rng = TestRng(0xB10C);
             let one = UBig::from(1u8);
             let operands = [
                 UBig::from(0u8),
@@ -868,11 +890,36 @@ mod tests {
                 &r.m - &one,
                 // top-biased: the additions carry out of the low words
                 (&r.m >> 1) + one.clone(),
-                r.unpack(&random_residue(&mut rng, &r)),
+                r.unpack(&fixed_residue(&r, 5, 0xB10C)),
+            ];
+            let exponents: Vec<u64> = vec![
+                0,
+                1,
+                2,
+                3,
+                W / 4,
+                W / 2,
+                W - 3,
+                W - 2,
+                W - 1,
+                W,
+                W + 1,
+                2 * W - 1,
+                2 * W,
+                2 * W + 1,
+                n / 2,
+                n - 1,
+                n,
+                n + 1,
+                2 * n - 2,
+                2 * n - 1,
+                2 * n,
+                2 * n + 1,
+                4 * n + 5,
             ];
             for b in &operands {
                 let v = r.pack(b);
-                for t in 0..2 * n {
+                for &t in &exponents {
                     let x = r.rot(b, t);
                     for a in &operands {
                         let (mut u, mut v) = (r.pack(a), v.clone());

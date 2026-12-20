@@ -23,6 +23,26 @@ jobs:
       matrix:
         bits: [16, 32, 64]
     runs-on: ubuntu-latest
+    env:
+      RUST_BACKTRACE: 1
+      RUSTFLAGS: -D warnings --cfg force_bits="${{ matrix.bits }}"
+      # Property-test case counts are calibrated per block; use
+      # DASHU_PROPTEST_SCALE to scale all blocks together for local runs.
+      # Do not set PROPTEST_CASES here: proptest 1.7 would overwrite the
+      # calibrated case counts with that absolute value.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: cargo test --profile release-fast --all-features --workspace --exclude dashu-python --no-fail-fast
+
+  # Dedicated external-service job; inherits the workflow push/pull_request
+  # triggers like every other job (runs on every PR). The float tests are
+  # ignored by default and enabled by the `postgres-tests` feature.
+  test-postgres:
+    name: Test (postgres integration)
+    runs-on: ubuntu-latest
     services:
       postgres:
         image: postgres:14
@@ -34,15 +54,39 @@ jobs:
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     env:
       RUST_BACKTRACE: 1
-      RUSTFLAGS: -D warnings --cfg force_bits="${{ matrix.bits }}"
-      # Cap proptest case counts so property tests stay fast in per-PR CI.
-      PROPTEST_CASES: 256
+      RUSTFLAGS: -D warnings
+      POSTGRES_URL: postgres://postgres@localhost
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-      - run: cargo test --profile release-fast --all-features --workspace --exclude dashu-python --no-fail-fast
+      - run: cargo test --profile release-fast -p dashu-float --features postgres-tests --test postgres -- --ignored --nocapture
+
+  # Exercise the rkyv feature alias and both derive paths through the single
+  # cfg-gated `--test rkyv` target (all-features alone hides the v08 alias).
+  test-rkyv:
+    name: Test (rkyv feature matrix)
+    runs-on: ubuntu-latest
+    env:
+      RUST_BACKTRACE: 1
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - run: |
+          for pkg in dashu-float dashu-ratio dashu-cmplx; do
+            cargo check --profile release-fast -p "$pkg" --features rkyv --test rkyv
+            cargo test  --profile release-fast -p "$pkg" --features rkyv --test rkyv
+            cargo test  --profile release-fast -p "$pkg" --features rkyv_v07 --test rkyv
+            cargo test  --profile release-fast -p "$pkg" --features rkyv_v08 --test rkyv
+            cargo test  --profile release-fast -p "$pkg" --no-default-features --features rkyv_v08 --test rkyv
+          done
+          cargo test --profile release-fast -p dashu-int --features rkyv --test rkyv
+          cargo test --profile release-fast -p dashu-int --features rkyv_v07 --test rkyv
+          cargo test --profile release-fast -p dashu-int --all-features --test rkyv
 
   test-x86_64-fma:
     name: Test x86_64 (fma)
@@ -50,7 +94,6 @@ jobs:
     env:
       RUST_BACKTRACE: 1
       RUSTFLAGS: -D warnings -C target-feature=+fma
-      PROPTEST_CASES: 256
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master

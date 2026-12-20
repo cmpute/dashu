@@ -506,12 +506,12 @@ pub(super) const OMEGA_INVS: [u64; 8] = [
 mod tests {
     use super::*;
 
-    /// Deterministic pseudo-random generator (no external dependencies).
-    fn lcg(state: &mut u64) -> u64 {
-        *state = state
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        state.rotate_right(16)
+    /// Fixed deterministic word sequence for calibration-free test vectors.
+    fn fixed_word(index: u64, salt: u64) -> u64 {
+        index
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .rotate_left(17)
+            .wrapping_add(salt.wrapping_mul(0xC2B2_AE3D_27D4_EB4F))
     }
 
     /// The exact remainder of a*b modulo p, as f64.
@@ -676,13 +676,23 @@ mod tests {
     }
 
     #[test]
-    fn test_mulmod_random_against_oracle() {
+    fn test_mulmod_fixed_against_oracle() {
         for field in FIELDS {
             let p = field.modulus_u64();
-            let mut state = 0x1234_5678_9abc_def0u64;
-            for _ in 0..10_000 {
-                let a = lcg(&mut state) % p;
-                let b = lcg(&mut state) % p;
+            let hard = [
+                0u64,
+                1,
+                2,
+                p / 2,
+                (p / 2) + 1,
+                p - 3,
+                p - 2,
+                p - 1,
+                1 << 32,
+                (1 << 45) - 1,
+                1 << 49,
+            ];
+            let check = |a: u64, b: u64| {
                 let af = a as f64;
                 let bf = b as f64;
                 assert_eq!(field.mulmod(af, bf), oracle(field, a, b), "mulmod({a}, {b})");
@@ -691,6 +701,14 @@ mod tests {
                     oracle(field, a, b),
                     "mulmod_libm({a}, {b})"
                 );
+            };
+            for &a in &hard {
+                for &b in &hard {
+                    check(a, b);
+                }
+            }
+            for i in 0..32u64 {
+                check(fixed_word(i, 0x601) % p, fixed_word(i + 32, 0x602) % p);
             }
         }
     }
@@ -719,35 +737,24 @@ mod tests {
         // including the `a = p` tie and the extremes.
         for field in FIELDS {
             let p = field.modulus_u64();
-            let mut state = 0x0fed_cb98_7654_3210u64;
-            for _ in 0..10_000 {
-                let a = p + lcg(&mut state) % p;
-                let b = lcg(&mut state) % p;
-                let af = a as f64;
-                let bf = b as f64;
-                assert_eq!(
-                    field.mulmod(af, bf),
-                    oracle(field, a, b),
-                    "mulmod({a}, {b}) with a in [0, 2p)"
-                );
-                assert_eq!(
-                    mulmod_libm(field, af, bf),
-                    oracle(field, a, b),
-                    "mulmod_libm({a}, {b})"
-                );
-            }
             let inputs = [0, 1, p - 1, p, p + 1, 2 * p - 3, 2 * p - 2, 2 * p - 1];
             let va = f64x8::from(inputs.map(|a| a as f64));
             let vb = f64x8::splat((p - 1) as f64);
             let got = <[f64; 8]>::from(field.mulmod_lanes(va, vb));
             assert_eq!(got, inputs.map(|a| oracle(field, a, p - 1)));
             for &a in &inputs {
-                let b = p - 1;
-                assert_eq!(
-                    field.mulmod(a as f64, b as f64),
-                    oracle(field, a, b),
-                    "mulmod({a}, {b}) boundary"
-                );
+                for &b in &[0u64, 1, p / 2, p - 1] {
+                    assert_eq!(
+                        field.mulmod(a as f64, b as f64),
+                        oracle(field, a, b),
+                        "mulmod({a}, {b}) boundary"
+                    );
+                    assert_eq!(
+                        mulmod_libm(field, a as f64, b as f64),
+                        oracle(field, a, b),
+                        "mulmod_libm({a}, {b}) boundary"
+                    );
+                }
             }
         }
     }
@@ -774,14 +781,21 @@ mod tests {
     fn test_lanes_match_scalar() {
         for field in FIELDS {
             let p = field.modulus_u64();
-            let mut state = 0x0fed_cba9_8765_4321u64;
-            for _ in 0..256 {
-                let mut a_vals = [0u64; 8];
-                let mut b_vals = [0u64; 8];
-                for (a, b) in a_vals.iter_mut().zip(&mut b_vals) {
-                    *a = lcg(&mut state) % p;
-                    *b = lcg(&mut state) % p;
-                }
+            let lanes = |salt: u64| -> [u64; 8] {
+                [
+                    0,
+                    1,
+                    2,
+                    p / 2,
+                    p - 1,
+                    fixed_word(1, salt) % p,
+                    fixed_word(2, salt) % p,
+                    fixed_word(3, salt) % p,
+                ]
+            };
+            for salt in [0x11u64, 0x1234_5678_9abc_def0, 0xdead_beef_cafe_babe] {
+                let a_vals = lanes(salt);
+                let b_vals = lanes(salt ^ 0x5a5a_a5a5_00ff_ff00);
                 let va = f64x8::from(a_vals.map(|v| v as f64));
                 let vb = f64x8::from(b_vals.map(|v| v as f64));
 

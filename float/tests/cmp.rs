@@ -4,7 +4,7 @@ use dashu_base::AbsOrd;
 use dashu_float::DBig;
 type FBig = dashu_float::FBig;
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 #[rustfmt::skip::macros(fbig)]

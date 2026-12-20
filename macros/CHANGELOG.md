@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Change
+- The inline unit-test module in `parse::common` is now named `tests` for consistency with the
+  rest of the workspace.
 - **(breaking) `static_fbig!` / `static_dbig!` give the number the precision of the literal**, the
   number of significant digits written, like `fbig!` / `dbig!` do and whatever the size of the
   significand. The docs promised unlimited precision, but only literals with more than 32

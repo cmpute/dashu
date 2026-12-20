@@ -6,10 +6,8 @@ use super::*;
 /// warm-up. For `perf stat`: cycles and instructions per coefficient
 /// tell memory stalls from arithmetic.
 ///
-/// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::bench_kernels::bench_eight_prime_kernels -- --ignored --nocapture --exact`
-#[test]
-#[ignore]
-fn bench_eight_prime_kernels() {
+/// `RUSTFLAGS="-C target-cpu=native" cargo bench -p dashu-int --features tuning,fma-ntt --bench tuning -- bench_eight_prime_kernels`
+pub(super) fn bench_eight_prime_kernels() {
     use std::hint::black_box;
     use std::time::{Duration, Instant};
 
@@ -85,10 +83,8 @@ fn bench_eight_prime_kernels() {
 /// length family's depth; a flat profile means the passes themselves
 /// get cheaper as the length grows. For `perf stat` / IBS runs.
 ///
-/// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::bench_kernels::bench_transform_kernels -- --ignored --nocapture --exact`
-#[test]
-#[ignore]
-fn bench_transform_kernels() {
+/// `RUSTFLAGS="-C target-cpu=native" cargo bench -p dashu-int --features tuning,fma-ntt --bench tuning -- bench_eight_prime_kernels`
+pub(super) fn bench_transform_kernels() {
     use std::hint::black_box;
     use std::time::{Duration, Instant};
 

@@ -27,7 +27,6 @@ use dashu_int::{IBig, UBig};
 use proptest::prelude::*;
 
 // only the division oracle is used here; the product oracles serve `high.rs`
-#[allow(dead_code)]
 mod helpers;
 use helpers::quotient_oracle;
 
@@ -418,8 +417,10 @@ fn integers(num: &str, den: &str) -> (IBig, IBig) {
     (num.parse().unwrap(), den.parse().unwrap())
 }
 
+const BASE_CASES: u32 = 3500;
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 256, ..Default::default() })]
+    #![proptest_config(helpers::proptest_config(BASE_CASES))]
 
     /// Random operands of every shape, sign and exponent.
     #[test]

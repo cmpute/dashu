@@ -6,7 +6,7 @@ use dashu_float::{
 use dashu_ratio::{RBig, Relaxed};
 use std::str::FromStr;
 
-mod helper_macros;
+mod helpers;
 
 type FBin = dashu_float::FBig;
 
@@ -86,7 +86,7 @@ fn test_to_float_precision_and_relaxed() {
         rbig!(-1 / 12345678901234567890123456789),
     ];
     for value in &values {
-        for precision in [1usize, 2, 7, 8, 9, 16, 17, 100] {
+        for precision in [1usize, 2, 7, 8, 9, 16, 17, 31, 100, 151] {
             let f = value.to_float::<HalfEven, 10>(precision).value();
             assert_eq!(f.precision(), precision, "{value:?} at {precision}");
             assert!(f.digits() <= precision, "{value:?} at {precision}");
@@ -445,4 +445,41 @@ fn test_from_float_rounds_back() {
     check::<Down, 10>();
     check::<Up, 3>();
     check::<Away, 2>();
+}
+
+#[test]
+fn test_rational_to_float_exact() {
+    // values with a finite base-10 expansion convert exactly
+    let cases: &[(RBig, &str)] = &[
+        (rbig!(1 / 2), "0.5"),
+        (rbig!(1 / 4), "0.25"),
+        (rbig!(3 / 4), "0.75"),
+        (rbig!(1 / 8), "0.125"),
+        (rbig!(100), "100"),
+    ];
+    for (r, expected) in cases {
+        let f: DBig = r.clone().try_into().unwrap();
+        assert_eq!(f, DBig::from_str(expected).unwrap(), "exact convert {r:?}");
+    }
+
+    // 1/8 also has a finite base-2 expansion (0.001b)
+    let f: FBig = rbig!(1 / 8).try_into().unwrap();
+    assert_eq!(f, "0.001".parse::<FBig>().unwrap());
+}
+
+#[test]
+fn test_rational_to_float_inexact() {
+    use dashu_base::ConversionError;
+
+    // 1/3 has no finite base-10 expansion
+    let res: Result<DBig, _> = rbig!(1 / 3).try_into();
+    assert!(matches!(res, Err(ConversionError::LossOfPrecision)));
+
+    // 7/12 = 7/(4*3): the factor 3 is absent from base 10
+    let res: Result<DBig, _> = rbig!(7 / 12).try_into();
+    assert!(matches!(res, Err(ConversionError::LossOfPrecision)));
+
+    // 1/10 has no finite base-2 expansion
+    let res: Result<FBig, _> = rbig!(1 / 10).try_into();
+    assert!(matches!(res, Err(ConversionError::LossOfPrecision)));
 }

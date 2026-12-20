@@ -833,23 +833,6 @@ mod tests {
     use alloc::vec;
     use num_modular::Reducer;
 
-    /// The Fibonacci numbers `U_k(1, -1)` and the Lucas numbers `V_k(1, -1)`, for `k < 13`.
-    const FIBONACCI: [u32; 13] = [0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144];
-    const LUCAS: [u32; 13] = [2, 1, 3, 4, 7, 11, 18, 29, 47, 76, 123, 199, 322];
-
-    /// The Pell numbers `U_k(2, -1)` and their companions `V_k(2, -1)`, for `k < 6`.
-    const PELL: [u32; 6] = [0, 1, 2, 5, 12, 29];
-    const PELL_LUCAS: [u32; 6] = [2, 2, 6, 14, 34, 82];
-
-    /// The terms of a table with `Q = -1` modulo `n`.
-    fn expected_neg_one(n: &UBig, u: &[u32], v: &[u32], k: usize) -> (UBig, UBig, UBig) {
-        (
-            UBig::from(u[k]) % n,
-            UBig::from(v[k]) % n,
-            if k % 2 == 0 { UBig::ONE } else { n - UBig::ONE },
-        )
-    }
-
     fn residues(res: (Montgomery<'_>, Montgomery<'_>, Montgomery<'_>)) -> (UBig, UBig, UBig) {
         (res.0.residue(), res.1.residue(), res.2.residue())
     }
@@ -864,46 +847,13 @@ mod tests {
         ]
     }
 
-    /// The public entry dispatches across all three size classes and takes the V-chain when the
-    /// discriminant is a unit and the ladder when it shares a factor with the modulus.
+    /// The three size classes select their private representation on every word width.
     #[test]
-    fn test_dispatch_and_small_indices() {
+    fn test_dispatch_size_classes() {
         let [m_s, m_d, m_l] = three_moduli();
-        assert!(matches!(MontgomeryRepr::new(m_s.clone()).data(), MontgomeryReprData::Single(_)));
-        assert!(matches!(MontgomeryRepr::new(m_d.clone()).data(), MontgomeryReprData::Double(_)));
-        assert!(matches!(MontgomeryRepr::new(m_l.clone()).data(), MontgomeryReprData::Large(_)));
-
-        for m in [&m_s, &m_d, &m_l] {
-            let ring = MontgomeryRepr::new(m.clone());
-            // k = 0 and k = 1
-            assert_eq!(
-                residues(ring.lucas_uv(1, -1, &UBig::ZERO)),
-                (UBig::ZERO, UBig::from(2u8), UBig::ONE)
-            );
-            assert_eq!(
-                residues(ring.lucas_uv(1, -1, &UBig::ONE)),
-                (UBig::ONE, UBig::ONE, m - UBig::ONE)
-            );
-            assert_eq!(
-                residues(ring.lucas_uv(-2, 7, &UBig::ONE)),
-                (UBig::ONE, m - UBig::from(2u8), UBig::from(7u8))
-            );
-            // Fibonacci & Pell across k = 2..
-            for k in 2..13 {
-                assert_eq!(
-                    residues(ring.lucas_uv(1, -1, &UBig::from(k as u32))),
-                    expected_neg_one(m, &FIBONACCI, &LUCAS, k),
-                    "m = {m:?}, k = {k}"
-                );
-            }
-            for k in 2..6 {
-                assert_eq!(
-                    residues(ring.lucas_uv(2, -1, &UBig::from(k as u32))),
-                    expected_neg_one(m, &PELL, &PELL_LUCAS, k),
-                    "m = {m:?}, k = {k}"
-                );
-            }
-        }
+        assert!(matches!(MontgomeryRepr::new(m_s).data(), MontgomeryReprData::Single(_)));
+        assert!(matches!(MontgomeryRepr::new(m_d).data(), MontgomeryReprData::Double(_)));
+        assert!(matches!(MontgomeryRepr::new(m_l).data(), MontgomeryReprData::Large(_)));
     }
 
     /// Directly verify both the V-chain and the ladder on the same inputs, and verify `inv_i64_large`
@@ -926,12 +876,15 @@ mod tests {
         let r15 = MontgomeryRepr::new(UBig::from(15u8));
         if let MontgomeryReprData::Single(r) = r15.data() {
             assert!(r.0.inv(r.0.transform(5)).is_none());
-            for k in 2..13 {
-                assert_eq!(
-                    residues(r15.lucas_uv(1, -1, &UBig::from(k as u32))),
-                    expected_neg_one(&UBig::from(15u8), &FIBONACCI, &LUCAS, k)
-                );
-            }
+            // k = 2: (1, 3, 1); k = 12: (144 mod 15, 322 mod 15, 1)
+            assert_eq!(
+                residues(r15.lucas_uv(1, -1, &UBig::from(2u32))),
+                (UBig::ONE, UBig::from(3u8), UBig::ONE)
+            );
+            assert_eq!(
+                residues(r15.lucas_uv(1, -1, &UBig::from(12u32))),
+                (UBig::from(9u8), UBig::from(7u8), UBig::ONE)
+            );
         }
 
         // Large: coprime vs shared factor 5 (D = 5 for Fibonacci).

@@ -20,11 +20,9 @@ enum Probe {
 /// routed plan and the eight-prime plan; unbalanced shapes add the
 /// forced three- and four-prime chunked candidates.
 ///
-/// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::bench_eight::crossover_fma_ntt_8x192 -- --ignored --nocapture --exact`
-#[test]
-#[ignore]
+/// `RUSTFLAGS="-C target-cpu=native" cargo bench -p dashu-int --features tuning,fma-ntt --bench tuning -- crossover_fma_ntt_8x192`
 #[allow(clippy::let_underscore_must_use)]
-fn crossover_fma_ntt_8x192() {
+pub(super) fn crossover_fma_ntt_8x192() {
     use crate::memory::MemoryAllocation;
     use crate::mul::transform::TransformPlan;
     use crate::Sign::Positive;
@@ -230,11 +228,9 @@ fn crossover_fma_ntt_8x192() {
 /// every output checked against the dispatcher's. `SHAPES` as in
 /// [`crossover_fma_ntt_8x192`].
 ///
-/// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::bench_eight::crossover_fma_ntt_8x192_dispatch -- --ignored --nocapture --exact`
-#[test]
-#[ignore]
+/// `RUSTFLAGS="-C target-cpu=native" cargo bench -p dashu-int --features tuning,fma-ntt --bench tuning -- crossover_fma_ntt_8x192`
 #[allow(clippy::let_underscore_must_use)]
-fn crossover_fma_ntt_8x192_dispatch() {
+pub(super) fn crossover_fma_ntt_8x192_dispatch() {
     use crate::memory::MemoryAllocation;
     use crate::Sign::Positive;
     use std::hint::black_box;
@@ -381,10 +377,8 @@ fn crossover_fma_ntt_8x192_dispatch() {
 /// accumulate; the product is checked against its first value. Not a
 /// routing input — the whole-kernel probe above is.
 ///
-/// `RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release --features fma-ntt --lib mul::fma_ntt::tests::bench_eight::crossover_fma_ntt_8x192_stages -- --ignored --nocapture --exact`
-#[test]
-#[ignore]
-fn crossover_fma_ntt_8x192_stages() {
+/// `RUSTFLAGS="-C target-cpu=native" cargo bench -p dashu-int --features tuning,fma-ntt --bench tuning -- crossover_fma_ntt_8x192`
+pub(super) fn crossover_fma_ntt_8x192_stages() {
     use crate::mul::transform::TransformPlan;
     use std::hint::black_box;
     use std::time::Instant;

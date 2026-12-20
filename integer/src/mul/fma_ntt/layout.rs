@@ -1,6 +1,6 @@
 //! Exact scratch for a selected plan and upper bounds for a range of inputs.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tuning"))]
 use super::plan::plan;
 use super::{
     ntt,
@@ -25,7 +25,7 @@ use core::mem;
 /// The dispatcher and the budget chain go through
 /// [`crate::mul::transform::candidate`] and [`memory_requirement_plan`]
 /// instead; this wrapper is for tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "tuning"))]
 pub(crate) fn memory_requirement(la_words: usize, lb_words: usize, op: Op) -> Option<Layout> {
     let plan = plan(la_words, lb_words, op)?;
     Some(memory_requirement_plan(&plan, la_words + lb_words))

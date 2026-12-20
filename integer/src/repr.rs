@@ -907,18 +907,16 @@ mod tests {
 
     #[test]
     fn test_resizing_clone_from() {
-        // test Buffer
+        // Buffer: grow past the old capacity, then shrink back.
         let mut buf = Buffer::allocate(5);
         assert_eq!(buf.capacity(), 7);
-
         let mut buf2 = Buffer::allocate(4);
         assert_eq!(buf2.capacity(), 6);
         for i in 0..4 {
             buf2.push(i);
         }
         buf.clone_from(&buf2);
-        assert_eq!(buf.capacity(), 7);
-        assert_eq!(&buf[..], [0, 1, 2, 3]);
+        assert_eq!((buf.capacity(), &buf[..]), (7, [0, 1, 2, 3].as_slice()));
 
         let mut buf3 = Buffer::allocate(100);
         for i in 0..100 {
@@ -927,33 +925,23 @@ mod tests {
         buf.clone_from(&buf3);
         assert_eq!(buf.capacity(), Buffer::default_capacity(100));
         assert_eq!(buf.len(), 100);
-
         buf.clone_from(&buf2);
-        assert_eq!(buf.capacity(), 6);
-        assert_eq!(&buf[..], [0, 1, 2, 3]);
+        assert_eq!((buf.capacity(), &buf[..]), (6, [0, 1, 2, 3].as_slice()));
 
-        // test Repr
-        let mut repr = Repr::zero(); // start from inline
+        // Repr: inline -> large (single and multi word growth) -> inline shrink.
+        let mut repr = Repr::zero();
         let repr2 = Repr::from_buffer(buf2);
         repr.clone_from(&repr2);
-        assert_eq!(repr.len(), 4);
         assert_eq!(repr, repr2);
         assert!(matches!(repr.as_typed(), TypedReprRef::RefLarge(_)));
 
         let repr3 = Repr::from_buffer(buf3);
         repr.clone_from(&repr3);
-        assert_eq!(repr.len(), 100);
-        assert_eq!(repr, repr3);
-        assert!(matches!(repr.as_typed(), TypedReprRef::RefLarge(_)));
-
-        repr.clone_from(&repr2);
-        assert_eq!(repr.len(), 4);
-        assert_eq!(repr, repr2);
+        assert_eq!((repr.len(), &repr), (100, &repr3));
         assert!(matches!(repr.as_typed(), TypedReprRef::RefLarge(_)));
 
         let repr_inline = Repr::from_word(123);
         repr.clone_from(&repr_inline);
-        assert_eq!(repr.len(), 1);
         assert_eq!(repr, repr_inline);
         assert!(matches!(repr.as_typed(), TypedReprRef::RefSmall(_)));
     }

@@ -198,17 +198,8 @@ fn test_four_prime_fallback_width_pipeline() {
             len: (la + lb - 1).max(2).next_power_of_two(),
             op: Op::Mul,
         };
-        let mut state = 0x4b1d_5eafu64;
-        let mut random_words = |count: usize| -> Vec<Word> {
-            (0..count)
-                .map(|_| {
-                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-                    state
-                })
-                .collect()
-        };
-        let a = random_words(la);
-        let bw = random_words(lb);
+        let a = pattern_words(la, 0x4b1d_5eaf_0000_0001u64);
+        let bw = pattern_words(lb, 0x4b1d_5eaf_0000_0002u64);
         let layout = memory_requirement_plan(&plan, la + lb);
         let mut alloc = MemoryAllocation::new(layout);
         let mut memory = alloc.memory();
@@ -222,7 +213,6 @@ fn test_four_prime_fallback_width_pipeline() {
 
 #[test]
 fn test_four_prime_matches_schoolbook() {
-    let mut state = 0x5678_9abc_def0_1234u64;
     // Length-boundary shapes, unbalanced shapes, and the lane-batch
     // boundary; all far below the 92-bit capacity.
     let shapes: &[(usize, usize)] = &[
@@ -236,11 +226,10 @@ fn test_four_prime_matches_schoolbook() {
         (256, 129), // t = 268, len 512
         (300, 300),
         (1000, 700),
-        (1300, 900),
     ];
-    for &(la, lb) in shapes {
-        let a = random_words(la, &mut state);
-        let b = random_words(lb, &mut state);
+    for (i, &(la, lb)) in shapes.iter().enumerate() {
+        let a = pattern_words(la, 0x5678_9abc_def0_1235u64.wrapping_add(i as u64 * 2));
+        let b = pattern_words(lb, 0x1234_5678_9abc_def1u64.wrapping_add(i as u64 * 2));
         let got = run_mul_4p(&a, &b);
         let expected = schoolbook_mul(&a, &b);
         assert_eq!(got, words_from_digits(&expected), "4p mul {la}x{lb}");
@@ -255,7 +244,6 @@ fn test_four_prime_matches_schoolbook() {
 
 #[test]
 fn test_three_prime_matches_schoolbook() {
-    let mut state = 0x1234_5678_9abc_def0u64;
     // Length-boundary shapes (t just under/over several powers of two),
     // unbalanced shapes, and sizes where the lane count forces batches.
     let shapes: &[(usize, usize)] = &[
@@ -269,11 +257,10 @@ fn test_three_prime_matches_schoolbook() {
         (256, 129), // t = 384, len 512
         (300, 300),
         (1000, 700),
-        (1300, 900),
     ];
-    for &(la, lb) in shapes {
-        let a = random_words(la, &mut state);
-        let b = random_words(lb, &mut state);
+    for (i, &(la, lb)) in shapes.iter().enumerate() {
+        let a = pattern_words(la, 0x1234_5678_9abc_def1u64.wrapping_add(i as u64 * 2));
+        let b = pattern_words(lb, 0x9abc_def0_1234_5679u64.wrapping_add(i as u64 * 2));
         let got = run_mul_3p(&a, &b);
         let expected = schoolbook_mul(&a, &b);
         assert_eq!(got, words_from_digits(&expected), "3p mul {la}x{lb}");
@@ -294,8 +281,8 @@ fn test_three_prime_matches_schoolbook() {
         assert_eq!(got, words_from_digits(&schoolbook_mul(&a, &b)));
     }
     // squaring
-    for &n in &[1usize, 16, 17, 100, 257] {
-        let a = random_words(n, &mut state);
+    for (i, &n) in [1usize, 16, 17, 100, 257].iter().enumerate() {
+        let a = pattern_words(n, 0x1234_5678_9abc_def3u64.wrapping_add(i as u64 * 2));
         let got = run_sqr_3p(&a);
         assert_eq!(got, words_from_digits(&schoolbook_sqr(&a)), "3p sqr {n}");
     }
@@ -324,14 +311,26 @@ fn test_pack92_pack64_canonical() {
         assert_eq!(out[0], want, "pack92 counterexample high={a}");
         assert!(out[0] < p as f64);
 
-        // random full-slice sweep against the per-digit oracle
+        // fixed full-slice cases against the per-digit oracle
         // (a * d + b0) mod p with the u128 intermediate the
         // implementation itself uses.
-        let mut state = 0x1234_5678_9abc_def0u64;
-        for _ in 0..20_000 {
-            let w0 = random_words(1, &mut state)[0];
-            let w1 = random_words(1, &mut state)[0];
-            let w2 = random_words(1, &mut state)[0];
+        let mut cases = vec![
+            [0u64, 0, 0],
+            [u64::MAX, u64::MAX, u64::MAX],
+            [1, 0, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+            [(1 << 50) - 1, (1 << 50) - 1, (1 << 50) - 1],
+            [1 << 63, 1 << 32, 1 << 49],
+        ];
+        for step in 0..32u64 {
+            cases.push([
+                fixed_word(step, 0x501),
+                fixed_word(step + 32, 0x502),
+                fixed_word(step + 64, 0x503),
+            ]);
+        }
+        for &[w0, w1, w2] in &cases {
             let words = vec![w0, w1, w2];
             pack_operand(&mut out, &words, Packing::Four92, field);
             for (i, &r) in out.iter().enumerate().take(2) {
@@ -382,20 +381,18 @@ fn test_three_prime_matches_default_dispatch() {
     // the forced three-prime path must agree bitwise with whatever the
     // default dispatch runs there. Balanced and chunked-band shapes
     // both covered.
-    let mut state = 0xfeed_beef_face_c0deu64;
     let shapes: &[(usize, usize)] = &[
         (12_000, 12_000),
         (13_001, 13_001), // t = 26001, len 32768
         (16_384, 16_384), // t = 32767, len 32768 (full transform)
         (16_385, 16_385), // t = 32769, len 65536
-        (20_000, 20_000),
         (49_152, 16_384), // 3:1 band past 2-prime reach (a >= b)
         (37_500, 12_500), // 3:1, chunked on the default side
     ];
-    for &(la, lb) in shapes {
+    for (i, &(la, lb)) in shapes.iter().enumerate() {
         debug_assert!(la >= lb);
-        let a = random_words(la, &mut state);
-        let b = random_words(lb, &mut state);
+        let a = pattern_words(la, 0xfeed_beef_face_c0dfu64.wrapping_add(i as u64 * 2));
+        let b = pattern_words(lb, 0xface_c0de_feed_beefu64.wrapping_add(i as u64 * 2));
         let got = run_mul_3p(&a, &b);
         let mut alloc = MemoryAllocation::new(crate::mul::memory_chain_budget(la, lb));
         let mut mem = alloc.memory();

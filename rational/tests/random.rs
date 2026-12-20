@@ -1,7 +1,7 @@
 use dashu_ratio::{rand::Uniform01, RBig, Relaxed};
 use rand_v08::{distributions::uniform::Uniform, prelude::*};
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_uniform01_rbig() {

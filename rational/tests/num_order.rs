@@ -5,7 +5,7 @@ use dashu_float::{DBig, FBig};
 use dashu_ratio::RBig;
 use num_order::{NumHash, NumOrd};
 
-mod helper_macros;
+mod helpers;
 
 type FBin = FBig;
 

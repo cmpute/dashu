@@ -2,7 +2,7 @@ use dashu_float::{DBig, Repr};
 use postcard::{from_bytes, to_allocvec};
 use serde_json::{from_str, to_string};
 
-mod helper_macros;
+mod helpers;
 type FBig = dashu_float::FBig;
 
 #[test]

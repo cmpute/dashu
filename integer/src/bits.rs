@@ -1143,43 +1143,33 @@ impl_bit_ops_signed_with_ibig!(i8 i16 i32 i64 i128 isize);
 mod tests {
     use super::*;
 
+    fn repeat_u64(word: u64, times: usize) -> UBig {
+        let mut value = UBig::ZERO;
+        for _ in 0..times {
+            value = (value << 64) + UBig::from(word);
+        }
+        value
+    }
+
     #[test]
     fn test_and_not() {
+        let e128 = repeat_u64(0xeeee_eeee_eeee_eeee, 2);
+        let d256 = repeat_u64(0xdddd_dddd_dddd_dddd, 4);
+
         let cases = [
             (UBig::from(0xf0f0u16), UBig::from(0xff00u16), UBig::from(0xf0u16)),
+            (e128.clone(), UBig::from(0xffu8), e128.clone() - UBig::from(0xeeu8)),
+            (UBig::from(0xffu8), e128.clone(), UBig::from(0x11u8)),
+            (e128.clone(), d256.clone(), repeat_u64(0x2222_2222_2222_2222, 2)),
             (
-                UBig::from(0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeu128),
-                UBig::from(0xffu8),
-                UBig::from(0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeee00u128),
-            ),
-            (
-                UBig::from(0xffu8),
-                UBig::from(0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeu128),
-                UBig::from(0x11u8),
-            ),
-            (
-                UBig::from_str_radix("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", 16).unwrap(),
-                UBig::from_str_radix(
-                    "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-                    16,
-                )
-                .unwrap(),
-                UBig::from_str_radix("22222222222222222222222222222222", 16).unwrap(),
-            ),
-            (
-                UBig::from_str_radix(
-                    "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-                    16,
-                )
-                .unwrap(),
-                UBig::from_str_radix("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", 16).unwrap(),
-                UBig::from_str_radix(
-                    "dddddddddddddddddddddddddddddddd11111111111111111111111111111111",
-                    16,
-                )
-                .unwrap(),
+                d256.clone(),
+                e128.clone(),
+                (repeat_u64(0xdddd_dddd_dddd_dddd, 2) << 128)
+                    + repeat_u64(0x1111_1111_1111_1111, 2),
             ),
         ];
+        // e128 & ~0xff = e128 - 0xee; 0xff & ~e128 = 0x11.
+        // d256 & ~e128 keeps the high d128 bits and clears bit 0 of each low nibble.
 
         for (a, b, c) in cases.iter() {
             assert_eq!(UBig(a.repr().and_not(b.repr())), *c);

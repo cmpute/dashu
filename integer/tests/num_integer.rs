@@ -149,3 +149,55 @@ fn ubig_extended_gcd_with_negative_coefficient() {
     // coefficient type of this trait can't hold
     let _ = Integer::extended_gcd(&UBig::from(3u8), &UBig::from(5u8));
 }
+
+#[test]
+fn ubig_floor_division() {
+    assert_eq!(Integer::div_floor(&UBig::from(5u8), &UBig::from(3u8)), UBig::from(1u8));
+    // mod_floor must be the remainder (2), not a bitwise operation (5 & 3 = 1)
+    assert_eq!(Integer::mod_floor(&UBig::from(5u8), &UBig::from(3u8)), UBig::from(2u8));
+    assert_eq!(
+        Integer::div_mod_floor(&UBig::from(9u8), &UBig::from(3u8)),
+        (UBig::from(3u8), UBig::ZERO)
+    );
+}
+
+#[test]
+fn ibig_floor_division() {
+    assert_eq!(Integer::div_floor(&IBig::from(-5), &IBig::from(3)), IBig::from(-2));
+    assert_eq!(Integer::mod_floor(&IBig::from(-5), &IBig::from(3)), IBig::from(1));
+    assert_eq!(Integer::mod_floor(&IBig::from(5), &IBig::from(-3)), IBig::from(-1));
+    assert_eq!(Integer::mod_floor(&IBig::from(-5), &IBig::from(-3)), IBig::from(-2));
+}
+
+#[test]
+fn ibig_floor_division_zero_quotient() {
+    // A zero quotient is never negative, so only the operand signs tell
+    // whether the floor lies below the truncated quotient.
+    assert_eq!(Integer::div_floor(&IBig::from(-1), &IBig::from(2)), IBig::from(-1));
+    assert_eq!(Integer::div_floor(&IBig::from(1), &IBig::from(-2)), IBig::from(-1));
+    assert_eq!(Integer::div_floor(&IBig::from(1), &IBig::from(2)), IBig::ZERO);
+    assert_eq!(Integer::div_floor(&IBig::from(-1), &IBig::from(-2)), IBig::ZERO);
+
+    assert_eq!(
+        Integer::div_mod_floor(&IBig::from(-1), &IBig::from(2)),
+        (IBig::from(-1), IBig::from(1))
+    );
+    assert_eq!(
+        Integer::div_mod_floor(&IBig::from(1), &IBig::from(-2)),
+        (IBig::from(-1), IBig::from(-1))
+    );
+    assert_eq!(
+        Integer::div_mod_floor(&IBig::from(1), &IBig::from(2)),
+        (IBig::ZERO, IBig::from(1))
+    );
+    assert_eq!(
+        Integer::div_mod_floor(&IBig::from(-1), &IBig::from(-2)),
+        (IBig::ZERO, IBig::from(-1))
+    );
+
+    // The default implementation derives the ceiling from div_mod_floor.
+    assert_eq!(Integer::div_ceil(&IBig::from(-1), &IBig::from(2)), IBig::ZERO);
+    assert_eq!(Integer::div_ceil(&IBig::from(1), &IBig::from(-2)), IBig::ZERO);
+    assert_eq!(Integer::div_ceil(&IBig::from(1), &IBig::from(2)), IBig::from(1));
+    assert_eq!(Integer::div_ceil(&IBig::from(-1), &IBig::from(-2)), IBig::from(1));
+}

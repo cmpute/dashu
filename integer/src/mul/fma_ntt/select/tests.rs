@@ -13,213 +13,144 @@ fn test_chunked_envelope_requires_reachable_short_side() {
     assert!(!matches!(candidate(2400, 800, Op::Sqr), Some(FmaPlan::Chunked(_))));
 }
 
-/// The shape windows of the two FMA-NTT engine predicates, at the
-/// default thresholds. Each case mirrors a row of the M1 benchmark
-/// tables (see `crossover_fma_ntt`): routed shapes measured faster
-/// than the default dispatch, rejected shapes slower. Env-var forcing
-/// is exercised in `tests/tuning.rs` (env vars are process-global).
+/// The shape windows of the FMA-NTT engine predicates at the default
+/// thresholds. Each case mirrors a row of the M1 benchmark tables.
 #[test]
 fn test_fma_ntt_candidate_windows() {
-    // Balanced shapes with a moderately-filled transform, from the
-    // balanced threshold up.
-    assert!(two_prime_window(2800, 2800, Op::Mul).is_some());
-    assert!(two_prime_window(2048, 2048, Op::Mul).is_some());
-    assert!(two_prime_window(1400, 1400, Op::Mul).is_some());
-    // Balanced below the balanced threshold or below the utilization
-    // floor: the ladder is faster there.
-    assert!(two_prime_window(1024, 1024, Op::Mul).is_none());
-    assert!(two_prime_window(512, 512, Op::Mul).is_none());
-    assert!(two_prime_window(2, 2, Op::Mul).is_none());
-    // The len-doubling cliffs persist for mixed lengths at lower
-    // utilization (the radix-3 stage costs two multiplies per triad,
-    // so mixed lens need 13/16): 1700 words (80% at len 6144) and
-    // 2896 words (70% at len 12288) stay below it, on the ladder.
-    assert!(two_prime_window(1700, 1700, Op::Mul).is_none());
-    assert!(two_prime_window(2896, 2896, Op::Mul).is_none());
-    // Above the Toom-4x2 band: moderately-filled transforms from the
-    // band threshold up, and low-utilization transforms from the
-    // balanced threshold up (the chunked Toom-4 fallback grows with the
-    // long operand while the FMA cost stays flat between cliffs).
-    assert!(two_prime_window(2099, 700, Op::Mul).is_some());
-    assert!(two_prime_window(2999, 1000, Op::Mul).is_some());
-    assert!(two_prime_window(4197, 1400, Op::Mul).is_some());
-    assert!(two_prime_window(5399, 1800, Op::Mul).is_some());
-    assert!(two_prime_window(4799, 1600, Op::Mul).is_some());
-    assert!(two_prime_window(5249, 1750, Op::Mul).is_some());
-    // 2549x850 (just under 3:1): 80% mixed utilization sits under
-    // the 13/16 mixed floor — the chunked Toom-4 tier keeps it.
-    assert!(two_prime_window(2549, 850, Op::Mul).is_none());
-    // The chunked shapes never route to the balanced predicate. The
-    // Toom-4x2 band does, from the balanced floor and inside the fill
-    // floors (measured 22-62% faster than the band's kernel):
-    // 3000x1500 (2:1) fills 82% of a pure length; 1500x700 sits below
-    // the floor and 2016x1008 (73% mixed) under it.
-    assert!(two_prime_window(6000, 1000, Op::Mul).is_none()); // 6:1, chunked
-    assert!(two_prime_window(1500, 700, Op::Mul).is_none()); // 2.14:1, in band
-    assert!(two_prime_window(3000, 1500, Op::Mul).is_some()); // 2:1, in band
-    assert!(two_prime_window(2016, 1008, Op::Mul).is_none()); // 2:1, 73% mixed
-
-    // The squaring window: from its dedicated threshold up, with the
-    // tighter 7/10 utilization floor (see the Op::Sqr arm above).
-    // 1400 words: 99%-full pure len-4096 transform; 1300 words sits
-    // below the threshold; 1900 words fills 90% of the mixed len 6144
-    // and 2048 words 97% of the same length (pre mixed radix they were
-    // 67% and 73% of the pure 8192-point window, and 1900 stayed below
-    // the floor).
-    assert!(two_prime_window(1400, 1400, Op::Sqr).is_some());
-    assert!(two_prime_window(1300, 1300, Op::Sqr).is_none());
-    assert!(two_prime_window(1900, 1900, Op::Sqr).is_some());
-    assert!(two_prime_window(2048, 2048, Op::Sqr).is_some());
-    // Plans exist for all of these; only the windows gate the routing.
+    let check = |cases: &[(usize, usize, Op, bool)]| {
+        for &(a, b, op, want) in cases {
+            assert_eq!(
+                two_prime_window(a, b, op).is_some(),
+                want,
+                "two_prime_window({a}, {b}, {op:?})"
+            );
+        }
+    };
+    check(&[
+        // balanced: threshold, utilization floor and length-doubling cliffs
+        (2800, 2800, Op::Mul, true),
+        (2048, 2048, Op::Mul, true),
+        (1400, 1400, Op::Mul, true),
+        (1024, 1024, Op::Mul, false),
+        (512, 512, Op::Mul, false),
+        (2, 2, Op::Mul, false),
+        (1700, 1700, Op::Mul, false),
+        (2896, 2896, Op::Mul, false),
+        // band shapes above the Toom-4x2 band
+        (2099, 700, Op::Mul, true),
+        (2999, 1000, Op::Mul, true),
+        (4197, 1400, Op::Mul, true),
+        (5399, 1800, Op::Mul, true),
+        (4799, 1600, Op::Mul, true),
+        (5249, 1750, Op::Mul, true),
+        (2549, 850, Op::Mul, false),
+        // chunked shapes and the band floor
+        (6000, 1000, Op::Mul, false),
+        (1500, 700, Op::Mul, false),
+        (3000, 1500, Op::Mul, true),
+        (2016, 1008, Op::Mul, false),
+        // squaring window
+        (1400, 1400, Op::Sqr, true),
+        (1300, 1300, Op::Sqr, false),
+        (1900, 1900, Op::Sqr, true),
+        (2048, 2048, Op::Sqr, true),
+    ]);
     assert!(plan(2, 2, Op::Mul).is_some());
     assert!(plan(2896, 2896, Op::Mul).is_some());
 
-    // The chunked window: measured rows of the chunked benchmark
-    // (adaptive plans, best of 5 vs the default dispatch) from the
-    // short-side threshold up.
-    assert!(chunked_candidate(3000, 1000).is_some()); // -29%
-    assert!(chunked_candidate(6000, 2000).is_some()); // -51%
-    assert!(chunked_candidate(12000, 4000).is_some()); // -57%
-    assert!(chunked_candidate(24000, 8000).is_some()); // -31% (3:1 kept)
-    assert!(chunked_candidate(4000, 1000).is_some()); // 4:1, -30%
-    assert!(chunked_candidate(16000, 4000).is_some()); // 4:1, -50%
-    assert!(chunked_candidate(48000, 8000).is_some()); // 6:1, -9%
-    assert!(chunked_candidate(160000, 8000).is_some()); // 20:1, -25%
-    assert!(chunked_candidate(32000, 8000).is_some()); // 4:1
-    assert!(chunked_candidate(44000, 8000).is_some()); // 5.5:1
-    assert!(chunked_candidate(999, 300).is_none()); // below the threshold
+    let chunked = [
+        (3000usize, 1000usize, true),
+        (6000, 2000, true),
+        (12000, 4000, true),
+        (24000, 8000, true),
+        (4000, 1000, true),
+        (16000, 4000, true),
+        (48000, 8000, true),
+        (160000, 8000, true),
+        (32000, 8000, true),
+        (44000, 8000, true),
+        (999, 300, false),
+    ];
+    for (a, b, want) in chunked {
+        assert_eq!(chunked_candidate(a, b).is_some(), want, "chunked_candidate({a}, {b})");
+    }
     assert!(plan_chunked(1000, 300).is_some());
     assert!(plan_chunked(20_000, 2000).is_some());
 
-    // The three-prime window: every product from the window floor up
-    // whose transform fills at least 5/8 (bench rows of
-    // `crossover_fma_ntt_three_prime`: -56% .. -75% where the
-    // two-prime pipeline loses).
-    assert!(three_prime_window(11_500, 11_500).is_some()); // -56%
-    assert!(three_prime_window(12_000, 12_000).is_some()); // -57%
-    assert!(three_prime_window(12_288, 12_288).is_some()); // -58%
-    assert!(three_prime_window(12_300, 12_300).is_some()); // -58%
-    assert!(three_prime_window(13_000, 13_000).is_some()); // -60%
-    assert!(three_prime_window(22_000, 22_000).is_some()); // -63%
-    assert!(three_prime_window(24_600, 24_600).is_some()); // -67%
-    assert!(three_prime_window(26_000, 26_000).is_some()); // -69%
-    assert!(three_prime_window(45_000, 45_000).is_some()); // -73%
-    assert!(three_prime_window(49_200, 49_200).is_some()); // -75%
-                                                           // Shapes the two-prime window admits as well — the window now
-                                                           // co-admits them and the cost model decides (see below).
-    assert!(three_prime_window(11_000, 11_000).is_some());
-    assert!(three_prime_window(13_700, 13_700).is_some());
-    assert!(three_prime_window(16_000, 16_000).is_some());
-    assert!(three_prime_window(16_384, 16_384).is_some());
-    assert!(three_prime_window(30_000, 30_000).is_some());
-    assert!(three_prime_window(32_000, 32_000).is_some());
-    assert!(three_prime_window(32_768, 32_768).is_some());
-    assert!(three_prime_window(56_000, 56_000).is_some());
-    assert!(three_prime_window(64_000, 64_000).is_some());
-    assert!(three_prime_window(65_536, 65_536).is_some());
-    // Past a power-of-two length boundary the mixed length
-    // 3 * 2^j takes over and keeps the fill at 2/3 — the window
-    // stays in (the all-four-primes omega3 support is what makes
-    // these mixed lengths available here).
-    assert!(three_prime_window(32_800, 32_800).is_some());
-    assert!(three_prime_window(65_600, 65_600).is_some());
-    // Below the window floor, whatever the two-prime planner says.
-    assert!(three_prime_window(10_700, 10_700).is_none());
+    let three_true = [
+        (11_500usize, 11_500usize),
+        (12_000, 12_000),
+        (12_288, 12_288),
+        (12_300, 12_300),
+        (13_000, 13_000),
+        (22_000, 22_000),
+        (24_600, 24_600),
+        (26_000, 26_000),
+        (45_000, 45_000),
+        (49_200, 49_200),
+        (11_000, 11_000),
+        (13_700, 13_700),
+        (16_000, 16_000),
+        (16_384, 16_384),
+        (30_000, 30_000),
+        (32_000, 32_000),
+        (32_768, 32_768),
+        (56_000, 56_000),
+        (64_000, 64_000),
+        (65_536, 65_536),
+        (32_800, 32_800),
+        (65_600, 65_600),
+    ];
+    for (a, b) in three_true {
+        assert!(three_prime_window(a, b).is_some(), "three_prime_window({a}, {b})");
+    }
+    for (a, b) in [
+        (10_700usize, 10_700usize),
+        (52_000, 13_000),
+        (24_000, 11_000),
+    ] {
+        assert!(three_prime_window(a, b).is_none(), "three_prime_window({a}, {b})");
+    }
 
-    // The four-prime window: from its floor up, wherever the
-    // 92-bit packing fills at least 5/8 of its length — the win
-    // bands past the other pipelines' length doublings (validated
-    // end to end in `crossover_fma_ntt_window`). The cost model
-    // keeps it out of the co-admitted shapes where its length does
-    // not halve.
-    assert!(four_prime_window(16_000, 16_000).is_some()); // at the floor
-    assert!(four_prime_window(32_000, 32_000).is_some());
-    assert!(four_prime_window(36_000, 36_000).is_some());
-    assert!(four_prime_window(40_000, 40_000).is_some());
-    assert!(four_prime_window(45_000, 45_000).is_some());
-    assert!(four_prime_window(47_000, 47_000).is_some());
-    assert!(four_prime_window(49_200, 49_200).is_some()); // mixed L=98304, util 70%
-                                                          // Past the 92-bit capacity (94090 words) the width falls back
-                                                          // to whole 64-bit words and the window admits without the
-                                                          // fill floor: the alternative is the Toom-4 ladder, hopeless
-                                                          // at these sizes.
-    assert!(four_prime_window(94_200, 94_200).is_some());
-    assert!(four_prime_window(100_000, 100_000).is_some());
-    assert!(four_prime_window(1_000_000, 1_000_000).is_some());
-    assert!(four_prime_window(1_000, 1_000).is_none()); // below the floor
-    assert!(four_prime_window(24_000, 11_000).is_none()); // in band
-                                                          // The chunked shapes and the Toom-4x2 band never route to the
-                                                          // balanced pipelines.
-    assert!(three_prime_window(52_000, 13_000).is_none()); // 4:1, the chunked hole
-    assert!(three_prime_window(24_000, 11_000).is_none()); // 2.18:1, in band
-                                                           // Squares never take this window (its sqr table is not calibrated);
-                                                           // the 13000^2 square passes the two-prime squaring window instead
-                                                           // (its 7/10 floor is per-operation and admits what multiplication's
-                                                           // 13/16 mixed floor declines).
+    for (a, b) in [
+        (16_000usize, 16_000usize),
+        (32_000, 32_000),
+        (36_000, 36_000),
+        (40_000, 40_000),
+        (45_000, 45_000),
+        (47_000, 47_000),
+        (49_200, 49_200),
+        (94_200, 94_200),
+        (100_000, 100_000),
+        (1_000_000, 1_000_000),
+    ] {
+        assert!(four_prime_window(a, b).is_some(), "four_prime_window({a}, {b})");
+    }
+    for (a, b) in [(1_000usize, 1_000usize), (24_000, 11_000)] {
+        assert!(four_prime_window(a, b).is_none(), "four_prime_window({a}, {b})");
+    }
     assert!(plan_three_prime(13_000, 13_000, Op::Sqr).is_some());
     assert!(candidate(13_000, 13_000, Op::Sqr).is_some());
 
-    // Where several of those windows admit, the cost model
-    // `k * (L/2) * log2(L) * (1.1 if L mixed)` picks the pipeline,
-    // matching the same-binary crossover probes (Ryzen 5 7535U,
-    // best of 6): the three-prime pipeline wins wherever a pure
-    // length holds while the two-prime one doubles or goes mixed
-    // (16384^2, 32768^2, 64000^2, 65536^2: -27%; 56000^2: -3%),
-    // the four-prime pipeline wins wherever its 92-bit digits halve
-    // the length the others cannot (16385^2, 32800^2, 65600^2:
-    // -25%), and the second prime keeps the equally-filled
-    // small shape 11000^2 against those two. (The eight-prime
-    // pipeline is priced apart, on the whole pipeline, and takes
-    // several of these shapes — `test_eight_prime_routing` pins
-    // which; `balanced_candidate` is the pick without it.)
-    assert!(matches!(
-        balanced_candidate(11_000, 11_000, Op::Mul),
-        Some(ref p) if p.packing.primes() == 2
-    ));
-    assert!(matches!(
-        balanced_candidate(13_700, 13_700, Op::Mul),
-        Some(ref p) if p.packing.primes() == 3
-    ));
-    assert!(matches!(
-        balanced_candidate(16_000, 16_000, Op::Mul),
-        Some(ref p) if p.packing.primes() == 3
-    ));
-    assert!(matches!(
-        balanced_candidate(16_384, 16_384, Op::Mul),
-        Some(ref p) if p.packing.primes() == 3
-    ));
-    assert!(matches!(
-        balanced_candidate(30_000, 30_000, Op::Mul),
-        Some(ref p) if p.packing.primes() == 3
-    ));
-    assert!(matches!(
-        balanced_candidate(32_000, 32_000, Op::Mul),
-        Some(ref p) if p.packing.primes() == 3
-    ));
-    assert!(matches!(
-        balanced_candidate(32_768, 32_768, Op::Mul),
-        Some(ref p) if p.packing.primes() == 3
-    ));
-    assert!(matches!(
-        balanced_candidate(32_800, 32_800, Op::Mul),
-        Some(ref p) if p.packing.primes() == 4
-    ));
-    assert!(matches!(
-        balanced_candidate(56_000, 56_000, Op::Mul),
-        Some(ref p) if p.packing.primes() == 3
-    ));
-    assert!(matches!(
-        balanced_candidate(64_000, 64_000, Op::Mul),
-        Some(ref p) if p.packing.primes() == 3
-    ));
-    assert!(matches!(
-        balanced_candidate(65_536, 65_536, Op::Mul),
-        Some(ref p) if p.packing.primes() == 3
-    ));
-    assert!(matches!(
-        balanced_candidate(65_600, 65_600, Op::Mul),
-        Some(ref p) if p.packing.primes() == 4
-    ));
+    for (a, b, k) in [
+        (11_000usize, 11_000usize, 2usize),
+        (13_700, 13_700, 3),
+        (16_000, 16_000, 3),
+        (16_384, 16_384, 3),
+        (30_000, 30_000, 3),
+        (32_000, 32_000, 3),
+        (32_768, 32_768, 3),
+        (32_800, 32_800, 4),
+        (56_000, 56_000, 3),
+        (64_000, 64_000, 3),
+        (65_536, 65_536, 3),
+        (65_600, 65_600, 4),
+    ] {
+        assert!(
+            matches!(balanced_candidate(a, b, Op::Mul), Some(ref p) if p.packing.primes() == k),
+            "balanced_candidate({a}, {b})"
+        );
+    }
 }
 
 /// The eight-prime window, and the whole-pipeline cost rule that

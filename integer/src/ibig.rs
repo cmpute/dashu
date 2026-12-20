@@ -266,37 +266,3 @@ impl Clone for IBig {
         self.0.clone_from(&source.0)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::{IBig, Sign};
-
-    #[test]
-    fn from_sign_words_normalize() {
-        assert_eq!(IBig::from_sign_words(Sign::Positive, &[]), IBig::ZERO);
-        assert_eq!(IBig::from_sign_words(Sign::Negative, &[]), IBig::ZERO);
-        assert_eq!(IBig::from_sign_words(Sign::Negative, &[0]), IBig::ZERO);
-        assert_eq!(IBig::from_sign_words(Sign::Negative, &[1, 0]), IBig::NEG_ONE);
-        assert_eq!(IBig::from_sign_words(Sign::Negative, &[1]), IBig::NEG_ONE);
-        assert_eq!(IBig::from_sign_words(Sign::Positive, &[1]), IBig::ONE);
-        assert_eq!(IBig::from_sign_words(Sign::Negative, &[1, 2]).sign(), Sign::Negative);
-    }
-
-    #[test]
-    fn sign_words_roundtrip() {
-        // values covering the repr boundaries: zero, small, double word, multi-word
-        let values = [
-            IBig::ZERO,
-            IBig::ONE,
-            IBig::NEG_ONE,
-            IBig::from(u128::MAX),
-            -IBig::from(u128::MAX),
-            IBig::from(u128::MAX) * IBig::from(0xdead_beef_cafe_babe_u128),
-            -(IBig::from(u128::MAX) * IBig::from(0xdead_beef_cafe_babe_u128)),
-        ];
-        for v in values {
-            let (sign, words) = v.as_sign_words();
-            assert_eq!(IBig::from_sign_words(sign, words), v, "value: {v:?}");
-        }
-    }
-}

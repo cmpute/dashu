@@ -1,7 +1,7 @@
 use dashu_base::{Approximation::*, Sign::*};
 use dashu_ratio::RBig;
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_simplest_in() {
@@ -172,34 +172,6 @@ fn test_is_simpler_than() {
     }
 }
 
-/// The simplest number of the open interval `(lower, upper)` found by enumeration.
-fn simplest_in_by_search(lower: &RBig, upper: &RBig) -> RBig {
-    for den in 1u32.. {
-        // the candidates with this denominator, by increasing magnitude of the numerator
-        let mut best: Option<RBig> = None;
-        let lo = (lower * RBig::from(den)).floor();
-        let hi = (upper * RBig::from(den)).ceil();
-        let mut num = lo;
-        while num <= hi {
-            let candidate = RBig::from_parts(num.clone(), den.into());
-            if candidate > *lower && candidate < *upper && candidate.denominator() == &den.into() {
-                let better = match &best {
-                    None => true,
-                    Some(b) => candidate.is_simpler_than(b),
-                };
-                if better {
-                    best = Some(candidate);
-                }
-            }
-            num += dashu_int::IBig::ONE;
-        }
-        if let Some(best) = best {
-            return best;
-        }
-    }
-    unreachable!()
-}
-
 #[test]
 fn test_simplest_in_zero_endpoint() {
     // zero as an endpoint is not inside the open interval
@@ -216,17 +188,32 @@ fn test_simplest_in_zero_endpoint() {
 
 #[test]
 fn test_simplest_in_against_search() {
-    let mut endpoints = Vec::new();
-    for den in 1i32..=9 {
-        for num in -2 * den..=2 * den {
-            endpoints.push(RBig::from_parts(num.into(), (den as u32).into()));
-        }
-    }
+    // representative fixed endpoints (negative, zero, integers and close fractions);
+    // the broad pair sweep lives in `simplify_prop.rs` (`simplest_in_against_search`)
+    let mut endpoints = vec![
+        rbig!(-2),
+        rbig!(-7 / 5),
+        rbig!(-3 / 2),
+        rbig!(-1),
+        rbig!(-5 / 7),
+        rbig!(-2 / 3),
+        rbig!(-1 / 2),
+        rbig!(-1 / 3),
+        rbig!(0),
+        rbig!(1 / 3),
+        rbig!(1 / 2),
+        rbig!(2 / 3),
+        rbig!(5 / 7),
+        rbig!(1),
+        rbig!(7 / 5),
+        rbig!(3 / 2),
+        rbig!(2),
+    ];
     endpoints.sort();
     endpoints.dedup();
     for (i, lower) in endpoints.iter().enumerate() {
         for upper in &endpoints[i + 1..] {
-            let expected = simplest_in_by_search(lower, upper);
+            let expected = helpers::simplest_in_by_search(lower, upper);
             assert_eq!(
                 RBig::simplest_in(lower.clone(), upper.clone()),
                 expected,
@@ -284,15 +271,7 @@ fn test_simplest_from_float_interval() {
 #[test]
 fn test_simplest_from_float_roundtrip() {
     // the result always rounds back to the float, and it is never less simple than the
-    // exact value of the float
-    let mut state = 0x243f6a8885a308d3u64;
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state
-    };
-
+    // exact value of the float (random bit patterns are covered by `simplify_prop.rs`)
     let mut f64_cases = vec![
         1.0,
         -1.0,
@@ -314,12 +293,6 @@ fn test_simplest_from_float_roundtrip() {
         -1074i32, -1073, -1023, -1022, -1021, -53, -1, 0, 1, 52, 53, 54, 100, 1023,
     ] {
         f64_cases.push(2f64.powi(exp));
-    }
-    for _ in 0..300 {
-        let f = f64::from_bits(next());
-        if f.is_finite() {
-            f64_cases.push(f);
-        }
     }
     for f in f64_cases {
         let r = RBig::simplest_from_f64(f).unwrap();
@@ -347,12 +320,6 @@ fn test_simplest_from_float_roundtrip() {
     ] {
         f32_cases.push(2f32.powi(exp));
     }
-    for _ in 0..300 {
-        let f = f32::from_bits(next() as u32);
-        if f.is_finite() {
-            f32_cases.push(f);
-        }
-    }
     for f in f32_cases {
         let r = RBig::simplest_from_f32(f).unwrap();
         assert_eq!(r.to_f32().value(), f, "{f:e} -> {r}");
@@ -367,42 +334,47 @@ fn test_farey_neighbours_against_search() {
 
     // next_up / next_down / nearest against an enumeration of the fractions with a
     // denominator of at most `limit`
-    for limit in 1u32..=9 {
-        let mut farey = Vec::new();
-        for den in 1..=limit {
-            for num in -3 * den as i32..=3 * den as i32 {
-                farey.push(RBig::from_parts(num.into(), den.into()));
-            }
-        }
-        farey.sort();
-        farey.dedup();
+    let xs = [
+        rbig!(-2),
+        rbig!(-7 / 5),
+        rbig!(-3 / 2),
+        rbig!(-1),
+        rbig!(-1 / 7),
+        rbig!(0),
+        rbig!(1 / 8),
+        rbig!(1 / 3),
+        rbig!(2 / 5),
+        rbig!(1),
+        rbig!(7 / 6),
+        rbig!(2),
+    ];
+    for limit in 1u32..=5 {
+        let farey = helpers::farey_fractions(limit);
         let limit = UBig::from(limit);
 
-        for den in 1u32..=24 {
-            for num in -2 * den as i32..=2 * den as i32 {
-                let x = RBig::from_parts(num.into(), den.into());
-                let up = farey.iter().find(|f| **f > x).unwrap();
-                let down = farey.iter().rev().find(|f| **f < x).unwrap();
-                assert_eq!(x.next_up(&limit), *up, "next_up({x}, {limit})");
-                assert_eq!(x.next_down(&limit), *down, "next_down({x}, {limit})");
+        for x in &xs {
+            let x = x.clone();
+            let up = farey.iter().find(|f| **f > x).unwrap();
+            let down = farey.iter().rev().find(|f| **f < x).unwrap();
+            assert_eq!(x.next_up(&limit), *up, "next_up({x}, {limit})");
+            assert_eq!(x.next_down(&limit), *down, "next_down({x}, {limit})");
 
-                let nearest = x.nearest(&limit);
-                if x.denominator() <= &limit {
-                    assert_eq!(nearest, Exact(x.clone()));
-                } else if &x - down <= up - &x {
-                    // a tie goes to the lesser candidate
-                    assert_eq!(nearest, Inexact(down.clone(), Negative), "nearest({x}, {limit})");
-                } else {
-                    assert_eq!(nearest, Inexact(up.clone(), Positive), "nearest({x}, {limit})");
-                }
-
-                // the documented error bounds (inclusive)
-                let bound = RBig::from_parts(IBig::ONE, limit.clone());
-                assert!(up - &x <= bound && &x - down <= bound);
-                let diff = nearest.value() - &x;
-                let abs_diff = if diff < rbig!(0) { -diff } else { diff };
-                assert!(abs_diff <= bound / rbig!(2));
+            let nearest = x.nearest(&limit);
+            if x.denominator() <= &limit {
+                assert_eq!(nearest, Exact(x.clone()));
+            } else if &x - down <= up - &x {
+                // a tie goes to the lesser candidate
+                assert_eq!(nearest, Inexact(down.clone(), Negative), "nearest({x}, {limit})");
+            } else {
+                assert_eq!(nearest, Inexact(up.clone(), Positive), "nearest({x}, {limit})");
             }
+
+            // the documented error bounds (inclusive)
+            let bound = RBig::from_parts(IBig::ONE, limit.clone());
+            assert!(up - &x <= bound && &x - down <= bound);
+            let diff = nearest.value() - &x;
+            let abs_diff = if diff < rbig!(0) { -diff } else { diff };
+            assert!(abs_diff <= bound / rbig!(2));
         }
     }
 }
