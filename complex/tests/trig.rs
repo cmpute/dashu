@@ -590,6 +590,58 @@ fn tan_tanh_large_imaginary_saturation() {
     }
 }
 
+/// The saturated `tan` path still computes the tiny other component through its own single-part
+/// Ziv loop: for tan(3 + i·10⁵) the real part is nonzero (≈ −7.09e−86860), not a saturated zero.
+/// Fixed directed anchors at the four required precisions pin the exact rounded real part.
+#[test]
+fn tan_large_imaginary_real_part_fixed_anchor() {
+    let x = Repr::<2>::new(IBig::from(3), 0);
+    let y = Repr::<2>::new(IBig::from(100000), 0);
+    // (p, Down (sig, exp), Up (sig, exp)), base 2; sig is a decimal integer.
+    let cases: [(usize, &str, isize, &str, isize); 4] = [
+        (20, "-582665", -288559, "-72833", -288556),
+        (
+            50,
+            "-312815679597245",
+            -288588,
+            "-625631359194489",
+            -288589,
+        ),
+        (
+            100,
+            "-352199144517450002384027229405",
+            -288638,
+            "-704398289034900004768054458809",
+            -288639,
+        ),
+        (
+            500,
+            "-1818932395984997536910573718232181176088847613936856997531272065983633528296733989833422895368187374998419990483317043321918622287455955476588565194055",
+            -289039,
+            "-909466197992498768455286859116090588044423806968428498765636032991816764148366994916711447684093687499209995241658521660959311143727977738294282597027",
+            -289038,
+        ),
+    ];
+    for (p, down_sig, down_exp, up_sig, up_exp) in cases {
+        let want_down = Repr::<2>::new(IBig::from_str_radix(down_sig, 10).unwrap(), down_exp);
+        let want_up = Repr::<2>::new(IBig::from_str_radix(up_sig, 10).unwrap(), up_exp);
+        assert!(!want_down.significand().is_zero() && !want_up.significand().is_zero());
+        let ctx_down = Context::<mode::Down>::new(p);
+        let t_down = ctx_down
+            .tan::<2>(&CBig::new(x.clone(), y.clone(), ctx_down), None)
+            .unwrap()
+            .value();
+        assert_eq!(t_down.re(), &want_down, "Down tan(3 + i·10⁵) real part p={p}");
+        let ctx_up = Context::<mode::Up>::new(p);
+        let t_up = ctx_up
+            .tan::<2>(&CBig::new(x.clone(), y.clone(), ctx_up), None)
+            .unwrap()
+            .value();
+        assert_eq!(t_up.re(), &want_up, "Up tan(3 + i·10⁵) real part p={p}");
+        assert!(t_down.re() < t_up.re(), "Down must be below Up at p={p}");
+    }
+}
+
 // `tan` rejects an unlimited context up front, like every other transcendental — the contract
 // must not depend on the saturation gate path still reaching the Ziv driver's own rejection.
 #[test]
@@ -661,6 +713,45 @@ fn pi_family_directed_matches_oracle() {
                 ("tan_pi", up.tan_pi(&zu, None).unwrap().value(), &tan_hi),
             ] {
                 check_directed(name, p, re_s, im_s, "Up", got, oracle_hi);
+            }
+        }
+    }
+}
+
+/// Base-2 precision sweep for the ×π family: with no MPC ×π entry the directed base-10
+/// test above is the directed gate, while this test pins the base-2 paths at the four
+/// required bit precisions against a `p + 60` HalfEven evaluation re-rounded to `p`.
+#[test]
+fn pi_family_base2_matches_oracle_across_precisions() {
+    type C2 = CBig<mode::HalfEven, 2>;
+    type F2 = FBig<mode::HalfEven, 2>;
+    let inputs = [
+        (1i64, 1i64),
+        (3, 4),
+        (-2, 1),
+        (1, 0),
+        (0, 3),
+        (-5, 2),
+        (3, 0),
+        (7, 0),
+    ];
+    for p in [20usize, 50, 100, 500] {
+        for (re, im) in inputs {
+            let mk = |v: i64| F2::from(v).with_precision(p).value();
+            let mk_hi = |v: i64| F2::from(v).with_precision(p + 60).value();
+            let z = C2::from_parts(mk(re), mk(im));
+            let zh = C2::from_parts(mk_hi(re), mk_hi(im));
+            for (name, got, expect) in [
+                ("sin_pi", z.sin_pi(), zh.sin_pi()),
+                ("cos_pi", z.cos_pi(), zh.cos_pi()),
+                ("tan_pi", z.tan_pi(), zh.tan_pi()),
+            ] {
+                let (gre, gim) = got.into_parts();
+                let (ere, eim) = expect.into_parts();
+                let expect_re = ere.with_precision(p).value();
+                let expect_im = eim.with_precision(p).value();
+                assert_eq!(gre.repr(), expect_re.repr(), "base 2 {name} re p={p} z=({re},{im})");
+                assert_eq!(gim.repr(), expect_im.repr(), "base 2 {name} im p={p} z=({re},{im})");
             }
         }
     }

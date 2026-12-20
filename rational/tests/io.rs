@@ -716,7 +716,13 @@ fn test_from_str_decimal_roundtrip() {
     );
 
     // short periods: default {:#} detects them and round-trips exactly
-    for x in [rbig!(1 / 3), rbig!(1 / 7)] {
+    for x in [
+        rbig!(1 / 3),
+        rbig!(1 / 6),
+        rbig!(1 / 7),
+        rbig!(7 / 6),
+        rbig!(22 / 7),
+    ] {
         let printed = format!("{:#}", x.in_expanded(10));
         assert!(printed.contains('('), "expected a repetend, got '{printed}'");
         assert_eq!(RBig::from_str_decimal(&printed).unwrap(), x, "repetend via '{printed}'");
@@ -824,8 +830,11 @@ fn test_from_str_expanded_e_is_digit_above_14() {
 fn test_from_str_expanded_roundtrip() {
     // terminating expansions round-trip through {:.N} in any radix
     let terminating: &[(u8, RBig)] = &[
+        (2, rbig!(1 / 2)),
         (2, rbig!(5 / 8)),
+        (8, rbig!(1 / 8)),
         (8, rbig!(3 / 4)),
+        (16, rbig!(1 / 4)),
         (16, rbig!(3 / 16)),
         (36, rbig!(1 / 36)),
     ];
@@ -839,7 +848,13 @@ fn test_from_str_expanded_roundtrip() {
     }
 
     // repeating expansions round-trip exactly through {:#}
-    let repeating: &[(u8, RBig)] = &[(2, rbig!(1 / 6)), (8, rbig!(1 / 7)), (16, rbig!(1 / 3))];
+    let repeating: &[(u8, RBig)] = &[
+        (2, rbig!(1 / 3)),
+        (2, rbig!(1 / 6)),
+        (8, rbig!(1 / 7)),
+        (16, rbig!(1 / 5)),
+        (16, rbig!(1 / 3)),
+    ];
     for &(radix, ref x) in repeating {
         let printed = format!("{:#}", x.in_expanded(radix));
         assert!(

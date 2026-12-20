@@ -79,3 +79,43 @@ impl<'a> Reduced<'a> {
 }
 
 impl_modular_odd_sqrt!(for Reduced);
+
+#[cfg(test)]
+mod tests {
+    use crate::{fast_div::ConstDivisor, ubig::UBig};
+
+    /// The plan takes its case from the residue of the modulus modulo 8. It has none when the
+    /// search for a quadratic non-residue fails: 3 shares a factor with 9, and modulo 289 = 17²
+    /// every candidate below 16 is a unit with Jacobi symbol 1, so the modulus is found to be a
+    /// square.
+    #[test]
+    fn test_sqrt_plan_case() {
+        let case = |m: u32| ConstDivisor::new(UBig::from(m)).sqrt_plan().case();
+        assert_eq!(case(7), "closed form");
+        assert_eq!(case(11), "closed form");
+        assert_eq!(case(5), "candidate");
+        assert_eq!(case(13), "candidate");
+        assert_eq!(case(17), "Tonelli-Shanks");
+        assert_eq!(case(65), "Tonelli-Shanks"); // 3 is a quadratic non-residue
+        assert_eq!(case(9), "no non-residue");
+        assert_eq!(case(289), "no non-residue");
+    }
+
+    /// What the plan shares is what its case promises: a root of -1 for a prime modulus
+    /// ≡ 5 (mod 8), and a power of order 2^s for ≡ 1 (mod 8), which the ladder walks down.
+    #[test]
+    fn test_sqrt_plan_shared() {
+        let ring = ConstDivisor::new(UBig::from(29u8));
+        let plan = ring.sqrt_plan();
+        assert_eq!(plan.shared().unwrap().sqr().residue(), UBig::from(28u8));
+
+        let ring = ConstDivisor::new(UBig::from(17u8));
+        let plan = ring.sqrt_plan();
+        assert_eq!(plan.s(), Some(4));
+        let mut shared_pow = plan.shared().unwrap().clone();
+        for _ in 0..3 {
+            shared_pow = shared_pow.sqr();
+        }
+        assert_eq!(shared_pow.residue(), UBig::from(16u8));
+    }
+}

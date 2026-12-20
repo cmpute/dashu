@@ -518,11 +518,14 @@ mod tests {
         let mut below = pow2.clone();
         below[n - 2] = Word::MAX;
         below[..n - 2].fill(Word::MAX);
+        let mut above = pow2.clone();
+        above[n - 1] += 1;
         vec![
             pattern_words(n, 0x0123_4567_89ab_cdef),
             vec![Word::MAX; n],
             pow2,
             below,
+            above,
         ]
     }
 
@@ -591,9 +594,9 @@ mod tests {
     /// layouts — one block, two short ones, three — on whole products.
     #[test]
     fn test_split_matches_division() {
-        for n in [MIN_WORDS, 13, 40] {
+        for n in [MIN_WORDS, MIN_WORDS + 1, 13, 40] {
             for d in divisor_cases(n) {
-                for ns_len in [n + 1, 2 * n, 3 * n] {
+                for ns_len in [n + 1, n + n / 3, 2 * n, 3 * n] {
                     // a full-length dividend may not fit once shifted up
                     let m = ns_len - 1;
                     for x in dividend_cases(m, &d) {
@@ -682,7 +685,7 @@ mod tests {
         for d in divisor_cases(MIN_WORDS + 4) {
             let prepared = PreparedDivisor::new_for_any_length(&d);
             let d_ubig = UBig::from_words(&d);
-            for n_mult in [1usize, 2, 5, 13] {
+            for n_mult in [1usize, 2, 3, 5, 8, 13] {
                 let ns_len = (MIN_WORDS + 4) * n_mult;
                 for x in dividend_cases(ns_len, &d) {
                     let x_ubig = UBig::from_words(&x);

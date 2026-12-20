@@ -925,6 +925,36 @@ macro_rules! impl_modular_odd_sqrt {
                     m = i;
                 }
             }
+
+            /// The case selected for the modulus.
+            #[cfg(test)]
+            fn case(&self) -> &'static str {
+                match &self.case {
+                    SqrtCase::ClosedForm { .. } => "closed form",
+                    SqrtCase::Candidate { .. } => "candidate",
+                    SqrtCase::TonelliShanks { .. } => "Tonelli-Shanks",
+                    SqrtCase::NoNonResidue => "no non-residue",
+                }
+            }
+
+            /// The value shared by the elements of the ring, if the case has one.
+            #[cfg(test)]
+            fn shared(&self) -> Option<&$target<'a>> {
+                match &self.case {
+                    SqrtCase::Candidate { sqrt_minus_one, .. } => Some(sqrt_minus_one),
+                    SqrtCase::TonelliShanks { z_pow_q, .. } => Some(z_pow_q),
+                    _ => None,
+                }
+            }
+
+            /// The number of factors of 2 in `modulus − 1`, when the ladder runs.
+            #[cfg(test)]
+            fn s(&self) -> Option<usize> {
+                match &self.case {
+                    SqrtCase::TonelliShanks { s, .. } => Some(*s),
+                    _ => None,
+                }
+            }
         }
     };
 }

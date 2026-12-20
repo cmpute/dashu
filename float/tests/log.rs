@@ -603,6 +603,88 @@ fn test_log2_just_below_power_of_two_directed() {
     }
 }
 
+// Fixed directed anchors for `log2` in the unit binade: x = 1 ± 2^-(p-2) at each required
+// precision, under Down and Up. These exercise the `s = -1` cancellation near 1 that the
+// former `log2_ball_matches_oracle` sweep covered.
+#[test]
+fn test_log2_directed_near_one_fixed_anchor() {
+    // (p, plus (1 + 2^-(p-2)) vs minus, Down (sig, exp), Up (sig, exp)), base 2.
+    let cases: [(usize, bool, &str, isize, &str, isize); 8] = [
+        (20, true, "378193", -36, "756387", -37),
+        (20, false, "-378195", -36, "-756389", -37),
+        (
+            50,
+            true,
+            "406082553034799",
+            -96,
+            "812165106069599",
+            -97,
+        ),
+        (
+            50,
+            false,
+            "-406082553034801",
+            -96,
+            "-812165106069601",
+            -97,
+        ),
+        (
+            100,
+            true,
+            "914416617264592211221101407493",
+            -197,
+            "457208308632296105610550703747",
+            -196,
+        ),
+        (
+            100,
+            false,
+            "-914416617264592211221101407497",
+            -197,
+            "-114302077158074026402637675937",
+            -194,
+        ),
+        (
+            500,
+            true,
+            "1180626099226068294854920739864041482104196632025133124524308286039519453336907085519424726867312121494861743422360772914351816163060286413921551294201",
+            -996,
+            "2361252198452136589709841479728082964208393264050266249048616572079038906673814171038849453734624242989723486844721545828703632326120572827843102588403",
+            -997,
+        ),
+        (
+            500,
+            false,
+            "-1180626099226068294854920739864041482104196632025133124524308286039519453336907085519424726867312121494861743422360772914351816163060286413921551294203",
+            -996,
+            "-2361252198452136589709841479728082964208393264050266249048616572079038906673814171038849453734624242989723486844721545828703632326120572827843102588405",
+            -997,
+        ),
+    ];
+    for (p, plus, down_sig, down_exp, up_sig, up_exp) in cases {
+        let k = p - 2;
+        let sig = IBig::ONE << k;
+        let x = if plus {
+            Repr::<2>::new(sig + IBig::ONE, -(k as isize))
+        } else {
+            Repr::<2>::new(sig - IBig::ONE, -(k as isize))
+        };
+        let down = Context::<mode::Down>::new(p)
+            .log2::<2>(&x, None)
+            .unwrap()
+            .value();
+        let up = Context::<mode::Up>::new(p)
+            .log2::<2>(&x, None)
+            .unwrap()
+            .value();
+        let want_down = Repr::<2>::new(IBig::from_str_radix(down_sig, 10).unwrap(), down_exp);
+        let want_up = Repr::<2>::new(IBig::from_str_radix(up_sig, 10).unwrap(), up_exp);
+        assert_eq!(down.repr(), &want_down, "log2 near 1 Down p={p} plus={plus}");
+        assert_eq!(up.repr(), &want_up, "log2 near 1 Up p={p} plus={plus}");
+        assert!(up.repr() >= down.repr(), "Up < Down p={p}");
+    }
+}
+
 // Fixed directed anchors for `ln` in the unit binade (formerly `ln_directed_near_one`):
 // x = 3/2 and x = 1 + 2^-23 at p = 24, under Down and Up.
 #[test]
@@ -664,6 +746,44 @@ fn test_ln_huge_exponent_directed_fixed_anchor() {
     assert_eq!(down.repr(), &want_down);
     assert_eq!(up.repr(), &want_up);
     assert!(up.repr() >= down.repr());
+}
+
+// Base-2 huge-exponent `ln` at the four required precision settings, under every rounding
+// mode: `ln(2^k) = k·ln 2`, and for a power-of-two `k` scaling by `k` is an exact binary
+// exponent shift, so the rounded result must equal the scaled `ln(2)` exactly. Negation
+// swaps the directed modes for the negative exponent (`-2^20 ln 2`), hence the second mode
+// argument.
+#[test]
+fn test_ln_huge_exponent_base2_scaling_identity() {
+    let two = Repr::<2>::new(IBig::from(2), 0);
+    for p in [20usize, 50, 100, 500] {
+        macro_rules! check {
+            ($mode:ty, $neg_mode:ty) => {{
+                let ctx = Context::<$mode>::new(p);
+                let ln2 = ctx.ln::<2>(&two, None).unwrap().value();
+                let (sig, exp) = (ln2.repr().significand().clone(), ln2.repr().exponent());
+                // ln(2^(2^30)) = 2^30 · ln 2
+                let x = Repr::<2>::new(IBig::ONE, 1isize << 30);
+                let got = ctx.ln::<2>(&x, None).unwrap().value();
+                let want = Repr::<2>::new(sig, exp + 30);
+                assert_eq!(got.repr(), &want, "{} ln(2^(2^30)) p={p}", stringify!($mode));
+                // ln(2^(-2^20)) = -2^20 · ln 2
+                let neg_ctx = Context::<$neg_mode>::new(p);
+                let ln2_neg = neg_ctx.ln::<2>(&two, None).unwrap().value();
+                let x = Repr::<2>::new(IBig::ONE, -(1isize << 20));
+                let got = ctx.ln::<2>(&x, None).unwrap().value();
+                let want = Repr::<2>::new(
+                    -ln2_neg.repr().significand().clone(),
+                    ln2_neg.repr().exponent() + 20,
+                );
+                assert_eq!(got.repr(), &want, "{} ln(2^(-2^20)) p={p}", stringify!($mode));
+            }};
+        }
+        check!(mode::HalfEven, mode::HalfEven);
+        check!(mode::Down, mode::Up);
+        check!(mode::Up, mode::Down);
+        check!(mode::Zero, mode::Zero);
+    }
 }
 
 // Fixed log10 anchors at the four required precision settings: log10(2) in base 10,

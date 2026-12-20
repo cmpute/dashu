@@ -165,16 +165,8 @@ fn test_squaring_budget_covers_shorter_operands() {
     // monotone in the length — some lengths pick a transform whose
     // scratch is wider than a longer operand's.
     let ss = threshold::ss();
-    let lens = [
-        ss - 1,
-        ss,
-        ss + 1,
-        ss + 100,
-        ss + 1_000,
-        ss + 6_000,
-        ss + 12_000,
-        ss + 60_000,
-    ];
+    let mut lens: Vec<usize> = (ss - 1..ss + 6_000).collect();
+    lens.extend((ss + 6_000..ss + 60_000).step_by(13));
     let mut widest = sqr::memory_requirement_exact(ss - 1).size();
     for len in lens {
         let need = memory_requirement_sqr(len).size();

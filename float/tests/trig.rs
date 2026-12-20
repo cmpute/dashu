@@ -164,7 +164,6 @@ fn plus_minus_one<R: Round, const B: Word>(v: &FBig<R, B>) -> IBig {
 /// Re-round a high-precision `HalfEven` oracle to precision `p` under the mode under test.
 /// The +60 guard bits put the oracle far from any rounding boundary, so the re-round is
 /// the correctly rounded value for the fixed inputs used here.
-#[cfg(target_pointer_width = "64")]
 fn reround<R: Round, const B: Word>(hi: &FBig<mode::HalfEven, B>, p: usize) -> FBig<R, B> {
     let ctx = Context::<R>::new(p);
     // Adding +0 rounds the operand on the public path to the target context.
@@ -477,6 +476,8 @@ fn test_pi_family_exact_cases() {
             ("-1", Some(true), None),
             ("0.25", None, Some(true)),
             ("-0.25", None, Some(false)),
+            ("0.75", None, Some(false)),
+            ("-0.75", None, Some(true)),
         ] {
             let t = mode_ctx
                 .tan_pi::<10>(x(input).repr(), None)
@@ -609,8 +610,58 @@ fn test_unit_family_exact_tables() {
     }
 }
 
-/// The inverse ×u family: exact rows (in degrees), the u = 0 limits, and the general path
-/// against the high-precision oracle.
+/// The ×u general path vs the high-precision oracle (`p + 60` HalfEven, re-rounded under the
+/// mode under test), across u values with no shared factors (7, 11), the composite 360, and
+/// the tight u = 1. The exact tables above only exercise rational points that bypass the
+/// general path; this pins its directed rounding at the four required precisions.
+#[test]
+fn test_unit_family_directed_oracle() {
+    let inputs = ["0.1", "0.3", "1.1", "-1.2", "123.456"];
+    for &p in &[20usize, 50, 100, 500] {
+        for input in inputs {
+            let x = DBig::from_str(input).unwrap();
+            for &u in &[1usize, 7, 11, 360] {
+                let hi = Context::<mode::HalfEven>::new(p + 60);
+                let hi_s = hi.sin_unit::<10>(x.repr(), u, None).unwrap().value();
+                let hi_c = hi.cos_unit::<10>(x.repr(), u, None).unwrap().value();
+                let hi_t = match hi.tan_unit::<10>(x.repr(), u, None) {
+                    Ok(v) => v.value(),
+                    Err(_) => continue, // exact pole (covered by the exact tables)
+                };
+                let got = Context::<mode::HalfEven>::new(p)
+                    .sin_unit::<10>(x.repr(), u, None)
+                    .unwrap()
+                    .value();
+                assert_eq!(
+                    got,
+                    reround::<mode::HalfEven, 10>(&hi_s, p),
+                    "sin_unit({input}, {u}) at p={p}"
+                );
+                let got = Context::<mode::Down>::new(p)
+                    .cos_unit::<10>(x.repr(), u, None)
+                    .unwrap()
+                    .value();
+                assert_eq!(
+                    got,
+                    reround::<mode::Down, 10>(&hi_c, p),
+                    "cos_unit({input}, {u}) at p={p} under Down"
+                );
+                let got = Context::<mode::Up>::new(p)
+                    .tan_unit::<10>(x.repr(), u, None)
+                    .unwrap()
+                    .value();
+                assert_eq!(
+                    got,
+                    reround::<mode::Up, 10>(&hi_t, p),
+                    "tan_unit({input}, {u}) at p={p} under Up"
+                );
+            }
+        }
+    }
+}
+
+/// The inverse ×u family: exact rows (in degrees), the u = 0 limits, domain errors, and the
+/// roundtrip identity on the degrees scale.
 #[test]
 fn test_inverse_unit_family() {
     fn check<R: ErrorBounds>(mode_ctx: &Context<R>) {

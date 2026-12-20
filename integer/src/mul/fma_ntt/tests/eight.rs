@@ -311,7 +311,10 @@ fn test_eight_prime_chunked_matches_schoolbook() {
         (48, 12),
         (96, 24),
         (1200, 300),
-        (4000, 1000), // 4:1, two chunks at L = 1024
+        (4000, 1000),  // 4:1, two chunks at L = 1024
+        (12000, 4000), // the doc's 3-chunk sample (W = 4000, L = 3072)
+        (16000, 4000), // 4:1, two chunks at L = 4096
+        (48000, 8000), // 6:1, three chunks, no tail
     ];
     for (i, &(la, lb)) in shapes.iter().enumerate() {
         let a = pattern_words(la, 0x0dd_ba11_5d1e_d1e7u64.wrapping_add(i as u64 * 2));
@@ -320,8 +323,8 @@ fn test_eight_prime_chunked_matches_schoolbook() {
         let expected = schoolbook_mul(&a, &b);
         assert_eq!(got, words_from_digits(&expected), "8p chunked {la}x{lb}");
     }
-    let ones = vec![Word::MAX; 1200];
-    let small_ones = vec![Word::MAX; 300];
+    let ones = vec![Word::MAX; 4000];
+    let small_ones = vec![Word::MAX; 1000];
     let got = run_mul_8p_chunked(&ones, &small_ones);
     assert_eq!(
         got,

@@ -3,9 +3,10 @@
 
 use core::str::FromStr;
 
-use dashu_base::Sign;
+use dashu_base::{AbsOrd, Sign};
 use dashu_float::ops::Abs;
-use dashu_float::{round::mode, Context, DBig, FBig, Repr};
+use dashu_float::round::Round;
+use dashu_float::{round::mode, Context, DBig, FBig, Repr, Word};
 use dashu_int::IBig;
 
 #[test]
@@ -529,16 +530,61 @@ fn test_tanh_large_argument_saturation() {
 }
 
 // Below the saturation threshold the value goes through the normal Ziv path — fixed anchors
-// for inputs just below the threshold at p=20 (mag 7) and p=50 (mag 17).
+// for inputs just below the threshold at p=20 (mag 7) and p=50 (mag 17), including the exact
+// Down/Up neighbors rather than only a bracket.
 #[test]
 fn test_tanh_below_threshold_fixed_anchor() {
-    let cases: [(i64, usize, &str, isize); 2] =
-        [(7, 20, "1048574", -20), (17, 50, "1125899906842620", -50)];
-    for (mag, p, sig, exp) in cases {
+    struct Case {
+        mag: i64,
+        p: usize,
+        sig: &'static str,
+        exp: isize,
+        down_sig: &'static str,
+        down_exp: isize,
+        up_sig: &'static str,
+        up_exp: isize,
+    }
+    let cases = [
+        Case {
+            mag: 7,
+            p: 20,
+            sig: "1048574",
+            exp: -20,
+            down_sig: "524287",
+            down_exp: -19,
+            up_sig: "1048575",
+            up_exp: -20,
+        },
+        Case {
+            mag: 17,
+            p: 50,
+            sig: "1125899906842620",
+            exp: -50,
+            down_sig: "281474976710655",
+            down_exp: -48,
+            up_sig: "1125899906842621",
+            up_exp: -50,
+        },
+    ];
+    for Case {
+        mag,
+        p,
+        sig,
+        exp,
+        down_sig,
+        down_exp,
+        up_sig,
+        up_exp,
+    } in cases
+    {
         let x = Repr::<2>::new(IBig::from(mag), 0);
         let neg_x = Repr::<2>::new(IBig::from(-mag), 0);
         let want = Repr::<2>::new(IBig::from_str_radix(sig, 10).unwrap(), exp);
         let want_neg = Repr::<2>::new(-IBig::from_str_radix(sig, 10).unwrap(), exp);
+        let want_down = Repr::<2>::new(IBig::from_str_radix(down_sig, 10).unwrap(), down_exp);
+        let want_up = Repr::<2>::new(IBig::from_str_radix(up_sig, 10).unwrap(), up_exp);
+        let want_neg_down = Repr::<2>::new(-IBig::from_str_radix(up_sig, 10).unwrap(), up_exp);
+        let want_neg_up = Repr::<2>::new(-IBig::from_str_radix(down_sig, 10).unwrap(), down_exp);
         let got = Context::<mode::HalfEven>::new(p)
             .tanh::<2>(&x, None)
             .unwrap()
@@ -557,6 +603,77 @@ fn test_tanh_below_threshold_fixed_anchor() {
             .tanh::<2>(&x, None)
             .unwrap()
             .value();
-        assert!(down.repr() <= &want && &want <= up.repr(), "not bracketed p={p}");
+        assert_eq!(down.repr(), &want_down, "Down tanh({mag}) p={p}");
+        assert_eq!(up.repr(), &want_up, "Up tanh({mag}) p={p}");
+        let neg_down = Context::<mode::Down>::new(p)
+            .tanh::<2>(&neg_x, None)
+            .unwrap()
+            .value();
+        let neg_up = Context::<mode::Up>::new(p)
+            .tanh::<2>(&neg_x, None)
+            .unwrap()
+            .value();
+        assert_eq!(neg_down.repr(), &want_neg_down, "Down tanh(-{mag}) p={p}");
+        assert_eq!(neg_up.repr(), &want_neg_up, "Up tanh(-{mag}) p={p}");
+    }
+}
+
+/// Re-round a high-precision `HalfEven` oracle to precision `p` under mode `R`.
+fn reround<R: Round, const B: Word>(hi: &FBig<mode::HalfEven, B>, p: usize) -> FBig<R, B> {
+    let ctx = Context::<R>::new(p);
+    ctx.add(&Repr::<B>::zero(), hi.repr()).unwrap().value()
+}
+
+/// Long-digit inputs through every hyperbolic and inverse-hyperbolic function, under
+/// directed rounding: the result must match a `p + 60` HalfEven oracle re-rounded to `p`.
+/// This is the directed gate for the general hyperbolic paths (the fuzz differentials are
+/// nearest-mode and tolerance-based).
+#[test]
+fn hyper_directed_long_input_matches_oracle() {
+    let args = [
+        "1.000008608520579272799119633794615751764072075741189452445358800365413956109281413683821004335915587724859246904",
+        "12.345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456",
+        "-0.8608520579272799119633794615751764072075741189452445358800365413956109281413683821004335915587724859246904",
+    ];
+    for a in args {
+        let x = FBig::<mode::HalfEven, 10>::from_str(a).unwrap();
+        let p = 34;
+        let ctx_h = Context::<mode::HalfEven>::new(p + 60);
+        let oracle_asinh = ctx_h.asinh::<10>(x.repr(), None).unwrap().value();
+        let oracle_tanh = ctx_h.tanh::<10>(x.repr(), None).unwrap().value();
+        let oracle_sinh = ctx_h.sinh::<10>(x.repr(), None).unwrap().value();
+        let oracle_cosh = ctx_h.cosh::<10>(x.repr(), None).unwrap().value();
+        let oracle_atanh = x
+            .abs_cmp(&FBig::<mode::HalfEven, 10>::ONE)
+            .is_lt()
+            .then(|| ctx_h.atanh::<10>(x.repr(), None).unwrap().value());
+        let oracle_acosh = (!x.repr().significand().is_zero() && x.repr().sign() == Sign::Positive)
+            .then(|| ctx_h.acosh::<10>(x.repr(), None).unwrap().value());
+        macro_rules! check {
+            ($mode:ty, $f:ident, $oracle:expr) => {{
+                let want = reround::<$mode, 10>(&$oracle, p);
+                let got = Context::<$mode>::new(p)
+                    .$f::<10>(x.repr(), None)
+                    .unwrap()
+                    .value();
+                assert_eq!(got, want, "{} {} p={p} x={a}", stringify!($f), stringify!($mode));
+            }};
+        }
+        check!(mode::Down, asinh, oracle_asinh);
+        check!(mode::Up, asinh, oracle_asinh);
+        check!(mode::Down, tanh, oracle_tanh);
+        check!(mode::Up, tanh, oracle_tanh);
+        check!(mode::Down, sinh, oracle_sinh);
+        check!(mode::Up, sinh, oracle_sinh);
+        check!(mode::Down, cosh, oracle_cosh);
+        check!(mode::Up, cosh, oracle_cosh);
+        if let Some(oracle) = &oracle_atanh {
+            check!(mode::Down, atanh, *oracle);
+            check!(mode::Up, atanh, *oracle);
+        }
+        if let Some(oracle) = &oracle_acosh {
+            check!(mode::Down, acosh, *oracle);
+            check!(mode::Up, acosh, *oracle);
+        }
     }
 }

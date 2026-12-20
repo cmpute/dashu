@@ -373,18 +373,32 @@ mod tests {
 
     #[test]
     fn toom4_matches_schoolbook() {
-        // Band edges, the four length-mod-4 variants, and one recursion step.
+        // Band edges and length-mod-4 variants (s = n - 3*n4 patterns).
         for &n in &[
             MIN_LEN,
             MIN_LEN + 1,
             MIN_LEN + 2,
             MIN_LEN + 3,
+            MIN_LEN + 4,
+            80,
+            96,
             128,
+            191,
             192,
             193,
+            255,
             256,
-            512,
+            257,
         ] {
+            run_toom4_vs_schoolbook(n);
+        }
+    }
+
+    #[test]
+    fn toom4_matches_schoolbook_deep_recursion() {
+        // Exercises several recursion levels (n4 >= MIN_LEN again) and the
+        // memory requirement bound at depth.
+        for &n in &[512, 1024, 1536] {
             run_toom4_vs_schoolbook(n);
         }
     }

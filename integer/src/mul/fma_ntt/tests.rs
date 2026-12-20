@@ -113,9 +113,11 @@ fn test_garner_write_back_matches_scalar() {
         residues[i] = fixed_word(i as u64, 0x100) % P0;
         residues[t + i] = fixed_word(i as u64 + 64, 0x200) % P1;
     }
-    for i in 0..t {
-        residues[i] = hard_r0[i % hard_r0.len()];
-        residues[t + i] = hard_r1[i % hard_r1.len()];
+    // Overlay the hard values on the fixed sequence so both the lane
+    // boundaries and the adversarial residues are exercised.
+    for i in 0..hard_r0.len().min(t) {
+        residues[i] = hard_r0[i];
+        residues[t + i] = hard_r1[i];
     }
     // sprinkle the hard values back in so both paths see them
     residues[0] = P0 - 1;
