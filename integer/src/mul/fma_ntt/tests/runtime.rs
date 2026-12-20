@@ -2,28 +2,7 @@ use super::common::*;
 use super::*;
 use crate::memory::MemoryAllocation;
 use alloc::vec;
-
-fn run_mul(a: &[Word], b: &[Word]) -> Vec<Word> {
-    let plan = plan(a.len(), b.len(), Op::Mul).expect("plan expected feasible");
-    let layout = memory_requirement(a.len(), b.len(), Op::Mul).expect("budget");
-    let mut alloc = MemoryAllocation::new(layout);
-    let mut memory = alloc.memory();
-    let mut c = vec![0 as Word; a.len() + b.len()];
-    let carry = add_signed_product(&mut c, Sign::Positive, a, b, &plan, &mut memory);
-    assert_eq!(carry, 0);
-    c
-}
-
-fn run_sqr(a: &[Word]) -> Vec<Word> {
-    let plan = plan(a.len(), a.len(), Op::Sqr).expect("plan expected feasible");
-    let layout = memory_requirement(a.len(), a.len(), Op::Sqr).expect("budget");
-    let mut alloc = MemoryAllocation::new(layout);
-    let mut memory = alloc.memory();
-    let mut out = vec![0 as Word; 2 * a.len()];
-    let carry = square_into_zeroed(&mut out, a, &plan, &mut memory);
-    assert_eq!(carry, 0);
-    out
-}
+use alloc::vec::Vec;
 
 #[test]
 fn test_garner_lane_matches_scalar_fixed() {
@@ -100,43 +79,20 @@ fn test_forced_runtime_fixed_vectors() {
 }
 
 #[test]
-fn test_chunked_tail_reuses_scratch() {
-    let plan = plan_chunked(600, 100).unwrap();
-    assert_eq!(600 % plan.chunk_words, 90);
-    let layout = memory_requirement_chunked_plan(&plan, 600, 100);
-    assert_eq!(layout, memory_requirement_chunked_plan(&plan, 510, 100));
-    let mut alloc = MemoryAllocation::new(layout);
-    let a = [Word::MAX; 600];
-    let b = [Word::MAX; 100];
-    let mut c = [Word::MAX; 700];
-    let carry =
-        add_signed_product_chunked(&mut c, Sign::Positive, &a, &b, &plan, &mut alloc.memory());
-    assert_eq!(carry, 1);
-    assert!(c[..100].iter().all(|&w| w == 0));
-    assert!(c[100..600].iter().all(|&w| w == Word::MAX));
-    assert_eq!(c[600], Word::MAX - 1);
-    assert!(c[601..].iter().all(|&w| w == Word::MAX));
-    let borrow =
-        add_signed_product_chunked(&mut c, Sign::Negative, &a, &b, &plan, &mut alloc.memory());
-    assert_eq!(borrow, -1);
-    assert_eq!(c, [Word::MAX; 700]);
-}
-
-#[test]
-fn test_forced_budget_is_exact_fixed() {
-    for &len in &[2usize, 3, 8] {
-        let a = pattern_words(len, 0x7654_3210_fedc_ba99);
-        for op in [Op::Mul, Op::Sqr] {
-            let plan = plan(len, len, op).unwrap();
-            let layout = memory_requirement(len, len, op).unwrap();
-            let mut alloc = MemoryAllocation::new(layout);
-            let mut memory = alloc.memory();
-            let mut c = vec![0 as Word; 2 * len];
-            let carry = match op {
-                Op::Mul => add_signed_product(&mut c, Sign::Positive, &a, &a, &plan, &mut memory),
-                Op::Sqr => square_into_zeroed(&mut c, &a, &plan, &mut memory),
-            };
-            assert_eq!(carry, 0);
-        }
+fn test_garner_two_boundaries() {
+    let p0 = u128::from(P0);
+    let p1 = u128::from(P1);
+    let capacity = p0 * p1;
+    assert_eq!(garner_two(0, 0), 0);
+    assert_eq!(garner_two(P0 - 1, P1 - 1), capacity - 1);
+    assert_eq!(garner_two(0, (p0 % p1) as u64), p0);
+    assert_eq!(garner_two((p1 % p0) as u64, 0), p1);
+    for i in 0..64u64 {
+        let r0 = fixed_word(i, 0x401) % P0;
+        let r1 = fixed_word(i + 64, 0x402) % P1;
+        let v = garner_two(r0, r1);
+        assert!(v < capacity);
+        assert_eq!(v % u128::from(P0), u128::from(r0));
+        assert_eq!(v % u128::from(P1), u128::from(r1));
     }
 }

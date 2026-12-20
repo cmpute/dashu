@@ -29,7 +29,8 @@
 ### Change
 - Reorganize the test suite by validation layer: public-API cases moved from inline
   `src` test modules to integration files (`convert`, `remove`, `sqrt`, `num_integer`,
-  `modular_symbols`, `div_exact`, `const_div`, `rkyv`, and the new split property files),
+  `modular_symbols`, `div_exact`, `const_div`, `mul`, `reducer`, `rkyv`, and the new split
+  property files including `div_exact_prop.rs`),
   private kernel/selection tests stay inline with fixed boundary vectors instead of random
   loops, and the hidden `tuning` harness now hosts the crossover/timing tools (`tuning_bench`
   module with `entries()`/`validate()`/`run()`, the `tuning` bench caller, and the
@@ -40,8 +41,8 @@
   micro-shapes, and the several-GiB multiplication campaign moved to
   `fuzz/tests/integer_stress.rs`. Fixed literal constants in `tests/` use the
   `ubig!`/`ibig!` helper macros where expressible, and the large private FMA-NTT/SS
-  kernel test trees were split into submodules under the inline size cap with their
-  broad oracle sweeps reduced to fixed boundary vectors.
+  kernel test trees were split into submodules under the inline size cap, retaining
+  fixed boundary/layout/routing coverage and fixed oracle vectors (no random loops).
 
 ## 0.6.4
 

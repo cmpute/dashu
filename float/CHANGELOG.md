@@ -8,14 +8,16 @@
   test builds. They are gated behind `postgres-tests` and run by a dedicated `test-postgres` CI
   job.
 - Reorganized the float test suite: public inline tests moved to matching `tests/` modules,
-  the transcendental self-oracle sweeps were replaced by fixed directed regression anchors (the
-  sunk Q11 fast-path differential suite keeps its exact/high-precision comparisons), the
-  arithmetic property suite moved from the excluded `fuzz/` crate to `tests/arith_prop.rs`, and
-  the `rkyv_v08` tests moved into the single cfg-gated `tests/rkyv.rs`. Fixed decimal/binary
-  fixtures use the `dbig!`/`fbig!` helper macros where their subset syntax can express them, and
-  the inline `ball`/`mag` test modules were trimmed and split below the size cap.
+  the transcendental self-oracle sweeps were replaced by fixed directed regression anchors, the
+  arithmetic property suite moved from the excluded `fuzz/` crate to `tests/arith_prop.rs` (the
+  fast-path differentials keep their exact/high-precision comparisons there), and the `rkyv_v08`
+  tests moved into the single cfg-gated `tests/rkyv.rs`. Fixed decimal/binary fixtures use the
+  `dbig!`/`fbig!` helper macros where their subset syntax can express them, and the inline
+  `ball`/`mag` test modules were trimmed and split below the size cap.
 - Added the feature-gated `tests/zeroize.rs` target covering `Zeroize` for `Repr`, `Context`,
   and `FBig`.
+- Generic directed `×u` coverage lives in the ignored MPFR fuzz target; crate tests keep the
+  exact unit-family tables and add fixed directed hyperbolic anchors.
 - A result no longer gets unlimited precision because of its value. An exact zero or one from a
   transcendental function (`ln(1)`, `log2(1)`, `log10(1)`, `ln_1p(±0)`, `exp(±0)`, `exp_m1(±0)`,
   `powi(x, 0)`, `powf(x, 0)`, `powf(1, y)`, `powf(±0, y)`, `exp_m1(-∞)`) has the precision of

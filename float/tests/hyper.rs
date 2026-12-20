@@ -618,3 +618,268 @@ fn test_tanh_below_threshold_fixed_anchor() {
         assert_eq!(neg_up.repr(), &want_neg_up, "Up tanh(-{mag}) p={p}");
     }
 }
+
+/// Fixed directed anchors for the generic hyperbolic path at p = 34 (verified against mpmath).
+/// The inputs cover a near-1 positive, a large positive and a negative unit interval value.
+#[test]
+fn hyperbolic_directed_fixed_anchors() {
+    const ARGS: [&str; 3] = [
+        "1.000008608520579272799119633794615751764072075741189452445358800365413956109281413683821004335915587724859246904",
+        "12.345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456",
+        "-0.8608520579272799119633794615751764072075741189452445358800365413956109281413683821004335915587724859246904",
+    ];
+    struct Case {
+        arg: usize,
+        op: &'static str,
+        mode: &'static str,
+        sig: &'static str,
+        exp: isize,
+    }
+    let cases = [
+        Case {
+            arg: 0,
+            op: "sinh",
+            mode: "Down",
+            sig: "1175214477328747003308586537112082",
+            exp: -33,
+        },
+        Case {
+            arg: 0,
+            op: "cosh",
+            mode: "Down",
+            sig: "1543090751616080422234918540823414",
+            exp: -33,
+        },
+        Case {
+            arg: 0,
+            op: "tanh",
+            mode: "Down",
+            sig: "7615977712898245002825362262483731",
+            exp: -34,
+        },
+        Case {
+            arg: 0,
+            op: "asinh",
+            mode: "Down",
+            sig: "8813796741497203072273906933518539",
+            exp: -34,
+        },
+        Case {
+            arg: 0,
+            op: "acosh",
+            mode: "Down",
+            sig: "4149339279499020434471834306577875",
+            exp: -36,
+        },
+        Case {
+            arg: 0,
+            op: "sinh",
+            mode: "Up",
+            sig: "1175214477328747003308586537112083",
+            exp: -33,
+        },
+        Case {
+            arg: 0,
+            op: "cosh",
+            mode: "Up",
+            sig: "1543090751616080422234918540823415",
+            exp: -33,
+        },
+        Case {
+            arg: 0,
+            op: "tanh",
+            mode: "Up",
+            sig: "7615977712898245002825362262483732",
+            exp: -34,
+        },
+        Case {
+            arg: 0,
+            op: "asinh",
+            mode: "Up",
+            sig: "881379674149720307227390693351854",
+            exp: -33,
+        },
+        Case {
+            arg: 0,
+            op: "acosh",
+            mode: "Up",
+            sig: "4149339279499020434471834306577876",
+            exp: -36,
+        },
+        Case {
+            arg: 1,
+            op: "sinh",
+            mode: "Down",
+            sig: "1149820974243200210872139659227625",
+            exp: -28,
+        },
+        Case {
+            arg: 1,
+            op: "cosh",
+            mode: "Down",
+            sig: "1149820974286685241254338060061108",
+            exp: -28,
+        },
+        Case {
+            arg: 1,
+            op: "tanh",
+            mode: "Down",
+            sig: "9999999999621810426539007767980332",
+            exp: -34,
+        },
+        Case {
+            arg: 1,
+            op: "asinh",
+            mode: "Down",
+            sig: "3208089524915763553558739761591485",
+            exp: -33,
+        },
+        Case {
+            arg: 1,
+            op: "acosh",
+            mode: "Down",
+            sig: "320480899543637117983984388455295",
+            exp: -32,
+        },
+        Case {
+            arg: 1,
+            op: "sinh",
+            mode: "Up",
+            sig: "1149820974243200210872139659227626",
+            exp: -28,
+        },
+        Case {
+            arg: 1,
+            op: "cosh",
+            mode: "Up",
+            sig: "1149820974286685241254338060061109",
+            exp: -28,
+        },
+        Case {
+            arg: 1,
+            op: "tanh",
+            mode: "Up",
+            sig: "9999999999621810426539007767980333",
+            exp: -34,
+        },
+        Case {
+            arg: 1,
+            op: "asinh",
+            mode: "Up",
+            sig: "3208089524915763553558739761591486",
+            exp: -33,
+        },
+        Case {
+            arg: 1,
+            op: "acosh",
+            mode: "Up",
+            sig: "3204808995436371179839843884552951",
+            exp: -33,
+        },
+        Case {
+            arg: 2,
+            op: "sinh",
+            mode: "Down",
+            sig: "-9711867121533771991631688725397121",
+            exp: -34,
+        },
+        Case {
+            arg: 2,
+            op: "cosh",
+            mode: "Down",
+            sig: "1393988389429154011533680592677041",
+            exp: -33,
+        },
+        Case {
+            arg: 2,
+            op: "tanh",
+            mode: "Down",
+            sig: "-6966964140577121681098676317178184",
+            exp: -34,
+        },
+        Case {
+            arg: 2,
+            op: "asinh",
+            mode: "Down",
+            sig: "-7794839278225581461252951561600329",
+            exp: -34,
+        },
+        Case {
+            arg: 2,
+            op: "atanh",
+            mode: "Down",
+            sig: "-1296626029441668297041196065948114",
+            exp: -33,
+        },
+        Case {
+            arg: 2,
+            op: "sinh",
+            mode: "Up",
+            sig: "-971186712153377199163168872539712",
+            exp: -33,
+        },
+        Case {
+            arg: 2,
+            op: "cosh",
+            mode: "Up",
+            sig: "1393988389429154011533680592677042",
+            exp: -33,
+        },
+        Case {
+            arg: 2,
+            op: "tanh",
+            mode: "Up",
+            sig: "-6966964140577121681098676317178183",
+            exp: -34,
+        },
+        Case {
+            arg: 2,
+            op: "asinh",
+            mode: "Up",
+            sig: "-7794839278225581461252951561600328",
+            exp: -34,
+        },
+        Case {
+            arg: 2,
+            op: "atanh",
+            mode: "Up",
+            sig: "-1296626029441668297041196065948113",
+            exp: -33,
+        },
+    ];
+    for &Case {
+        arg,
+        op,
+        mode,
+        sig,
+        exp,
+    } in &cases
+    {
+        let x = FBig::<mode::HalfEven, 10>::from_str(ARGS[arg]).unwrap();
+        let want = Repr::<10>::new(IBig::from_str_radix(sig, 10).unwrap(), exp);
+        macro_rules! eval {
+            ($m:ty) => {{
+                let ctx = Context::<$m>::new(34);
+                match op {
+                    "sinh" => ctx.sinh::<10>(x.repr(), None),
+                    "cosh" => ctx.cosh::<10>(x.repr(), None),
+                    "tanh" => ctx.tanh::<10>(x.repr(), None),
+                    "asinh" => ctx.asinh::<10>(x.repr(), None),
+                    "acosh" => ctx.acosh::<10>(x.repr(), None),
+                    "atanh" => ctx.atanh::<10>(x.repr(), None),
+                    _ => panic!("unknown op {op}"),
+                }
+                .unwrap()
+                .value()
+                .repr()
+                    == &want
+            }};
+        }
+        let ok = match mode {
+            "Down" => eval!(mode::Down),
+            "Up" => eval!(mode::Up),
+            _ => panic!("unknown mode {mode}"),
+        };
+        assert!(ok, "{op} {mode} arg{arg} p=34");
+    }
+}

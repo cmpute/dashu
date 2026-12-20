@@ -2,8 +2,6 @@ use super::super::*;
 use super::common::*;
 #[cfg(not(feature = "std"))]
 use alloc::vec;
-#[cfg(not(feature = "std"))]
-use alloc::vec::Vec;
 
 #[test]
 fn test_inverse_roundtrip_fixed() {

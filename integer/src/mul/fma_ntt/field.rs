@@ -506,6 +506,8 @@ pub(super) const OMEGA_INVS: [u64; 8] = [
 mod tests {
     use super::*;
 
+    mod mulmod;
+
     #[test]
     fn test_constant_bit_patterns() {
         // The bit patterns were produced by the reference search in
@@ -616,9 +618,12 @@ mod tests {
             let b_vals = [p - 1, 2, p / 2, p / 2 + 1, 0, p - 3, 3, (1 << 49) - 1];
             let va = f64x8::from(a_vals.map(|v| v as f64));
             let vb = f64x8::from(b_vals.map(|v| v as f64));
-            let exp_mul = std::array::from_fn(|i| field.mulmod(a_vals[i] as f64, b_vals[i] as f64));
-            let exp_add = std::array::from_fn(|i| field.addmod(a_vals[i] as f64, b_vals[i] as f64));
-            let exp_sub = std::array::from_fn(|i| field.submod(a_vals[i] as f64, b_vals[i] as f64));
+            let exp_mul =
+                core::array::from_fn(|i| field.mulmod(a_vals[i] as f64, b_vals[i] as f64));
+            let exp_add =
+                core::array::from_fn(|i| field.addmod(a_vals[i] as f64, b_vals[i] as f64));
+            let exp_sub =
+                core::array::from_fn(|i| field.submod(a_vals[i] as f64, b_vals[i] as f64));
             assert_eq!(<[f64; 8]>::from(field.mulmod_lanes(va, vb)), exp_mul);
             assert_eq!(<[f64; 8]>::from(field.addmod_lanes(va, vb)), exp_add);
             assert_eq!(<[f64; 8]>::from(field.submod_lanes(va, vb)), exp_sub);

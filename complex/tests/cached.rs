@@ -54,6 +54,10 @@ fn constructors_and_accessors() {
     assert_eq!(CC::from(plain.clone()).into_cbig(), plain);
     let fp = CC::from(cbig!(3, 4));
     assert_eq!(fp.as_cbig().re().significand(), &3.into());
+    let (re, im) = cbig!(3, 4).into_parts();
+    let fp_parts = CC::from_parts(re, im);
+    assert_eq!(fp_parts.as_cbig().re().significand(), &3.into());
+    assert_eq!(fp_parts.as_cbig().im().significand(), &4.into());
 }
 
 #[test]

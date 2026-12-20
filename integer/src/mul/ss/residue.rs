@@ -806,5 +806,26 @@ mod tests {
                 v = v0;
             }
         }
+        let extremes = [
+            UBig::ZERO,
+            UBig::ONE,
+            &r.m - UBig::ONE,
+            (&r.m >> 1) + UBig::ONE,
+        ];
+        for a in &extremes {
+            for b in &extremes {
+                let (mut u, mut v) = (r.pack(a), r.pack(b));
+                for &t in &exponents {
+                    let (mut tmp, mut unit) = scratch(s);
+                    let (u0, v0) = (u.clone(), v.clone());
+                    butterfly(&mut u, &mut v, t, &mut tmp, &mut unit);
+                    let x = r.rot(b, t);
+                    assert_eq!(r.unpack(&u), (a + &x) % &r.m);
+                    assert_eq!(r.unpack(&v), (a + &r.m - &x) % &r.m);
+                    u = u0;
+                    v = v0;
+                }
+            }
+        }
     }
 }

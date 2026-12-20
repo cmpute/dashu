@@ -1,4 +1,6 @@
+use super::*;
 use crate::arch::word::Word;
+use crate::memory::MemoryAllocation;
 #[cfg(not(feature = "std"))]
 use alloc::vec;
 #[cfg(not(feature = "std"))]
@@ -64,4 +66,26 @@ pub(super) fn fixed_word(index: u64, salt: u64) -> Word {
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
         .rotate_left(17)
         .wrapping_add(salt.wrapping_mul(0xC2B2_AE3D_27D4_EB4F))
+}
+
+pub(super) fn run_mul(a: &[Word], b: &[Word]) -> Vec<Word> {
+    let plan = plan(a.len(), b.len(), Op::Mul).expect("plan expected feasible");
+    let layout = memory_requirement(a.len(), b.len(), Op::Mul).expect("budget");
+    let mut alloc = MemoryAllocation::new(layout);
+    let mut memory = alloc.memory();
+    let mut c = vec![0 as Word; a.len() + b.len()];
+    let carry = add_signed_product(&mut c, Sign::Positive, a, b, &plan, &mut memory);
+    assert_eq!(carry, 0);
+    c
+}
+
+pub(super) fn run_sqr(a: &[Word]) -> Vec<Word> {
+    let plan = plan(a.len(), a.len(), Op::Sqr).expect("plan expected feasible");
+    let layout = memory_requirement(a.len(), a.len(), Op::Sqr).expect("budget");
+    let mut alloc = MemoryAllocation::new(layout);
+    let mut memory = alloc.memory();
+    let mut out = vec![0 as Word; 2 * a.len()];
+    let carry = square_into_zeroed(&mut out, a, &plan, &mut memory);
+    assert_eq!(carry, 0);
+    out
 }

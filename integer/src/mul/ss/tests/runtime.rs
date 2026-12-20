@@ -1,77 +1,8 @@
-use super::super::testing::{fixed_residue, pattern_words, Ref, W};
+use alloc::vec;
+
+use super::super::testing::{pattern_words, W};
 use super::super::*;
 use crate::UBig;
-
-#[test]
-fn test_pointwise_matches_ref_fixed() {
-    let p = Params {
-        k_log: 2,
-        k: 4,
-        m: 2,
-        s: 6,
-    };
-    let r = Ref::new(p.s);
-    let stride = p.s + 1;
-    for square in [false, true] {
-        let mut a_t: Vec<Word> = Vec::new();
-        let mut b_t: Vec<Word> = Vec::new();
-        let mut av: Vec<UBig> = Vec::new();
-        let mut bv: Vec<UBig> = Vec::new();
-        let residues: Vec<Vec<Word>> = (0..p.k).map(|j| fixed_residue(&r, j, 0xD1B5)).collect();
-        let residues_b: Vec<Vec<Word>> = (0..p.k)
-            .map(|j| fixed_residue(&r, j + p.k, 0xD1B5))
-            .collect();
-        for j in 0..p.k {
-            av.push(r.unpack(&residues[j]));
-            bv.push(if square {
-                av[j].clone()
-            } else {
-                r.unpack(&residues_b[j])
-            });
-            a_t.extend_from_slice(&residues[j]);
-            if square {
-                b_t.extend_from_slice(&residues[j]);
-            } else {
-                b_t.extend_from_slice(&residues_b[j]);
-            }
-        }
-        let mut pw = vec![0 as Word; 2 * p.s + 2];
-        let pw_scratch = pointwise_budget(p.s).size() / core::mem::size_of::<Word>();
-        let mut alloc =
-            crate::memory::MemoryAllocation::new(memory::array_layout::<Word>(pw_scratch + 16));
-        let mut pw_mem = alloc.memory();
-        let b_ref: Option<&[Word]> = if square { None } else { Some(&b_t) };
-        pointwise_mul(&mut a_t, b_ref, &p, &mut pw, &mut pw_mem);
-        for j in 0..p.k {
-            let want = (&av[j] * &bv[j]) % &r.m;
-            let got = r.unpack(&a_t[j * stride..(j + 1) * stride]);
-            assert_eq!(got, want);
-        }
-    }
-}
-
-#[test]
-fn test_fold_product_fixed() {
-    let s = 5;
-    let r = Ref::new(s);
-    let values = [
-        UBig::ZERO,
-        UBig::ONE,
-        &r.m - UBig::from(2u8),
-        UBig::from_words(&pattern_words(s, 0x0123_4567_89ab_cdef)),
-    ];
-    for a in &values {
-        for b in &values {
-            let product = a * b;
-            let mut pw = vec![0 as Word; 2 * s];
-            let w = product.as_words();
-            pw[..w.len()].copy_from_slice(w);
-            let mut out = vec![0xCD as Word; s + 1];
-            fold_product(&mut out, &pw, s);
-            assert_eq!(r.unpack(&out), &product % &r.m);
-        }
-    }
-}
 
 #[test]
 fn test_ss_mul_matches_scalar_fixed() {

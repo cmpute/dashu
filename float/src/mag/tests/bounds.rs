@@ -31,7 +31,7 @@ fn log2_base_values_are_pinned() {
 #[test]
 fn generic_base_powers_are_one_bit_tight() {
     fn assert_one_bit_tight<const BASE: Word>() {
-        for e in [-5000isize, -1, 4096] {
+        for e in [-5000isize, -257, -3, -1, 1, 2, 255, 4096] {
             let mag = Mag::from_base_pow::<BASE>(e).mul_pow2(-(e as i128));
             let bits = {
                 use dashu_base::BitTest as _;
@@ -63,8 +63,14 @@ fn generic_base_powers_are_one_bit_tight() {
         }};
     }
     check_base!(3);
+    check_base!(5);
+    check_base!(7);
     check_base!(10);
+    check_base!(12);
     check_base!(36);
+    check_base!(100);
+    check_base!(1u64 << 20);
+    check_base!((1u64 << 40) + 1);
 }
 
 // The bound side flips with the exponent sign; the oracle is a wider walk of the same shape
@@ -107,6 +113,7 @@ fn generic_base_pow_sound_for_huge_negative_exponents() {
         }};
     }
     check_base!(100);
+    check_base!(1000);
 }
 
 #[test]

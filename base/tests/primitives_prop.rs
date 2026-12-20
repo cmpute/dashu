@@ -1,23 +1,19 @@
-//! Property tests for `dashu-base` primitive trait impls (moved from the fuzz crate).
+//! Property tests for `dashu-base` primitive trait impls.
 //!
 //! These exercise the hand-written algorithms on primitive integer/float types
-//! (`u8..u128`, `i8..i128`, `f32`/`f64`): `gcd`/`gcd_ext` (binary/modular hybrid +
-//! Bézout identity), `sqrt_rem`/`cbrt_rem`, `sqrt`/`cbrt`, `div_rem`/`div_rem_euclid`,
-//! `BitTest` (`bit`/`bit_len`, including the two's-complement extension for signed ints),
-//! `PowerOfTwo::is_power_of_two`, `EstimatedLog2::log2_bounds` (std/no-std fixed-point
-//! table), `FloatEncoding` (`encode`/`decode`, round-to-nearest-even), and
-//! `next_up`/`next_down`.
+//! (`u8..u128`, `i8..i128`, `f32`/`f64`): `sqrt_rem`/`cbrt_rem`, `sqrt`/`cbrt`,
+//! `div_rem`/`div_rem_euclid`, `BitTest` (`bit`/`bit_len`, including the two's-complement
+//! extension for signed ints), `PowerOfTwo::is_power_of_two`, `EstimatedLog2::log2_bounds`
+//! (std/no-std fixed-point table), `FloatEncoding` (`encode`/`decode`, round-to-nearest-even),
+//! and `next_up`/`next_down`.
 //!
 //! Most checks are self-consistency identities widened to `u128`/`i128` so reconstruction
-//! cannot overflow. `gcd_ext`'s Bézout identity `g == a·x + b·y` is verified with
-//! `rug::Integer` arithmetic, since `u128`-wide coefficients can overflow `i128`. Like the
-//! other targets these are `#[ignore]`d proptests (manual, release-time; CI only `cargo
-//! check`s this crate — see the `fuzz-check` workflow).
+//! cannot overflow; there is no external oracle dependency. The suite uses the shared
+//! calibrated proptest configuration and runs with the crate's ordinary `cargo test`
+//! (`DASHU_PROPTEST_SCALE` scales all blocks).
 //!
 //! `usize`/`isize` are intentionally omitted: their impls are pointer-width aliases of
 //! `u32`/`u64` (or `i32`/`i64`), so the identical algorithm bodies are already covered.
-//!
-//! Run with: `cargo test --manifest-path fuzz/Cargo.toml --test base -- --ignored --nocapture`
 
 use dashu_base::{Approximation::*, EstimatedLog2, FloatEncoding};
 use proptest::prelude::*;

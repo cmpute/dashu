@@ -363,6 +363,9 @@ mod tests {
         let a = exact(12345, -4);
         let b = exact(6789, -4);
         assert_covers(&a.mul(&b, p).unwrap(), &(&a.mid * &b.mid));
+        let exact_prod = exact(3, 0).mul(&exact(4, 0), p).unwrap();
+        assert!(exact_prod.is_exact());
+        assert_eq!(exact_prod.mid, Repr::new(IBig::from(12), 0));
         let x = Ball::from_rounded(
             Context::<mode::HalfEven>::new(p).repr_round(exact(1234567, 0).mid),
             p,

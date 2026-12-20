@@ -292,9 +292,10 @@ mod tests {
                 run_toom42_vs_schoolbook(hi, ys);
             }
         }
-        let ys = 351usize;
-        let xs = 3 * ((ys + 1) / 2) + 1;
-        run_toom42_vs_schoolbook(xs, ys);
+        for &ys in &[95usize, 351] {
+            let xs = 3 * ((ys + 1) / 2) + 1;
+            run_toom42_vs_schoolbook(xs, ys);
+        }
         run_toom42_vs_schoolbook(1024, 512);
     }
 

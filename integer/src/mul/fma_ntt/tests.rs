@@ -1,6 +1,9 @@
 //! Checks that exercise private plans and execution paths.
+mod chunked;
 mod common;
 mod eight;
+mod envelopes;
+mod forced;
 mod plans;
 mod runtime;
 mod three_four;

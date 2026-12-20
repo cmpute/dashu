@@ -1,8 +1,6 @@
 use super::super::*;
 use crate::mul::fma_ntt::field::{OMEGA0, OMEGA1, OMEGA_INV0, OMEGA_INV1, P0};
 #[cfg(not(feature = "std"))]
-use alloc::vec;
-#[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 
 pub(super) fn omega_of(field: Field) -> (f64, f64) {

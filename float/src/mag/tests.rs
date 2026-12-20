@@ -37,11 +37,11 @@ fn sentinels_and_ordering() {
 
 #[test]
 fn from_word_and_pow2_are_exact() {
-    for x in [1u64, 3, u64::MAX] {
+    for x in [1u64, 2, 3, 7, 1 << 32, (1 << 63) + 1, u64::MAX] {
         let x = x as Word;
         assert_eq!(dycmp(dy(&Mag::from_word(x)), dyi(IBig::from(x))), Equal, "{x}");
     }
-    for e in [-100isize, 0, 100] {
+    for e in [-100isize, -1, 0, 1, 63, 100] {
         assert_eq!(dycmp(dy(&Mag::from_pow2(e)), (IBig::ONE, e as i128)), Equal, "2^{e}");
     }
     // the `i128` exponent spans the whole `isize` input range and saturates only at its limit
@@ -99,7 +99,7 @@ fn from_int_rounds_up_at_width() {
 #[test]
 fn from_repr_brackets_base2() {
     let sig = (IBig::ONE << (Word::BITS as usize + 37)) + IBig::from(0xdeadbeefu32);
-    for e in [-200isize, 0, 137] {
+    for e in [-200isize, -3, 0, 5, 137] {
         let r = Repr::<2>::new(sig.clone(), e);
         let exact = (sig.clone(), e as i128);
         assert!(dycmp(dy(&Mag::from_repr(&r)), exact.clone()) != Less, "from_repr({e})");
@@ -117,7 +117,7 @@ fn from_repr_brackets_base2() {
 #[test]
 fn from_repr_brackets_base10() {
     let sig = IBig::from(123456789u32);
-    for e in [-40isize, 0, 9] {
+    for e in [-40isize, -7, 0, 9] {
         let r = Repr::<10>::new(sig.clone(), e);
         let pow = IBig::from(dashu_int::UBig::from(10u8).pow(e.unsigned_abs()));
         let (um, ue) = dy(&Mag::from_repr(&r));

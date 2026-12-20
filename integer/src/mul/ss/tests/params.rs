@@ -3,12 +3,22 @@ use super::super::*;
 
 #[test]
 fn test_params_constraints() {
-    for &l in &[100usize, 1 << 10, 1 << 20] {
-        let p = Params::select(l, l);
+    // a spread of operand sizes: check the structural invariants
+    for &l in &[
+        100u64,
+        1 << 10,
+        (1 << 10) + 1,
+        1 << 11,
+        1 << 14,
+        1 << 16,
+        (1 << 20) + 123,
+        1 << 21,
+    ] {
+        let p = Params::select(l as usize, l as usize);
         let w = WORD_BITS;
-        assert_eq!((p.s * w) % p.k, 0);
-        assert!(p.s > 2 * p.m);
-        assert!(p.k * p.m >= l);
+        assert_eq!((p.s * w) % p.k, 0usize, "K | N for l={l}");
+        assert!(p.s > 2 * p.m, "s bound for l={l}");
+        assert!(p.k * p.m >= l as usize, "covers l for l={l}");
         assert!(p.k_log >= MIN_LOG_K && p.k_log <= MAX_LOG_K);
     }
 }
@@ -22,7 +32,10 @@ fn test_params_constraints() {
     )
 )))]
 fn test_candidate_constraints() {
-    for &total in &[1000usize, 1 << 20] {
+    // every candidate must cover the product and keep the signed
+    // coefficients inside the residue; and the shortest transform is
+    // always available
+    for &total in &[81usize, 1000, 34001, 136001, 545001, 1 << 20, 1 << 24] {
         let mut count = 0;
         for k_log in MIN_LOG_K..=MAX_LOG_K {
             let p = match Params::candidate(k_log, total) {
@@ -30,115 +43,70 @@ fn test_candidate_constraints() {
                 None => continue,
             };
             count += 1;
-            assert_eq!((p.s * WORD_BITS) % p.k, 0);
-            assert!(p.k * p.m >= total);
-            assert!(2 * p.m * WORD_BITS + k_log < p.s * WORD_BITS);
-            assert!(p.s as u64 <= MAX_RESIDUE_SLACK * (2 * p.m as u64 + 1));
+            assert_eq!((p.s * WORD_BITS) % p.k, 0, "K | N (total={total}, k_log={k_log})");
+            assert!(p.k * p.m >= total, "coverage (total={total}, k_log={k_log})");
+            assert!(
+                2 * p.m * WORD_BITS + k_log < p.s * WORD_BITS,
+                "coefficient bound (total={total}, k_log={k_log})"
+            );
+            assert!(
+                p.s as u64 <= MAX_RESIDUE_SLACK * (2 * p.m as u64 + 1),
+                "residue slack (total={total}, k_log={k_log})"
+            );
+            // narrowest: one alignment step less must break the bound
             let step = p.k / (p.k as u64).gcd(W) as usize;
             if p.s > step {
-                assert!(2 * p.m * WORD_BITS + k_log + 1 > (p.s - step) * WORD_BITS);
+                assert!(
+                    2 * p.m * WORD_BITS + k_log + 1 > (p.s - step) * WORD_BITS,
+                    "narrower would do (total={total}, k_log={k_log})"
+                );
             }
         }
-        assert!(count >= 1);
+        assert!(count >= 1, "candidates at total={total}");
     }
-    let p = Params::select(34_000, 34_000);
-    assert!(p.m as u64 >= MIN_BLOCK_WORDS);
-    let total = 2 * 16_400 + 1;
-    let need = memory_requirement_exact(16_400, 16_400).size();
-    let bound = memory_requirement_up_to(total, Op::Mul).size();
-    assert!(bound >= need && bound <= 4 * need);
-    let need = memory_requirement_sqr(16_400).size();
-    let bound = memory_requirement_up_to(total, Op::Sqr).size();
-    assert!(bound >= need && bound <= 4 * need);
+    // wide enough products only take blocks of at least MIN_BLOCK_WORDS
+    for &words in &[2_048usize, 34_000, 545_000] {
+        let p = Params::select(words, words);
+        assert!(p.m as u64 >= MIN_BLOCK_WORDS, "block floor at {words}: m={}", p.m);
+    }
+    // the scratch bounds cover the planner's choice, tightly
+    for &words in &[16_400usize, 68_000, 545_000] {
+        let total = 2 * words + 1;
+        let need = memory_requirement_exact(words, words).size();
+        let bound = memory_requirement_up_to(total, Op::Mul).size();
+        assert!(bound >= need, "bound {bound} < need {need} at {words}");
+        assert!(bound <= 4 * need, "bound {bound} is loose at {words} (need {need})");
+        let need = memory_requirement_sqr(words).size();
+        let bound = memory_requirement_up_to(total, Op::Sqr).size();
+        assert!(bound >= need, "square bound {bound} < need {need} at {words}");
+        assert!(bound <= 4 * need, "square bound {bound} is loose at {words} (need {need})");
+    }
 }
 
 #[test]
 fn test_planner_choices() {
     if W != 64 {
+        // pinned for 64-bit words only
         return;
     }
+    // the choices that a forced-parameter sweep measured fastest on the
+    // calibration machine (64-bit words; one point per sweep size); pin
+    // them so that a change to the model or the kernel ladder shows up
+    // as a diff
     let pick = |words: usize| {
         let p = Params::select(words, words);
         (p.k, p.s)
     };
-    let expected = [
-        (8_000usize, 512usize, 72usize),
+    let expected: &[(usize, usize, usize)] = &[
+        (8_000, 512, 72),
+        (17_000, 1024, 80),
         (34_000, 1024, 144),
+        (68_000, 2048, 160),
         (136_000, 2048, 288),
+        (272_000, 4096, 320),
         (545_000, 4096, 576),
     ];
-    for &(words, k, s) in &expected {
-        assert_eq!(pick(words), (k, s));
-    }
-}
-
-#[test]
-#[cfg(not(all(
-    feature = "fma-ntt",
-    any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    )
-)))]
-fn test_envelope_covers_exact() {
-    for &(a, b) in &[(20_000usize, 20_000usize), (32_769, 16_385)] {
-        let bound = memory_requirement_up_to(a + b, Op::Mul).size();
-        let need = memory_requirement_exact(a, b).size();
-        assert!(bound >= need && bound <= 2 * need);
-        let envelope = mul::memory_chain_budget_envelope(a + b, b).size();
-        assert!(envelope >= need);
-    }
-}
-
-#[test]
-#[cfg(not(all(
-    feature = "fma-ntt",
-    any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    )
-)))]
-fn test_squaring_budget_covers_shorter_operands() {
-    let ss = threshold::ss();
-    let mut widest = sqr::memory_requirement_exact(ss - 1).size();
-    for len in [ss - 1, ss, ss + 1000, ss + 60_000] {
-        let need = memory_requirement_sqr(len).size();
-        widest = widest.max(need);
-        let up_to = sqr::memory_requirement_envelope(len).size();
-        assert!(up_to >= need);
-        assert!(up_to >= widest);
-    }
-}
-
-#[test]
-#[cfg(not(all(
-    feature = "fma-ntt",
-    any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    )
-)))]
-fn test_pointwise_budget_below_backend() {
-    let ss = threshold::ss();
-    for s in [ss - 1, ss, 2 * ss] {
-        let budget = pointwise_budget(s).size();
-        let product = mul::memory_requirement_exact_below_fft(2 * s, s).size();
-        let square = sqr::memory_requirement_exact_below_fft(s).size();
-        assert_eq!(budget, product.max(square));
-    }
-}
-
-#[test]
-fn test_single_spectrum_budgets_fixed() {
-    let word = core::mem::size_of::<Word>();
-    for &n in &[333usize, 8000] {
-        let spectrum = {
-            let p = Params::select(n, n);
-            p.k * (p.s + 1) * word
-        };
-        let product = memory_requirement_exact(n, n).size();
-        assert_eq!(product - memory_requirement_sqr(n).size(), spectrum);
-        assert_eq!(product - memory_requirement_prepared(n, n).size(), spectrum);
-        assert!(memory_requirement_prepared(n + 1, n).size() < product);
+    for &(words, k, s) in expected {
+        assert_eq!(pick(words), (k, s), "planner choice at {words} words");
     }
 }

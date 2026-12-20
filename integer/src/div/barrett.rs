@@ -509,21 +509,25 @@ mod tests {
     use crate::{test_utils::pattern_words, ubig::UBig};
     use alloc::{format, vec, vec::Vec};
 
-    /// Divisors of exactly `n` words, each with room to normalize: a fixed
-    /// carry-rich pattern, the largest divisor (all ones, whose reciprocal
-    /// has no fraction part), a power of two and its two neighbors.
+    /// Divisors of `n` words: a fixed pattern, all ones, and a power of two with its neighbors.
     fn divisor_cases(n: usize) -> Vec<Vec<Word>> {
         let mut pow2 = vec![0 as Word; n];
         pow2[n - 1] = 1 << (Word::BITS - 2);
+        let mut below = pow2.clone();
+        below[n - 2] = Word::MAX;
+        below[..n - 2].fill(Word::MAX);
+        let mut above = pow2.clone();
+        above[n - 1] += 1;
         vec![
             pattern_words(n, 0x0123_4567_89ab_cdef),
             vec![Word::MAX; n],
             pow2,
+            below,
+            above,
         ]
     }
 
-    /// Dividends of at most `m` words: all ones (the maximal carries), a
-    /// fixed pattern, and multiples of `d` with remainder `d - 1` and `0`.
+    /// Dividends of at most `m` words with carries and remainders `d - 1` and `0`.
     fn dividend_cases(m: usize, d: &[Word]) -> Vec<Vec<Word>> {
         let d_ubig = UBig::from_words(d);
         let mut cases = vec![vec![Word::MAX; m], pattern_words(m, 0xfedc_ba98_7654_3211)];
@@ -538,8 +542,7 @@ mod tests {
         cases
     }
 
-    /// Divide `x` by the divisor through the engine, on whole block products
-    /// and then on wrapped ones, and check both against plain division.
+    /// Check the division engine on whole and wrapped block products against plain division.
     fn check_division(d: &[Word], ns_len: usize, x: &[Word]) {
         assert!(x.len() <= ns_len);
         let (x_ubig, d_ubig) = (UBig::from_words(x), UBig::from_words(d));
@@ -585,9 +588,9 @@ mod tests {
     /// The reciprocal splits match plain division on whole products.
     #[test]
     fn test_split_matches_division() {
-        for n in [MIN_WORDS, 13] {
+        for n in [MIN_WORDS, MIN_WORDS + 1, 13, 40] {
             for d in divisor_cases(n) {
-                for ns_len in [n + 1, 2 * n] {
+                for ns_len in [n + 1, n + n / 3, 2 * n, 3 * n] {
                     // a full-length dividend may not fit once shifted up
                     let m = ns_len - 1;
                     for x in dividend_cases(m, &d) {
@@ -616,9 +619,7 @@ mod tests {
         }
     }
 
-    /// The leading word of a split: a dividend whose top words still hold
-    /// the divisor gets the quotient's carry word, and one below the
-    /// divisor's length leaves a quotient of leading zeros.
+    /// Split quotient carry word and leading-zero quotient boundaries.
     #[test]
     fn test_split_quotient_carry() {
         let n = MIN_WORDS;
@@ -646,30 +647,27 @@ mod tests {
         }
     }
 
-    /// The block layout: half the quotient for a quotient about as long as
-    /// the divisor, one block below a third of it, and at most the divisor's
-    /// length above it.
+    /// Block layout boundaries: below a third, about equal, and capped lengths.
     #[test]
     fn test_choose_inv_len() {
         assert_eq!(choose_inv_len(1, 8), 1);
         assert_eq!(choose_inv_len(2, 8), 2);
+        assert_eq!(choose_inv_len(3, 8), 2);
         assert_eq!(choose_inv_len(8, 8), 4);
+        assert_eq!(choose_inv_len(9, 8), 5);
         assert_eq!(choose_inv_len(16, 8), 7);
         assert_eq!(choose_inv_len(17, 8), 6);
+        assert_eq!(choose_inv_len(24, 8), 7);
         assert_eq!(choose_inv_len(25, 8), 7);
     }
 
-    /// A divisor prepared for any length serves dividends at every ratio to
-    /// the divisor, through [`PreparedDivisor::new_for_any_length`]'s
-    /// longest reciprocal: the dividends span the two-block shape and long
-    /// quotients of whole and ragged block counts, with and without the
-    /// normalization shift carrying.
+    /// Any-length preparation serves both the two-block shape and long ragged quotients.
     #[test]
     fn test_any_length_matches_division() {
         for d in divisor_cases(MIN_WORDS + 4) {
             let prepared = PreparedDivisor::new_for_any_length(&d);
             let d_ubig = UBig::from_words(&d);
-            for n_mult in [1usize, 3, 13] {
+            for n_mult in [1usize, 2, 3, 5, 8, 13] {
                 let ns_len = (MIN_WORDS + 4) * n_mult;
                 for x in dividend_cases(ns_len, &d) {
                     let x_ubig = UBig::from_words(&x);
