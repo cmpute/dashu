@@ -383,7 +383,7 @@ fn test_sub_zero_operand_directed_rounding() {
     use dashu_float::{Context, Repr};
     use dashu_int::IBig;
 
-    let zero = Repr::<10>::new(IBig::from(0), 0);
+    let zero = Repr::<10>::new(ibig!(0), 0);
     let repr = |sig: i64, exp: isize| Repr::<10>::new(IBig::from(sig), exp);
 
     // b = -1234 → 0 - b = +1234, rounded to precision 2:
@@ -589,14 +589,14 @@ fn test_add_sub_exponent_gap_beyond_isize() {
         }};
     }
 
-    let one = IBig::from(1);
+    let one = ibig!(1);
     // a small operand far wider than one digit is still below the window
     let wide = (IBig::ONE << 100) - IBig::ONE;
     for (name, exponents) in [
         ("issue reproducer", (isize::MAX / 2 + 1, isize::MIN / 2)),
         ("widest gap with a finite result", (isize::MAX - 1, isize::MIN)),
     ] {
-        for a in [IBig::from(1), IBig::from(3)] {
+        for a in [ibig!(1), ibig!(3)] {
             for b in [&one, &wide] {
                 check_modes!(2, name, exponents, &a, b);
             }
@@ -608,16 +608,14 @@ fn test_add_sub_exponent_gap_beyond_isize() {
         ("issue reproducer", (isize::MAX / 2 + 1, isize::MIN / 2)),
         ("widest gap with a finite result", (isize::MAX - 1, isize::MIN)),
     ] {
-        check_modes!(10, name, exponents, &IBig::from(3), &one);
+        check_modes!(10, name, exponents, &ibig!(3), &one);
     }
 
     // At the widest gap possible (`isize::MAX` over `isize::MIN`) the large operand itself sits
     // on the `+inf` sentinel exponent, so a result that rounds back to it is reported as an
     // overflow by the result layer, like any other value landing on the sentinel.
-    let (large, small) = (
-        Repr::<2>::new(IBig::from(3), isize::MAX),
-        Repr::<2>::new(IBig::from(1), isize::MIN),
-    );
+    let (large, small) =
+        (Repr::<2>::new(ibig!(3), isize::MAX), Repr::<2>::new(ibig!(1), isize::MIN));
     let context = Context::<mode::HalfEven>::new(256);
     assert_eq!(context.add(&large, &small), Err(FpError::Overflow(Positive)));
     assert_eq!(context.add(&small, &large), Err(FpError::Overflow(Positive)));
@@ -704,7 +702,7 @@ fn add_effective_severe_cancellation() {
 // The public operator path (`a - b`) routes through the same kernel.
 #[test]
 fn sub_operator_severe_cancellation() {
-    let a = FBig::<HalfEven, 2>::from_parts(IBig::from(1), 20);
+    let a = FBig::<HalfEven, 2>::from_parts(ibig!(1), 20);
     let b = FBig::<HalfEven, 2>::from_parts(IBig::from((1i128 << 20) - 1), 0);
     assert_eq!((a - b).repr(), &r::<2>(1, 0));
 }

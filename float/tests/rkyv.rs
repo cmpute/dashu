@@ -1,7 +1,10 @@
 #![cfg(any(feature = "rkyv_v07", feature = "rkyv_v08"))]
 
+mod helpers;
+
 #[cfg(feature = "rkyv_v07")]
 mod v07 {
+    use crate::dbig;
     use dashu_float::round::mode::HalfEven;
     use dashu_float::{DBig, FBig, Repr};
     use rkyv_v07::{from_bytes_unchecked, to_bytes};
@@ -68,9 +71,9 @@ mod v07 {
     #[test]
     fn dbig_rkyv_roundtrip() {
         let values = [
-            DBig::from(0u8).with_precision(10).value(),
-            DBig::from(1u8).with_precision(10).value(),
-            DBig::from(-1i8).with_precision(10).value(),
+            dbig!(0).with_precision(10).value(),
+            dbig!(1).with_precision(10).value(),
+            dbig!(-1).with_precision(10).value(),
             ("3.14159".parse::<DBig>().unwrap())
                 .with_precision(30)
                 .value(),
@@ -91,6 +94,7 @@ mod v07 {
 
 #[cfg(all(feature = "rkyv_v08", not(feature = "rkyv_v07")))]
 mod v08 {
+    use crate::dbig;
     use dashu_float::round::mode::HalfEven;
     use dashu_float::{DBig, FBig, Repr};
     use rkyv_v08::{from_bytes_unchecked, to_bytes};
@@ -162,9 +166,9 @@ mod v08 {
     #[test]
     fn dbig_roundtrip() {
         let values = [
-            DBig::from(0u8).with_precision(10).value(),
-            DBig::from(1u8).with_precision(10).value(),
-            DBig::from(-1i8).with_precision(10).value(),
+            dbig!(0).with_precision(10).value(),
+            dbig!(1).with_precision(10).value(),
+            dbig!(-1).with_precision(10).value(),
             ("3.14159".parse::<DBig>().unwrap())
                 .with_precision(30)
                 .value(),

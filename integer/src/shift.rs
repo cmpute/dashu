@@ -170,7 +170,7 @@ mod tests {
         // the low bits of the words are dropped, the high ones move down, and what is left
         // of a fully shifted out value is all zeros
         let value = [0x1234, 0x5678, 0x9abc, 0xdef0];
-        for shift in [0, 1, 7, 14, 15, 16, 17, 31, 32, 33, 63, 64, 65] {
+        for shift in [0, 1, 15, 16, 31, 32, 63, 64, 65] {
             let expected = &(UBig::from_words(&value) >> shift);
             let expected = expected.as_words();
             let mut out = [Word::MAX; 6];

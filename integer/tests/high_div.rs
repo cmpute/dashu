@@ -148,7 +148,7 @@ fn test_div_high_edge_patterns() {
     let small = &d << 100;
     assert!(div_high(&small, &d, 2).is_none()); // window too small for the quotient
     assert!(div_high(&small, &d, 0).is_none());
-    assert!(div_high(&d, &UBig::from(2u32), 4).is_none()); // single-word divisor
+    assert!(div_high(&d, &ubig!(2), 4).is_none()); // single-word divisor
     assert!(div_high(&UBig::ZERO, &d, 4).is_none());
     assert!(div_high(&d, &UBig::ZERO, 4).is_none());
 
@@ -186,7 +186,7 @@ fn test_div_high_empirical_error_headroom() {
         }
     }
     assert!(
-        worst <= IBig::from(700),
+        worst <= ibig!(700),
         "empirical error crept above 70% of the bound: {worst:?} thousandths"
     );
 }

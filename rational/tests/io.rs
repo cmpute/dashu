@@ -270,7 +270,7 @@ fn test_rbig_in_expanded_scientific_zero_leading() {
     // Bug fix: very small numbers beyond precision should not produce
     // a zero leading significand digit.
     // 1/10^6 with prec=2 — should produce zero, not "0.00e-6".
-    let r = RBig::from_parts(1.into(), UBig::from(10u32).pow(6));
+    let r = RBig::from_parts(1.into(), ubig!(10).pow(6));
     assert_eq!(format!("{:.2e}", r.in_expanded(10)), "1.00e-6");
 }
 
@@ -431,7 +431,7 @@ fn test_rbig_in_expanded_alternate_long_terminating() {
     assert_eq!(format!("{:.2}", rbig!(1 / 8).in_expanded(10)), "0.13");
     // (the default precision is one digit per bit of a `Word`)
     let default_precision = dashu_int::Word::BITS as usize;
-    let x = RBig::from_parts(1.into(), UBig::from(10u8).pow(default_precision + 1));
+    let x = RBig::from_parts(1.into(), ubig!(10).pow(default_precision + 1));
     assert_eq!(format!("{}", x.in_expanded(10)), format!("0.{}", "0".repeat(default_precision)));
 }
 
@@ -533,11 +533,11 @@ fn test_from_str_expanded_large_exponent() {
     // 999999999999 needs more memory than there is and panics; that is documented and not
     // tested here, since some systems only fail after handing out the memory.)
     let x = RBig::from_str_expanded("1.5e3000", 10).unwrap();
-    assert_eq!(x, RBig::from(UBig::from(15u8) * UBig::from(10u8).pow(2999)));
+    assert_eq!(x, RBig::from(ubig!(15) * ubig!(10).pow(2999)));
     let x = RBig::from_str_expanded("-1@-1000", 16).unwrap();
     assert_eq!(x, RBig::from_parts((-1).into(), UBig::ONE << 4000));
     let x = Relaxed::from_str_expanded("0.(3)e-2000", 10).unwrap();
-    assert_eq!(x, Relaxed::from_parts(1.into(), UBig::from(3u8) * UBig::from(10u8).pow(2000)));
+    assert_eq!(x, Relaxed::from_parts(1.into(), ubig!(3) * ubig!(10).pow(2000)));
 }
 
 // The power-of-two part of `16^(usize::MAX / 4 + 1)` has more bits than a `usize` can count.
@@ -738,12 +738,9 @@ fn test_from_str_decimal_roundtrip() {
 fn test_from_str_decimal_relaxed_and_errors() {
     // Relaxed only strips powers of 2, so 0.5 stays 5/10 — compare by value
     let r = Relaxed::from_str_decimal("0.5").unwrap();
-    assert_eq!(r, Relaxed::from_parts(1.into(), 2u8.into()));
-    assert_eq!(r, Relaxed::from_parts(5.into(), 10u8.into()));
-    assert_eq!(
-        Relaxed::from_str_decimal("0.1(6)").unwrap(),
-        Relaxed::from_parts(1.into(), 6u8.into())
-    );
+    assert_eq!(r, rbig!(~1 / 2));
+    assert_eq!(r, rbig!(~5 / 10));
+    assert_eq!(Relaxed::from_str_decimal("0.1(6)").unwrap(), rbig!(~1 / 6));
 
     for s in ["", ".", ".e", "-", "-.", "e", "+", "1e"] {
         assert!(matches!(RBig::from_str_decimal(s), Err(ParseError::NoDigits)), "{s:?}");
@@ -880,13 +877,10 @@ fn test_from_str_expanded_relaxed_and_errors() {
     // Relaxed only strips powers of 2: 0.5 (base 10) holds 5/10 (the factor 5 is
     // retained), which compares equal to 1/2.
     let r = Relaxed::from_str_expanded("0.5", 10).unwrap();
-    assert_eq!(r, Relaxed::from_parts(1.into(), 2u8.into()));
-    assert_eq!(r, Relaxed::from_parts(5.into(), 10u8.into()));
+    assert_eq!(r, rbig!(~1 / 2));
+    assert_eq!(r, rbig!(~5 / 10));
     // base-2 repeating
-    assert_eq!(
-        Relaxed::from_str_expanded("0.(01)", 2).unwrap(),
-        Relaxed::from_parts(1.into(), 3u8.into())
-    );
+    assert_eq!(Relaxed::from_str_expanded("0.(01)", 2).unwrap(), rbig!(~1 / 3));
 
     for (s, radix) in [("", 16u8), (".", 16), ("-", 16), ("0.@", 16)] {
         assert!(

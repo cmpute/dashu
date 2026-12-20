@@ -152,7 +152,7 @@ macro_rules! ibig {
     };
 }
 
-/// Create a FBig instance with base 2 from literal, note that this macro doesn't support the float point.
+/// Create a base-2 `FBig` from a fixed literal (a subset of `dashu_macros::fbig!` syntax).
 #[macro_export]
 macro_rules! fbig {
     ($val:tt) => {{
@@ -193,7 +193,7 @@ macro_rules! fbig {
     }};
 }
 
-/// Create a DBig instance from literal, note that this macro doesn't support the float point.
+/// Create a base-10 `DBig` from a fixed literal (a subset of `dashu_macros::dbig!` syntax).
 #[macro_export]
 macro_rules! dbig {
     ($val:tt) => {{

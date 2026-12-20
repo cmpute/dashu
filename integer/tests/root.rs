@@ -187,9 +187,9 @@ fn test_cbrt_ibig() {
         assert_eq!(x.cbrt(), x.nth_root(3));
         assert_eq!((-&x).cbrt(), -x.cbrt());
     }
-    let big = -(IBig::from(3).pow(300));
-    assert_eq!(big.cbrt(), -IBig::from(3).pow(100));
-    assert_eq!((big + ibig!(1)).cbrt(), -IBig::from(3).pow(100) + ibig!(1));
+    let big = -(ibig!(3).pow(300));
+    assert_eq!(big.cbrt(), -ibig!(3).pow(100));
+    assert_eq!((big + ibig!(1)).cbrt(), -ibig!(3).pow(100) + ibig!(1));
 }
 
 /// Check that `nth_root` is tight: r^n <= x < (r + 1)^n.

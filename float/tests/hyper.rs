@@ -1,6 +1,8 @@
 //! Tests for the hyperbolic functions: fixture values, IEEE-754 special values,
 //! identities, and domain handling.
 
+mod helpers;
+
 use core::str::FromStr;
 
 use dashu_base::Sign;
@@ -12,13 +14,13 @@ use dashu_int::IBig;
 fn test_values() {
     // Low-precision fixtures, verified against mpmath
     // (sinh(0.5)=0.5210953054937474, cosh(0.5)=1.1276259652063807, …).
-    let x = DBig::from_str("0.5000000").unwrap();
+    let x = dbig!(0.5000000);
     assert_eq!(x.sinh().to_string(), "0.52109531");
     assert_eq!(x.cosh().to_string(), "1.127626");
     assert_eq!(x.tanh().to_string(), "0.46211716");
     assert_eq!(x.asinh().to_string(), "0.48121183");
     assert_eq!(x.atanh().to_string(), "0.54930614");
-    let two = DBig::from_str("2.000000").unwrap();
+    let two = dbig!(2.000000);
     assert_eq!(two.acosh().to_string(), "1.316958");
 }
 
@@ -61,14 +63,14 @@ fn test_signed_zeros() {
         ctx.cosh::<10>(&Repr::<10>::neg_zero(), None)
             .unwrap()
             .value(),
-        DBig::from_str("1").unwrap()
+        dbig!(1)
     );
 }
 
 #[test]
 fn test_infinities() {
     let ctx = Context::<mode::HalfEven>::new(30);
-    let one = DBig::from_str("1").unwrap();
+    let one = dbig!(1);
 
     // sinh(±inf) = ±inf
     let r = ctx
@@ -126,17 +128,17 @@ fn test_infinities() {
 
 #[test]
 fn test_pythagorean_identity() {
-    let x = DBig::from_str("1.234").unwrap().with_precision(30).value();
+    let x = dbig!(1.234).with_precision(30).value();
     let s = x.sinh();
     let c = x.cosh();
     let resid = (&c * &c - &s * &s - DBig::ONE).abs();
-    assert!(resid < DBig::from_parts(IBig::from(1), -27), "cosh²-sinh²-1 = {resid}");
+    assert!(resid < dbig!(1e-27), "cosh²-sinh²-1 = {resid}");
 }
 
 #[test]
 fn test_round_trips() {
-    let x = DBig::from_str("1.5").unwrap().with_precision(30).value();
-    let tol = DBig::from_parts(IBig::from(1), -27);
+    let x = dbig!(1.5).with_precision(30).value();
+    let tol = dbig!(1e-27);
     assert!((x.sinh().asinh() - &x).abs() < tol);
     assert!((x.cosh().acosh() - &x).abs() < tol);
     assert!((x.tanh().atanh() - &x).abs() < tol);
@@ -155,7 +157,7 @@ fn test_atanh_one_is_infinity() {
     let r = ctx.atanh::<10>(&Repr::<10>::one(), None).unwrap().value();
     assert!(r.repr().is_infinite() && r.repr().sign() == Sign::Positive);
     let r = ctx
-        .atanh::<10>(&Repr::new(IBig::from(-1), 0), None)
+        .atanh::<10>(&dbig!(-1).into_repr(), None)
         .unwrap()
         .value();
     assert!(r.repr().is_infinite() && r.repr().sign() == Sign::Negative);
@@ -164,13 +166,13 @@ fn test_atanh_one_is_infinity() {
 #[test]
 #[should_panic]
 fn test_acosh_out_of_domain_panics() {
-    let _ = DBig::from_str("0.5").unwrap().acosh();
+    let _ = dbig!(0.5).acosh();
 }
 
 #[test]
 #[should_panic]
 fn test_atanh_out_of_domain_panics() {
-    let _ = DBig::from_str("2").unwrap().atanh();
+    let _ = dbig!(2).atanh();
 }
 
 // ---- regressions moved from float/src/math/hyper.rs ----
@@ -193,7 +195,7 @@ fn tanh_endpoint_repr(sign: Sign, p: usize, stays: bool) -> Repr<2> {
             Repr::<2>::neg_one()
         }
     } else {
-        let next_mag = (dashu_int::UBig::from(1u8) << p) - dashu_int::UBig::from(1u8);
+        let next_mag = (ubig!(1) << p) - ubig!(1);
         Repr::new(IBig::from_parts(sign, next_mag), -(p as isize))
     }
 }
@@ -285,7 +287,7 @@ fn acosh_rounds_up_above_decimal_tie() {
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn test_sinh_huge_argument_no_oom() {
-    let x = DBig::from_str("189870321059487.19").unwrap();
+    let x = dbig!(189870321059487.19);
     let ctx = Context::<mode::HalfEven>::new(20);
     let v = ctx.sinh::<10>(x.repr(), None).unwrap().value();
     assert_eq!(v.repr().sign(), Sign::Positive);
@@ -369,7 +371,7 @@ fn acosh_asinh_directed_fixed_anchor_near_tie() {
 /// = 3.509... instead of 2.509...
 #[test]
 fn test_sinh_cosh_pi_fixed_anchor() {
-    let x = DBig::from_str("0.5").unwrap();
+    let x = dbig!(0.5);
     let cases: [(usize, &str, &str, isize); 2] = [
         (20, "23012989023072948735", "25091784786580567820", -19),
         (
@@ -487,7 +489,7 @@ fn test_hyperbolic_endpoints_compare_exactly() {
 // reproducer magnitude for all four required precisions, both signs, and every rounding mode.
 #[test]
 fn test_tanh_large_argument_saturation() {
-    let mags = [dashu_int::UBig::from(1755648u64)];
+    let mags = [ubig!(1755648)];
     for &p in &[20usize, 50, 100, 500] {
         for mag in &mags {
             for &sign in &[Sign::Positive, Sign::Negative] {

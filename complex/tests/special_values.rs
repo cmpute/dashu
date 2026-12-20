@@ -234,11 +234,7 @@ fn transcendental_signed_zero_signs() {
     for (re_neg, im_neg) in [(false, false), (false, true), (true, false), (true, true)] {
         let re_sign = Sign::from(re_neg);
         let im_sign = Sign::from(im_neg);
-        let product_sign = if re_neg != im_neg {
-            Sign::Negative
-        } else {
-            Sign::Positive
-        };
+        let product_sign = Sign::from(re_neg != im_neg);
         let c = C::from_parts(zero(re_neg), zero(im_neg));
 
         // sin(±0 + i·0) = ±0 + i·0, cos(±0 + i·0) = 1 + i·(signed x·y).

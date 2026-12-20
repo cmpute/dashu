@@ -365,7 +365,7 @@ fn assert_reducer_semantics<R: Reducer<UBig> + Clone>(reducer: R, m: &UBig, odd_
     assert_eq!(reducer.residue(reducer.add(&ta, &tb)), (&a + &b) % m);
     assert_eq!(reducer.residue(reducer.sub(&ta, &tb)), (&a + m - &b) % m);
     assert_eq!(reducer.residue(reducer.mul(&ta, &tb)), (&a * &b) % m);
-    assert_eq!(reducer.residue(reducer.sqr(ta.clone())), (&a * &a) % m);
+    assert_eq!(reducer.residue(reducer.sqr(ta.clone())), a.sqr() % m);
     assert_eq!(reducer.residue(reducer.dbl(ta.clone())), (&a << 1) % m);
     assert_eq!(reducer.residue(reducer.neg(ta.clone())), (m - &a) % m);
     assert!(reducer.is_zero(&reducer.transform(UBig::ZERO)));
@@ -379,11 +379,11 @@ fn assert_reducer_semantics<R: Reducer<UBig> + Clone>(reducer: R, m: &UBig, odd_
             if exp.bit(i) {
                 acc = &acc * &sq % m;
             }
-            sq = &sq * &sq % m;
+            sq = sq.sqr() % m;
         }
         acc
     };
-    assert_eq!(reducer.residue(reducer.pow(ta.clone(), &ubig!(3))), (&a * &a * &a) % m);
+    assert_eq!(reducer.residue(reducer.pow(ta.clone(), &ubig!(3))), a.cubic() % m);
     let big_exp = ubig!(2).pow(100) - UBig::ONE;
     assert_eq!(reducer.residue(reducer.pow(ta.clone(), &big_exp)), naive_powmod(&a, &big_exp));
 

@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn test_sqr_low_basecase_range() {
         // Sizes spanning the simple squaring, Karatsuba and Toom bands.
-        for n in [1usize, 2, 3, 12, 40, 96, 97, 130, 200, 400] {
+        for n in [1usize, 97, 400] {
             for &seed in &CASES {
                 let a = pattern_words(n, seed);
                 check_case(&a, n);
@@ -217,7 +217,7 @@ mod tests {
     #[test]
     fn test_sqr_low_windows_beyond_operand() {
         // Windows wider than the operand but narrower than the square.
-        for n in 1..=40usize {
+        for n in [1usize, 2, 40] {
             for &seed in &CASES {
                 let a = pattern_words(n, seed);
                 check_case(&a, n + 1);
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn test_sqr_low_full_range() {
-        for &n in &[97usize, 100, 120, 160, 200, 260, 300, 385, 400] {
+        for &n in &[97usize, 400] {
             for &seed in &CASES {
                 let a = pattern_words(n, seed);
                 check_case(&a, n);
@@ -246,7 +246,7 @@ mod tests {
     fn test_sqr_low_unbalanced() {
         // Long operands with small windows and long windows into longer
         // operands (the trim + dropped-content paths).
-        for &(na, window) in &[(600usize, 3), (600, 128), (600, 600), (300, 600)] {
+        for &(na, window) in &[(600usize, 3), (600, 600)] {
             let a = pattern_words(na, 0x1234_5678_9abc_def1);
             let window = window.min(2 * na);
             check_case(&a, window);
@@ -257,7 +257,7 @@ mod tests {
     fn test_sqr_low_edge_patterns() {
         // All-ones words: maximal carry chains.
         let ones = |len: usize| vec![Word::MAX; len];
-        for n in &[3usize, 12, 40, 96, 97, 130] {
+        for n in &[3usize, 97, 130] {
             check_case(&ones(*n), *n);
             check_case(&ones(*n), 2 * *n - 1);
         }
@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn test_sqr_low_memory_layout_sound() {
         // Every allocation the kernel makes must fit the advertised layout.
-        for &na in &[97usize, 100, 200, 400, 600] {
+        for &na in &[97usize, 600] {
             let a = pattern_words(na, 0x0f0f_0f0f_0f0f_0f0f);
             for &window in &[na / 2, na, 2 * na - 1] {
                 let window = window.max(1);

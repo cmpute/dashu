@@ -15,7 +15,7 @@ fn arb_odd_modulus() -> impl Strategy<Value = UBig> {
         }
         n |= UBig::ONE;
         if n <= UBig::ONE {
-            UBig::from(3u8)
+            ubig!(3)
         } else {
             n
         }

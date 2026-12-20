@@ -21,11 +21,11 @@ fn test_uniform_bits() {
     let x: UBig = (&mut rng).sample_iter(&distr).take(1000).min().unwrap();
     assert_eq!(x, UBig::ZERO);
     let x: UBig = (&mut rng).sample_iter(&distr).take(1000).max().unwrap();
-    assert_eq!(x, UBig::from(3u8));
+    assert_eq!(x, ubig!(3));
     let x: IBig = (&mut rng).sample_iter(&distr).take(1000).min().unwrap();
-    assert_eq!(x, IBig::from(-3));
+    assert_eq!(x, ibig!(-3));
     let x: IBig = (&mut rng).sample_iter(&distr).take(1000).max().unwrap();
-    assert_eq!(x, IBig::from(3));
+    assert_eq!(x, ibig!(3));
 
     let distr = UniformBits::new(200);
     let x: UBig = (&mut rng).sample_iter(&distr).take(1000).max().unwrap();

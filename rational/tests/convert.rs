@@ -1,6 +1,6 @@
 use dashu_base::{Approximation::*, ConversionError::*, Sign::*};
 use dashu_int::UBig;
-use dashu_ratio::RBig;
+use dashu_ratio::{RBig, Relaxed};
 
 mod helpers;
 
@@ -197,8 +197,6 @@ fn test_to_f64() {
 
 #[test]
 fn test_float_try_from_large_values() {
-    use dashu_ratio::Relaxed;
-
     // every finite float converts to a rational and back, including the integers that
     // do not fit in the mantissa type of the float encoding (2^31 for f32, 2^63 for f64)
     let f64_cases = [
@@ -256,20 +254,18 @@ fn test_float_try_from_large_values() {
 #[test]
 fn test_relaxed_to_integers() {
     use dashu_int::{IBig, UBig};
-    use dashu_ratio::Relaxed;
-
     // the value is an integer although the denominator is not one
-    let one = Relaxed::from_parts(3.into(), 3u8.into());
-    assert_eq!(one.denominator(), &UBig::from(3u8));
+    let one = rbig!(~3 / 3);
+    assert_eq!(one.denominator(), &ubig!(3));
     assert_eq!(IBig::try_from(one.clone()), Ok(IBig::ONE));
     assert_eq!(UBig::try_from(one.clone()), Ok(UBig::ONE));
     assert_eq!(i64::try_from(one.clone()), Ok(1));
     assert_eq!(u8::try_from(one), Ok(1));
 
     let product = rbig!(~2/3) * rbig!(~3);
-    assert_eq!(IBig::try_from(product), Ok(IBig::from(2)));
+    assert_eq!(IBig::try_from(product), Ok(ibig!(2)));
     assert_eq!(i8::try_from(rbig!(~-35/7)), Ok(-5));
-    assert_eq!(IBig::try_from(rbig!(~4/2)), Ok(IBig::from(2)));
+    assert_eq!(IBig::try_from(rbig!(~4/2)), Ok(ibig!(2)));
 
     // failures keep their meaning
     assert_eq!(IBig::try_from(rbig!(~10/6)), Err(LossOfPrecision));
@@ -292,15 +288,13 @@ fn ulps_apart_f32(a: f32, b: f32) -> u32 {
 fn test_to_float_fast_accuracy() {
     use dashu_base::BitTest;
     use dashu_int::{IBig, UBig};
-    use dashu_ratio::Relaxed;
-
     // the fast conversions are documented to be at most one unit in the last place
     // away from the correctly rounded result
     let two64 = ubig!(1) << 64;
     let f64_cases = [
         RBig::from_parts(7.into(), &two64 + ubig!(23482)),
         RBig::from_parts(1.into(), &two64 * ubig!(4) + ubig!(12289)),
-        RBig::from_parts(22.into(), 7u8.into()),
+        rbig!(22 / 7),
         RBig::from_parts((-7).into(), &two64 + ubig!(23482)),
     ];
     for r in f64_cases {
@@ -419,12 +413,12 @@ fn test_to_float_fast_accuracy() {
 #[test]
 fn test_ubig_try_from_repr() {
     // Integer values (reduced denominator == 1) convert to their magnitude.
-    assert_eq!(UBig::try_from(RBig::from_parts(5.into(), UBig::ONE)), Ok(UBig::from(5u8)));
+    assert_eq!(UBig::try_from(rbig!(5)), Ok(ubig!(5)));
     assert_eq!(UBig::try_from(RBig::ZERO), Ok(UBig::ZERO));
     // A proper fraction is not an integer — must not silently succeed as the numerator.
-    assert_eq!(UBig::try_from(RBig::from_parts(1.into(), 2u8.into())), Err(LossOfPrecision));
+    assert_eq!(UBig::try_from(rbig!(1 / 2)), Err(LossOfPrecision));
     // A negative integer is out of the unsigned range.
-    assert_eq!(UBig::try_from(RBig::from_parts((-3).into(), UBig::ONE)), Err(OutOfBounds));
+    assert_eq!(UBig::try_from(rbig!(-3)), Err(OutOfBounds));
 }
 
 #[test]

@@ -8,7 +8,6 @@
 mod helpers;
 use dashu_float::ops::Abs;
 use dashu_float::DBig;
-use dashu_int::IBig;
 use helpers::{one, tol, x_in};
 use proptest::prelude::*;
 
@@ -26,7 +25,7 @@ proptest! {
             let (s, c) = xp.sin_cos();
             let one = DBig::ONE.with_precision(p).value();
             let resid = (&s * &s + &c * &c - &one).abs();
-            let tol = DBig::from_parts(IBig::from(1), -(p as isize) + 2);
+            let tol = DBig::from_parts(ibig!(1), -(p as isize) + 2);
             prop_assert!(resid < tol, "sin^2+cos^2 != 1 at prec {p}, x = {xp}");
         }
     }

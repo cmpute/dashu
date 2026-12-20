@@ -426,16 +426,16 @@ fn test_farey_neighbours_large_limit() {
     let pi = RBig::try_from(core::f64::consts::PI).unwrap();
     assert_eq!(pi.nearest(&limit), Inexact(rbig!(1257316528023 / 400216280932), Negative));
 
-    let googol = UBig::from(10u8).pow(100);
+    let googol = ubig!(10).pow(100);
     let values = [
         tiny.clone(),
         -tiny,
         pi.clone(),
         -pi,
-        rbig!(1 / 3) + RBig::from_parts(IBig::ONE, UBig::from(7u8).pow(150)),
-        rbig!(-22 / 7) - RBig::from_parts(IBig::ONE, UBig::from(3u8).pow(300)),
-        RBig::from_parts(IBig::ONE, &googol * &googol + UBig::ONE),
-        RBig::from_parts(IBig::from(5), ubig!(1) << 2000),
+        rbig!(1 / 3) + RBig::from_parts(ibig!(1), ubig!(7).pow(150)),
+        rbig!(-22 / 7) - RBig::from_parts(ibig!(1), ubig!(3).pow(300)),
+        RBig::from_parts(ibig!(1), &googol * &googol + UBig::ONE),
+        RBig::from_parts(ibig!(5), ubig!(1) << 2000),
     ];
     for limit in [ubig!(1), ubig!(1000000007), ubig!(1) << 64, googol.clone()] {
         for x in &values {

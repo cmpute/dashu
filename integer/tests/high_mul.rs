@@ -1,3 +1,5 @@
+mod helpers;
+
 use dashu_int::{high, UBig, Word};
 
 /// Operand of `len` words with the word value 1 at each listed index.
@@ -90,7 +92,7 @@ fn test_mul_low_matches_full_product() {
 
 #[test]
 fn test_mul_low_boundaries() {
-    let small = UBig::from(0xfedc_ba98_7654_3211u64);
+    let small = ubig!(0xfedc_ba98_7654_3211);
     // full coverage is exact with a false flag
     check_low(&small, &small, 2);
     // everything above an empty window

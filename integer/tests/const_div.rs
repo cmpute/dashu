@@ -275,9 +275,9 @@ fn test_div_exact_with_const_divisor() {
     use dashu_int::UBig;
 
     for d in [
-        UBig::from(1001u32),      // single word
-        (UBig::ONE << 64) + 3u8,  // double word on 64-bit
-        UBig::from(10u8).pow(50), // multi word
+        ubig!(1001),             // single word
+        (UBig::ONE << 64) + 3u8, // double word on 64-bit
+        ubig!(10).pow(50),       // multi word
     ] {
         let pre = ConstDivisor::new(d.clone());
         for i in 1..5usize {
@@ -302,9 +302,9 @@ fn test_div_exact_with_const_divisor() {
     }
 
     // reference receiver keeps the dividend borrowable
-    let d = UBig::from(1001u32);
+    let d = ubig!(1001);
     let pre = ConstDivisor::new(d.clone());
-    let a = UBig::from(7u8) * &d;
-    assert_eq!((&a).div_exact(d.clone(), &pre), Some(UBig::from(7u8)));
-    assert_eq!(a, UBig::from(7u8) * d); // unchanged
+    let a = ubig!(7) * &d;
+    assert_eq!((&a).div_exact(d.clone(), &pre), Some(ubig!(7)));
+    assert_eq!(a, ubig!(7) * d); // unchanged
 }

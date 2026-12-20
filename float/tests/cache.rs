@@ -1,8 +1,9 @@
 //! Public `ConstCache` behavior tests (moved from `float/src/math/cache.rs`).
 
+mod helpers;
+
 use dashu_float::round::mode;
 use dashu_float::{ConstCache, Context, DBig, FBig, Repr, Word};
-use dashu_int::IBig;
 
 #[test]
 fn test_pi_matches_context() {
@@ -51,7 +52,7 @@ fn test_iacoth_matches_context() {
             .with_precision(precision)
             .value();
         let ln2_ctx = Context::<mode::Zero>::new(precision);
-        let direct_ln2 = ln2_ctx.unwrap_fp(ln2_ctx.ln::<10>(&Repr::new(2.into(), 0), None));
+        let direct_ln2 = ln2_ctx.unwrap_fp(ln2_ctx.ln::<10>(&dbig!(2).into_repr(), None));
         assert_eq!(cached_ln2, direct_ln2, "ln2 mismatch at precision {precision}");
 
         let cached_ln10 = cache
@@ -59,7 +60,7 @@ fn test_iacoth_matches_context() {
             .with_precision(precision)
             .value();
         let ln10_ctx = Context::<mode::Zero>::new(precision);
-        let direct_ln10 = ln10_ctx.unwrap_fp(ln10_ctx.ln::<10>(&Repr::new(10.into(), 0), None));
+        let direct_ln10 = ln10_ctx.unwrap_fp(ln10_ctx.ln::<10>(&dbig!(10).into_repr(), None));
         assert_eq!(cached_ln10, direct_ln10, "ln10 mismatch at precision {precision}");
     }
 }
@@ -149,7 +150,7 @@ fn test_e_matches_exp_one() {
         let ctx = Context::<mode::HalfAway>::new(p);
         let e_const = ctx.e::<B>().value();
         let exp_one = ctx
-            .exp::<B>(&Repr::<B>::new(IBig::from(1), 0), None)
+            .exp::<B>(&Repr::<B>::new(ibig!(1), 0), None)
             .unwrap()
             .value();
         assert_eq!(e_const, exp_one, "e != exp(1) at precision {p}, base {B}");
@@ -169,8 +170,8 @@ fn test_e_known_decimal_prefix() {
     assert!(s.starts_with("2.718281828459045235360287471352662497757247093699"), "got {s}");
     // sanity: e is in (2, 3)
     let e = DBig::e(10);
-    assert!(e > DBig::from(2u32));
-    assert!(e < DBig::from(3u32));
+    assert!(e > dbig!(2));
+    assert!(e < dbig!(3));
 }
 
 /// π must round correctly at every precision — the Chudnovsky series accuracy

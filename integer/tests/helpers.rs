@@ -41,7 +41,7 @@ pub fn with_env<T>(vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
 pub fn operands(p: usize, q: usize) -> (UBig, UBig) {
     (
         (UBig::ONE << (WORD_BITS * p)) - UBig::ONE,
-        (UBig::ONE << (WORD_BITS * q)) - UBig::from(3u8),
+        (UBig::ONE << (WORD_BITS * q)) - crate::ubig!(3),
     )
 }
 
@@ -49,9 +49,9 @@ pub fn operands(p: usize, q: usize) -> (UBig, UBig) {
 /// multiplication involved (an independent oracle).
 pub fn product(p: usize, q: usize) -> UBig {
     (UBig::ONE << (WORD_BITS * (p + q)))
-        - (UBig::from(3u8) << (WORD_BITS * p))
+        - (crate::ubig!(3) << (WORD_BITS * p))
         - (UBig::ONE << (WORD_BITS * q))
-        + UBig::from(3u8)
+        + crate::ubig!(3)
 }
 
 /// `(2^P - 1)^2 = 2^(2P) - 2^(P+1) + 1`
@@ -160,7 +160,7 @@ macro_rules! ibig {
 pub fn check_nth_root(x: &UBig, n: usize) -> UBig {
     let r = x.nth_root(n);
     assert!(r.pow(n) <= *x, "root too large: n = {n}, x = {x:?}");
-    assert!((&r + UBig::from(1u8)).pow(n) > *x, "root too small: n = {n}, x = {x:?}");
+    assert!((&r + crate::ubig!(1)).pow(n) > *x, "root too small: n = {n}, x = {x:?}");
     r
 }
 
@@ -226,17 +226,28 @@ pub fn jacobi(mut a: u64, mut n: u64) -> i64 {
 
 /// Known primes, with the 2-adicity of `p - 1`.
 pub fn large_primes() -> Vec<(UBig, usize)> {
-    let hex = |s: &str| UBig::from_str_radix(s, 16).unwrap();
     vec![
         ((UBig::ONE << 61) - UBig::ONE, 1),
         ((UBig::ONE << 127) - UBig::ONE, 1),
-        (hex("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F"), 1),
-        (hex("FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF"), 1),
-        ((UBig::ONE << 255) - UBig::from(19u8), 2),
+        (
+            crate::ubig!(0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F),
+            1,
+        ),
+        (
+            crate::ubig!(0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF),
+            1,
+        ),
+        ((UBig::ONE << 255) - crate::ubig!(19), 2),
         ((UBig::ONE << 64) - (UBig::ONE << 32) + UBig::ONE, 32),
         ((UBig::ONE << 16) + UBig::ONE, 16),
-        (hex("30644E72E131A029B85045B68181585D2833E84879B9709143E1F593F0000001"), 28),
-        (hex("73EDA753299D7D483339D80809A1D80553BDA402FFFE5BFEFFFFFFFF00000001"), 32),
+        (
+            crate::ubig!(0x30644E72E131A029B85045B68181585D2833E84879B9709143E1F593F0000001),
+            28,
+        ),
+        (
+            crate::ubig!(0x73EDA753299D7D483339D80809A1D80553BDA402FFFE5BFEFFFFFFFF00000001),
+            32,
+        ),
     ]
 }
 

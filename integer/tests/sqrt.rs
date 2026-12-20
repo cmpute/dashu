@@ -83,16 +83,16 @@ fn check_prime(sqrt: &dyn Fn(&UBig) -> Option<UBig>, p: &UBig) {
 
     // the roots whose squares are checked
     let roots = [
-        UBig::from(2u8),
-        UBig::from(3u8),
-        UBig::from(5u8),
-        UBig::from(7u8),
-        UBig::from(42u8),
-        UBig::from(12345u32),
+        ubig!(2),
+        ubig!(3),
+        ubig!(5),
+        ubig!(7),
+        ubig!(42),
+        ubig!(12345),
         p - 2u8,
         p - 3u8,
         half,
-        (UBig::ONE << 100) + UBig::from(12345u32),
+        (UBig::ONE << 100) + ubig!(12345),
     ];
 
     for x in roots {
@@ -236,14 +236,8 @@ fn even_moduli() {
         assert_eq!(ring.reduce(1).sqrt().map(|r| r.residue()), Some(UBig::ONE));
     }
     // 4 = 2² (mod 8) and 25 = 5² (mod 100)
-    assert!(ConstDivisor::new(UBig::from(8u8))
-        .reduce(4)
-        .sqrt()
-        .is_none());
-    assert!(ConstDivisor::new(UBig::from(100u8))
-        .reduce(25)
-        .sqrt()
-        .is_none());
+    assert!(ConstDivisor::new(ubig!(8)).reduce(4).sqrt().is_none());
+    assert!(ConstDivisor::new(ubig!(100)).reduce(25).sqrt().is_none());
 }
 
 #[test]
@@ -266,24 +260,24 @@ fn large_primes_sqrt() {
 fn large_square_modulus() {
     let p = (UBig::ONE << 127) - UBig::ONE;
     let n = &p * &p;
-    assert!(barrett_sqrt(&ConstDivisor::new(n.clone()), &UBig::from(4u8)).is_none());
-    assert!(monty_sqrt(&MontgomeryRepr::new(n.clone()), &UBig::from(4u8)).is_none());
-    assert!(barrett_sqrt_plan(&ConstDivisor::new(n.clone()), &UBig::from(4u8)).is_none());
-    assert!(monty_sqrt_plan(&MontgomeryRepr::new(n.clone()), &UBig::from(4u8)).is_none());
+    assert!(barrett_sqrt(&ConstDivisor::new(n.clone()), &ubig!(4)).is_none());
+    assert!(monty_sqrt(&MontgomeryRepr::new(n.clone()), &ubig!(4)).is_none());
+    assert!(barrett_sqrt_plan(&ConstDivisor::new(n.clone()), &ubig!(4)).is_none());
+    assert!(monty_sqrt_plan(&MontgomeryRepr::new(n.clone()), &ubig!(4)).is_none());
 }
 
 /// The two implementations agree on odd moduli, including one `≡ 5 (mod 8)`.
 #[test]
 fn monty_agrees_with_reduced() {
     let moduli = [
-        UBig::from(9u8),
-        UBig::from(15u8),
-        UBig::from(65u8),
-        UBig::from(91u8),
-        UBig::from(101u8),
-        UBig::from(0x8000_0001u32),
+        ubig!(9),
+        ubig!(15),
+        ubig!(65),
+        ubig!(91),
+        ubig!(101),
+        ubig!(0x8000_0001),
         UBig::from(u64::MAX),
-        UBig::from(0x8000_0000_0000_0005u64),
+        ubig!(0x8000_0000_0000_0005),
         (UBig::ONE << 96) + UBig::ONE,
         (UBig::ONE << 160) + UBig::ONE,
         (UBig::ONE << 61) - UBig::ONE,
@@ -311,23 +305,23 @@ fn plan_moduli() -> Vec<UBig> {
         .map(|(p, _)| p)
         .collect::<Vec<_>>();
     moduli.extend([
-        UBig::from(9u8),
-        UBig::from(15u8),
-        UBig::from(21u8),
-        UBig::from(25u8),
-        UBig::from(33u8),
-        UBig::from(45u8),
-        UBig::from(49u8),
-        UBig::from(65u8),
-        UBig::from(91u8),
-        UBig::from(95u8),
-        UBig::from(101u8),
-        UBig::from(121u8),
-        UBig::from(289u16),
-        UBig::from(671u16),
-        UBig::from(0x8000_0001u32),
+        ubig!(9),
+        ubig!(15),
+        ubig!(21),
+        ubig!(25),
+        ubig!(33),
+        ubig!(45),
+        ubig!(49),
+        ubig!(65),
+        ubig!(91),
+        ubig!(95),
+        ubig!(101),
+        ubig!(121),
+        ubig!(289),
+        ubig!(671),
+        ubig!(0x8000_0001),
         UBig::from(u64::MAX),
-        UBig::from(0x8000_0000_0000_0005u64),
+        ubig!(0x8000_0000_0000_0005),
         (UBig::ONE << 96) + UBig::ONE,
         (UBig::ONE << 160) + UBig::ONE,
         // the square of a Mersenne prime: no quadratic non-residue among its units
@@ -501,24 +495,24 @@ fn backend_plan_sqrt<R: SqrtBackend>(ring: &R, a: &UBig) -> Option<UBig> {
 #[test]
 fn backend_fixed_sqrt_cases() {
     fn check<R: SqrtBackend>() {
-        let ring = R::new(UBig::from(65u8));
-        assert!(backend_sqrt(&ring, &UBig::from(2u8)).is_none());
-        let ring = R::new(UBig::from(25u8));
-        assert!(backend_sqrt(&ring, &UBig::from(4u8)).is_none());
-        let ring = R::new(UBig::from(91u8));
-        assert_eq!(backend_sqrt(&ring, &UBig::from(9u8)), Some(UBig::from(10u8)));
-        let ring = R::new(UBig::from(15u8));
-        assert!(backend_sqrt(&ring, &UBig::from(2u8)).is_none());
-        assert!(backend_sqrt(&ring, &UBig::from(6u8)).is_none());
-        let ring = R::new(UBig::from(671u16));
-        assert_eq!(backend_sqrt(&ring, &UBig::from(375u16)), Some(UBig::from(186u8)));
-        let ring = R::new(UBig::from(13u8));
-        assert_eq!(backend_sqrt(&ring, &UBig::from(9u8)), Some(UBig::from(3u8)));
-        assert_eq!(backend_sqrt(&ring, &UBig::from(4u8)), Some(UBig::from(2u8)));
-        let ring = R::new(UBig::from(45u8));
-        assert!(backend_sqrt(&ring, &UBig::from(11u8)).is_none());
-        assert!(backend_sqrt(&ring, &UBig::from(16u8)).is_none());
-        assert_eq!(backend_sqrt(&ring, &UBig::from(34u8)), Some(UBig::from(22u8)));
+        let ring = R::new(ubig!(65));
+        assert!(backend_sqrt(&ring, &ubig!(2)).is_none());
+        let ring = R::new(ubig!(25));
+        assert!(backend_sqrt(&ring, &ubig!(4)).is_none());
+        let ring = R::new(ubig!(91));
+        assert_eq!(backend_sqrt(&ring, &ubig!(9)), Some(ubig!(10)));
+        let ring = R::new(ubig!(15));
+        assert!(backend_sqrt(&ring, &ubig!(2)).is_none());
+        assert!(backend_sqrt(&ring, &ubig!(6)).is_none());
+        let ring = R::new(ubig!(671));
+        assert_eq!(backend_sqrt(&ring, &ubig!(375)), Some(ubig!(186)));
+        let ring = R::new(ubig!(13));
+        assert_eq!(backend_sqrt(&ring, &ubig!(9)), Some(ubig!(3)));
+        assert_eq!(backend_sqrt(&ring, &ubig!(4)), Some(ubig!(2)));
+        let ring = R::new(ubig!(45));
+        assert!(backend_sqrt(&ring, &ubig!(11)).is_none());
+        assert!(backend_sqrt(&ring, &ubig!(16)).is_none());
+        assert_eq!(backend_sqrt(&ring, &ubig!(34)), Some(ubig!(22)));
     }
     check::<ConstDivisor>();
     check::<MontgomeryRepr>();
@@ -529,17 +523,17 @@ fn backend_fixed_sqrt_cases() {
 #[test]
 fn backend_fixed_plan_cases() {
     fn check<R: SqrtBackend>() {
-        let ring = R::new(UBig::from(7u8));
-        assert_eq!(backend_plan_sqrt(&ring, &UBig::from(0u8)), Some(UBig::ZERO));
-        assert_eq!(backend_plan_sqrt(&ring, &UBig::from(1u8)), Some(UBig::ONE));
-        assert_eq!(backend_plan_sqrt(&ring, &UBig::from(2u8)), Some(UBig::from(3u8)));
-        assert!(backend_plan_sqrt(&ring, &UBig::from(3u8)).is_none());
+        let ring = R::new(ubig!(7));
+        assert_eq!(backend_plan_sqrt(&ring, &ubig!(0)), Some(UBig::ZERO));
+        assert_eq!(backend_plan_sqrt(&ring, &ubig!(1)), Some(UBig::ONE));
+        assert_eq!(backend_plan_sqrt(&ring, &ubig!(2)), Some(ubig!(3)));
+        assert!(backend_plan_sqrt(&ring, &ubig!(3)).is_none());
 
-        let ring = R::new(UBig::from(13u8));
-        assert_eq!(backend_plan_sqrt(&ring, &UBig::from(9u8)), Some(UBig::from(3u8)));
-        assert_eq!(backend_plan_sqrt(&ring, &UBig::from(4u8)), Some(UBig::from(2u8)));
+        let ring = R::new(ubig!(13));
+        assert_eq!(backend_plan_sqrt(&ring, &ubig!(9)), Some(ubig!(3)));
+        assert_eq!(backend_plan_sqrt(&ring, &ubig!(4)), Some(ubig!(2)));
 
-        let ring = R::new(UBig::from(17u8));
+        let ring = R::new(ubig!(17));
         for (a, root) in [
             (2u8, 6u8),
             (4, 2),
@@ -559,12 +553,12 @@ fn backend_fixed_plan_cases() {
             assert!(backend_plan_sqrt(&ring, &UBig::from(a)).is_none(), "sqrt of {a} mod 17");
         }
 
-        let ring = R::new(UBig::from(29u8));
-        assert_eq!(backend_plan_sqrt(&ring, &UBig::from(28u8)), Some(UBig::from(12u8)));
+        let ring = R::new(ubig!(29));
+        assert_eq!(backend_plan_sqrt(&ring, &ubig!(28)), Some(ubig!(12)));
 
         for n in [9u32, 289] {
             let ring = R::new(UBig::from(n));
-            assert!(backend_plan_sqrt(&ring, &UBig::from(4u8)).is_none(), "plan of 4 mod {n}");
+            assert!(backend_plan_sqrt(&ring, &ubig!(4)).is_none(), "plan of 4 mod {n}");
         }
     }
     check::<ConstDivisor>();
@@ -615,13 +609,13 @@ fn backend_plan_trivial_modulus() {
         }
     }
 
-    let ring = ConstDivisor::new(UBig::from(8u8));
-    assert_eq!(backend_plan_sqrt(&ring, &UBig::from(0u8)), Some(UBig::ZERO));
-    assert_eq!(backend_plan_sqrt(&ring, &UBig::from(1u8)), Some(UBig::ONE));
-    assert!(backend_plan_sqrt(&ring, &UBig::from(4u8)).is_none());
+    let ring = ConstDivisor::new(ubig!(8));
+    assert_eq!(backend_plan_sqrt(&ring, &ubig!(0)), Some(UBig::ZERO));
+    assert_eq!(backend_plan_sqrt(&ring, &ubig!(1)), Some(UBig::ONE));
+    assert!(backend_plan_sqrt(&ring, &ubig!(4)).is_none());
 
-    let ring = ConstDivisor::new(UBig::from(100u8));
-    assert!(backend_plan_sqrt(&ring, &UBig::from(25u8)).is_none());
+    let ring = ConstDivisor::new(ubig!(100));
+    assert!(backend_plan_sqrt(&ring, &ubig!(25)).is_none());
 
     let ring = ConstDivisor::new(UBig::ONE);
     assert_eq!(backend_plan_sqrt(&ring, &UBig::ZERO), Some(UBig::ZERO));

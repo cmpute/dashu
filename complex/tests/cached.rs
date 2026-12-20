@@ -52,7 +52,7 @@ fn constructors_and_accessors() {
     assert!(CC::default().is_zero());
     let plain = cbig!(3, 4);
     assert_eq!(CC::from(plain.clone()).into_cbig(), plain);
-    let fp = CC::from_parts(F::from(3), F::from(4));
+    let fp = CC::from(cbig!(3, 4));
     assert_eq!(fp.as_cbig().re().significand(), &3.into());
 }
 

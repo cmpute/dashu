@@ -67,7 +67,7 @@ fn test_div_exact_assign_matches_div() {
 fn test_div_exact_matches_div() {
     // single- and double-word divisors
     for d in [
-        UBig::from(10u8).pow(8), // single word on 64-bit
+        ubig!(10).pow(8),        // single word on 64-bit
         (UBig::ONE << 64) + 3u8, // double word on 64-bit (odd)
         (UBig::ONE << 70) * 5u8, // double word on 64-bit (even)
     ] {
@@ -82,19 +82,19 @@ fn test_div_exact_matches_div() {
     }
 
     // multi-word divisors
-    let big = UBig::from(10u8).pow(50);
+    let big = ubig!(10).pow(50);
     for (a, b) in [
-        (UBig::from(10u8).pow(80) * 7u8, UBig::from(10u8).pow(80)),
-        (big.clone() * UBig::from(13u8), big.clone()),
-        (UBig::from(2u8).pow(300) * 3u8, UBig::from(8u8)),
+        (ubig!(10).pow(80) * 7u8, ubig!(10).pow(80)),
+        (big.clone() * ubig!(13), big.clone()),
+        (ubig!(2).pow(300) * 3u8, ubig!(8)),
     ] {
         let (q, r) = (&a).div_rem(&b);
         assert_eq!(a.div_exact(b, &()), if r.is_zero() { Some(q) } else { None });
     }
     // not divisible → None (single- and multi-word divisors)
-    assert_eq!(UBig::from(7u8).div_exact(3u8, &()), None);
-    assert_eq!(UBig::from(7u8).div_exact(UBig::from(3u8), &()), None);
-    assert_eq!(UBig::from(7u8).div_exact(big, &()), None);
+    assert_eq!(ubig!(7).div_exact(3u8, &()), None);
+    assert_eq!(ubig!(7).div_exact(ubig!(3), &()), None);
+    assert_eq!(ubig!(7).div_exact(big, &()), None);
 }
 
 /// `div_exact_assign` with a double-word divisor. The divisors are built relative to the word
@@ -129,27 +129,27 @@ fn test_div_exact_assign_dword() {
 #[test]
 fn test_div_exact_trait_impls() {
     // UBig ÷ UBig
-    let a = UBig::from(10u8).pow(8) * 7u8;
-    assert_eq!(a.clone().div_exact(UBig::from(10u8).pow(8), &()), Some(UBig::from(7u8)));
-    assert_eq!(a.div_exact(UBig::from(3u8), &()), None);
+    let a = ubig!(10).pow(8) * 7u8;
+    assert_eq!(a.clone().div_exact(ubig!(10).pow(8), &()), Some(ubig!(7)));
+    assert_eq!(a.div_exact(ubig!(3), &()), None);
 
     // UBig ÷ primitives — any width, including one that overflows Word (u128 on 64-bit Word)
-    assert_eq!(UBig::from(10u8).pow(8).div_exact(10u8, &()), Some(UBig::from(10u8).pow(7)));
-    assert_eq!(UBig::from(10u8).pow(8).div_exact(10u32, &()), Some(UBig::from(10u8).pow(7)));
-    assert_eq!(UBig::from(10u8).pow(8).div_exact(10u128, &()), Some(UBig::from(10u8).pow(7)));
+    assert_eq!(ubig!(10).pow(8).div_exact(10u8, &()), Some(ubig!(10).pow(7)));
+    assert_eq!(ubig!(10).pow(8).div_exact(10u32, &()), Some(ubig!(10).pow(7)));
+    assert_eq!(ubig!(10).pow(8).div_exact(10u128, &()), Some(ubig!(10).pow(7)));
     let wide = 1u128 << 100; // > Word::MAX on any current platform
-    assert_eq!(UBig::from(10u8).pow(8).div_exact(wide, &()), None);
+    assert_eq!(ubig!(10).pow(8).div_exact(wide, &()), None);
     assert_eq!(UBig::from(wide).div_exact(1u128, &()), Some(UBig::from(wide)));
 
     // DivExactAssign with a primitive (in place)
-    let mut b = UBig::from(10u8).pow(8) * 7u8;
+    let mut b = ubig!(10).pow(8) * 7u8;
     assert!(b.div_exact_assign(10u8, &()));
-    assert_eq!(b, UBig::from(10u8).pow(7) * 7u8);
+    assert_eq!(b, ubig!(10).pow(7) * 7u8);
     assert!(!b.div_exact_assign(3u8, &())); // not divisible → unchanged
-    assert_eq!(b, UBig::from(10u8).pow(7) * 7u8);
+    assert_eq!(b, ubig!(10).pow(7) * 7u8);
 
     // DivExactAssign with a multi-word divisor, unchanged on failure
-    let d = UBig::from(10u8).pow(50);
+    let d = ubig!(10).pow(50);
     let mut c = d.clone().pow(2) * 7u8;
     assert!(c.div_exact_assign(d.clone(), &()));
     assert_eq!(c, &d * 7u8);
@@ -159,10 +159,10 @@ fn test_div_exact_trait_impls() {
     assert_eq!(c, before);
 
     // reference receiver keeps the dividend borrowable
-    let ref_a = UBig::from(10u8).pow(8) * 7u8;
-    assert_eq!((&ref_a).div_exact(UBig::from(10u8).pow(8), &()), Some(UBig::from(7u8)));
-    assert_eq!((&ref_a).div_exact(UBig::from(3u8), &()), None);
-    assert_eq!(ref_a, UBig::from(10u8).pow(8) * 7u8); // unchanged
+    let ref_a = ubig!(10).pow(8) * 7u8;
+    assert_eq!((&ref_a).div_exact(ubig!(10).pow(8), &()), Some(ubig!(7)));
+    assert_eq!((&ref_a).div_exact(ubig!(3), &()), None);
+    assert_eq!(ref_a, ubig!(10).pow(8) * 7u8); // unchanged
 }
 
 /// The `DivExact`/`DivExactAssign` trait impls for `IBig`: sign-aware exact division, primitive
@@ -170,34 +170,34 @@ fn test_div_exact_trait_impls() {
 #[test]
 fn test_div_exact_ibig() {
     // IBig ÷ IBig
-    let a = IBig::from(10u8).pow(8) * 7u8;
-    assert_eq!(a.clone().div_exact(IBig::from(10u8).pow(8), &()), Some(IBig::from(7u8)));
-    assert_eq!(a.div_exact(IBig::from(3u8), &()), None);
+    let a = ibig!(10).pow(8) * 7u8;
+    assert_eq!(a.clone().div_exact(ibig!(10).pow(8), &()), Some(ibig!(7)));
+    assert_eq!(a.div_exact(ibig!(3), &()), None);
     // signs: quotient sign is the product of the operands' signs
-    assert_eq!(IBig::from(-14i32).div_exact(IBig::from(7i32), &()), Some(IBig::from(-2i32)));
-    assert_eq!(IBig::from(14i32).div_exact(IBig::from(-7i32), &()), Some(IBig::from(-2i32)));
-    assert_eq!(IBig::from(-14i32).div_exact(IBig::from(-7i32), &()), Some(IBig::from(2i32)));
+    assert_eq!(ibig!(-14).div_exact(ibig!(7), &()), Some(ibig!(-2)));
+    assert_eq!(ibig!(14).div_exact(ibig!(-7), &()), Some(ibig!(-2)));
+    assert_eq!(ibig!(-14).div_exact(ibig!(-7), &()), Some(ibig!(2)));
 
     // reference receiver keeps the dividend borrowable
-    let ref_a = IBig::from(10u8).pow(8) * 7u8;
-    assert_eq!((&ref_a).div_exact(IBig::from(10u8).pow(8), &()), Some(IBig::from(7u8)));
-    assert_eq!((&ref_a).div_exact(IBig::from(3u8), &()), None);
-    assert_eq!(ref_a, IBig::from(10u8).pow(8) * 7u8); // unchanged
+    let ref_a = ibig!(10).pow(8) * 7u8;
+    assert_eq!((&ref_a).div_exact(ibig!(10).pow(8), &()), Some(ibig!(7)));
+    assert_eq!((&ref_a).div_exact(ibig!(3), &()), None);
+    assert_eq!(ref_a, ibig!(10).pow(8) * 7u8); // unchanged
 
     // primitive divisors
-    assert_eq!(IBig::from(10u8).pow(8).div_exact(10u8, &()), Some(IBig::from(10u8).pow(7)));
-    assert_eq!(IBig::from(-20i32).div_exact(5i32, &()), Some(IBig::from(-4i32)));
-    assert_eq!(IBig::from(20i32).div_exact(-5i32, &()), Some(IBig::from(-4i32)));
-    assert_eq!(IBig::from(20i32).div_exact(7i32, &()), None);
+    assert_eq!(ibig!(10).pow(8).div_exact(10u8, &()), Some(ibig!(10).pow(7)));
+    assert_eq!(ibig!(-20).div_exact(5i32, &()), Some(ibig!(-4)));
+    assert_eq!(ibig!(20).div_exact(-5i32, &()), Some(ibig!(-4)));
+    assert_eq!(ibig!(20).div_exact(7i32, &()), None);
 
     // DivExactAssign
-    let mut b = IBig::from(10u8).pow(8) * 7u8;
-    assert!(b.div_exact_assign(IBig::from(10u8).pow(8), &()));
-    assert_eq!(b, IBig::from(7u8));
+    let mut b = ibig!(10).pow(8) * 7u8;
+    assert!(b.div_exact_assign(ibig!(10).pow(8), &()));
+    assert_eq!(b, ibig!(7));
     assert!(!b.div_exact_assign(3u8, &())); // unchanged on failure
-    assert_eq!(b, IBig::from(7u8));
+    assert_eq!(b, ibig!(7));
     assert!(b.div_exact_assign(-7i32, &()));
-    assert_eq!(b, IBig::from(-1i32));
+    assert_eq!(b, ibig!(-1));
 }
 
 /// `is_multiple_of` must agree with the remainder check for single-word, double-word, and
@@ -245,10 +245,10 @@ fn test_is_multiple_of_matches_rem() {
 #[test]
 fn test_is_multiple_of_const_matches_rem() {
     for (n, d) in [
-        (UBig::from(24u8), 6u8),
-        (UBig::from(24u8), 7u8),
-        (UBig::from(10u8).pow(8), 10u8),
-        (UBig::from(10u8).pow(8), 3u8),
+        (ubig!(24), 6u8),
+        (ubig!(24), 7u8),
+        (ubig!(10).pow(8), 10u8),
+        (ubig!(10).pow(8), 3u8),
     ] {
         assert_eq!(
             n.is_multiple_of_const(d as DoubleWord),

@@ -1,26 +1,23 @@
 #![cfg(any(feature = "rkyv_v07", feature = "rkyv_v08"))]
 
+mod helpers;
+
 #[cfg(feature = "rkyv_v07")]
 mod v07 {
+    use crate::cbig;
     use dashu_cmplx::CBig;
-    use dashu_float::round::mode::HalfEven;
-    use dashu_float::FBig;
+    use dashu_float::round::mode::HalfAway;
     use rkyv_v07::{from_bytes_unchecked, to_bytes};
 
-    type C = CBig<HalfEven, 10>;
-    type F = FBig<HalfEven, 10>;
-
-    fn c(re: &str, im: &str) -> C {
-        CBig::from_parts(re.parse().unwrap(), im.parse().unwrap())
-    }
+    type C = CBig<HalfAway, 10>;
 
     #[test]
     fn cbig_rkyv_roundtrip() {
         let values = [
-            c("0", "0"),
-            c("1.5", "-2.25"),
-            c("3.14159", "-2.5e100"),
-            CBig::from_parts(F::from(123u16), F::from(-7i8)),
+            cbig!(0, 0),
+            cbig!(1.5, -2.25),
+            cbig!(3.14159, -2.5e100),
+            cbig!(123, -7),
         ];
         for z in &values {
             let bytes = to_bytes::<_, 1024>(z).unwrap();
@@ -37,25 +34,20 @@ mod v07 {
 // when both features are on.
 #[cfg(all(feature = "rkyv_v08", not(feature = "rkyv_v07")))]
 mod v08 {
+    use crate::cbig;
     use dashu_cmplx::CBig;
-    use dashu_float::round::mode::HalfEven;
-    use dashu_float::FBig;
+    use dashu_float::round::mode::HalfAway;
     use rkyv_v08::{from_bytes_unchecked, to_bytes};
 
-    type C = CBig<HalfEven, 10>;
-    type F = FBig<HalfEven, 10>;
-
-    fn c(re: &str, im: &str) -> C {
-        CBig::from_parts(re.parse().unwrap(), im.parse().unwrap())
-    }
+    type C = CBig<HalfAway, 10>;
 
     #[test]
     fn cbig_roundtrip() {
         let values = [
-            c("0", "0"),
-            c("1.5", "-2.25"),
-            c("3.14159", "-2.5e100"),
-            CBig::from_parts(F::from(123u16), F::from(-7i8)),
+            cbig!(0, 0),
+            cbig!(1.5, -2.25),
+            cbig!(3.14159, -2.5e100),
+            cbig!(123, -7),
         ];
         for z in &values {
             let bytes = to_bytes::<rkyv_v08::rancor::Error>(z).unwrap();

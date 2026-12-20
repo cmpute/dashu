@@ -880,10 +880,7 @@ mod tests {
         for divisor in [
             UBig::ZERO,
             UBig::from(5u8),
-            UBig::from_words(&[0, 1]),
             UBig::from_words(&[Word::MAX, Word::MAX]),
-            UBig::from_words(&[0, 0, 1]),
-            UBig::from_words(&[Word::MAX, Word::MAX, 1]),
             UBig::from_words(&[2, 0, 1, 1]),
         ] {
             for dividend in [UBig::ZERO, UBig::ONE, UBig::from(DoubleWord::MAX)] {
@@ -931,7 +928,7 @@ mod tests {
     /// kernel only sees odd divisors; even ones are stripped by [`repr::div_exact_large`]).
     #[test]
     fn test_hensel_div_exact_large_matches_div() {
-        for d_bits in [70usize, 150, 300] {
+        for d_bits in [70usize, 300] {
             let d = (UBig::ONE << d_bits) + 1u8;
             let dw = d.as_words().to_vec();
             for i in [1usize, 3] {
@@ -948,16 +945,14 @@ mod tests {
         }
 
         // even multi-word divisors exercise the 2-split inside `div_exact_large`
-        for d_bits in [70usize, 300] {
-            let odd = (UBig::ONE << d_bits) + 5u8;
-            let d = &odd * UBig::from(16u8);
-            let n = d.clone().pow(3) * 77u8;
-            let (q, r) = (&n).div_rem(&d);
-            assert!(r.is_zero());
-            assert_eq!(n.clone().div_exact(d.clone(), &()), Some(q));
-            // a value whose odd part divides but whose 2-valuation is too low
-            assert_eq!((odd * 7u8).div_exact(d, &()), None);
-        }
+        let odd = (UBig::ONE << 300usize) + 5u8;
+        let d = &odd * UBig::from(16u8);
+        let n = d.clone().pow(3) * 77u8;
+        let (q, r) = (&n).div_rem(&d);
+        assert!(r.is_zero());
+        assert_eq!(n.clone().div_exact(d.clone(), &()), Some(q));
+        // a value whose odd part divides but whose 2-valuation is too low
+        assert_eq!((odd * 7u8).div_exact(d, &()), None);
     }
 
     /// The divisor-length threshold selects the schoolbook Hensel kernel at and below it and

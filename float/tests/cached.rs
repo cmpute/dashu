@@ -1,5 +1,7 @@
 //! Cache behavior and `CachedFBig` parity regressions (moved from the source crate).
 
+mod helpers;
+
 use core::cell::RefCell;
 use std::rc::Rc;
 
@@ -29,10 +31,10 @@ fn test_pi_matches_fbig() {
 #[test]
 fn test_transcendentals_match_fbig() {
     let x = CachedFBig::<mode::HalfAway, 10>::with_cache(
-        Repr::new(1234.into(), -3), // 1.234
+        dbig!(1.234).into_repr(), // 1.234
         Context::new(50),
     );
-    let y = FBig::<mode::HalfAway, 10>::from_repr(Repr::new(1234.into(), -3), Context::new(50));
+    let y = FBig::<mode::HalfAway, 10>::from_repr(dbig!(1.234).into_repr(), Context::new(50));
 
     assert_eq!(x.clone().ln().into_fbig(), y.clone().ln());
     assert_eq!(x.clone().exp().into_fbig(), y.clone().exp());
@@ -61,12 +63,12 @@ fn test_cache_survives_arithmetic() {
     // ln() reuses the same shared cache.
     let h = handle();
     let a = CachedFBig::<mode::HalfAway, 10>::from_repr(
-        Repr::new(2.into(), 0),
+        dbig!(2).into_repr(),
         Context::new(30),
         h.clone(),
     );
     let b = CachedFBig::<mode::HalfAway, 10>::from_repr(
-        Repr::new(3.into(), 0),
+        dbig!(3).into_repr(),
         Context::new(30),
         h.clone(),
     );
@@ -77,8 +79,8 @@ fn test_cache_survives_arithmetic() {
 
 #[test]
 fn test_arithmetic_matches_fbig() {
-    let a = CachedFBig::<mode::HalfAway, 10>::with_cache(Repr::new(2.into(), 0), Context::new(20));
-    let b = CachedFBig::<mode::HalfAway, 10>::with_cache(Repr::new(3.into(), 0), Context::new(20));
+    let a = CachedFBig::<mode::HalfAway, 10>::with_cache(dbig!(2).into_repr(), Context::new(20));
+    let b = CachedFBig::<mode::HalfAway, 10>::with_cache(dbig!(3).into_repr(), Context::new(20));
 
     assert_eq!((a.clone() + b.clone()).into_fbig(), fbig(2, 20) + fbig(3, 20));
     assert_eq!((a.clone() - b.clone()).into_fbig(), fbig(2, 20) - fbig(3, 20));
@@ -89,14 +91,14 @@ fn test_arithmetic_matches_fbig() {
 #[test]
 fn test_debug_compiles() {
     let x =
-        CachedFBig::<mode::HalfAway, 10>::with_cache(Repr::new(1234.into(), -3), Context::new(50));
+        CachedFBig::<mode::HalfAway, 10>::with_cache(dbig!(1.234).into_repr(), Context::new(50));
     let s = format!("{:?}", x);
     assert!(s.contains("CachedFBig"));
 }
 
 #[test]
 fn test_arithmetic_with_fbig() {
-    let a = CachedFBig::<mode::HalfAway, 10>::with_cache(Repr::new(2.into(), 0), Context::new(20));
+    let a = CachedFBig::<mode::HalfAway, 10>::with_cache(dbig!(2).into_repr(), Context::new(20));
     let b = fbig(3, 20);
 
     // CachedFBig op FBig — cache preserved (LHS)
@@ -115,7 +117,7 @@ fn test_arithmetic_with_fbig() {
 
 #[test]
 fn test_arithmetic_with_primitives() {
-    let a = CachedFBig::<mode::HalfAway, 10>::with_cache(Repr::new(2.into(), 0), Context::new(20));
+    let a = CachedFBig::<mode::HalfAway, 10>::with_cache(dbig!(2).into_repr(), Context::new(20));
 
     // CachedFBig op primitive
     assert_eq!((a.clone() + 3u8).into_fbig(), fbig(2, 20) + 3u8);
@@ -133,7 +135,7 @@ fn test_cache_size() {
     // reduction onto [1, 2) is exact and the reconstruction scale is zero — while a
     // two-digit integer part reconstructs through the cached ln(10).
     let x =
-        CachedFBig::<mode::HalfAway, 10>::with_cache(Repr::new(12345.into(), -3), Context::new(50));
+        CachedFBig::<mode::HalfAway, 10>::with_cache(dbig!(12.345).into_repr(), Context::new(50));
     let _ = x.ln();
     // After computing ln(1.234), the cache should have some state
     assert!(x.cache().total_terms() > 0);
@@ -144,7 +146,7 @@ fn test_cache_size() {
 fn test_cache_clear() {
     // 12.345, as in test_cache_size: the ln reconstruction consults the cache.
     let x =
-        CachedFBig::<mode::HalfAway, 10>::with_cache(Repr::new(12345.into(), -3), Context::new(50));
+        CachedFBig::<mode::HalfAway, 10>::with_cache(dbig!(12.345).into_repr(), Context::new(50));
     let before_clear = x.ln().into_fbig();
     assert!(x.cache().total_terms() > 0);
 
@@ -160,7 +162,7 @@ fn test_cache_clear() {
 #[test]
 fn test_mirrored_methods_match_fbig() {
     let cached = CachedFBig::<mode::HalfAway, 10>::with_cache(
-        Repr::new(1234.into(), -3), // 1.234
+        dbig!(1.234).into_repr(), // 1.234
         Context::new(50),
     );
     let plain = cached.as_fbig().clone();
@@ -181,7 +183,7 @@ fn test_mirrored_methods_match_fbig() {
     // roots / norms
     assert_eq!(cached.nth_root(2).into_fbig(), plain.nth_root(2));
     let other = CachedFBig::<mode::HalfAway, 10>::with_cache(
-        Repr::new(300.into(), -2), // 3.00
+        dbig!(3.00).into_repr(), // 3.00
         Context::new(50),
     );
     assert_eq!(cached.hypot(&other).into_fbig(), plain.hypot(other.as_fbig()));
@@ -211,7 +213,7 @@ fn test_mirrored_methods_match_fbig() {
 #[test]
 fn test_trig_unit_family_matches_fbig() {
     let cached = CachedFBig::<mode::HalfAway, 10>::with_cache(
-        Repr::new(5000.into(), -4), // 0.5000
+        dbig!(0.5000).into_repr(), // 0.5000
         Context::new(50),
     );
     let plain = cached.as_fbig().clone();

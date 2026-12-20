@@ -1,5 +1,7 @@
 //! Tests for the `num-traits` trait implementations.
 
+mod helpers;
+
 use core::str::FromStr;
 use dashu_float::{
     round::mode::{HalfEven, Zero},
@@ -82,7 +84,7 @@ fn test_to_primitive_out_of_range() {
     all_none(&DBig::NEG_INFINITY);
     all_none(&FBig::<Zero, 2>::from_f64(f64::INFINITY).unwrap());
     all_none(&FBig::<Zero, 2>::from_f64(1e300).unwrap());
-    all_none(&DBig::from_str("-1e300").unwrap());
+    all_none(&dbig!(-1e300));
     all_none(&DBig::from_parts(1.into(), isize::MAX / 8));
     all_none(&FBig::<Zero, 2>::from_parts((-1).into(), isize::MAX - 12345));
     // the infinities still convert to the float types
@@ -114,13 +116,13 @@ fn test_to_primitive_out_of_range() {
 
 #[test]
 fn test_zero_one_and_from_primitives() {
-    assert_eq!(DBig::from(0), DBig::zero());
-    assert_eq!(DBig::from(1), DBig::one());
+    assert_eq!(dbig!(0), DBig::zero());
+    assert_eq!(dbig!(1), DBig::one());
 
-    assert!(DBig::from(0).is_zero());
-    assert!(!DBig::from(0).is_one());
-    assert!(!DBig::from(1).is_zero());
-    assert!(DBig::from(1).is_one());
+    assert!(dbig!(0).is_zero());
+    assert!(!dbig!(0).is_one());
+    assert!(!dbig!(1).is_zero());
+    assert!(dbig!(1).is_one());
 
     assert_eq!(DBig::from_usize(1), Some(DBig::one()));
     assert_eq!(DBig::from_isize(-1), Some(-DBig::one()));

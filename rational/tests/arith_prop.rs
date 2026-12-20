@@ -66,9 +66,9 @@ fn rbig_reduce_large_lopsided() {
     // L = Q*R + 1, then gcd(L+R, L) reduces through L/R (huge quotient Q, large divisor R).
     // R and Q are fixed all-ones values chosen only for their size; the reduction path is
     // selected by operand length, not value.
-    let r = (UBig::from(1u8) << (100 * Word::BITS as usize)) - UBig::from(1u8); // ~100 words
-    let q = (UBig::from(1u8) << (50 * Word::BITS as usize)) - UBig::from(1u8); // ~50 words
-    let l = &q * &r + UBig::from(1u64);
+    let r = (ubig!(1) << (100 * Word::BITS as usize)) - ubig!(1); // ~100 words
+    let q = (ubig!(1) << (50 * Word::BITS as usize)) - ubig!(1); // ~50 words
+    let l = &q * &r + ubig!(1);
     let num = IBig::from(&l + &r);
     let den = l;
 

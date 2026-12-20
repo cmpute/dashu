@@ -81,7 +81,7 @@ proptest! {
         prop_assert!(up - &x <= bound && &x - down <= bound);
         let diff = nearest.value() - &x;
         let abs_diff = if diff < RBig::ZERO { -diff } else { diff };
-        prop_assert!(abs_diff <= bound / RBig::from(2));
+        prop_assert!(abs_diff <= bound / rbig!(2));
     }
 
     /// `simplest_from_f64` rounds back to the input and is never less simple than

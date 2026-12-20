@@ -170,7 +170,7 @@ fn matches_primitive_i64_symbols() {
 fn large_multi_word_symbols() {
     let m127 = (UBig::ONE << 127) - UBig::ONE; // prime, 3 mod 4
     let m521 = (UBig::ONE << 521) - UBig::ONE; // prime, 3 mod 4
-    let p_1mod4 = (UBig::ONE << 192) + UBig::from(133u32); // 1 mod 4 (composite or prime, odd)
+    let p_1mod4 = (UBig::ONE << 192) + ubig!(133); // 1 mod 4 (composite or prime, odd)
     let im127 = IBig::from(m127.clone());
     let im521 = IBig::from(m521.clone());
 
@@ -183,13 +183,13 @@ fn large_multi_word_symbols() {
     assert_eq!(IBig::NEG_ONE.checked_jacobi(&p_1mod4), Some(1));
 
     // (2 | M_p) = 1 since M_p ≡ 7 (mod 8)
-    assert_eq!(IBig::from(2).checked_legendre(&im127), Some(1));
-    assert_eq!(IBig::from(-2).checked_legendre(&im127), Some(-1));
-    assert_eq!(IBig::from(2).checked_legendre(&im521), Some(1));
-    assert_eq!(IBig::from(-2).checked_legendre(&im521), Some(-1));
+    assert_eq!(ibig!(2).checked_legendre(&im127), Some(1));
+    assert_eq!(ibig!(-2).checked_legendre(&im127), Some(-1));
+    assert_eq!(ibig!(2).checked_legendre(&im521), Some(1));
+    assert_eq!(ibig!(-2).checked_legendre(&im521), Some(-1));
 
     // (-a | n) agrees with (a mod_euclid n | n) and with Kronecker for large negative numerators
-    let neg_big = -(IBig::ONE << 300) - IBig::from(123456789u64);
+    let neg_big = -(IBig::ONE << 300) - ibig!(123456789);
     let rem_m521 = (&neg_big).div_rem_euclid(&im521).1;
     assert_eq!(neg_big.checked_legendre(&im521), rem_m521.checked_legendre(&m521));
     assert_eq!(neg_big.checked_jacobi(&im521), rem_m521.checked_jacobi(&m521));
@@ -204,12 +204,12 @@ fn large_multi_word_symbols() {
     assert_eq!(neg_big.checked_legendre(&neg_m521), None);
 
     // Multi-word even negative denominator
-    let neg_even = -(IBig::ONE << 257) * IBig::from(3);
-    let odd_neg = -(IBig::ONE << 300) - IBig::from(3);
+    let neg_even = -(IBig::ONE << 257) * ibig!(3);
+    let odd_neg = -(IBig::ONE << 300) - ibig!(3);
     assert_eq!(
         odd_neg.kronecker(&neg_even),
         odd_neg.kronecker(&IBig::NEG_ONE)
             * odd_neg.kronecker(&(IBig::ONE << 257))
-            * odd_neg.kronecker(&IBig::from(3))
+            * odd_neg.kronecker(&ibig!(3))
     );
 }

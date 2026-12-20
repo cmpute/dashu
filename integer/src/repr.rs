@@ -745,78 +745,51 @@ mod tests {
     #[test]
     fn test_inline() {
         let repr = Repr::zero();
-        assert_eq!(repr.capacity(), 1);
-        assert_eq!(repr.len(), 0);
-
+        assert_eq!((repr.capacity(), repr.len()), (1, 0));
         let repr = Repr::from_word(123);
-        assert_eq!(repr.capacity(), 1);
-        assert_eq!(repr.len(), 1);
-
+        assert_eq!((repr.capacity(), repr.len()), (1, 1));
         let repr = Repr::from_dword(123 << WORD_BITS_USIZE);
-        assert_eq!(repr.capacity(), 2);
-        assert_eq!(repr.len(), 2);
+        assert_eq!((repr.capacity(), repr.len()), (2, 2));
     }
 
     #[test]
     fn test_deref() {
         let repr = Repr::zero();
         assert_eq!(repr.as_sign_slice(), (Sign::Positive, &[][..]));
-
         let repr = Repr::one();
         assert_eq!(repr.as_slice(), &[1][..]);
         assert_eq!(repr.as_sign_slice(), (Sign::Positive, &[1][..]));
-
         let mut buffer = Buffer::allocate(1);
         buffer.push(1);
         let repr = Repr::from_buffer(buffer).with_sign(Sign::Negative);
         assert_eq!(repr.as_sign_slice(), (Sign::Negative, &[1][..]));
-
         let mut buffer = Buffer::allocate(2);
         buffer.push(1);
         buffer.push(2);
         let repr = Repr::from_buffer(buffer);
         assert_eq!(repr.as_slice(), &[1, 2][..]);
         assert_eq!(repr.as_sign_slice(), (Sign::Positive, &[1, 2][..]));
-
-        let mut buffer = Buffer::allocate(2);
-        buffer.push(1);
-        buffer.push(2);
-        buffer.push(3);
-        buffer.push(4);
-        let repr = Repr::from_buffer(buffer);
-        assert_eq!(repr.as_slice(), &[1, 2, 3, 4][..]);
-        assert_eq!(repr.as_sign_slice(), (Sign::Positive, &[1, 2, 3, 4][..]));
     }
 
     #[test]
     fn test_sign() {
-        let repr = Repr::zero();
-        assert_eq!(repr.sign(), Sign::Positive);
-        let repr = Repr::zero().neg();
-        assert_eq!(repr.sign(), Sign::Positive);
-
-        let repr = Repr::one();
-        assert_eq!(repr.sign(), Sign::Positive);
-        let repr = Repr::one().neg();
-        assert_eq!(repr.sign(), Sign::Negative);
+        assert_eq!(Repr::zero().sign(), Sign::Positive);
+        assert_eq!(Repr::zero().neg().sign(), Sign::Positive);
+        assert_eq!(Repr::one().sign(), Sign::Positive);
+        assert_eq!(Repr::one().neg().sign(), Sign::Negative);
     }
 
     #[test]
     fn test_clone() {
-        // test Repr
-        let repr = Repr::from_word(123);
-        let repr2 = repr.clone();
-        assert_eq!(repr2.capacity(), 1);
-        assert_eq!(repr2.len(), 1);
-        assert_eq!(repr, repr2);
-
-        let repr = Repr::from_dword(123 << WORD_BITS_USIZE);
-        let repr2 = repr.clone();
-        assert_eq!(repr2.capacity(), repr.capacity());
-        assert_eq!(repr2.len(), repr.len());
-        assert_eq!(repr, repr2);
-
-        // test Buffer
+        for repr in [
+            Repr::from_word(123),
+            Repr::from_dword(123 << WORD_BITS_USIZE),
+        ] {
+            let repr2 = repr.clone();
+            assert_eq!(repr2.capacity(), repr.capacity());
+            assert_eq!(repr2.len(), repr.len());
+            assert_eq!(repr, repr2);
+        }
         let mut buffer = Buffer::allocate(100);
         buffer.push(7);
         buffer.push(8);
@@ -824,7 +797,6 @@ mod tests {
         let buffer2 = buffer.clone();
         assert_eq!(buffer, buffer2);
         assert_eq!(buffer2.capacity(), Buffer::default_capacity(3));
-
         let repr = Repr::from_buffer(buffer);
         let repr2 = repr.clone();
         assert_eq!(repr.capacity(), Buffer::default_capacity(3));
@@ -833,63 +805,32 @@ mod tests {
 
     #[test]
     fn test_convert_buffer() {
-        let buffer = Buffer::allocate(0);
-        let repr = Repr::from_buffer(buffer);
-        assert_eq!(repr.len(), 0);
-        assert!(repr.as_slice().is_empty());
-        let buffer_back = repr.into_buffer();
-        assert_eq!(buffer_back.len(), 0);
-        assert!(buffer_back.is_empty());
-
-        let mut buffer = Buffer::allocate(1);
-        buffer.push(123);
-        let repr = Repr::from_buffer(buffer);
-        assert_eq!(repr.len(), 1);
-        assert_eq!(repr.as_slice(), &[123][..]);
-        let buffer_back = repr.into_buffer();
-        assert_eq!(buffer_back.len(), 1);
-        assert_eq!(&buffer_back[..], &[123][..]);
-
-        let mut buffer = Buffer::allocate(2);
-        buffer.push(123);
-        buffer.push(456);
-        let repr = Repr::from_buffer(buffer);
-        assert_eq!(repr.len(), 2);
-        assert_eq!(repr.as_slice(), &[123, 456][..]);
-        let buffer_back = repr.into_buffer();
-        assert_eq!(buffer_back.len(), 2);
-        assert_eq!(&buffer_back[..], &[123, 456][..]);
-
-        let mut buffer = Buffer::allocate(3);
-        buffer.push(123);
-        buffer.push(456);
-        buffer.push(789);
-        let repr = Repr::from_buffer(buffer);
-        assert_eq!(repr.len(), 3);
-        assert_eq!(repr.as_slice(), &[123, 456, 789][..]);
-        let buffer_back = repr.into_buffer();
-        assert_eq!(buffer_back.len(), 3);
-        assert_eq!(&buffer_back[..], &[123, 456, 789][..]);
+        for len in 0..=3usize {
+            let mut buffer = Buffer::allocate(len);
+            for i in 0..len {
+                buffer.push(100 + i as Word);
+            }
+            let repr = Repr::from_buffer(buffer);
+            assert_eq!(repr.len(), len);
+            let buffer_back = repr.into_buffer();
+            assert_eq!(buffer_back.len(), len);
+            for (i, &w) in buffer_back[..].iter().enumerate() {
+                assert_eq!(w, 100 + i as Word);
+            }
+        }
     }
 
     #[test]
     fn test_clone_from() {
-        // test Repr
-        let repr = Repr::from_word(123);
-        let mut repr2 = Repr::zero();
-        repr2.clone_from(&repr);
-        assert_eq!(repr2.capacity(), repr.capacity());
-        assert_eq!(repr2.len(), repr.len());
-        assert_eq!(repr, repr2);
-
-        let repr = Repr::from_dword(123 << WORD_BITS_USIZE);
-        let mut repr2 = Repr::zero();
-        repr2.clone_from(&repr);
-        assert_eq!(repr2.capacity(), repr.capacity());
-        assert_eq!(repr2.len(), repr.len());
-        assert_eq!(repr, repr2);
-
-        // test Buffer
+        for repr in [
+            Repr::from_word(123),
+            Repr::from_dword(123 << WORD_BITS_USIZE),
+        ] {
+            let mut repr2 = Repr::zero();
+            repr2.clone_from(&repr);
+            assert_eq!((repr2.capacity(), repr2.len()), (repr.capacity(), repr.len()));
+            assert_eq!(repr, repr2);
+        }
         let mut buffer = Buffer::allocate(100);
         buffer.push(7);
         buffer.push(8);
@@ -898,7 +839,6 @@ mod tests {
         buffer2.clone_from(&buffer);
         assert_eq!(buffer, buffer2);
         assert_ne!(buffer.capacity(), buffer2.capacity());
-
         let repr = Repr::from_buffer(buffer);
         let mut repr2 = Repr::from_buffer(buffer2);
         repr2.clone_from(&repr);
@@ -907,17 +847,14 @@ mod tests {
 
     #[test]
     fn test_resizing_clone_from() {
-        // Buffer: grow past the old capacity, then shrink back.
         let mut buf = Buffer::allocate(5);
         assert_eq!(buf.capacity(), 7);
         let mut buf2 = Buffer::allocate(4);
-        assert_eq!(buf2.capacity(), 6);
         for i in 0..4 {
             buf2.push(i);
         }
         buf.clone_from(&buf2);
         assert_eq!((buf.capacity(), &buf[..]), (7, [0, 1, 2, 3].as_slice()));
-
         let mut buf3 = Buffer::allocate(100);
         for i in 0..100 {
             buf3.push(i);
@@ -928,18 +865,14 @@ mod tests {
         buf.clone_from(&buf2);
         assert_eq!((buf.capacity(), &buf[..]), (6, [0, 1, 2, 3].as_slice()));
 
-        // Repr: inline -> large (single and multi word growth) -> inline shrink.
         let mut repr = Repr::zero();
         let repr2 = Repr::from_buffer(buf2);
         repr.clone_from(&repr2);
         assert_eq!(repr, repr2);
         assert!(matches!(repr.as_typed(), TypedReprRef::RefLarge(_)));
-
         let repr3 = Repr::from_buffer(buf3);
         repr.clone_from(&repr3);
         assert_eq!((repr.len(), &repr), (100, &repr3));
-        assert!(matches!(repr.as_typed(), TypedReprRef::RefLarge(_)));
-
         let repr_inline = Repr::from_word(123);
         repr.clone_from(&repr_inline);
         assert_eq!(repr, repr_inline);

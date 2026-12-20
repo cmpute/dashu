@@ -3,7 +3,7 @@ use dashu_float::{
     round::{mode::*, Rounding::*},
     DBig, FBig,
 };
-use dashu_ratio::{RBig, Relaxed};
+use dashu_ratio::RBig;
 use std::str::FromStr;
 
 mod helpers;
@@ -95,7 +95,7 @@ fn test_to_float_precision_and_relaxed() {
 
     // a value stored unreduced converts like the reduced one
     let reduced = rbig!(6 / 11);
-    let relaxed = Relaxed::from_parts(18.into(), 33u8.into());
+    let relaxed = rbig!(~18 / 33);
     assert_eq!(relaxed.to_float::<HalfEven, 10>(16), reduced.to_float::<HalfEven, 10>(16));
     assert_eq!(relaxed.to_float::<HalfAway, 10>(4), reduced.to_float::<HalfAway, 10>(4));
 }
@@ -137,7 +137,6 @@ fn test_from_float_decimal() {
 #[test]
 fn test_to_float_rounds_once_fixed_cases() {
     use dashu_float::FBig;
-    use dashu_ratio::Relaxed;
 
     // 2.49 is nearer to 2 than to 3 (rounding 2.49 -> 2.5 -> 3 rounds twice)
     assert_eq!(
@@ -180,7 +179,7 @@ fn test_to_float_rounds_once_fixed_cases() {
         Inexact(FBig::<HalfAway, 2>::from(2), NoOp)
     );
     assert_eq!(
-        Relaxed::from_parts(15.into(), 6u8.into()).to_float::<HalfAway, 2>(1),
+        rbig!(~15 / 6).to_float::<HalfAway, 2>(1),
         Inexact(FBig::<HalfAway, 2>::from(2), NoOp)
     );
     // 14.4 and 14.6 are both nearer to 10 than to 20
@@ -315,7 +314,7 @@ fn check_simplest_from_float<R: dashu_float::round::ErrorBounds, const B: dashu_
     assert!(!exact.is_simpler_than(&r), "{}", context());
     assert_eq!(r > rbig!(0), exact > rbig!(0), "{}", context());
 
-    let small_denominator = r.denominator() <= &dashu_int::UBig::from(2000u16);
+    let small_denominator = r.denominator() <= &ubig!(2000);
     if exhaustive && small_denominator {
         // every number that is simpler than the result is rounded to something else
         let rounds_to_f = |n: &dashu_int::IBig, d: u32| {

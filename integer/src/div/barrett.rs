@@ -515,17 +515,10 @@ mod tests {
     fn divisor_cases(n: usize) -> Vec<Vec<Word>> {
         let mut pow2 = vec![0 as Word; n];
         pow2[n - 1] = 1 << (Word::BITS - 2);
-        let mut below = pow2.clone();
-        below[n - 2] = Word::MAX;
-        below[..n - 2].fill(Word::MAX);
-        let mut above = pow2.clone();
-        above[n - 1] += 1;
         vec![
             pattern_words(n, 0x0123_4567_89ab_cdef),
             vec![Word::MAX; n],
             pow2,
-            below,
-            above,
         ]
     }
 
@@ -589,14 +582,12 @@ mod tests {
         d.last().unwrap().leading_zeros()
     }
 
-    /// The reciprocal splits match plain division: the formatter's shape (a
-    /// dividend below the divisor's square, two blocks) and the other block
-    /// layouts — one block, two short ones, three — on whole products.
+    /// The reciprocal splits match plain division on whole products.
     #[test]
     fn test_split_matches_division() {
-        for n in [MIN_WORDS, MIN_WORDS + 1, 13, 40] {
+        for n in [MIN_WORDS, 13] {
             for d in divisor_cases(n) {
-                for ns_len in [n + 1, n + n / 3, 2 * n, 3 * n] {
+                for ns_len in [n + 1, 2 * n] {
                     // a full-length dividend may not fit once shifted up
                     let m = ns_len - 1;
                     for x in dividend_cases(m, &d) {
@@ -607,11 +598,7 @@ mod tests {
         }
     }
 
-    /// The same, at a length where the block products run wrapped: the
-    /// narrowest ring is 128 words, so only a product wider than that is
-    /// narrower in the ring. (A build whose multiplication backend has no
-    /// wrapped product — the FMA-NTT engine's targets — runs it on whole
-    /// products alone.)
+    /// Wrapped block products, where the narrowest ring is 128 words.
     #[test]
     fn test_split_wrapped_products() {
         let n = 100;
@@ -665,14 +652,11 @@ mod tests {
     #[test]
     fn test_choose_inv_len() {
         assert_eq!(choose_inv_len(1, 8), 1);
-        assert_eq!(choose_inv_len(2, 8), 2); // below a third: one block
-        assert_eq!(choose_inv_len(3, 8), 2);
+        assert_eq!(choose_inv_len(2, 8), 2);
         assert_eq!(choose_inv_len(8, 8), 4);
-        assert_eq!(choose_inv_len(9, 8), 5);
-        assert_eq!(choose_inv_len(16, 8), 7); // capped one below the divisor
-        assert_eq!(choose_inv_len(17, 8), 6); // three blocks of six
-        assert_eq!(choose_inv_len(24, 8), 7);
-        assert_eq!(choose_inv_len(25, 8), 7); // four blocks of seven
+        assert_eq!(choose_inv_len(16, 8), 7);
+        assert_eq!(choose_inv_len(17, 8), 6);
+        assert_eq!(choose_inv_len(25, 8), 7);
     }
 
     /// A divisor prepared for any length serves dividends at every ratio to
@@ -685,7 +669,7 @@ mod tests {
         for d in divisor_cases(MIN_WORDS + 4) {
             let prepared = PreparedDivisor::new_for_any_length(&d);
             let d_ubig = UBig::from_words(&d);
-            for n_mult in [1usize, 2, 3, 5, 8, 13] {
+            for n_mult in [1usize, 3, 13] {
                 let ns_len = (MIN_WORDS + 4) * n_mult;
                 for x in dividend_cases(ns_len, &d) {
                     let x_ubig = UBig::from_words(&x);

@@ -335,7 +335,7 @@ fn wide_tie<const B: Word>() -> impl Strategy<Value = (IBig, UBig, usize)> {
             let k = base.pow(precision - 1) + (random % &span);
             // (k + 1/2)·B^m + c / den = [(2k + 1)·B^m·den + 2c] / (2·den) with c = den / 4
             let numer = ((&k + &k + UBig::ONE) * base.pow(m)) * &den + (&den >> 1 >> 1);
-            (signed(numer, negative), den * UBig::from(2u8), precision)
+            (signed(numer, negative), den * ubig!(2), precision)
         })
 }
 
@@ -361,13 +361,9 @@ fn near_tie<const B: Word>() -> impl Strategy<Value = (IBig, UBig, usize)> {
             let base = UBig::from_word(B);
             let k = base.pow(precision - 1) + (random % &span);
             let numer = (&k + &k + UBig::ONE) * q + offset.unsigned_abs();
-            let numer = if offset < 0 {
-                numer - UBig::from(2u8)
-            } else {
-                numer
-            };
+            let numer = if offset < 0 { numer - ubig!(2) } else { numer };
             let mut numer = signed(numer, negative);
-            let mut denom = UBig::from(2u8) * q;
+            let mut denom = ubig!(2) * q;
             if s >= 0 {
                 numer *= base.pow(s as usize);
             } else {
@@ -490,10 +486,10 @@ fn to_float_fixed_cases() -> Result<(), Mismatch> {
     // (10^100 + 1) / 3^60; a 600-bit numerator over a small denominator; a value far below 1;
     // and a negative wide numerator
     let cases = [
-        (IBig::from(&UBig::from(10u8).pow(100) + UBig::ONE), UBig::from(3u8).pow(60), 37),
-        (IBig::from((UBig::ONE << 599) + UBig::from(12345u32)), UBig::from(343u32), 50),
-        (IBig::from(1u8), (&UBig::ONE << 700) | UBig::ONE, 50),
-        (-IBig::from((&UBig::ONE << 1023) + UBig::ONE), UBig::from(1009u32), 9),
+        (IBig::from(&ubig!(10).pow(100) + UBig::ONE), ubig!(3).pow(60), 37),
+        (IBig::from((UBig::ONE << 599) + ubig!(12345)), ubig!(343), 50),
+        (ibig!(1), (&UBig::ONE << 700) | UBig::ONE, 50),
+        (-IBig::from((&UBig::ONE << 1023) + UBig::ONE), ubig!(1009), 9),
     ];
     for (num, den, precision) in cases {
         check_all_modes!(RBig::from_parts(num, den), precision)?;
@@ -509,8 +505,8 @@ fn to_float_precision_sweep() -> Result<(), Mismatch> {
     let values = [
         rbig("6", "11"),
         rbig("-493801", "4"),
-        RBig::from_parts(IBig::from(UBig::ONE << 517), UBig::from(3u8).pow(300)),
-        RBig::from_parts(IBig::from(&UBig::from(10u8).pow(200) + UBig::ONE), UBig::from(997u32)),
+        RBig::from_parts(ibig!(1) << 517, ubig!(3).pow(300)),
+        RBig::from_parts(IBig::from(ubig!(10).pow(200) + ubig!(1)), ubig!(997)),
     ];
     for precision in [20usize, 50, 100, 500] {
         for value in &values {

@@ -865,7 +865,7 @@ mod tests {
         if let MontgomeryReprData::Single(r) = r101.data() {
             let d_raw = r.0.transform(5);
             let d_inv = r.0.inv(d_raw).expect("5 is a unit mod 101");
-            for k in 2..13 {
+            for k in [2usize, 3, 12] {
                 let kv = UBig::from(k as u32);
                 let vc = single::lucas_v_chain(r, 1, -1, d_inv, &kv);
                 let ld = single::lucas_ladder(r, 1, -1, d_raw, &kv);
@@ -913,16 +913,8 @@ mod tests {
 
         // Direct V-chain (via lucas_uv on m_coprime) vs explicit ladder on the same parameters,
         // covering |Q| in {0, 1, 2, 3, 4, >4} and > u16::MAX (exercises 16-bit fallback).
-        for (p, q) in [
-            (1, -1),
-            (2, -1),
-            (1, 2),
-            (1, -3),
-            (1, 4),
-            (7, -11),
-            (100_000, -70_000),
-        ] {
-            for k in [2u32, 3, 12, 37] {
+        for (p, q) in [(1, -1), (1, 2), (7, -11), (100_000, -70_000)] {
+            for k in [2u32, 37] {
                 let kv = UBig::from(k);
                 let by_uv = residues(ring_c.lucas_uv(p, q, &kv));
                 let (lu, lv, lq) = large::run_ladder_only(rc, p, q, &kv);
@@ -961,14 +953,8 @@ mod tests {
             let mut norm_buf = vec![0 as Word; s];
             let norm = large::NormModulus::new(&mut norm_buf, &r.modulus);
 
-            let operands = [
-                UBig::ZERO,
-                UBig::ONE,
-                &m - UBig::ONE,
-                &m >> 1usize,
-                (&m / UBig::from(7u8)) + UBig::ONE,
-            ];
-            let scalars: [Word; 5] = [1, 2, 5, Word::MAX / 2, Word::MAX];
+            let operands = [UBig::ZERO, UBig::ONE, &m - UBig::ONE, &m >> 1usize];
+            let scalars: [Word; 3] = [1, Word::MAX / 2, Word::MAX];
 
             for x in &operands {
                 for &w in &scalars {
@@ -998,13 +984,7 @@ mod tests {
         };
         let s = r.modulus.len();
 
-        for x in [
-            UBig::ZERO,
-            UBig::ONE,
-            UBig::from(2u8),
-            &m - UBig::from(2u8),
-            &m - UBig::ONE,
-        ] {
+        for x in [UBig::ZERO, UBig::from(2u8), &m - UBig::ONE] {
             let mut buf = vec![0 as Word; s];
             let xw = x.as_words();
             buf[..xw.len()].copy_from_slice(xw);

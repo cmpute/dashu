@@ -38,7 +38,10 @@
   also runs through that harness rather than the regular test suite (it is a tuning-tool
   self-check, not a production correctness gate). Criterion benches keep only stable public
   micro-shapes, and the several-GiB multiplication campaign moved to
-  `fuzz/tests/integer_stress.rs`.
+  `fuzz/tests/integer_stress.rs`. Fixed literal constants in `tests/` use the
+  `ubig!`/`ibig!` helper macros where expressible, and the large private FMA-NTT/SS
+  kernel test trees were split into submodules under the inline size cap with their
+  broad oracle sweeps reduced to fixed boundary vectors.
 
 ## 0.6.4
 

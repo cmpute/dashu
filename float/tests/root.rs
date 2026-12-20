@@ -593,7 +593,7 @@ fn test_hypot_no_spurious_overflow() {
     // hypot is itself representable: hypot(a, 0) = |a| must not overflow via a².
     let ctx = Context::<mode::HalfEven>::new(53);
     // exponent near isize::MAX/2 so that a² would overflow, but |a| is fine
-    let a = Repr::<2>::new(IBig::from(3), isize::MAX / 2);
+    let a = Repr::<2>::new(ibig!(3), isize::MAX / 2);
     let r = ctx.hypot(&a, &Repr::<2>::zero()).unwrap().value();
     assert_eq!(r.repr().exponent(), isize::MAX / 2);
 }
@@ -608,17 +608,17 @@ fn test_hypot_extreme_exponents_rescale_both_operands() {
     // `Err(Overflow)` through small's square.
     let ctx = Context::<mode::HalfEven>::new(53);
     let e = isize::MAX / 2 + 10; // large enough that k > 0
-    let a = Repr::<2>::new(IBig::from(3), e);
-    let b = Repr::<2>::new(IBig::from(4), e);
+    let a = Repr::<2>::new(ibig!(3), e);
+    let b = Repr::<2>::new(ibig!(4), e);
     let r = ctx.hypot(&a, &b).unwrap().value();
     assert_eq!(r.repr().significand(), &5.into(), "hypot(3·B^e, 4·B^e) = 5·B^e");
     assert_eq!(r.repr().exponent(), e);
     // the non-exact value (√65 · 2^e): a power-of-two rescale of the moderate-exponent
     // result — same significand, exponent shifted by e
-    let a7 = Repr::<2>::new(IBig::from(7), e);
+    let a7 = Repr::<2>::new(ibig!(7), e);
     let r = ctx.hypot(&a7, &b).unwrap().value();
     let base = ctx
-        .hypot(&Repr::<2>::new(IBig::from(7), 0), &Repr::<2>::new(IBig::from(4), 0))
+        .hypot(&Repr::<2>::new(ibig!(7), 0), &Repr::<2>::new(ibig!(4), 0))
         .unwrap()
         .value();
     let expect = Repr::<2>::new(base.repr().significand().clone(), base.repr().exponent() + e);

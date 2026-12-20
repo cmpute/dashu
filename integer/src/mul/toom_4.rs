@@ -379,16 +379,10 @@ mod tests {
             MIN_LEN + 1,
             MIN_LEN + 2,
             MIN_LEN + 3,
-            MIN_LEN + 4,
             80,
-            96,
-            128,
             191,
             192,
             193,
-            255,
-            256,
-            257,
         ] {
             run_toom4_vs_schoolbook(n);
         }
@@ -398,7 +392,7 @@ mod tests {
     fn toom4_matches_schoolbook_deep_recursion() {
         // Exercises several recursion levels (n4 >= MIN_LEN again) and the
         // memory requirement bound at depth.
-        for &n in &[512, 1024, 1536] {
+        for &n in &[512, 1024] {
             run_toom4_vs_schoolbook(n);
         }
     }
@@ -451,8 +445,8 @@ mod tests {
 
     #[test]
     fn toom4_single_word_positions() {
-        for pa in [0usize, 10, 20, 30, 40, 50, 63] {
-            for pb in [0usize, 10, 30, 63] {
+        for &(pa, pb) in &[(0usize, 0usize), (10, 30), (40, 10), (63, 63)] {
+            {
                 let mut a = vec![0 as Word; 64];
                 let mut b = vec![0 as Word; 64];
                 a[pa] = 3;

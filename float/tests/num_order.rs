@@ -286,7 +286,7 @@ fn test_ord_zero_with_float() {
         for x in [1e-300f64, 0.25, 0.5, 1.0, 3.0, 1e300] {
             let exact = dashu_float::FBig::<HalfEven, 2>::try_from(x).unwrap();
             let third = context
-                .div::<2>(exact.repr(), &Repr::new(3.into(), 0))
+                .div::<2>(exact.repr(), &Repr::new(ibig!(3), 0))
                 .unwrap()
                 .value();
             assert_eq!(exact.num_partial_cmp(&x), Some(Ordering::Equal));
@@ -332,7 +332,7 @@ fn test_ord_with_float_extreme_exponent() {
         (isize::MIN / 4 - 1, Ordering::Less),
         (isize::MIN + 1, Ordering::Less),
     ] {
-        let d = DBig::from_parts(IBig::from(7), exp);
+        let d = DBig::from_parts(ibig!(7), exp);
         for f in floats {
             assert_eq!(d.num_partial_cmp(&f), Some(expected), "7e{exp} vs {f:e}");
             assert_eq!(f.num_partial_cmp(&d), Some(expected.reverse()));
@@ -345,15 +345,14 @@ fn test_ord_with_float_extreme_exponent() {
 #[test]
 fn test_ord_same_base_large_exponent() {
     use dashu_float::round::mode::{HalfAway, Zero};
-    use dashu_int::IBig;
 
     // exponents stay within the intersection of the target `isize` ranges (see the
     // pointer-width portability note in AGENTS.md)
     for exp in [1isize << 20, isize::MAX - 200, isize::MIN + 200] {
-        let x = dashu_float::FBig::<Zero, 2>::from_parts(IBig::from(5), exp);
-        let same = dashu_float::FBig::<HalfAway, 2>::from_parts(IBig::from(5), exp);
-        let more = dashu_float::FBig::<HalfAway, 2>::from_parts(IBig::from(11), exp - 1);
-        let less = dashu_float::FBig::<HalfAway, 2>::from_parts(IBig::from(39), exp - 3);
+        let x = dashu_float::FBig::<Zero, 2>::from_parts(ibig!(5), exp);
+        let same = dashu_float::FBig::<HalfAway, 2>::from_parts(ibig!(5), exp);
+        let more = dashu_float::FBig::<HalfAway, 2>::from_parts(ibig!(11), exp - 1);
+        let less = dashu_float::FBig::<HalfAway, 2>::from_parts(ibig!(39), exp - 3);
         assert_eq!(x.num_cmp(&same), Ordering::Equal);
         assert_eq!(x.num_cmp(&more), Ordering::Less);
         assert_eq!(x.num_cmp(&less), Ordering::Greater);
@@ -362,9 +361,9 @@ fn test_ord_same_base_large_exponent() {
         assert_eq!(x.num_partial_cmp(&less), Some(Ordering::Greater));
         assert!(x.num_eq(&same));
 
-        let d = DBig::from_parts(IBig::from(5), exp);
+        let d = DBig::from_parts(ibig!(5), exp);
         assert_eq!(d.num_cmp(&d.clone()), Ordering::Equal);
-        assert_eq!(d.num_cmp(&DBig::from_parts(IBig::from(51), exp - 1)), Ordering::Less);
+        assert_eq!(d.num_cmp(&DBig::from_parts(ibig!(51), exp - 1)), Ordering::Less);
     }
 }
 
@@ -459,14 +458,14 @@ fn test_ord_cross_base_large_exponent() {
 #[test]
 fn test_ord_cross_base_equal_values() {
     use dashu_float::round::mode::Zero;
-    use dashu_int::{IBig, UBig};
+    use dashu_int::IBig;
     type F<const B: dashu_int::Word> = dashu_float::FBig<Zero, B>;
 
     for e in [1usize, 40, 300, 3000, 20000] {
         // s * 10^e = (s * 5^e) * 2^e
         for s in [1i32, 3, -7, 12345] {
             let d = F::<10>::from_parts(s.into(), e as isize);
-            let binary_signif = IBig::from(s) * IBig::from(UBig::from(5u8).pow(e));
+            let binary_signif = IBig::from(s) * IBig::from(ubig!(5).pow(e));
             let b = F::<2>::from_parts(binary_signif.clone(), e as isize);
             assert_eq!(d.num_cmp(&b), Ordering::Equal, "{s}e{e}");
             assert_eq!(b.num_cmp(&d), Ordering::Equal, "{s}e{e}");
@@ -479,7 +478,7 @@ fn test_ord_cross_base_equal_values() {
         }
         // s * 2^-e = (s * 5^e) * 10^-e
         let b = F::<2>::from_parts(3.into(), -(e as isize));
-        let decimal_signif = IBig::from(3) * IBig::from(UBig::from(5u8).pow(e));
+        let decimal_signif = ibig!(3) * IBig::from(ubig!(5).pow(e));
         let d = F::<10>::from_parts(decimal_signif.clone(), -(e as isize));
         assert_eq!(b.num_cmp(&d), Ordering::Equal, "3b-{e}");
         let next = F::<10>::from_parts(decimal_signif + IBig::ONE, -(e as isize));

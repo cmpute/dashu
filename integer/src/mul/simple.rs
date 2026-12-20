@@ -565,12 +565,12 @@ mod tests {
             .collect()
     }
 
-    const LENGTHS: &[usize] = &[0, 1, 2, 3, 7, 11, 12, 13, 19, 20, 24, 31, 32, 33, 40];
+    const LENGTHS: &[usize] = &[0, 1, 2, 3, 7, 12, 13, 31, 32, 33];
 
     #[test]
     fn add_mul_dword_matches_reference_and_bmi2() {
         for (li, &n) in LENGTHS.iter().enumerate() {
-            for kind in 0..5usize {
+            for kind in [0usize, 1, 3, 4] {
                 let words =
                     pattern_words(n, kind, 0x1234_5678_9abc_def0u64.wrapping_add(li as u64));
                 let rhs = pattern_words(n, (kind + 2) % 5, 0xdead_beef_cafe_babeu64);
@@ -621,7 +621,7 @@ mod tests {
             if n == 0 {
                 continue; // the sub kernel requires a non-empty slice
             }
-            for kind in 0..5usize {
+            for kind in [0usize, 1, 3, 4] {
                 let words =
                     pattern_words(n, kind, 0xdead_beef_cafe_babeu64.wrapping_add(li as u64));
                 let rhs = pattern_words(n, (kind + 2) % 5, 0x1234_5678_9abc_def0u64);

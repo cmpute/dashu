@@ -490,18 +490,18 @@ fn test_exp_overflow_is_infinity() {
     let ctx = Context::<mode::HalfEven>::new(53);
     // exp(huge) overflows the isize exponent range -> Overflow at Context level.
     // Need x large enough that floor(x/ln2) > isize::MAX, i.e. x > ~2^62.5.
-    let huge = Repr::new(IBig::from(1) << 63, 0);
+    let huge = Repr::new(ibig!(1) << 63, 0);
     assert_eq!(ctx.exp::<2>(&huge, None), Err(FpError::Overflow(Sign::Positive)));
 
     // exp(huge −) is a positive value below the smallest representable -> Underflow at the
     // Context layer; the directed endpoint is +0 under HalfEven (nearest), smallest-positive
     // under Up.
-    let neg = Repr::new(-(IBig::from(1) << 63), 0);
+    let neg = Repr::new(-(ibig!(1) << 63), 0);
     assert_eq!(ctx.exp::<2>(&neg, None), Err(FpError::Underflow(Sign::Positive)));
     assert!(ctx.unwrap_fp(ctx.exp::<2>(&neg, None)).repr().is_pos_zero(), "HalfEven -> +0");
     let up = Context::<mode::Up>::new(53);
     let up_val = up.unwrap_fp(up.exp::<2>(&neg, None));
-    assert_eq!(up_val.repr().significand(), &IBig::from(1), "Up -> smallest positive");
+    assert_eq!(up_val.repr().significand(), &ibig!(1), "Up -> smallest positive");
     assert_eq!(up_val.repr().exponent(), isize::MIN);
 
     // exp_m1(huge negative) -> -1 (a finite value, not an error)
@@ -523,7 +523,7 @@ fn test_exp_extreme_negative_directed() {
     // exp(-2^63): Up → smallest positive (1 × 2^{isize::MIN}); Down → +0.
     let up_exp = up.exp();
     let down_exp = down.exp();
-    assert_eq!(up_exp.repr().significand(), &IBig::from(1));
+    assert_eq!(up_exp.repr().significand(), &ibig!(1));
     assert_eq!(up_exp.repr().exponent(), isize::MIN);
     assert!(down_exp.repr().is_pos_zero(), "Down exp(huge −) is +0");
     assert!(up_exp > down_exp, "Up(exp) > Down(exp)");
@@ -553,16 +553,16 @@ fn test_exp_extreme_negative_directed() {
 #[test]
 fn test_exp_m1_large_negative_directed_saturation() {
     for &(e, p) in &[(50i32, 2usize), (50, 53), (100, 53), (1000, 53), (100, 128)] {
-        let up = FBig::<mode::Up, 2>::from_parts(IBig::from(-1), e as isize)
+        let up = FBig::<mode::Up, 2>::from_parts(ibig!(-1), e as isize)
             .with_precision(p)
             .value()
             .exp_m1();
-        let down = FBig::<mode::Down, 2>::from_parts(IBig::from(-1), e as isize)
+        let down = FBig::<mode::Down, 2>::from_parts(ibig!(-1), e as isize)
             .with_precision(p)
             .value()
             .exp_m1();
         // Up -> next representable above -1 = -(2^p - 1) * 2^-p; Down -> -1.
-        let next_up_mag = (IBig::from(1) << p) - IBig::from(1);
+        let next_up_mag = (ibig!(1) << p) - ibig!(1);
         let expected_up = FBig::<mode::Up, 2>::from_parts(-next_up_mag, -(p as isize));
         assert_eq!(up.repr(), expected_up.repr(), "Up exp_m1(-2^{e}) p={p}");
         assert_eq!(down.repr(), FBig::<mode::Down, 2>::NEG_ONE.repr(), "Down exp_m1(-2^{e}) p={p}");
@@ -602,9 +602,9 @@ fn test_exp_extreme_negative_endpoint_precision() {
 #[test]
 fn test_exact_shortcuts_keep_precision() {
     let ctx = Context::<mode::HalfEven>::new(53);
-    let one = Repr::<2>::new(1.into(), 0);
-    let two = Repr::<2>::new(2.into(), 0);
-    let neg_one = Repr::<2>::new((-1).into(), 0);
+    let one = Repr::<2>::new(ibig!(1), 0);
+    let two = Repr::<2>::new(ibig!(2), 0);
+    let neg_one = Repr::<2>::new(ibig!(-1), 0);
     let neg_zero = Repr::<2>::neg_zero();
     let check =
         |name: &str, result: FpResult<FBig<mode::HalfEven, 2>>, is: fn(&Repr<2>) -> bool| {
@@ -661,34 +661,34 @@ fn test_exact_shortcuts_keep_precision() {
 fn test_pow_directed_underflow() {
     let p = 53;
     // |exp| · log2(10) > isize::MAX ⇒ the result exponent falls below isize::MIN (underflow).
-    let huge_neg = IBig::from(-9_000_000_000_000_000_000_i64);
+    let huge_neg = ibig!(-9_000_000_000_000_000_000_);
 
     // powi(10, huge−): positive tiny result. Up → smallest positive, Down/Zero → +0.
-    let up = FBig::<mode::Up, 2>::from_parts(IBig::from(10), 0)
+    let up = FBig::<mode::Up, 2>::from_parts(ibig!(10), 0)
         .with_precision(p)
         .value()
         .powi(huge_neg.clone());
-    let down = FBig::<mode::Down, 2>::from_parts(IBig::from(10), 0)
+    let down = FBig::<mode::Down, 2>::from_parts(ibig!(10), 0)
         .with_precision(p)
         .value()
         .powi(huge_neg.clone());
-    let zero = FBig::<mode::Zero, 2>::from_parts(IBig::from(10), 0)
+    let zero = FBig::<mode::Zero, 2>::from_parts(ibig!(10), 0)
         .with_precision(p)
         .value()
         .powi(huge_neg.clone());
-    assert_eq!(up.repr().significand(), &IBig::from(1));
+    assert_eq!(up.repr().significand(), &ibig!(1));
     assert_eq!(up.repr().exponent(), isize::MIN);
     assert!(down.repr().is_pos_zero());
     assert!(zero.repr().is_pos_zero());
     assert!(up > down);
 
     // powi(-10, huge odd −): negative tiny result. Up → -0, Down → smallest negative.
-    let odd = IBig::from(-9_000_000_000_000_000_001_i64);
-    let nup = FBig::<mode::Up, 2>::from_parts(IBig::from(-10), 0)
+    let odd = ibig!(-9_000_000_000_000_000_001_);
+    let nup = FBig::<mode::Up, 2>::from_parts(ibig!(-10), 0)
         .with_precision(p)
         .value()
         .powi(odd.clone());
-    let ndown = FBig::<mode::Down, 2>::from_parts(IBig::from(-10), 0)
+    let ndown = FBig::<mode::Down, 2>::from_parts(ibig!(-10), 0)
         .with_precision(p)
         .value()
         .powi(odd.clone());
@@ -697,26 +697,26 @@ fn test_pow_directed_underflow() {
     assert!(nup > ndown);
 
     // powf(2, y) with |y| > isize::MAX underflows and agrees with exp(y·ln 2).
-    let ymag = IBig::from(-10_000_000_000_000_000_000_i128);
+    let ymag = ibig!(-10_000_000_000_000_000_000_);
     let y_up = FBig::<mode::Up, 2>::from_parts(ymag.clone(), 0)
         .with_precision(p)
         .value();
     let y_down = FBig::<mode::Down, 2>::from_parts(ymag.clone(), 0)
         .with_precision(p)
         .value();
-    let pf_up = FBig::<mode::Up, 2>::from_parts(IBig::from(2), 0)
+    let pf_up = FBig::<mode::Up, 2>::from_parts(ibig!(2), 0)
         .with_precision(p)
         .value()
         .powf(&y_up);
-    let pf_down = FBig::<mode::Down, 2>::from_parts(IBig::from(2), 0)
+    let pf_down = FBig::<mode::Down, 2>::from_parts(ibig!(2), 0)
         .with_precision(p)
         .value()
         .powf(&y_down);
-    assert_eq!(pf_up.repr().significand(), &IBig::from(1));
+    assert_eq!(pf_up.repr().significand(), &ibig!(1));
     assert_eq!(pf_up.repr().exponent(), isize::MIN);
     assert!(pf_down.repr().is_pos_zero());
     // Same value as exp(y·ln 2) under the same mode.
-    let ln2 = FBig::<mode::Up, 2>::from_parts(IBig::from(2), 0)
+    let ln2 = FBig::<mode::Up, 2>::from_parts(ibig!(2), 0)
         .with_precision(p)
         .value()
         .ln();
@@ -752,12 +752,12 @@ fn test_directed_overflow() {
     assert!(up > zero, "Up(+∞) > largest finite");
 
     // powi(-2, huge odd): negative overflow. Down -> -∞, Up -> largest finite negative.
-    let odd = IBig::from(10_000_000_000_000_000_001_i128);
-    let n_up = FBig::<mode::Up, 2>::from_parts(IBig::from(-2), 0)
+    let odd = ibig!(10_000_000_000_000_000_001_);
+    let n_up = FBig::<mode::Up, 2>::from_parts(ibig!(-2), 0)
         .with_precision(p)
         .value()
         .powi(odd.clone());
-    let n_down = FBig::<mode::Down, 2>::from_parts(IBig::from(-2), 0)
+    let n_down = FBig::<mode::Down, 2>::from_parts(ibig!(-2), 0)
         .with_precision(p)
         .value()
         .powi(odd.clone());
@@ -780,8 +780,8 @@ fn test_directed_overflow() {
 #[test]
 #[should_panic(expected = "precision cannot be 0")]
 fn test_overflow_at_unlimited_precision_panics() {
-    let base = FBig::<mode::Zero, 2>::from_repr(Repr::<2>::new(IBig::from(2), 0), Context::new(0));
-    let _ = base.powi(IBig::from(10_000_000_000_000_000_000_i128));
+    let base = FBig::<mode::Zero, 2>::from_repr(Repr::<2>::new(ibig!(2), 0), Context::new(0));
+    let _ = base.powi(ibig!(10_000_000_000_000_000_000_));
 }
 
 // Exponents past `i64` (bit length > `MAX_POWI_CHAIN_BITS`) can't use the squaring chain: for a
@@ -830,7 +830,7 @@ fn test_powi_huge_exponent_fallback() {
         .with_precision(p)
         .value()
         .powi(huge_neg.clone());
-    assert_eq!(u_up.repr().significand(), &IBig::from(1));
+    assert_eq!(u_up.repr().significand(), &ibig!(1));
     assert_eq!(u_up.repr().exponent(), isize::MIN);
     assert!(u_down.repr().is_pos_zero());
     assert!(u_up > u_down);
@@ -912,7 +912,7 @@ fn test_powi_power_of_two_near_ceiling() {
             .powi(exp.clone());
         // 2^exp is an exact power of two: significand 1 at exponent exp, identical under Up/Down.
         assert!(!up.repr().is_infinite(), "finite for offset {offset}");
-        assert_eq!(up.repr().significand(), &IBig::from(1), "sig 1 for offset {offset}");
+        assert_eq!(up.repr().significand(), &ibig!(1), "sig 1 for offset {offset}");
         assert_eq!(up.repr().exponent(), isize::MAX - offset, "exponent for offset {offset}");
         assert_eq!(down.repr().exponent(), isize::MAX - offset);
         assert!(!up.repr().is_infinite() && !down.repr().is_infinite());
@@ -933,7 +933,7 @@ fn test_powi_power_of_two_near_ceiling() {
             .value()
             .powi(exp);
         assert!(!up.repr().is_infinite(), "finite for floor offset {offset}");
-        assert_eq!(up.repr().significand(), &IBig::from(1), "sig 1 for floor offset {offset}");
+        assert_eq!(up.repr().significand(), &ibig!(1), "sig 1 for floor offset {offset}");
         assert_eq!(up.repr().exponent(), -(isize::MAX - offset));
         assert!(!down.repr().is_infinite());
     }
@@ -951,7 +951,7 @@ fn test_powi_exact_ceiling_overflow_directed() {
     for p in [20usize, 50, 100, 500] {
         // Context layer: genuine overflow, positive sign.
         let ctx = Context::<mode::HalfEven>::new(p);
-        let base = Repr::<2>::new(IBig::from(2), 0);
+        let base = Repr::<2>::new(ibig!(2), 0);
         assert_eq!(
             ctx.powi::<2>(&base, exp.clone()),
             Err(FpError::Overflow(Sign::Positive)),
@@ -1002,7 +1002,7 @@ fn test_powi_chain_underflow_propagates() {
     let ctx = Context::<mode::HalfEven>::new(53);
     let tiny = Repr::<2>::new(IBig::ONE, half_floor);
     assert_eq!(
-        ctx.powi::<2>(&tiny, IBig::from(2)),
+        ctx.powi::<2>(&tiny, ibig!(2)),
         Err(FpError::Underflow(Sign::Positive)),
         "base^2 underflows to the floor sentinel"
     );
@@ -1011,17 +1011,17 @@ fn test_powi_chain_underflow_propagates() {
     let he = FBig::<mode::HalfEven, 2>::from_parts(IBig::ONE, half_floor)
         .with_precision(53)
         .value()
-        .powi(IBig::from(2));
+        .powi(ibig!(2));
     let up = FBig::<mode::Up, 2>::from_parts(IBig::ONE, half_floor)
         .with_precision(53)
         .value()
-        .powi(IBig::from(2));
+        .powi(ibig!(2));
     let down = FBig::<mode::Down, 2>::from_parts(IBig::ONE, half_floor)
         .with_precision(53)
         .value()
-        .powi(IBig::from(2));
+        .powi(ibig!(2));
     assert!(he.repr().is_pos_zero(), "HalfEven -> +0");
-    assert_eq!(up.repr().significand(), &IBig::from(1), "Up -> smallest positive");
+    assert_eq!(up.repr().significand(), &ibig!(1), "Up -> smallest positive");
     assert_eq!(up.repr().exponent(), isize::MIN, "Up exponent");
     assert!(down.repr().is_pos_zero(), "Down -> +0");
     assert!(up > down, "Up >= Down");
@@ -1033,14 +1033,14 @@ fn test_powi_chain_underflow_propagates() {
 fn test_powi_significand_nonunit_ceiling() {
     let ctx = Context::<mode::HalfEven>::new(53);
     // base 3: 3^isize::MAX overflows with a positive sign.
-    let base3 = Repr::<2>::new(IBig::from(3), 0);
+    let base3 = Repr::<2>::new(ibig!(3), 0);
     assert_eq!(
         ctx.powi::<2>(&base3, IBig::from(isize::MAX)),
         Err(FpError::Overflow(Sign::Positive)),
         "3^MAX overflows positive"
     );
     // base -2, odd exponent isize::MAX: (-2)^odd is negative -> Overflow(Negative).
-    let neg2 = Repr::<2>::new(IBig::from(-2), 0);
+    let neg2 = Repr::<2>::new(ibig!(-2), 0);
     assert_eq!(
         ctx.powi::<2>(&neg2, IBig::from(isize::MAX)),
         Err(FpError::Overflow(Sign::Negative)),
@@ -1063,7 +1063,7 @@ fn test_powi_negative_base_even_exp_near_ceiling() {
             .powi(exp.clone());
         assert!(!v.repr().is_infinite(), "finite at p={p}");
         assert_eq!(v.repr().sign(), Sign::Positive, "even exponent -> positive at p={p}");
-        assert_eq!(v.repr().significand(), &IBig::from(1), "sig 1 at p={p}");
+        assert_eq!(v.repr().significand(), &ibig!(1), "sig 1 at p={p}");
         assert_eq!(v.repr().exponent(), isize::MAX - 1, "exponent at p={p}");
     }
 }
@@ -1107,13 +1107,13 @@ fn test_zero_base_negative_exponent_is_exact_infinity() {
     let (pos, neg) = (Repr::<2>::zero(), Repr::<2>::neg_zero());
     let (inf, ninf) = (Repr::<2>::infinity(), Repr::<2>::neg_infinity());
     // (-0)^(-odd) = -inf; an even exponent makes the sign positive
-    assert_eq!(flag(ctx.powi(&pos, IBig::from(-1))), Ok(Exact(inf.clone())));
-    assert_eq!(flag(ctx.powi(&pos, IBig::from(-3))), Ok(Exact(inf.clone())));
-    assert_eq!(flag(ctx.powi(&neg, IBig::from(-1))), Ok(Exact(ninf.clone())));
-    assert_eq!(flag(ctx.powi(&neg, IBig::from(-3))), Ok(Exact(ninf.clone())));
-    assert_eq!(flag(ctx.powi(&neg, IBig::from(-2))), Ok(Exact(inf.clone())));
+    assert_eq!(flag(ctx.powi(&pos, ibig!(-1))), Ok(Exact(inf.clone())));
+    assert_eq!(flag(ctx.powi(&pos, ibig!(-3))), Ok(Exact(inf.clone())));
+    assert_eq!(flag(ctx.powi(&neg, ibig!(-1))), Ok(Exact(ninf.clone())));
+    assert_eq!(flag(ctx.powi(&neg, ibig!(-3))), Ok(Exact(ninf.clone())));
+    assert_eq!(flag(ctx.powi(&neg, ibig!(-2))), Ok(Exact(inf.clone())));
     // powf returns the positive result on a zero base
-    let (third, half) = (Repr::new(IBig::from(-3), -1), Repr::new(IBig::from(-1), 1));
+    let (third, half) = (Repr::new(ibig!(-3), -1), Repr::new(ibig!(-1), 1));
     assert_eq!(flag(ctx.powf(&pos, &third, None)), Ok(Exact(inf.clone())));
     assert_eq!(flag(ctx.powf(&pos, &half, None)), Ok(Exact(inf.clone())));
     assert_eq!(flag(ctx.powf(&neg, &third, None)), Ok(Exact(inf.clone())));
@@ -1128,7 +1128,7 @@ fn test_powf_zero_base() {
     let ctx = Context::<mode::HalfEven>::new(53);
     // powf(-0, 2.0) = +0 (NOT -0)
     let r = ctx
-        .powf::<2>(&Repr::<2>::neg_zero(), &Repr::new(2.into(), 0), None)
+        .powf::<2>(&Repr::<2>::neg_zero(), &Repr::new(ibig!(2), 0), None)
         .unwrap()
         .value();
     assert!(r.repr().is_pos_zero(), "expected +0");
@@ -1155,20 +1155,20 @@ fn test_powf_integer_exponent() {
     let ctx = Context::<mode::HalfEven>::new(53);
     // integer-valued float exponent delegates to powi and supports a negative base (its sign
     // is fixed by the exponent's parity): (-5)^3 = -125.
-    let neg_base = &Repr::<2>::new((-5).into(), 0);
-    let exp3 = &Repr::<2>::new(3.into(), 0);
+    let neg_base = &Repr::<2>::new(ibig!(-5), 0);
+    let exp3 = &Repr::<2>::new(ibig!(3), 0);
     let via_powf = ctx.powf::<2>(neg_base, exp3, None).unwrap().value();
     let via_powi = ctx.powi::<2>(neg_base, 3.into()).unwrap().value();
     assert_eq!(via_powf.repr(), via_powi.repr());
     assert_eq!(via_powf.repr().sign(), Sign::Negative);
 
     // a non-integer exponent on a negative base is out of domain (no real value)
-    let exp_half = &Repr::<2>::new(5.into(), -1); // 2.5
+    let exp_half = &Repr::<2>::new(ibig!(5), -1); // 2.5
     assert_eq!(ctx.powf::<2>(neg_base, exp_half, None), Err(FpError::OutOfDomain));
 
     // positive base, integer exponent: also routes through powi
-    let pos_base = &Repr::<2>::new(3.into(), 0);
-    let exp4 = &Repr::<2>::new(4.into(), 0);
+    let pos_base = &Repr::<2>::new(ibig!(3), 0);
+    let exp4 = &Repr::<2>::new(ibig!(4), 0);
     let r = ctx.powf::<2>(pos_base, exp4, None).unwrap().value();
     assert_eq!(r.repr(), ctx.powi::<2>(pos_base, 4.into()).unwrap().value().repr());
     let _ = DBig::ZERO;
@@ -1180,7 +1180,7 @@ fn test_powf_integer_exponent() {
 fn test_exp_generic_base_fixed_anchor() {
     use dashu_float::round::mode::HalfEven;
     let ctx = Context::<HalfEven>::new(30);
-    let x = Repr::<3>::new(IBig::from(1), 0);
+    let x = Repr::<3>::new(ibig!(1), 0);
     let got = ctx.exp::<3>(&x, None).unwrap().value();
     let sig = IBig::from_str_radix("220110112122110201101222210201", 3).unwrap();
     assert_eq!(got.repr(), &Repr::<3>::new(sig, -29));

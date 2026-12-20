@@ -15,7 +15,7 @@ fn lucas_by_recurrence(n: &UBig, p: i32, q: i32, max_k: usize) -> Vec<(UBig, UBi
 
     let mut out = Vec::with_capacity(max_k + 1);
     let (mut u_cur, mut u_next) = (IBig::ZERO, IBig::ONE);
-    let (mut v_cur, mut v_next) = (IBig::from(2u8) % &n_ibig, p_mod.clone());
+    let (mut v_cur, mut v_next) = (ibig!(2) % &n_ibig, p_mod.clone());
     let mut qk = IBig::ONE;
 
     for _ in 0..=max_k {
@@ -43,26 +43,20 @@ fn lucas_small_indices_across_size_classes() {
 
     let word_bits = Word::BITS as usize;
     let moduli = [
-        UBig::from(101u8),
+        ubig!(101),
         (UBig::ONE << (word_bits * 3 / 2)) | UBig::ONE,
-        (UBig::ONE << (3 * word_bits)) + UBig::from(19u8),
+        (UBig::ONE << (3 * word_bits)) + ubig!(19),
     ];
 
     for m in &moduli {
         let ring = MontgomeryRepr::new(m.clone());
         // k = 0 and k = 1
-        assert_eq!(
-            residues(ring.lucas_uv(1, -1, &UBig::ZERO)),
-            (UBig::ZERO, UBig::from(2u8), UBig::ONE)
-        );
+        assert_eq!(residues(ring.lucas_uv(1, -1, &UBig::ZERO)), (UBig::ZERO, ubig!(2), UBig::ONE));
         assert_eq!(
             residues(ring.lucas_uv(1, -1, &UBig::ONE)),
             (UBig::ONE, UBig::ONE, m - UBig::ONE)
         );
-        assert_eq!(
-            residues(ring.lucas_uv(-2, 7, &UBig::ONE)),
-            (UBig::ONE, m - UBig::from(2u8), UBig::from(7u8))
-        );
+        assert_eq!(residues(ring.lucas_uv(-2, 7, &UBig::ONE)), (UBig::ONE, m - ubig!(2), ubig!(7)));
 
         // Fibonacci & Pell across k = 2..
         for k in 2..13 {
@@ -195,12 +189,12 @@ fn lucas_matches_value_api_large_indices() {
     let m127 = (UBig::ONE << 127) - UBig::ONE;
     let m521 = (UBig::ONE << 521) - UBig::ONE;
     let moduli = [
-        UBig::from(1_000_000_007u32),
+        ubig!(1_000_000_007),
         UBig::from(u64::MAX),
         UBig::from(u128::MAX),
         m127.clone(),
         &m127 * 15u8,
-        (UBig::ONE << 256) - UBig::from(189u8),
+        (UBig::ONE << 256) - ubig!(189),
         m521,
     ];
     let params = [
@@ -221,11 +215,11 @@ fn lucas_matches_value_api_large_indices() {
         let n_plus_1 = m + UBig::ONE;
         let s = n_plus_1.trailing_zeros().unwrap();
         let indices = [
-            UBig::from(0x5555_5555_aaaa_aaaau64),
+            ubig!(0x5555_5555_aaaa_aaaa),
             (UBig::ONE << 64) - UBig::ONE,
-            (UBig::ONE << 128) + UBig::from(0xdead_beefu32),
+            (UBig::ONE << 128) + ubig!(0xdead_beef),
             &n_plus_1 >> s,
-            (UBig::ONE << 257) - UBig::from(17u8),
+            (UBig::ONE << 257) - ubig!(17),
         ];
 
         for &(p, q) in &params {
@@ -290,8 +284,8 @@ fn strong_lucas_primality_sanity() {
     let m607 = (UBig::ONE << 607) - UBig::ONE;
 
     for p in [
-        UBig::from(101u32),
-        UBig::from(1_000_000_007u32),
+        ubig!(101),
+        ubig!(1_000_000_007),
         m61,
         m89.clone(),
         m127.clone(),
@@ -302,12 +296,12 @@ fn strong_lucas_primality_sanity() {
     }
 
     for c in [
-        UBig::from(561u32),
-        UBig::from(1105u32),
-        UBig::from(1729u32),
-        UBig::from(2047u32),
-        UBig::from(3277u32),
-        UBig::from(4033u32),
+        ubig!(561),
+        ubig!(1105),
+        ubig!(1729),
+        ubig!(2047),
+        ubig!(3277),
+        ubig!(4033),
         m89.sqr(),
         &m127 * &m89,
     ] {

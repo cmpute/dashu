@@ -264,7 +264,7 @@ fn test_log2_fbig() {
 #[test]
 fn test_log2_bounds_large_exponent() {
     use dashu_base::BitTest;
-    use dashu_int::{IBig, UBig};
+    use dashu_int::IBig;
 
     // the reported case: floor(log2(971397245 * 10^16777285)) = 55732964 (the fraction is
     // about 0.2529), and its neighbor, whose floor is 55732960 (fraction about 0.9310)
@@ -280,8 +280,8 @@ fn test_log2_bounds_large_exponent() {
     }
     // a moderately large exponent, against the exact bit length of the integer
     for exp in [99_999usize, 100_000, 1_000_000] {
-        let floor_log2 = (UBig::from(971397245u32) * UBig::from(10u8).pow(exp)).bit_len() - 1;
-        let (lb, ub) = DBig::from_parts(IBig::from(971397245), exp as isize).log2_bounds();
+        let floor_log2 = (ubig!(971397245) * ubig!(10).pow(exp)).bit_len() - 1;
+        let (lb, ub) = DBig::from_parts(ibig!(971397245), exp as isize).log2_bounds();
         assert!((lb as f64) < (floor_log2 + 1) as f64, "exponent {exp}: lower {lb}");
         assert!((ub as f64) > floor_log2 as f64, "exponent {exp}: upper {ub}");
     }
@@ -360,7 +360,7 @@ fn test_log10_domain() {
     assert_eq!(r.repr().sign(), Sign::Negative);
     // log10(negative) is out of domain
     assert!(matches!(
-        ctx.log10::<2>(&Repr::new((-1).into(), 0), None),
+        ctx.log10::<2>(&fbig!(-1).into_repr(), None),
         Err(FpError::OutOfDomain)
     ));
     // an infinite input is rejected
@@ -375,7 +375,7 @@ fn test_log10_exact_power_of_ten() {
     // `Up` returned -159 + 1 ulp.
     let p = 53;
     for k in [0isize, 1, -1, 5, -159, 1000, -1000] {
-        let x = Repr::<10>::new(IBig::from(1), k); // 10^k (base 10: significand 1)
+        let x = Repr::<10>::new(ibig!(1), k); // 10^k (base 10: significand 1)
         let r_down = Context::<mode::Down>::new(p)
             .log10::<10>(&x, None)
             .unwrap()
@@ -433,10 +433,10 @@ fn test_log10_exact_power_of_ten_binary_base() {
 #[test]
 fn test_log10_fbig_convenience() {
     // FBig::log10 convenience layer: exact powers of ten in both bases.
-    let x = FBig::<mode::HalfEven, 10>::from_repr(Repr::new(1000.into(), 0), Context::new(50));
+    let x = FBig::<mode::HalfEven, 10>::from_repr(dbig!(1000).into_repr(), Context::new(50));
     assert_eq!(x.log10(), FBig::<mode::HalfEven, 10>::from(3u8));
     // base-2 float 100 = 25·2^2
-    let x = FBig::<mode::HalfEven, 2>::from_repr(Repr::new(25.into(), 2), Context::new(50));
+    let x = FBig::<mode::HalfEven, 2>::from_repr(Repr::new(ibig!(25), 2), Context::new(50));
     assert_eq!(x.log10(), FBig::<mode::HalfEven, 2>::from(2u8));
 }
 
@@ -456,10 +456,7 @@ fn test_log2_domain() {
     assert!(r.repr().is_infinite());
     assert_eq!(r.repr().sign(), Sign::Negative);
     // log2(negative) is out of domain
-    assert!(matches!(
-        ctx.log2::<2>(&Repr::new((-1).into(), 0), None),
-        Err(FpError::OutOfDomain)
-    ));
+    assert!(matches!(ctx.log2::<2>(&fbig!(-1).into_repr(), None), Err(FpError::OutOfDomain)));
     // an infinite input is rejected
     assert!(matches!(ctx.log2::<2>(&Repr::infinity(), None), Err(FpError::InfiniteInput)));
 }
@@ -471,7 +468,7 @@ fn test_log2_exact_power_of_two() {
     // the quotient, so previously log2(2^-159) under `Up` returned -159 + 1 ulp.
     let p = 53;
     for k in [0isize, 1, -1, 5, 159, -159, 1000, -1000] {
-        let x = Repr::<2>::new(IBig::from(1), k); // 2^k
+        let x = Repr::<2>::new(ibig!(1), k); // 2^k
         let r_down = Context::<mode::Down>::new(p)
             .log2::<2>(&x, None)
             .unwrap()
@@ -548,7 +545,7 @@ fn ln_huge_exponent_arguments() {
 #[test]
 fn test_exact_zero_keeps_precision() {
     let ctx = Context::<mode::HalfEven>::new(53);
-    let one = Repr::<2>::new(1.into(), 0);
+    let one = Repr::<2>::new(ibig!(1), 0);
     let results = [
         ctx.ln::<2>(&one, None).unwrap(),                      // ln(1) = +0
         ctx.log2::<2>(&one, None).unwrap(),                    // log2(1) = +0
@@ -690,7 +687,7 @@ fn test_log2_directed_near_one_fixed_anchor() {
 #[test]
 fn test_ln_directed_near_one_fixed_anchor() {
     let cases: [(Repr<2>, &str, isize, &str, isize); 2] = [
-        (Repr::<2>::new(IBig::from(3), -1), "13605151", -25, "13605152", -25),
+        (Repr::<2>::new(ibig!(3), -1), "13605151", -25, "13605152", -25),
         (
             Repr::<2>::new(IBig::from((1u64 << 23) + 1), -23),
             "16777215",
@@ -755,7 +752,7 @@ fn test_ln_huge_exponent_directed_fixed_anchor() {
 // argument.
 #[test]
 fn test_ln_huge_exponent_base2_scaling_identity() {
-    let two = Repr::<2>::new(IBig::from(2), 0);
+    let two = Repr::<2>::new(ibig!(2), 0);
     for p in [20usize, 50, 100, 500] {
         macro_rules! check {
             ($mode:ty, $neg_mode:ty) => {{
@@ -810,7 +807,7 @@ fn test_log10_fixed_anchor() {
     ];
     for (p, sig, exp) in cases {
         let got = Context::<mode::HalfEven>::new(p)
-            .log10::<10>(&Repr::<10>::new(IBig::from(2), 0), None)
+            .log10::<10>(&Repr::<10>::new(ibig!(2), 0), None)
             .unwrap()
             .value();
         let want = Repr::<10>::new(IBig::from_str_radix(sig, 10).unwrap(), exp);
@@ -845,7 +842,7 @@ fn test_ln_1p_endpoint_compare_exactly() {
     ];
     for (p, n, sig, exp) in cases {
         // −1 + 10^-n = −(10^n − 1)·10^-n
-        let x = Repr::<10>::new(-(IBig::from(10).pow(n) - IBig::from(1)), -(n as isize));
+        let x = Repr::<10>::new(-(ibig!(10).pow(n) - ibig!(1)), -(n as isize));
         let ctx = Context::<mode::HalfEven>::new(p);
         let v = ctx.ln_1p::<10>(&x, None).unwrap().value();
         assert!(v.repr().is_finite(), "ln_1p(-1 + 10^-{n}) at p={p} is finite, not -inf");

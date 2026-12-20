@@ -33,7 +33,7 @@ fn display_constants() {
 
 #[test]
 fn debug_structured() {
-    let z = C::from_parts(FBig::from(3), FBig::from(4));
+    let z = cbig!(3, 4);
     let s = format!("{:?}", z);
     assert!(s.starts_with("re:3 * 10 ^ 0 im:4 * 10 ^ 0 (prec:"), "{s}");
 }

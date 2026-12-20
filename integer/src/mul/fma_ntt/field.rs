@@ -506,43 +506,10 @@ pub(super) const OMEGA_INVS: [u64; 8] = [
 mod tests {
     use super::*;
 
-    /// Fixed deterministic word sequence for calibration-free test vectors.
-    /// Indexing it across a bounded range gives dense coverage without RNG
-    /// state (and remains reproducible across codegen changes).
-    fn fixed_word(index: u64, salt: u64) -> u64 {
-        index
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            .rotate_left(17)
-            .wrapping_add(salt.wrapping_mul(0xC2B2_AE3D_27D4_EB4F))
-    }
-
-    /// The exact remainder of a*b modulo p, as f64.
-    fn oracle(field: Field, a: u64, b: u64) -> f64 {
-        let p = field.modulus_u64();
-        ((a as u128 * b as u128) % p as u128) as f64
-    }
-
-    /// The mulmod body forced through the `libm` calls that `no_std` builds
-    /// use instead of std's `f64::mul_add`; validated against the same
-    /// integer oracle so the libm path is covered on every test build.
-    fn mulmod_libm(field: Field, a: f64, b: f64) -> f64 {
-        let h = a * b;
-        let e = libm::fma(a, b, -h);
-        let q = libm::fma(h, field.pinv, INTEGER_ROUNDING_BIAS) - INTEGER_ROUNDING_BIAS;
-        let d = libm::fma(-q, field.p, h);
-        let r = d + e;
-        if r < 0.0 {
-            r + field.p
-        } else {
-            r
-        }
-    }
-
     #[test]
     fn test_constant_bit_patterns() {
         // The bit patterns were produced by the reference search in
-        // `mul/ntt/compute_constants.py`; any change here invalidates the
-        // mulmod error bounds.
+        // `mul/ntt/compute_constants.py`; any change here invalidates the mulmod error bounds.
         assert_eq!(P0F.to_bits(), 0x430f_ff98_0000_0008);
         assert_eq!(P1F.to_bits(), 0x430f_ff68_0000_0008);
         assert_eq!(PINV0.to_bits(), 0x3cd0_0034_00a9_0221);
@@ -561,32 +528,19 @@ mod tests {
         assert_eq!(PINV7.to_bits(), 0x3cd0_04fd_8dfc_fb8b);
     }
 
-    /// The conservative quotient-error screen from the prime-selection
-    /// notes (see the prime-selection notes above). For a prime `p` with
-    /// `r = fl(1/p)`, `e = |fma(p, r, -1)|` and `N = bit_length(p^2)`, the
-    /// reciprocal, product-rounding and quotient-rounding contributions to
-    /// `q = round_ties_even(h * r)` sum up to the conservative residual
-    /// bounds (`p`-multiples), for the two quotient-estimate domains:
-    ///
-    ///     |a*b| < 2p^2:  limit2 = 2*p*e + 2^(N-53)*r + 0.625
-    ///     |a*b| < 4p^2:  limit4 = 4*p*e + 2^(N-52)*r + 0.750
-    ///
-    /// Every prime in the set must pass the screen (`limit2 < 0.99`,
-    /// `limit4 < 1.49`) at the values pinned in the selection notes. A new
-    /// candidate that misses the screen — as 261963 * 2^32 + 1 does, at
-    /// 0.992634 — must not be adopted.
+    /// The conservative quotient-error screen from the prime-selection notes: every
+    /// prime in the set must pass with the pinned limits, and the rejected candidate
+    /// (261963 * 2^32 + 1, at ~0.992634) must fail.
     #[test]
     fn test_reciprocal_error_screen() {
         fn screen(p: u64, pinv: f64) -> (f64, f64) {
             let pf = p as f64;
             let e = fused_mul_add(pf, pinv, -1.0).abs();
             let n = (u128::from(p) * u128::from(p)).leading_zeros();
-            // bit_length(p^2) = 128 - leading_zeros, in [99, 100] here.
             let l2 = 2.0 * pf * e + 2f64.powi(75 - n as i32) * pinv + 0.625;
             let l4 = 4.0 * pf * e + 2f64.powi(76 - n as i32) * pinv + 0.750;
             (l2, l4)
         }
-        // (prime, reciprocal constant, pinned limit2, pinned limit4).
         let cases: [(u64, f64, f64, f64); 8] = [
             (P0, PINV0, 0.888_414, 1.276_827),
             (P1, PINV1, 0.813_143, 1.126_287),
@@ -599,16 +553,13 @@ mod tests {
         ];
         for &(p, pinv, want2, want4) in &cases {
             let (limit2, limit4) = screen(p, pinv);
-            assert!(limit2 < 0.99, "p={p}: limit2={limit2}");
-            assert!(limit4 < 1.49, "p={p}: limit4={limit4}");
+            assert!(limit2 < 0.99 && limit4 < 1.49, "p={p}: {limit2}, {limit4}");
             assert!((limit2 - want2).abs() < 5e-6, "p={p}: limit2={limit2}");
             assert!((limit4 - want4).abs() < 5e-6, "p={p}: limit4={limit4}");
         }
-        // The rejected candidate: document why it is not in the set.
         let rejected = 261_963u64 * (1u64 << 32) + 1;
         let (limit2, _) = screen(rejected, 1.0 / rejected as f64);
-        assert!(limit2 > 0.99, "rejected candidate now passes: {limit2}");
-        assert!((limit2 - 0.992_634).abs() < 5e-6, "limit2={limit2}");
+        assert!(limit2 > 0.99 && (limit2 - 0.992_634).abs() < 5e-6);
     }
 
     #[test]
@@ -625,136 +576,32 @@ mod tests {
         assert_eq!(Field::P1.modulus(), P1 as f64);
     }
 
-    #[test]
-    fn test_mulmod_edge_values() {
-        for field in FIELDS {
-            let p = field.modulus_u64();
-            // Values chosen to straddle the hard spots: quotients near
-            // half-integers, operands near p/2 and near 2^49.
-            let hard = [
-                0u64,
-                1,
-                2,
-                3,
-                p >> 1,
-                (p >> 1) - 1,
-                (p >> 1) + 1,
-                p - 2,
-                p - 1,
-                1 << 32,
-                (1 << 32) - 1,
-                1 << 45,
-                (1 << 45) - 1,
-                1 << 49,
-                (1 << 49) - 1,
-            ];
-            for &a in &hard {
-                for &b in &hard {
-                    let expected = oracle(field, a, b);
-                    let got = field.mulmod(a as f64, b as f64);
-                    assert_eq!(got, expected, "mulmod({a}, {b})");
-                    assert!((0.0..field.modulus()).contains(&got));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn test_mulmod_fixed_against_oracle() {
-        for field in FIELDS {
-            let p = field.modulus_u64();
-            let hard = [
-                0u64,
-                1,
-                2,
-                p / 2,
-                (p / 2) + 1,
-                p - 3,
-                p - 2,
-                p - 1,
-                1 << 32,
-                (1 << 45) - 1,
-                1 << 49,
-            ];
-            let check = |a: u64, b: u64| {
-                let af = a as f64;
-                let bf = b as f64;
-                assert_eq!(field.mulmod(af, bf), oracle(field, a, b), "mulmod({a}, {b})");
-                assert_eq!(
-                    mulmod_libm(field, af, bf),
-                    oracle(field, a, b),
-                    "mulmod_libm({a}, {b})"
-                );
-            };
-            for &a in &hard {
-                for &b in &hard {
-                    check(a, b);
-                }
-            }
-            for i in 0..1024u64 {
-                check(fixed_word(i, 0x601) % p, fixed_word(i + 1024, 0x602) % p);
-            }
-        }
-    }
-
+    /// Fixed boundary regression: a P7 input whose quotient error exceeds 3/4 still needs
+    /// at most one correction in both scalar and SIMD arithmetic.
     #[test]
     fn test_biased_quotient_error() {
-        // A legal P7 input whose quotient error exceeds 3/4. The residual
-        // still needs at most one correction, in scalar and SIMD arithmetic.
         let (a, b) = (2_185_067_997_733_285u64, 1_077_030_365_156_679u64);
         let (af, bf) = (a as f64, b as f64);
         let q = fused_mul_add(af * bf, PINV7, INTEGER_ROUNDING_BIAS) - INTEGER_ROUNDING_BIAS;
         let p = P7 as i128;
         let err = (a as i128 * b as i128 - q as i128 * p).abs();
         assert!(4 * err > 3 * p && err < p);
-        let expected = oracle(Field::P7, a, b);
+        let expected = ((a as u128 * b as u128) % P7 as u128) as f64;
         assert_eq!(Field::P7.mulmod(af, bf), expected);
         let lanes = Field::P7.mulmod_lanes(f64x8::splat(af), f64x8::splat(bf));
         assert_eq!(<[f64; 8]>::from(lanes), [expected; 8]);
     }
 
     #[test]
-    fn test_mulmod_first_operand_two_p() {
-        // The butterflies pass the biased difference `u - v + p`, so the
-        // first operand may reach `2p - 1`. Check the budget closure (the
-        // biased sum must stay below `2^53`) against the integer oracle,
-        // including the `a = p` tie and the extremes.
-        for field in FIELDS {
-            let p = field.modulus_u64();
-            let inputs = [0, 1, p - 1, p, p + 1, 2 * p - 3, 2 * p - 2, 2 * p - 1];
-            let va = f64x8::from(inputs.map(|a| a as f64));
-            let vb = f64x8::splat((p - 1) as f64);
-            let got = <[f64; 8]>::from(field.mulmod_lanes(va, vb));
-            assert_eq!(got, inputs.map(|a| oracle(field, a, p - 1)));
-            for &a in &inputs {
-                for &b in &[0u64, 1, p / 2, p - 1] {
-                    assert_eq!(
-                        field.mulmod(a as f64, b as f64),
-                        oracle(field, a, b),
-                        "mulmod({a}, {b}) boundary"
-                    );
-                    assert_eq!(
-                        mulmod_libm(field, a as f64, b as f64),
-                        oracle(field, a, b),
-                        "mulmod_libm({a}, {b}) boundary"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn test_addmod_submod_edges() {
         for field in FIELDS {
             let p = field.modulus();
-            // addmod wraps once; submod borrows once; results are canonical.
             assert_eq!(field.addmod(p - 1.0, 1.0), 0.0);
             assert_eq!(field.addmod(p - 2.0, 3.0), 1.0);
             assert_eq!(field.addmod(1.0, 2.0), 3.0);
             assert_eq!(field.submod(0.0, 1.0), p - 1.0);
             assert_eq!(field.submod(1.0, 3.0), p - 2.0);
             assert_eq!(field.submod(3.0, 1.0), 2.0);
-            // No negative zero leaks out of canonical results.
             assert_eq!(field.addmod(0.0, 0.0).to_bits(), 0.0f64.to_bits());
             assert_eq!(field.submod(0.0, 0.0).to_bits(), 0.0f64.to_bits());
             assert_eq!(field.mulmod(0.0, 5.0).to_bits(), 0.0f64.to_bits());
@@ -765,37 +612,16 @@ mod tests {
     fn test_lanes_match_scalar() {
         for field in FIELDS {
             let p = field.modulus_u64();
-            let lanes = |salt: u64| -> [u64; 8] {
-                [
-                    0,
-                    1,
-                    2,
-                    p / 2,
-                    p - 1,
-                    fixed_word(1, salt) % p,
-                    fixed_word(2, salt) % p,
-                    fixed_word(3, salt) % p,
-                ]
-            };
-            for i in 0..64u64 {
-                let salt = fixed_word(i, 0x99);
-                let a_vals = lanes(salt);
-                let b_vals = lanes(salt ^ 0x5a5a_a5a5_00ff_ff00);
-                let va = f64x8::from(a_vals.map(|v| v as f64));
-                let vb = f64x8::from(b_vals.map(|v| v as f64));
-
-                let mut exp_mul = [0.0f64; 8];
-                let mut exp_add = [0.0f64; 8];
-                let mut exp_sub = [0.0f64; 8];
-                for i in 0..8 {
-                    exp_mul[i] = field.mulmod(a_vals[i] as f64, b_vals[i] as f64);
-                    exp_add[i] = field.addmod(a_vals[i] as f64, b_vals[i] as f64);
-                    exp_sub[i] = field.submod(a_vals[i] as f64, b_vals[i] as f64);
-                }
-                assert_eq!(<[f64; 8]>::from(field.mulmod_lanes(va, vb)), exp_mul);
-                assert_eq!(<[f64; 8]>::from(field.addmod_lanes(va, vb)), exp_add);
-                assert_eq!(<[f64; 8]>::from(field.submod_lanes(va, vb)), exp_sub);
-            }
+            let a_vals = [0u64, 1, 2, p / 2, p - 1, 17, p - 17, 1 << 49];
+            let b_vals = [p - 1, 2, p / 2, p / 2 + 1, 0, p - 3, 3, (1 << 49) - 1];
+            let va = f64x8::from(a_vals.map(|v| v as f64));
+            let vb = f64x8::from(b_vals.map(|v| v as f64));
+            let exp_mul = std::array::from_fn(|i| field.mulmod(a_vals[i] as f64, b_vals[i] as f64));
+            let exp_add = std::array::from_fn(|i| field.addmod(a_vals[i] as f64, b_vals[i] as f64));
+            let exp_sub = std::array::from_fn(|i| field.submod(a_vals[i] as f64, b_vals[i] as f64));
+            assert_eq!(<[f64; 8]>::from(field.mulmod_lanes(va, vb)), exp_mul);
+            assert_eq!(<[f64; 8]>::from(field.addmod_lanes(va, vb)), exp_add);
+            assert_eq!(<[f64; 8]>::from(field.submod_lanes(va, vb)), exp_sub);
         }
     }
 

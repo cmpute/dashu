@@ -510,10 +510,10 @@ fn test_div_directed_modes_on_wide_dividend() {
     // into 30/4 = 7.5, a false midpoint that tied down to 6; the true value is above the
     // 7.5 midpoint of 6 and 9, so it rounds to 9.
     let v = Context::<mode::HalfEven>::new(1)
-        .div(&Repr::<3>::new(IBig::from(31), 0), &Repr::<3>::new(IBig::from(4), 0))
+        .div(&Repr::<3>::new(ibig!(31), 0), &Repr::<3>::new(ibig!(4), 0))
         .unwrap()
         .value();
-    assert_eq!(v.repr(), &Repr::<3>::new(IBig::from(1), 2));
+    assert_eq!(v.repr(), &Repr::<3>::new(ibig!(1), 2));
 }
 
 // Two same-class value bugs in the p+1-digit quotient paths (found while investigating
@@ -664,10 +664,10 @@ fn test_div_quotient_folds_back_into_range() {
     // back into an exponent inside the range. (Checked on the padded exponent, this would
     // be reported as an underflow.)
     let ctx = Context::<mode::HalfEven>::new(100);
-    let lhs = Repr::<2>::new(IBig::from(3u8), isize::MIN + 64);
+    let lhs = Repr::<2>::new(ibig!(3), isize::MIN + 64);
     let rhs = Repr::<2>::new(IBig::ONE, 10);
     let got = ctx.div(&lhs, &rhs).unwrap();
-    assert_eq!(got.map(FBig::into_repr), Exact(Repr::new(IBig::from(3u8), isize::MIN + 54)));
+    assert_eq!(got.map(FBig::into_repr), Exact(Repr::new(ibig!(3), isize::MIN + 54)));
 }
 
 #[test]
@@ -677,7 +677,7 @@ fn test_div_exponent_difference_overflows_range() {
     // with 53 zero digits and the 3-digit result fits. (The overflow of the bare exponent
     // difference used to be reported as an overflow of the result.)
     let ctx = Context::<mode::HalfEven>::new(3);
-    let dividend = IBig::from(1023u32);
+    let dividend = ibig!(1023);
     let divisor = Repr::<2>::new((IBig::ONE << 60) - IBig::ONE, isize::MIN + 60);
     let got = ctx
         .div(&Repr::new(dividend.clone(), 100), &divisor)
@@ -701,8 +701,8 @@ fn test_div_exponent_difference_overflows_range() {
     // the mirror image at the bottom of the range: 78·2^(MIN+1) / (5·2^4) = 1111.1001…b·2^(MIN−3)
     // rounds up to 2^(MIN+1), which fits, although the exponent of its 4-digit form lies
     // below the range. (The underflow of that exponent used to be reported as the result's.)
-    let lhs = Repr::<2>::new(IBig::from(78u8), isize::MIN + 1);
-    let rhs = Repr::<2>::new(IBig::from(5u8), 4);
+    let lhs = Repr::<2>::new(ibig!(78), isize::MIN + 1);
+    let rhs = Repr::<2>::new(ibig!(5), 4);
     let got = Context::<mode::HalfEven>::new(4).div(&lhs, &rhs).unwrap();
     assert_eq!(got.map(FBig::into_repr), Inexact(Repr::new(IBig::ONE, isize::MIN + 1), AddOne));
 }
@@ -711,7 +711,7 @@ fn test_div_exponent_difference_overflows_range() {
 fn test_div_operand_on_the_sentinel() {
     // An operand sitting on the `+inf` sentinel exponent is not a canonical finite number,
     // but it can be built, and a quotient that keeps that exponent overflows.
-    let on_sentinel = Repr::<2>::new(IBig::from(3u8), isize::MAX);
+    let on_sentinel = Repr::<2>::new(ibig!(3), isize::MAX);
     let one = Repr::<2>::one();
     assert_eq!(
         Context::<mode::HalfEven>::new(1).div(&on_sentinel, &one),
@@ -765,10 +765,10 @@ fn test_div_directed_underflow() {
     let floor_down = FBig::<mode::Down, 2>::from_parts(IBig::ONE, isize::MIN)
         .with_precision(p)
         .value();
-    let three_up = FBig::<mode::Up, 2>::from_parts(IBig::from(3), 0)
+    let three_up = FBig::<mode::Up, 2>::from_parts(ibig!(3), 0)
         .with_precision(p)
         .value();
-    let three_down = FBig::<mode::Down, 2>::from_parts(IBig::from(3), 0)
+    let three_down = FBig::<mode::Down, 2>::from_parts(ibig!(3), 0)
         .with_precision(p)
         .value();
     let up = floor_up / &three_up;
