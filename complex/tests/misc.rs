@@ -5,14 +5,13 @@ use dashu_base::Sign;
 use dashu_cmplx::{CBig, Context, Repr};
 use dashu_float::round::mode;
 use dashu_float::FBig;
-use helpers::c;
 
 type C = CBig<mode::HalfAway, 10>;
 type F = FBig<mode::HalfAway, 10>;
 
 #[test]
 fn neg_and_conj() {
-    let z = c(3, 4);
+    let z = cbig!(3, 4);
     let n = -&z; // Neg by reference (no inherent neg method)
     assert_eq!(n.re().significand(), &(-3i32).into());
     assert_eq!(n.im().significand(), &(-4i32).into());
@@ -23,7 +22,7 @@ fn neg_and_conj() {
 
 #[test]
 fn mul_i_rotation() {
-    let z = c(3, 4);
+    let z = cbig!(3, 4);
     // ×i: (3,4) -> (-4, 3)
     let zi = z.mul_i(false);
     assert_eq!(zi.re().significand(), &(-4i32).into());
@@ -39,7 +38,7 @@ fn mul_i_rotation() {
 
 #[test]
 fn proj_finite_unchanged() {
-    let z = c(3, 4);
+    let z = cbig!(3, 4);
     assert!(z.proj() == z);
 }
 
@@ -55,14 +54,14 @@ fn proj_infinite_is_riemann_point() {
 #[test]
 fn norm_of_3_4_is_25() {
     // built at precision 53 so the 2-digit result 25 is exact
-    let z = c(3, 4);
+    let z = cbig!(3, 4);
     let n = z.norm();
     assert_eq!(n.repr().significand(), &25.into());
 }
 
 #[test]
 fn arg_of_1_1_is_pi_quarter() {
-    let z = c(1, 1);
+    let z = cbig!(1, 1);
     let a = z.arg();
     // atan(1) = π/4 ≈ 0.7854, strictly between 0 and 1
     assert!(a > F::ZERO);

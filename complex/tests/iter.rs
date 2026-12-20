@@ -11,9 +11,9 @@ type F = FBig<HalfAway, 10>;
 
 #[test]
 fn sum_owned_and_ref() {
-    let z = C::from_parts(F::from(3), F::from(4)); // 3 + 4i
-    let w = C::from_parts(F::from(1), F::from(2)); // 1 + 2i
-    let expected = C::from_parts(F::from(4), F::from(6));
+    let z = cbig!(3, 4); // 3 + 4i
+    let w = cbig!(1, 2); // 1 + 2i
+    let expected = cbig!(4, 6);
 
     let owned: C = [z.clone(), w.clone()].into_iter().sum();
     assert_eq!(owned, expected);
@@ -25,9 +25,9 @@ fn sum_owned_and_ref() {
 #[test]
 fn product_owned_and_ref() {
     // (3+4i)(1+2i) = (3-8) + (6+4)i = -5 + 10i
-    let z = C::from_parts(F::from(3), F::from(4));
-    let w = C::from_parts(F::from(1), F::from(2));
-    let expected = C::from_parts(F::from(-5), F::from(10));
+    let z = cbig!(3, 4);
+    let w = cbig!(1, 2);
+    let expected = cbig!(-5, 10);
 
     let owned: C = [z.clone(), w.clone()].into_iter().product();
     assert_eq!(owned, expected);
@@ -47,10 +47,8 @@ fn sum_and_product_empty() {
 #[test]
 fn sum_exact_cancellation() {
     // z + (-z) = +0 on both axes (canonical +0, not -0, under HalfAway).
-    let z = C::from_parts(F::from(3), F::from(4));
-    let s: C = [z, -C::from_parts(F::from(3), F::from(4))]
-        .into_iter()
-        .sum();
+    let z = cbig!(3, 4);
+    let s: C = [z, -cbig!(3, 4)].into_iter().sum();
     assert_eq!(s, C::ZERO);
 }
 

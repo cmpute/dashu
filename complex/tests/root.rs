@@ -4,14 +4,13 @@ mod helpers;
 use dashu_cmplx::{CBig, Context, FBig};
 use dashu_float::round::mode;
 use dashu_float::Repr;
-use helpers::c;
 
 type C = CBig<mode::HalfAway, 10>;
 
 #[test]
 fn sqrt_basic() {
     // sqrt(3+4i) = 2+i  (since (2+i)² = 3+4i)
-    let z = c(3, 4);
+    let z = cbig!(3, 4);
     let s = z.sqrt();
     let chk = &s * &s;
     assert!(chk == z);
@@ -29,15 +28,15 @@ fn sqrt_infinite_imaginary_dominates() {
 #[test]
 fn sqrt_real() {
     // sqrt(9+0i) = 3+0i
-    let z = c(9, 0);
+    let z = cbig!(9, 0);
     let s = z.sqrt();
-    assert!(s == c(3, 0));
+    assert!(s == cbig!(3, 0));
 }
 
 #[test]
 fn sqrt_negative_real_is_imaginary() {
     // sqrt(-4+0i) = 0+2i
-    let z = c(-4, 0);
+    let z = cbig!(-4, 0);
     let s = z.sqrt();
     assert!(s.re().significand().is_zero());
     assert_eq!(s.im().significand(), &2.into());
@@ -46,7 +45,7 @@ fn sqrt_negative_real_is_imaginary() {
 #[test]
 fn sqrt_conj_identity() {
     // sqrt(conj z) == conj(sqrt z)
-    let z = c(3, 4);
+    let z = cbig!(3, 4);
     let lhs = z.conj().sqrt();
     let rhs = z.sqrt().conj();
     assert!(lhs == rhs);

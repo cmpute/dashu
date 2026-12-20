@@ -8,7 +8,7 @@ use dashu_base::AbsOrd;
 use dashu_cmplx::{CBig, FBig};
 use dashu_float::round::mode;
 use dashu_float::Repr;
-use helpers::{c, within_ulps};
+use helpers::within_ulps;
 
 type C = CBig<mode::HalfAway, 10>;
 type F = FBig<mode::HalfAway, 10>;
@@ -46,7 +46,7 @@ fn tanh_zero_is_zero() {
 #[test]
 fn sinh_cosh_identity() {
     // cosh²z - sinh²z = 1 (small z, so no cancellation against 1)
-    let z = c(1, 1);
+    let z = cbig!(1, 1);
     let (s, co) = z.sinh_cosh();
     let diff = &co.sqr() - &s.sqr();
     let (re, im) = diff.into_parts();
@@ -60,7 +60,7 @@ fn sinh_cosh_identity() {
 fn sinh_i_is_i_sin() {
     // sinh(i·z) = i·sin(z) for a limited-precision z — cross-checks the hyperbolic against
     // the independently-certified circular sin.
-    let z = c(1, 1);
+    let z = cbig!(1, 1);
     let lhs = z.mul_i(false).sinh();
     let rhs = z.sin().mul_i(false);
     assert!(within_parts(&lhs, &rhs, 16));
@@ -69,7 +69,7 @@ fn sinh_i_is_i_sin() {
 #[test]
 fn cosh_i_is_cos() {
     // cosh(i·z) = cos(z)
-    let z = c(1, 1);
+    let z = cbig!(1, 1);
     let lhs = z.mul_i(false).cosh();
     let rhs = z.cos();
     assert!(within_parts(&lhs, &rhs, 16));
@@ -78,7 +78,7 @@ fn cosh_i_is_cos() {
 #[test]
 fn tanh_i_is_i_tan() {
     // tanh(i·z) = i·tan(z)
-    let z = c(1, 1);
+    let z = cbig!(1, 1);
     let lhs = z.mul_i(false).tanh();
     let rhs = z.tan().mul_i(false);
     assert!(within_parts(&lhs, &rhs, 16));
@@ -87,12 +87,12 @@ fn tanh_i_is_i_tan() {
 #[test]
 fn asinh_zero_is_zero() {
     // limited-precision zero (asinh rejects unlimited precision)
-    assert!(c(0, 0).asinh() == C::ZERO);
+    assert!(cbig!(0, 0).asinh() == C::ZERO);
 }
 
 #[test]
 fn asinh_sinh_roundtrip() {
-    let z = c(1, 1);
+    let z = cbig!(1, 1);
     let r = z.sinh().asinh();
     assert!(within_parts(&r, &z, 32));
 }
@@ -100,12 +100,12 @@ fn asinh_sinh_roundtrip() {
 #[test]
 fn acosh_one_is_zero() {
     // limited-precision one (acosh rejects unlimited precision)
-    assert!(c(1, 0).acosh() == C::ZERO);
+    assert!(cbig!(1, 0).acosh() == C::ZERO);
 }
 
 #[test]
 fn acosh_cosh_roundtrip() {
-    let z = c(1, 1);
+    let z = cbig!(1, 1);
     let r = z.cosh().acosh();
     assert!(within_parts(&r, &z, 32));
 }
@@ -113,12 +113,12 @@ fn acosh_cosh_roundtrip() {
 #[test]
 fn atanh_zero_is_zero() {
     // limited-precision zero (atanh rejects unlimited precision)
-    assert!(c(0, 0).atanh() == C::ZERO);
+    assert!(cbig!(0, 0).atanh() == C::ZERO);
 }
 
 #[test]
 fn atanh_tanh_roundtrip() {
-    let z = c(1, 1);
+    let z = cbig!(1, 1);
     let r = z.tanh().atanh();
     assert!(within_parts(&r, &z, 32));
 }

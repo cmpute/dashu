@@ -27,11 +27,11 @@ fn from_integers() {
 
 #[test]
 fn try_from_fbig_ok_iff_purely_real() {
-    let z = C::from_parts(7.into(), 0.into());
+    let z = cbig!(7, 0);
     let re: F = F::try_from(z).unwrap();
     assert_eq!(re.repr().significand(), &7.into());
 
-    let z = C::from_parts(3.into(), 4.into());
+    let z = cbig!(3, 4);
     assert_eq!(F::try_from(z), Err(ConversionError::LossOfPrecision));
 }
 
@@ -61,7 +61,7 @@ fn try_from_ibig_composes() {
     assert_eq!(IBig::try_from(z), Err(ConversionError::LossOfPrecision));
 
     // nonzero imaginary → LossOfPrecision
-    let z = C::from_parts(9.into(), 1.into());
+    let z = cbig!(9, 1);
     assert_eq!(IBig::try_from(z), Err(ConversionError::LossOfPrecision));
 }
 
@@ -80,7 +80,7 @@ fn try_from_ubig_composes() {
     assert_eq!(UBig::try_from(z), Err(ConversionError::LossOfPrecision));
 
     // nonzero imaginary → LossOfPrecision
-    let z = C::from_parts(9.into(), 1.into());
+    let z = cbig!(9, 1);
     assert_eq!(UBig::try_from(z), Err(ConversionError::LossOfPrecision));
 }
 

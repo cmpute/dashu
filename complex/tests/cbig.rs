@@ -37,7 +37,7 @@ fn predicates() {
     assert!(!inf.is_zero());
 
     // a finite, nonzero number
-    let z = C::from_parts(FBig::from(3), FBig::from(0));
+    let z = cbig!(3, 0);
     assert!(!z.is_infinite());
     assert!(z.is_finite());
     assert!(!z.is_zero());
@@ -58,4 +58,17 @@ fn context_delegates_to_float() {
     assert_eq!(limited_wins.precision(), 53);
     let both_unlimited = Context::max(Context::<mode::HalfEven>::new(0), Context::new(0));
     assert_eq!(both_unlimited.precision(), 0);
+}
+
+#[test]
+fn cbig_macro_forms() {
+    assert_eq!(cbig!(3 + 4i), cbig!(3, 4));
+    assert_eq!(cbig!(3 - 4i), cbig!(3, -4));
+    assert_eq!(cbig!(7), cbig!(7, 0));
+    assert_eq!(cbig!(2i), cbig!(0, 2));
+    assert_eq!(cbig!(i), cbig!(0, 1));
+    assert_eq!(cbig!(-i), cbig!(0, -1));
+    assert_eq!(cbig!(-3 - 4i), cbig!(-3, -4));
+    assert_eq!(cbig!(1.5e2 + 2e-3i), cbig!(150, 0.002));
+    assert_eq!(cbig!(200 - 300i), cbig!(200, -300));
 }

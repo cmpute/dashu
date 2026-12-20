@@ -11,7 +11,6 @@ use dashu_float::round::{mode, ErrorBounds, Rounding};
 use dashu_float::Context as FloatCtxt;
 use dashu_float::Repr;
 use dashu_int::{IBig, UBig};
-use helpers::c;
 
 type C = CBig<mode::HalfAway, 10>;
 type F = FBig<mode::HalfAway, 10>;
@@ -224,7 +223,7 @@ fn cos_zero_is_one() {
 #[test]
 fn pythagorean_identity() {
     // sin²z + cos²z = 1
-    let z = c(1, 1);
+    let z = cbig!(1, 1);
     let s = z.sin();
     let co = z.cos();
     let sum = &s.sqr() + &co.sqr();
@@ -241,7 +240,7 @@ fn tan_large_imaginary_is_near_i() {
     // tan(x + i·100) ≈ i: real part → 0, imaginary → tanh(100) ≈ 1. The cancellation-free
     // double-angle form computes this accurately; the naive `sin/cos` division would cancel the
     // real part to noise for such a large `|Im z|` (the motivating case for the new formula).
-    let (re, im) = c(1, 100).tan().into_parts();
+    let (re, im) = cbig!(1, 100).tan().into_parts();
     let tol = F::from_parts(1.into(), -40);
     assert!(re.abs_cmp(&tol).is_le());
     assert!((im - F::from(1)).abs_cmp(&tol).is_le());
@@ -251,7 +250,7 @@ fn tan_large_imaginary_is_near_i() {
 fn sin_i_is_i_sinh_one() {
     // sin(i) = i·sinh(1) = i·1.1752… ; purely imaginary. Use a *limited*-precision input —
     // `sin` rejects unlimited precision (it would otherwise silently compute at `TRIG_GUARD`).
-    let s = c(0, 1).sin();
+    let s = cbig!(0, 1).sin();
     assert!(s.re().significand().is_zero());
     assert!(!s.im().significand().is_zero());
 }
@@ -259,13 +258,13 @@ fn sin_i_is_i_sinh_one() {
 #[test]
 fn asin_zero_is_zero() {
     // limited-precision input (asin rejects unlimited precision)
-    assert!(c(0, 0).asin() == C::ZERO);
+    assert!(cbig!(0, 0).asin() == C::ZERO);
 }
 
 #[test]
 fn asin_one_is_half_pi() {
     // asin(1) = π/2 (limited-precision input — asin rejects unlimited precision)
-    let (re, im) = c(1, 0).asin().into_parts();
+    let (re, im) = cbig!(1, 0).asin().into_parts();
     let half_pi = F::from_parts(15707963267948966i64.into(), -16)
         .with_precision(60)
         .value();
@@ -278,7 +277,7 @@ fn asin_one_is_half_pi() {
 #[test]
 fn acos_zero_is_half_pi() {
     // limited-precision input (acos rejects unlimited precision)
-    let (re, _im) = c(0, 0).acos().into_parts();
+    let (re, _im) = cbig!(0, 0).acos().into_parts();
     let half_pi = F::from_parts(15707963267948966i64.into(), -16)
         .with_precision(60)
         .value();
@@ -290,7 +289,7 @@ fn acos_zero_is_half_pi() {
 #[test]
 fn atan_one_is_quarter_pi() {
     // atan(1) = π/4 (limited-precision input — atan rejects unlimited precision)
-    let (re, _im) = c(1, 0).atan().into_parts();
+    let (re, _im) = cbig!(1, 0).atan().into_parts();
     let quarter_pi = F::from_parts(7853981633974483i64.into(), -16)
         .with_precision(60)
         .value();
@@ -302,7 +301,7 @@ fn atan_one_is_quarter_pi() {
 #[test]
 fn sin_asin_roundtrip() {
     // asin(sin z) ≈ z for a small z (within the principal range)
-    let z = c(1, 1);
+    let z = cbig!(1, 1);
     let r = z.sin().asin();
     assert!(r == z);
 }

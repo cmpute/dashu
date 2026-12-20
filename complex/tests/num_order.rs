@@ -9,8 +9,8 @@ type C = CBig<mode::HalfAway, 10>;
 
 #[test]
 fn num_ord_agrees_with_ord() {
-    let a = C::from_parts(1.into(), 9.into());
-    let b = C::from_parts(2.into(), 0.into());
+    let a = cbig!(1, 9);
+    let b = cbig!(2, 0);
     assert_eq!(a.num_cmp(&b), a.cmp(&b));
     assert!(a.num_lt(&b));
 
@@ -30,8 +30,8 @@ fn num_hash_consistent_with_eq() {
         v.num_hash(&mut h);
         std::hash::Hasher::finish(&h)
     }
-    let a = C::from_parts(3.into(), 4.into());
-    let b = C::from_parts(3.into(), 4.into());
+    let a = cbig!(3, 4);
+    let b = cbig!(3, 4);
     assert_eq!(hash_of(&a), hash_of(&b));
 
     // +0 and -0 compare equal, so they must hash equal as well

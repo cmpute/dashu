@@ -5,7 +5,6 @@ use dashu_base::{Abs, AbsOrd, Sign};
 use dashu_cmplx::{CBig, Context, FBig, FpError, Repr};
 use dashu_float::round::mode;
 use dashu_int::IBig;
-use helpers::c;
 
 type C = CBig<mode::HalfAway, 10>;
 type F = FBig<mode::HalfAway, 10>;
@@ -20,7 +19,7 @@ fn exp_one_is_e() {
     // exp(1+0i) = e ≈ 2.71828…; check 2 < e < 3 via the real part. Use a *limited*-precision
     // input — `exp` rejects unlimited precision (it would otherwise silently compute at the
     // fixed `EXP_GUARD`).
-    let e = c(1, 0).exp();
+    let e = cbig!(1, 0).exp();
     let (re, _im) = e.into_parts();
     assert!(re > F::from(2));
     assert!(re < F::from(3));
@@ -72,25 +71,25 @@ fn exp_huge_real_overflows() {
 
 #[test]
 fn powi_zero_is_one() {
-    assert!(c(3, 4).powi(0.into()) == C::ONE);
+    assert!(cbig!(3, 4).powi(0.into()) == C::ONE);
 }
 
 #[test]
 fn powi_one_is_self() {
-    let z = c(3, 4);
+    let z = cbig!(3, 4);
     assert!(z.powi(1.into()) == z);
 }
 
 #[test]
 fn powi_two_is_sqr() {
-    let z = c(1, 2);
+    let z = cbig!(1, 2);
     assert!(z.powi(2.into()) == z.sqr());
 }
 
 #[test]
 fn powi_negative_is_inv() {
     // z^(-1) = inv(z); z · z^(-1) = 1
-    let z = c(3, 4);
+    let z = cbig!(3, 4);
     let r = z.powi((-1).into());
     let one = &z * &r;
     assert!(one == C::ONE);
@@ -99,13 +98,13 @@ fn powi_negative_is_inv() {
 #[test]
 fn powf_zero_exponent_is_one() {
     // powf(z, 0) = 1, including powf(0, 0)
-    assert!(c(3, 4).powf(&C::ZERO) == C::ONE);
+    assert!(cbig!(3, 4).powf(&C::ZERO) == C::ONE);
     assert!(C::ZERO.powf(&C::ZERO) == C::ONE);
 }
 
 #[test]
 fn powf_one_exponent_is_self() {
-    let z = c(2, 1);
+    let z = cbig!(2, 1);
     assert!(z.powf(&C::ONE) == z);
 }
 

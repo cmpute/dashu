@@ -11,6 +11,8 @@
   `tests/helpers.rs`, and copy-pasted multi-precision self-oracle sweeps were removed
   (correctness remains owned by the fuzz differentials plus fixed/directed anchors).
   Added explicit `num_order`, `num_complex`, and `zeroize` feature-gated test targets.
+  Added the test-local `cbig!` literal helper macro (a subset of `dashu-macros::cbig!`
+  syntax) and used it for fixed complex test constants.
 
 ### Fix
 - The rkyv integration test now keeps both version-specific tests in one cfg-gated file

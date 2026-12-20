@@ -5,7 +5,7 @@ use dashu_base::Sign;
 use dashu_cmplx::{CBig, FBig};
 use dashu_float::round::mode;
 use dashu_float::Repr;
-use helpers::{c, within_ulps};
+use helpers::within_ulps;
 
 type C = CBig<mode::HalfAway, 10>;
 type F = FBig<mode::HalfAway, 10>;
@@ -14,13 +14,13 @@ type F = FBig<mode::HalfAway, 10>;
 fn ln_one_is_zero() {
     // Use a *limited*-precision input — `log` rejects unlimited precision (it would otherwise
     // silently compute at the fixed `LOG_GUARD`).
-    assert!(c(1, 0).ln() == C::ZERO);
+    assert!(cbig!(1, 0).ln() == C::ZERO);
 }
 
 #[test]
 fn ln_exp_roundtrip() {
     // ln(exp z) ≈ z (the imaginary 1 sits inside ]-π, π], so no 2πi wrap)
-    let z = c(1, 1);
+    let z = cbig!(1, 1);
     let l = z.exp().ln();
     let (zr, zi) = z.into_parts();
     let (lr, li) = l.into_parts();

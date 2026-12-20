@@ -5,7 +5,6 @@ use dashu_base::Sign::{Negative, Positive};
 use dashu_cmplx::{CBig, FBig};
 use dashu_float::round::mode;
 use dashu_float::Repr;
-use helpers::c;
 
 type C = CBig<mode::HalfAway, 10>;
 type F = FBig<mode::HalfAway, 10>;
@@ -13,7 +12,7 @@ type F = FBig<mode::HalfAway, 10>;
 #[test]
 fn sqr_basic() {
     // (3+4i)² = -7+24i
-    let z = c(3, 4);
+    let z = cbig!(3, 4);
     let s = z.sqr();
     assert_eq!(s.re().significand(), &(-7i32).into());
     assert_eq!(s.im().significand(), &24.into());
@@ -22,28 +21,28 @@ fn sqr_basic() {
 #[test]
 fn mul_basic() {
     // (1+2i)(3+4i) = -5+10i  (compare full values: 10 normalizes to 1·10¹ in base 10)
-    let z = c(1, 2);
-    let w = c(3, 4);
+    let z = cbig!(1, 2);
+    let w = cbig!(3, 4);
     let p = &z * &w;
-    assert!(p == c(-5, 10));
+    assert!(p == cbig!(-5, 10));
 }
 
 #[test]
 fn mul_assign_val_and_ref() {
-    let z = c(1, 2);
-    let w = c(3, 4);
+    let z = cbig!(1, 2);
+    let w = cbig!(3, 4);
     // (1+2i)(3+4i) = -5+10i
     let mut acc = z.clone();
     acc *= w.clone();
-    assert!(acc == c(-5, 10));
+    assert!(acc == cbig!(-5, 10));
     let mut acc = z.clone();
     acc *= &w;
-    assert!(acc == c(-5, 10));
+    assert!(acc == cbig!(-5, 10));
 }
 
 #[test]
 fn mul_by_one_is_identity() {
-    let z = c(3, 4);
+    let z = cbig!(3, 4);
     let p = &z * &CBig::ONE;
     assert!(p == z);
 }
@@ -51,7 +50,7 @@ fn mul_by_one_is_identity() {
 #[test]
 fn mul_by_conj_is_norm() {
     // z·conj(z) = norm(z), purely real
-    let z = c(3, 4);
+    let z = cbig!(3, 4);
     let p = &z * &z.conj();
     assert!(p.im().is_pos_zero() || p.im().is_neg_zero());
     assert_eq!(p.re().significand(), &25.into());
@@ -59,7 +58,7 @@ fn mul_by_conj_is_norm() {
 
 #[test]
 fn scalar_mul_by_real() {
-    let z = c(3, 4);
+    let z = cbig!(3, 4);
     let s = FBig::<mode::HalfAway, 10>::from(2);
     let p = &z * &s;
     assert_eq!(p.re().significand(), &6.into());
@@ -80,15 +79,15 @@ fn mul_at_unlimited_is_exact() {
 #[test]
 fn fma_basic() {
     // (1+2i)(3+4i) = -5+10i
-    let z1 = c(1, 2);
-    let z2 = c(3, 4);
-    let z3 = c(5, 6);
+    let z1 = cbig!(1, 2);
+    let z2 = cbig!(3, 4);
+    let z3 = cbig!(5, 6);
     // + z3: (-5+10i) + (5+6i) = 0 + 16i
     let r = z1.fma(&z2, &z3, Positive);
-    assert!(r == c(0, 16));
+    assert!(r == cbig!(0, 16));
     // − z3: (-5+10i) − (5+6i) = -10 + 4i
     let r = z1.fma(&z2, &z3, Negative);
-    assert!(r == c(-10, 4));
+    assert!(r == cbig!(-10, 4));
 }
 
 #[test]

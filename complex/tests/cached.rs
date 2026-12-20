@@ -50,7 +50,7 @@ fn constructors_and_accessors() {
 
     // Default = 0+0i; From<CBig> / into_cbig round-trip; from_parts attaches a fresh cache.
     assert!(CC::default().is_zero());
-    let plain = c(3, 4);
+    let plain = cbig!(3, 4);
     assert_eq!(CC::from(plain.clone()).into_cbig(), plain);
     let fp = CC::from_parts(F::from(3), F::from(4));
     assert_eq!(fp.as_cbig().re().significand(), &3.into());
@@ -84,7 +84,7 @@ fn fromstr_matches_cbig() {
 
 #[test]
 fn ordering_matches_cbig() {
-    let (a, b) = (c(1, 9), c(2, 0));
+    let (a, b) = (cbig!(1, 9), cbig!(2, 0));
     let (ca, cb) = (cached(1, 9, &handle()), cached(2, 0, &handle()));
     assert_eq!(ca.cmp(&cb), a.cmp(&b));
     assert_eq!(ca.partial_cmp(&cb), a.partial_cmp(&b));
@@ -105,12 +105,12 @@ fn conversions_match_cbig() {
 
     // TryFrom<CachedCBig> for ints / FBig delegates to the inner CBig.
     let ccval = cached(9, 0, &handle());
-    let cval = c(9, 0);
+    let cval = cbig!(9, 0);
     assert_eq!(IBig::try_from(ccval.clone()).ok(), IBig::try_from(cval.clone()).ok());
     assert_eq!(i32::try_from(ccval.clone()).ok(), i32::try_from(cval.clone()).ok());
     assert_eq!(F::try_from(ccval).ok(), F::try_from(cval).ok());
     // nonzero imaginary → LossOfPrecision on both.
-    assert_eq!(F::try_from(cached(9, 1, &handle())).err(), F::try_from(c(9, 1)).err());
+    assert_eq!(F::try_from(cached(9, 1, &handle())).err(), F::try_from(cbig!(9, 1)).err());
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn into_parts_shares_cache() {
     assert!(re.cache().total_terms() > 0);
     assert!(im.cache().total_terms() > 0);
     // and the parts' values match CBig::into_parts
-    let (cre, cim) = c(2, 3).into_parts();
+    let (cre, cim) = cbig!(2, 3).into_parts();
     assert_eq!(re.as_fbig(), &cre);
     assert_eq!(im.as_fbig(), &cim);
 }
@@ -162,7 +162,7 @@ fn cache_clear_zeros_and_recomputes() {
 
 #[test]
 fn arithmetic_matches_cbig() {
-    let (a, b) = (c(2, 1), c(3, 4));
+    let (a, b) = (cbig!(2, 1), cbig!(3, 4));
     let (ca, cb) = (cc(2, 1), cc(3, 4));
     eq(ca.clone() + cb.clone(), &(&a + &b));
     eq(ca.clone() - cb.clone(), &(&a - &b));
@@ -182,7 +182,7 @@ fn arithmetic_matches_cbig() {
 
 #[test]
 fn neg_inverse_matches_cbig() {
-    let (a, ca) = (c(2, 1), cc(2, 1));
+    let (a, ca) = (cbig!(2, 1), cc(2, 1));
     eq(-ca.clone(), &(-&a));
     eq(Inverse::inv(ca.clone()), &Inverse::inv(&a));
 }
@@ -206,7 +206,7 @@ fn sum_product_matches_cbig() {
 
 #[test]
 fn transcendentals_match_cbig() {
-    let (a, ca) = (c(2, 1), cc(2, 1));
+    let (a, ca) = (cbig!(2, 1), cc(2, 1));
     // cache-threading transcendentals
     eq(ca.clone().ln(), &a.clone().ln());
     eq(ca.clone().exp(), &a.clone().exp());

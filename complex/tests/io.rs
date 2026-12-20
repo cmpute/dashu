@@ -5,7 +5,6 @@ use dashu_base::ParseError;
 use dashu_cmplx::CBig;
 use dashu_float::round::mode;
 use dashu_float::FBig;
-use helpers::c;
 
 type C = CBig<mode::HalfAway, 10>;
 
@@ -13,16 +12,16 @@ type C = CBig<mode::HalfAway, 10>;
 
 #[test]
 fn display_algebraic() {
-    assert_eq!(format!("{}", c(0, 0)), "0");
-    assert_eq!(format!("{}", c(5, 0)), "5");
-    assert_eq!(format!("{}", c(0, 1)), "i");
-    assert_eq!(format!("{}", c(0, -1)), "-i");
-    assert_eq!(format!("{}", c(0, 4)), "4i");
-    assert_eq!(format!("{}", c(0, -4)), "-4i");
-    assert_eq!(format!("{}", c(1, 2)), "1+2i");
-    assert_eq!(format!("{}", c(-3, -4)), "-3-4i");
-    assert_eq!(format!("{}", c(1, 1)), "1+i");
-    assert_eq!(format!("{}", c(2, -1)), "2-i");
+    assert_eq!(format!("{}", cbig!(0, 0)), "0");
+    assert_eq!(format!("{}", cbig!(5, 0)), "5");
+    assert_eq!(format!("{}", cbig!(0, 1)), "i");
+    assert_eq!(format!("{}", cbig!(0, -1)), "-i");
+    assert_eq!(format!("{}", cbig!(0, 4)), "4i");
+    assert_eq!(format!("{}", cbig!(0, -4)), "-4i");
+    assert_eq!(format!("{}", cbig!(1, 2)), "1+2i");
+    assert_eq!(format!("{}", cbig!(-3, -4)), "-3-4i");
+    assert_eq!(format!("{}", cbig!(1, 1)), "1+i");
+    assert_eq!(format!("{}", cbig!(2, -1)), "2-i");
 }
 
 #[test]
