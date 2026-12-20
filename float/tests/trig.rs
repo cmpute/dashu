@@ -164,6 +164,7 @@ fn plus_minus_one<R: Round, const B: Word>(v: &FBig<R, B>) -> IBig {
 /// Re-round a high-precision `HalfEven` oracle to precision `p` under the mode under test.
 /// The +60 guard bits put the oracle far from any rounding boundary, so the re-round is
 /// the correctly rounded value for the fixed inputs used here.
+#[cfg(target_pointer_width = "64")]
 fn reround<R: Round, const B: Word>(hi: &FBig<mode::HalfEven, B>, p: usize) -> FBig<R, B> {
     let ctx = Context::<R>::new(p);
     // Adding +0 rounds the operand on the public path to the target context.

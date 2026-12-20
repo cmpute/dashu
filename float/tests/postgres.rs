@@ -1,7 +1,7 @@
 // These tests are ignored by default and gated behind the test-only
 // `postgres-tests` feature; they run when a PostgreSQL server is available:
 //   cargo test -p dashu-float --features postgres-tests --test postgres -- --ignored
-// The dedicated CI `test-postgres` job runs them against a postgres:14 service.
+// The dedicated CI `test-postgres` job runs them against a postgres:15 service.
 // `POSTGRES_URL` overrides the default "postgres://postgres@localhost".
 //
 // To set up the test, make sure the password is removed from the testing database.
