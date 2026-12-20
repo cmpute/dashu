@@ -69,6 +69,7 @@ fn cbig_macro_forms() {
     assert_eq!(cbig!(i), cbig!(0, 1));
     assert_eq!(cbig!(-i), cbig!(0, -1));
     assert_eq!(cbig!(-3 - 4i), cbig!(-3, -4));
-    assert_eq!(cbig!(1.5e2 + 2e-3i), cbig!(150, 0.002));
+    assert_eq!(cbig!(1e2), cbig!(100));
+    assert_eq!(cbig!(1.5e2, 2e-3), cbig!(150, 0.002));
     assert_eq!(cbig!(200 - 300i), cbig!(200, -300));
 }

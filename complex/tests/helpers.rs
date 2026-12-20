@@ -88,68 +88,27 @@ pub fn c(re: i32, im: i32) -> CBig<HalfAway, 10> {
     CBig::from_parts(f(re), f(im))
 }
 
-fn parse_cbig_coeff(s: &str) -> FBig<HalfAway, 10> {
-    FBig::<HalfAway, 10>::from_str(s.trim())
-        .unwrap_or_else(|_| panic!("invalid complex literal coefficient: {s:?}"))
-}
-
-fn try_parse_cbig_imag(s: &str) -> Option<FBig<HalfAway, 10>> {
-    match s.trim() {
-        "" | "+" => Some(FBig::ONE),
-        "-" => Some(FBig::NEG_ONE),
-        other => FBig::<HalfAway, 10>::from_str(other).ok(),
-    }
-}
-
-fn normalize_cbig_precision(z: CBig<HalfAway, 10>) -> CBig<HalfAway, 10> {
+/// Parse a decimal complex literal in the subset of `dashu_macros::cbig!`
+/// syntax used by these tests: algebraic `a + bi` / `a - bi` / `bi` / `i`
+/// or pair form `a, b`. The result uses the complex test suite's standard
+/// `CBig<HalfAway, 10>` type at precision `P` (or the literal's own precision
+/// when larger); hex/binary/octal and `base N` forms are not supported.
+pub fn cbig_literal(src: &str) -> CBig<HalfAway, 10> {
+    // `stringify!` inserts spaces around operators; compact the literal first.
+    let src: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+    let parse = |s: &str| {
+        FBig::<HalfAway, 10>::from_str(s)
+            .unwrap_or_else(|_| panic!("invalid complex literal component: {s:?}"))
+    };
+    let z = if let Some((re, im)) = src.split_once(',') {
+        CBig::from_parts(parse(re), parse(im))
+    } else {
+        CBig::<HalfAway, 10>::from_str(&src)
+            .unwrap_or_else(|_| panic!("invalid complex literal: {src:?}"))
+    };
     let p = P.max(z.precision());
     let (re, im) = z.into_parts();
     CBig::from_parts(re.with_precision(p).value(), im.with_precision(p).value())
-}
-
-/// Parse a decimal complex literal in the subset of `dashu_macros::cbig!`
-/// syntax used by these tests: algebraic `a + bi` / `a - bi` / `bi` / `i`
-/// or pair form `a, b`. The resulting value uses the complex test suite's
-/// standard `CBig<HalfAway, 10>` type at precision `P` (or the literal's own
-/// precision when larger). Hex/binary/octal and `base N` forms are not
-/// supported by this test-local subset.
-pub fn cbig_literal(src: &str) -> CBig<HalfAway, 10> {
-    // `stringify!` inserts spaces around operators; strip them so the
-    // algebraic/pair grammar sees a compact literal.
-    let src: String = src.chars().filter(|c| !c.is_whitespace()).collect();
-    let src = src.as_str();
-    let z = if let Some((re_s, im_s)) = src.split_once(',') {
-        CBig::from_parts(parse_cbig_coeff(re_s), parse_cbig_coeff(im_s))
-    } else if !src.contains('i') {
-        CBig::from(parse_cbig_coeff(src))
-    } else {
-        if src.bytes().filter(|&b| b == b'i').count() != 1 || !src.ends_with('i') {
-            panic!("invalid complex literal: {src:?}");
-        }
-        let prefix = &src[..src.len() - 1];
-        let mut parsed = None;
-        for (pos, _) in prefix.rmatch_indices(['+', '-']) {
-            if pos == 0 {
-                continue;
-            }
-            let (re_s, im_s) = prefix.split_at(pos);
-            if let (Ok(re), Some(im)) =
-                (FBig::<HalfAway, 10>::from_str(re_s.trim()), try_parse_cbig_imag(im_s))
-            {
-                parsed = Some(CBig::from_parts(re, im));
-                break;
-            }
-        }
-        match parsed {
-            Some(z) => z,
-            None => {
-                let im = try_parse_cbig_imag(prefix)
-                    .unwrap_or_else(|| panic!("invalid complex literal: {src:?}"));
-                CBig::from_parts(FBig::<HalfAway, 10>::ZERO, im)
-            }
-        }
-    };
-    normalize_cbig_precision(z)
 }
 
 /// Test-local literal macro mirroring the syntax (a subset) of
