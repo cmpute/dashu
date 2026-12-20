@@ -1,4 +1,4 @@
-//! Transcendental identity property tests for sqrt / log / sin / cos.
+//! Transcendental identity property tests for sqrt / log / trig / hyperbolic.
 //!
 //! Correctness and rounding of the transcendental families are owned by
 //! `fuzz/tests/cmplx_transcendental.rs` (directed bit-exact vs MPC, and
@@ -8,7 +8,7 @@
 
 mod helpers;
 use dashu_base::AbsOrd;
-use dashu_cmplx::FBig;
+use dashu_cmplx::{CBig, FBig};
 use dashu_float::round::mode::HalfEven;
 use helpers::{cbig_strategy, small_strategy, within_ulps, P};
 use proptest::prelude::*;
@@ -55,5 +55,57 @@ proptest! {
         let tol = one.ulp() * F::from(16u32);
         prop_assert!(im.abs_cmp(&tol).is_le());
         prop_assert!((re.clone() - F::ONE).abs_cmp(&tol).is_le());
+    }
+}
+
+/// A complex value in a modest base-2 magnitude range at one of the required
+/// precision settings (20/50/100/500 bits), for the rotation identities.
+fn rotation_strategy() -> impl Strategy<Value = CBig<HalfEven, 2>> {
+    const PRECISIONS: [usize; 4] = [20, 50, 100, 500];
+    prop::sample::select(&PRECISIONS[..]).prop_flat_map(|p| {
+        (
+            (-(1i64 << 20)..=(1i64 << 20), -22isize..=-18),
+            (-(1i64 << 20)..=(1i64 << 20), -22isize..=-18),
+        )
+            .prop_map(move |((re_sig, re_exp), (im_sig, im_exp))| {
+                let re = FBig::<HalfEven, 2>::from_parts(re_sig.into(), re_exp)
+                    .with_precision(p)
+                    .value();
+                let im = FBig::<HalfEven, 2>::from_parts(im_sig.into(), im_exp)
+                    .with_precision(p)
+                    .value();
+                CBig::from_parts(re, im)
+            })
+    })
+}
+
+const BASE_CASES_HYPER: u32 = 256;
+
+proptest! {
+    #![proptest_config(helpers::proptest_config(BASE_CASES_HYPER))]
+    #[test]
+    fn hyper_matches_trig_via_rotation(z in rotation_strategy()) {
+        let iz = z.mul_i(false);
+        // sinh(i·z) = i·sin(z)
+        let (lr, li) = iz.sinh().into_parts();
+        let (rr, ri) = z.sin().mul_i(false).into_parts();
+        prop_assert!(
+            within_ulps(&lr, &rr, 32) && within_ulps(&li, &ri, 32),
+            "sinh(i·z) z={z:?}"
+        );
+        // cosh(i·z) = cos(z)
+        let (lr, li) = iz.cosh().into_parts();
+        let (rr, ri) = z.cos().into_parts();
+        prop_assert!(
+            within_ulps(&lr, &rr, 32) && within_ulps(&li, &ri, 32),
+            "cosh(i·z) z={z:?}"
+        );
+        // tanh(i·z) = i·tan(z)
+        let (lr, li) = iz.tanh().into_parts();
+        let (rr, ri) = z.tan().mul_i(false).into_parts();
+        prop_assert!(
+            within_ulps(&lr, &rr, 32) && within_ulps(&li, &ri, 32),
+            "tanh(i·z) z={z:?}"
+        );
     }
 }
