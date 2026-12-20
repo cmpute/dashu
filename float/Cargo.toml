@@ -110,6 +110,10 @@ name = "num_order"
 required-features = ["num-order", "dashu-int/num-order"]
 
 [[test]]
+name = "zeroize"
+required-features = ["zeroize"]
+
+[[test]]
 name = "postgres"
 required-features = ["postgres-tests"]
 

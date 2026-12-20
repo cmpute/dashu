@@ -14,6 +14,8 @@
   the `rkyv_v08` tests moved into the single cfg-gated `tests/rkyv.rs`. Fixed decimal/binary
   fixtures use the `dbig!`/`fbig!` helper macros where their subset syntax can express them, and
   the inline `ball`/`mag` test modules were trimmed and split below the size cap.
+- Added the feature-gated `tests/zeroize.rs` target covering `Zeroize` for `Repr`, `Context`,
+  and `FBig`.
 - A result no longer gets unlimited precision because of its value. An exact zero or one from a
   transcendental function (`ln(1)`, `log2(1)`, `log10(1)`, `ln_1p(±0)`, `exp(±0)`, `exp_m1(±0)`,
   `powi(x, 0)`, `powf(x, 0)`, `powf(1, y)`, `powf(±0, y)`, `exp_m1(-∞)`) has the precision of
