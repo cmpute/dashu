@@ -32,6 +32,8 @@ num-integer = ["num-integer_v01"]
 # `num-traits_v02`, so the latter must be enabled alongside
 num-integer_v01 = ["dep:num-integer_v01", "num-traits_v02"]
 rkyv = ["rkyv_v08"]
+rkyv_v07 = ["dep:rkyv_v07"]
+rkyv_v08 = ["dep:rkyv_v08"]
 # SIMD-accelerated FMA-NTT multiplication backend (requires Rust >= 1.90,
 # 64-bit words, and a target with a fused f64 multiply-add)
 fma-ntt = ["dep:wide", "dep:libm"]

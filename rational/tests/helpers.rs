@@ -145,27 +145,27 @@ macro_rules! ibig {
 #[macro_export]
 macro_rules! rbig {
     ($val:tt) => {
-        ::dashu_ratio::RBig::from_parts(ibig!($val), ::dashu_int::UBig::ONE)
+        ::dashu_ratio::RBig::from_parts($crate::ibig!($val), ::dashu_int::UBig::ONE)
     };
     (-$val:tt) => {
-        ::dashu_ratio::RBig::from_parts(ibig!(-$val), ::dashu_int::UBig::ONE)
+        ::dashu_ratio::RBig::from_parts($crate::ibig!(-$val), ::dashu_int::UBig::ONE)
     };
     ($num:tt / $den:tt) => {
-        ::dashu_ratio::RBig::from_parts(ibig!($num), ubig!($den))
+        ::dashu_ratio::RBig::from_parts($crate::ibig!($num), $crate::ubig!($den))
     };
     (-$num:tt / $den:tt) => {
-        ::dashu_ratio::RBig::from_parts(ibig!(-$num), ubig!($den))
+        ::dashu_ratio::RBig::from_parts($crate::ibig!(-$num), $crate::ubig!($den))
     };
     (~$val:tt) => {
-        ::dashu_ratio::Relaxed::from_parts(ibig!($val), ::dashu_int::UBig::ONE)
+        ::dashu_ratio::Relaxed::from_parts($crate::ibig!($val), ::dashu_int::UBig::ONE)
     };
     (~-$val:tt) => {
-        ::dashu_ratio::Relaxed::from_parts(ibig!(-$val), ::dashu_int::UBig::ONE)
+        ::dashu_ratio::Relaxed::from_parts($crate::ibig!(-$val), ::dashu_int::UBig::ONE)
     };
     (~$num:tt / $den:tt) => {
-        ::dashu_ratio::Relaxed::from_parts(ibig!($num), ubig!($den))
+        ::dashu_ratio::Relaxed::from_parts($crate::ibig!($num), $crate::ubig!($den))
     };
     (~-$num:tt / $den:tt) => {
-        ::dashu_ratio::Relaxed::from_parts(ibig!(-$num), ubig!($den))
+        ::dashu_ratio::Relaxed::from_parts($crate::ibig!(-$num), $crate::ubig!($den))
     };
 }

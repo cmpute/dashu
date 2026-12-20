@@ -327,6 +327,7 @@ enum SquareRoute {
 
 /// Route selection for a square of `len` words with the transform tier
 /// allowed or barred; shared by [`square_dispatch`] and its engagement tests.
+#[inline]
 fn square_route(len: usize, allow_fft: bool) -> SquareRoute {
     if len <= threshold::simple() {
         SquareRoute::Simple

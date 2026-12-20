@@ -20,6 +20,7 @@ jobs:
   test:
     name: Test
     strategy:
+      fail-fast: false
       matrix:
         bits: [16, 32, 64]
     runs-on: ubuntu-latest
@@ -51,7 +52,7 @@ jobs:
           POSTGRES_HOST_AUTH_METHOD: 'trust'
         ports:
           - 5432:5432
-        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+        options: --health-cmd "pg_isready -h 127.0.0.1 -p 5432" --health-interval 10s --health-timeout 5s --health-retries 5
     env:
       RUST_BACKTRACE: 1
       RUSTFLAGS: -D warnings
@@ -78,14 +79,14 @@ jobs:
           toolchain: stable
       - run: |
           for pkg in dashu-float dashu-ratio dashu-cmplx; do
-            cargo check --profile release-fast -p "$pkg" --features rkyv --test rkyv
-            cargo test  --profile release-fast -p "$pkg" --features rkyv --test rkyv
-            cargo test  --profile release-fast -p "$pkg" --features rkyv_v07 --test rkyv
-            cargo test  --profile release-fast -p "$pkg" --features rkyv_v08 --test rkyv
-            cargo test  --profile release-fast -p "$pkg" --no-default-features --features rkyv_v08 --test rkyv
+            cargo test --profile release-fast -p "$pkg" --features rkyv --test rkyv
+            cargo test --profile release-fast -p "$pkg" --features rkyv_v07 --test rkyv
+            cargo test --profile release-fast -p "$pkg" --features rkyv_v08 --test rkyv
+            cargo test --profile release-fast -p "$pkg" --no-default-features --features rkyv_v08 --test rkyv
           done
           cargo test --profile release-fast -p dashu-int --features rkyv --test rkyv
           cargo test --profile release-fast -p dashu-int --features rkyv_v07 --test rkyv
+          cargo test --profile release-fast -p dashu-int --no-default-features --features rkyv_v08 --test rkyv
           cargo test --profile release-fast -p dashu-int --all-features --test rkyv
 
   test-x86_64-fma:

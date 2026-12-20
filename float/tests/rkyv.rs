@@ -105,6 +105,10 @@ mod v08 {
             F::from(-1i8).with_precision(10).value(),
             (F::from(3u8) << 100).with_precision(20).value(),
             F::try_from(1.5f64).unwrap().with_precision(30).value(),
+            F::try_from(-123.456e-50f64)
+                .unwrap()
+                .with_precision(64)
+                .value(),
         ];
         for v in &values {
             let bytes = to_bytes::<rkyv_v08::rancor::Error>(v).unwrap();
@@ -135,6 +139,12 @@ mod v08 {
                 .value()
                 .repr()
                 .clone(),
+            F::try_from(-123.456e-50f64)
+                .unwrap()
+                .with_precision(64)
+                .value()
+                .repr()
+                .clone(),
         ];
         for r in &values {
             let bytes = to_bytes::<rkyv_v08::rancor::Error>(r).unwrap();
@@ -154,6 +164,7 @@ mod v08 {
         let values = [
             DBig::from(0u8).with_precision(10).value(),
             DBig::from(1u8).with_precision(10).value(),
+            DBig::from(-1i8).with_precision(10).value(),
             ("3.14159".parse::<DBig>().unwrap())
                 .with_precision(30)
                 .value(),
@@ -166,6 +177,7 @@ mod v08 {
             let v2 =
                 unsafe { from_bytes_unchecked::<DBig, rkyv_v08::rancor::Error>(&bytes) }.unwrap();
             assert_eq!(v2, *v, "DBig round-trip failed for {v}");
+            assert_eq!(v2.precision(), v.precision(), "DBig precision round-trip failed");
         }
     }
 }

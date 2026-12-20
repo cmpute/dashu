@@ -21,7 +21,8 @@ import sys
 fma_only = '--fma-only' in sys.argv
 
 if not fma_only:
-    # Strip criterion from dev-dependencies and postgres from float's dev-deps.
+    # Strip criterion dev-dependencies and the optional postgres/diesel
+    # integration dependencies.
     for manifest in ['base/Cargo.toml', 'integer/Cargo.toml', 'rational/Cargo.toml']:
         text = open(manifest).read()
         text = re.sub(r'\n*criterion = \{.*\n', '\n', text)
@@ -29,7 +30,9 @@ if not fma_only:
 
     text = open('float/Cargo.toml').read()
     text = re.sub(r'\n*criterion = \{.*\n', '\n', text)
-    text = re.sub(r'\n*postgres = \{.*\n', '\n', text)
+    text = re.sub(
+        r'\n*(?:# test-only external-service client; keep out of default builds\n)?postgres = \{.*\n',
+        '\n', text)
     open('float/Cargo.toml', 'w').write(text)
 
     # Strip the postgres/diesel feature flags + optional deps from

@@ -1102,6 +1102,7 @@ enum MulRoute {
 
 /// Route selection for `a >= b` with the transform tier allowed or barred;
 /// shared by [`dispatch`] and the dispatch-engagement tests.
+#[inline]
 fn dispatch_route(a_len: usize, b_len: usize, allow_fft: bool) -> MulRoute {
     debug_assert!(a_len >= b_len);
     #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
@@ -1214,6 +1215,7 @@ fn add_signed_mul_same_len_dispatch(
 
 /// Route selection for an equal-length product, mirroring the ladder order
 /// of [`add_signed_mul_same_len_dispatch`].
+#[inline]
 fn same_len_route(n: usize, allow_fft: bool) -> MulRoute {
     if n <= threshold::simple() {
         MulRoute::Simple

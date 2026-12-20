@@ -343,6 +343,10 @@ fn test_string_roundtrip() {
         fbig!(0x12345p - 67),
         fbig!(-0x123456789abcdef0123p45),
         FBin::try_from(f32::MAX).unwrap(),
+        FBin::try_from(f32::MIN).unwrap(),
+        FBin::try_from(f32::EPSILON).unwrap(),
+        FBin::try_from(f64::MAX).unwrap(),
+        FBin::try_from(f64::MIN).unwrap(),
         FBin::try_from(f64::EPSILON).unwrap(),
     ];
     for case in fbig_cases {
