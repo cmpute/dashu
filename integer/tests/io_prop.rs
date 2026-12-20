@@ -85,7 +85,7 @@ proptest! {
     }
 }
 
-const BASE_CASES_LARGE: u32 = 4;
+const BASE_CASES_LARGE: u32 = 16;
 
 proptest! {
     // The sizes whose powers from the reciprocal floor up take part: 4100

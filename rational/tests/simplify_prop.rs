@@ -33,7 +33,7 @@ fn finite_f32() -> impl Strategy<Value = f32> {
         .prop_filter("finite float", |f| f.is_finite())
 }
 
-// Provisional base; calibrated in X-16 (see cross-cutting/proptest-and-config.md).
+// Calibrated for the default per-PR run; adjust all blocks together with DASHU_PROPTEST_SCALE.
 const BASE_CASES: u32 = 4096;
 
 proptest! {

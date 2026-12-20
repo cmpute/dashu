@@ -49,8 +49,8 @@ fn test_log2_bounds() {
     assert_eq!(0i8.log2_bounds(), (f32::NEG_INFINITY, f32::NEG_INFINITY));
     assert_eq!(0f32.log2_bounds(), (f32::NEG_INFINITY, f32::NEG_INFINITY));
 
-    // small tests (representatives of the original 1..1000 sweep)
-    for i in [1u16, 2, 3, 4, 7, 15, 16, 17, 255, 256, 257, 999] {
+    // small tests
+    for i in 1..1000u16 {
         let (lb, ub) = i.log2_bounds();
         assert!(2f64.powf(lb as f64) <= i as f64);
         assert!(2f64.powf(ub as f64) >= i as f64);
@@ -65,9 +65,8 @@ fn test_log2_bounds() {
         assert!(2f64.powf(ub as f64) >= i as f64);
     }
 
-    // large tests (representatives of the original 0x4000..0x400000 step 0x1001 sweep)
-    for k in [0u32, 1, 2, 0x100, 1019] {
-        let i = 0x4000u32 + k * 0x1001;
+    // large tests
+    for i in (0x4000..0x400000u32).step_by(0x1001) {
         let (lb, ub) = i.log2_bounds();
         assert!(2f64.powf(lb as f64) <= i as f64);
         assert!(2f64.powf(ub as f64) >= i as f64);

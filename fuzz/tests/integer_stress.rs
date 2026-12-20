@@ -98,6 +98,7 @@ fn test_mul_beyond_largest_transform() {
     use dashu::integer::{UBig, Word};
 
     if Word::BITS != 32 || usize::BITS != 64 {
+        eprintln!("skipping test_mul_beyond_largest_transform: requires 32-bit words and a 64-bit host");
         return;
     }
     let bits = 32usize << 25;

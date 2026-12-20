@@ -796,9 +796,25 @@ mod tests {
                 );
             }
         }
-        assert_one_bit_tight::<2>();
-        assert_one_bit_tight::<10>();
-        assert_one_bit_tight::<36>();
+        macro_rules! check_base {
+            ($base:expr) => {{
+                const BASE: Word = $base as Word;
+                // a base that does not fit this target's `Word` truncates into a different
+                // value (e.g. `1u64 << 40` under 16-bit limbs) — nothing to test there
+                if u64::from(BASE) == $base {
+                    assert_one_bit_tight::<BASE>();
+                }
+            }};
+        }
+        check_base!(3);
+        check_base!(5);
+        check_base!(7);
+        check_base!(10);
+        check_base!(12);
+        check_base!(36);
+        check_base!(100);
+        check_base!(1u64 << 20);
+        check_base!((1u64 << 40) + 1);
     }
 
     // The bound side flips with the exponent sign; the oracle is a wider walk of the same shape
@@ -823,7 +839,7 @@ mod tests {
             let den = 1i128 << (fb + 10);
             num.div_euclid(den) + (num.rem_euclid(den) != 0) as i128
         };
-        for j in [1isize, 2, 64, 4096] {
+        for j in 1..=4096isize {
             let e = (-(1i128 << fb) - j as i128).max(isize::MIN as i128 + 1) as isize;
             let got = Mag::from_base_pow::<BASE>(e).exp - 1;
             assert!(got >= lo_ceil(e as i128), "base {BASE} e {e}: exponent {got} undershoots");
@@ -832,9 +848,16 @@ mod tests {
 
     #[test]
     fn generic_base_pow_sound_for_huge_negative_exponents() {
-        assert_sound_huge_negative::<36>();
-        assert_sound_huge_negative::<100>();
-        assert_sound_huge_negative::<1000>();
+        macro_rules! check_base {
+            ($base:expr) => {{
+                const BASE: Word = $base as Word;
+                if u64::from(BASE) == $base {
+                    assert_sound_huge_negative::<BASE>();
+                }
+            }};
+        }
+        check_base!(100);
+        check_base!(1000);
     }
 
     #[test]

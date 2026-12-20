@@ -7,7 +7,7 @@ mod helpers;
 use core::str::FromStr;
 use dashu_base::{AbsOrd, Approximation, Sign};
 use dashu_cmplx::{CBig, Context, FBig, FpError};
-use dashu_float::round::{mode, Rounding};
+use dashu_float::round::{mode, ErrorBounds, Rounding};
 use dashu_float::Context as FloatCtxt;
 use dashu_float::Repr;
 use dashu_int::{IBig, UBig};
@@ -599,4 +599,91 @@ fn tan_unlimited_precision_panics_even_on_the_saturated_path() {
     let ctx = Context::<mode::HalfEven>::new(0);
     let z = CBig::new(Repr::<2>::zero(), Repr::<2>::new(IBig::from(100000), 0), ctx);
     let _result = ctx.tan::<2>(&z, None);
+}
+
+/// The ×π family under directed modes: the p-digit result must match the `p + 60` HalfEven
+/// evaluation re-rounded to `p` under the same mode, across the precision sweep and
+/// including a near-pole tangent. Fuzz covers the ×π family only in nearest mode with the
+/// documented tolerance (MPC has no `*_pi` entry points), so this is the directed gate.
+#[test]
+fn pi_family_directed_matches_oracle() {
+    type HC = CBig<mode::HalfEven, 10>;
+    type HF = FBig<mode::HalfEven, 10>;
+    // (re, im): a generic point, a quarter-integer real part, and a near-pole real part
+    // with a tiny imaginary part (the collapsed-denominator retry path under Down/Up)
+    let points = [("0.3", "0.2"), ("0.25", "-1.5"), ("0.5", "1e-8")];
+    for p in [16usize, 34, 50] {
+        for (re_s, im_s) in points {
+            // the input's p-digit rounding (shared across modes via the raw reprs)
+            let re_r = HF::from_str(re_s)
+                .unwrap()
+                .with_precision(p)
+                .value()
+                .repr()
+                .clone();
+            let im_r = HF::from_str(im_s)
+                .unwrap()
+                .with_precision(p)
+                .value()
+                .repr()
+                .clone();
+            let unlim = FloatCtxt::<mode::HalfEven>::new(0);
+            let z = HC::from_parts(
+                HF::from_repr(re_r.clone(), unlim),
+                HF::from_repr(im_r.clone(), unlim),
+            );
+            let hi = Context::<mode::HalfEven>::new(p + 60);
+            let sin_hi = hi.sin_pi(&z, None).unwrap().value();
+            let cos_hi = hi.cos_pi(&z, None).unwrap().value();
+            let tan_hi = hi.tan_pi(&z, None).unwrap().value();
+
+            // the directed evaluations need the input in their own rounding mode
+            let zd = CBig::<mode::Down, 10>::from_parts(
+                FBig::<mode::Down, 10>::from_repr(re_r.clone(), FloatCtxt::<mode::Down>::new(0)),
+                FBig::<mode::Down, 10>::from_repr(im_r.clone(), FloatCtxt::<mode::Down>::new(0)),
+            );
+            let down = Context::<mode::Down>::new(p);
+            for (name, got, oracle_hi) in [
+                ("sin_pi", down.sin_pi(&zd, None).unwrap().value(), &sin_hi),
+                ("cos_pi", down.cos_pi(&zd, None).unwrap().value(), &cos_hi),
+                ("tan_pi", down.tan_pi(&zd, None).unwrap().value(), &tan_hi),
+            ] {
+                check_directed(name, p, re_s, im_s, "Down", got, oracle_hi);
+            }
+
+            let zu = CBig::<mode::Up, 10>::from_parts(
+                FBig::<mode::Up, 10>::from_repr(re_r, FloatCtxt::<mode::Up>::new(0)),
+                FBig::<mode::Up, 10>::from_repr(im_r, FloatCtxt::<mode::Up>::new(0)),
+            );
+            let up = Context::<mode::Up>::new(p);
+            for (name, got, oracle_hi) in [
+                ("sin_pi", up.sin_pi(&zu, None).unwrap().value(), &sin_hi),
+                ("cos_pi", up.cos_pi(&zu, None).unwrap().value(), &cos_hi),
+                ("tan_pi", up.tan_pi(&zu, None).unwrap().value(), &tan_hi),
+            ] {
+                check_directed(name, p, re_s, im_s, "Up", got, oracle_hi);
+            }
+        }
+    }
+}
+
+/// Directed oracle check: `got` (computed at `p` under mode `M`) must equal the
+/// `p + 60` HalfEven evaluation with each part re-rounded to `p` under `M`.
+fn check_directed<M: ErrorBounds, const B: dashu_int::Word>(
+    name: &str,
+    p: usize,
+    re_s: &str,
+    im_s: &str,
+    tag: &str,
+    got: CBig<M, B>,
+    hi: &CBig<mode::HalfEven, B>,
+) {
+    let conv = |v: &FBig<mode::HalfEven, B>| {
+        FBig::<M, B>::from_repr(v.repr().clone(), FloatCtxt::<M>::new(0))
+            .with_precision(p)
+            .value()
+    };
+    let (hre, him) = hi.clone().into_parts();
+    let expect = CBig::<M, B>::from_parts(conv(&hre), conv(&him));
+    assert!(got == expect, "{name} p={p} re={re_s} im={im_s} {tag}");
 }

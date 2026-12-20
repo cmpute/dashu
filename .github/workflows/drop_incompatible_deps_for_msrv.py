@@ -5,13 +5,15 @@
 # `diesel-2.3.9` requires 1.86). They aren't core surface, so the
 # MSRV check drops them. Stable still exercises them via `--all-features`.
 #
-# Also removes `criterion` and `postgres` dev-deps, whose transitive
-# dependencies are incompatible with older Cargo's dependency resolver.
+# Also removes `criterion` dev-deps and the optional postgres/diesel
+# integration dependencies, whose transitive dependencies are incompatible
+# with older Cargo's dependency resolver.
 #
 # `--fma-only` strips just the `fma-ntt` feature and its `wide` dependency
 # (rust-version 1.90), for intermediate toolchain jobs (1.85) that are past
 # the 1.68 dependency rot but still below the FMA engine's requirement.
 
+import os
 import re
 import shutil
 import sys
@@ -109,5 +111,6 @@ if not fma_only:
         '', text)
     open('float/src/third_party/mod.rs', 'w').write(text)
 
-    shutil.rmtree('float/tests/postgres.rs', ignore_errors=True)
+    if os.path.exists('float/tests/postgres.rs'):
+        os.remove('float/tests/postgres.rs')
     shutil.rmtree('float/src/third_party/postgres', ignore_errors=True)

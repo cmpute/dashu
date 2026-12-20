@@ -8,7 +8,7 @@ mod helpers;
 use dashu_base::{CubicRoot, CubicRootRem, SquareRoot, SquareRootRem};
 use proptest::prelude::*;
 
-// Provisional count (the old inline loop count); calibrated in X-16.
+// Calibrated per-block case count (capped at 4096 by the shared config policy).
 const BASE_CASES: u32 = 4096;
 
 macro_rules! check_sqrt {

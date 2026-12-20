@@ -247,7 +247,7 @@ proptest! {
     #![proptest_config(helpers::proptest_config(BASE_CASES))]
 
     #[test]
-    fn fbig_arithmetic_binary_fuzz(
+    fn fbig_arithmetic_binary(
         a_sig in ibig_strategy(5), a_exp in -1500isize..1500,
         b_sig in ibig_strategy(5), b_exp in -1500isize..1500,
         precision in precision_strategy(),
@@ -258,7 +258,7 @@ proptest! {
     }
 
     #[test]
-    fn fbig_arithmetic_decimal_fuzz(
+    fn fbig_arithmetic_decimal(
         a_sig in ibig_strategy(5), a_exp in -1500isize..1500,
         b_sig in ibig_strategy(5), b_exp in -1500isize..1500,
         precision in precision_strategy(),
@@ -271,7 +271,7 @@ proptest! {
     /// Long-running self-consistency checks in the short-quotient engagement
     /// band. Crate integration tests separately validate exact rational rounding.
     #[test]
-    fn fbig_short_quotient_binary_fuzz(
+    fn fbig_short_quotient_binary(
         (a, b, precision) in short_quotient_case::<2>(),
         a_exp in -1500isize..1500, b_exp in -1500isize..1500,
     ) {
@@ -280,7 +280,7 @@ proptest! {
 
     /// fma (fused multiply-add, `c + sign·(a·b)`) under all modes and both signs, in bases 2 and 10.
     #[test]
-    fn fbig_fma_fuzz(
+    fn fbig_fma(
         a_sig in ibig_strategy(5), a_exp in -1500isize..1500,
         b_sig in ibig_strategy(5), b_exp in -1500isize..1500,
         c_sig in ibig_strategy(5), c_exp in -1500isize..1500,
@@ -311,7 +311,7 @@ proptest! {
     /// high-product fast path (windowed sweep and recursive composition), so
     /// this suite differential-tests that path against the exact oracle.
     #[test]
-    fn fbig_short_product_fuzz(
+    fn fbig_short_product(
         a_sig in ibig_strategy(300), a_exp in -1500isize..1500,
         b_sig in ibig_strategy(300), b_exp in -1500isize..1500,
         precision in wide_precision_strategy(),
@@ -335,7 +335,7 @@ proptest! {
     #![proptest_config(helpers::proptest_config(BASE_CASES_QUOTIENT_DECIMAL))]
 
     #[test]
-    fn fbig_short_quotient_decimal_fuzz(
+    fn fbig_short_quotient_decimal(
         (a, b, precision) in short_quotient_case::<10>(),
         a_exp in -1500isize..1500, b_exp in -1500isize..1500,
     ) {

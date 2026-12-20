@@ -507,6 +507,8 @@ mod tests {
     use super::*;
 
     /// Fixed deterministic word sequence for calibration-free test vectors.
+    /// Indexing it across a bounded range gives dense coverage without RNG
+    /// state (and remains reproducible across codegen changes).
     fn fixed_word(index: u64, salt: u64) -> u64 {
         index
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -707,8 +709,8 @@ mod tests {
                     check(a, b);
                 }
             }
-            for i in 0..32u64 {
-                check(fixed_word(i, 0x601) % p, fixed_word(i + 32, 0x602) % p);
+            for i in 0..1024u64 {
+                check(fixed_word(i, 0x601) % p, fixed_word(i + 1024, 0x602) % p);
             }
         }
     }
@@ -793,7 +795,8 @@ mod tests {
                     fixed_word(3, salt) % p,
                 ]
             };
-            for salt in [0x11u64, 0x1234_5678_9abc_def0, 0xdead_beef_cafe_babe] {
+            for i in 0..64u64 {
+                let salt = fixed_word(i, 0x99);
                 let a_vals = lanes(salt);
                 let b_vals = lanes(salt ^ 0x5a5a_a5a5_00ff_ff00);
                 let va = f64x8::from(a_vals.map(|v| v as f64));

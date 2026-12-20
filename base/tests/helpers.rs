@@ -4,8 +4,8 @@
 //! uses only part of it, so unused items are expected in every target.
 #![allow(dead_code)]
 
-/// Shared proptest configuration: `base_cases` is calibrated per block (see
-/// the test migration notes); `DASHU_PROPTEST_SCALE` scales every block by
+/// Shared proptest configuration: `base_cases` is calibrated per block;
+/// `DASHU_PROPTEST_SCALE` scales every block by
 /// the same factor (default 1.0). Do not set `PROPTEST_CASES` in CI: the
 /// proptest 1.7 macro contextualizes the supplied config and would overwrite
 /// these cases with the absolute environment value.
