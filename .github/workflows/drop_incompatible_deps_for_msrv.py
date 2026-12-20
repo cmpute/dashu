@@ -23,7 +23,7 @@ fma_only = '--fma-only' in sys.argv
 if not fma_only:
     # Strip criterion dev-dependencies and the optional postgres/diesel
     # integration dependencies.
-    for manifest in ['base/Cargo.toml', 'integer/Cargo.toml', 'rational/Cargo.toml']:
+    for manifest in ['base/Cargo.toml', 'integer/Cargo.toml', 'rational/Cargo.toml', 'complex/Cargo.toml']:
         text = open(manifest).read()
         text = re.sub(r'\n*criterion = \{.*\n', '\n', text)
         open(manifest, 'w').write(text)

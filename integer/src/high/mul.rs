@@ -28,7 +28,7 @@ use static_assertions::const_assert;
 /// recursion's exact high block is a full base-case multiplication, which
 /// costs more than everything the sweep saves. At 96 words the block reaches
 /// the Karatsuba band (k = 72) and the recursion starts winning (measured
-/// 0.90x at 128 words, 0.67x at 320; see the `crossover_mulhigh` test).
+/// 0.90x at 128 words, 0.67x at 320; see the `tuning_bench` entry `crossover_mulhigh`).
 const THRESHOLD_SIMPLE_DEFAULT: usize = 96;
 const_assert!(THRESHOLD_SIMPLE_DEFAULT >= MIN_THRESHOLD_SIMPLE);
 

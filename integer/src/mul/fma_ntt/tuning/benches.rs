@@ -4,13 +4,12 @@ use super::*;
 /// replace (Toom-4, the integer NTT) and against the default dispatch
 /// (which has the backend disabled by default), for balanced shapes and
 /// shapes just inside the 3:1 chunking boundary. The squaring table
-/// lives in `sqr`'s tests (`crossover_fma_ntt_sqr`).
+/// lives in the `tuning_bench` entry `crossover_fma_ntt_sqr`.
 ///
 /// Run on the target machine with native codegen:
 /// ```sh
-/// RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
-///   --features fma-ntt,tuning --lib crossover_fma_ntt \
-///   -- --ignored --nocapture
+/// RUSTFLAGS="-C target-cpu=native" cargo bench -p dashu-int \
+///   --features fma-ntt,tuning --bench tuning -- crossover_fma_ntt
 /// ```
 ///
 /// The output tables (best of 5 after 1 warmup, milliseconds per call)
@@ -327,9 +326,8 @@ pub(super) fn crossover_fma_ntt_window() {
 ///
 /// Run on the target machine with native codegen:
 /// ```sh
-/// RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
-///   --features fma-ntt,tuning --lib mul::fma_ntt::tests::benches::crossover_fma_ntt_three_prime \
-///   -- --ignored --nocapture --exact
+/// RUSTFLAGS="-C target-cpu=native" cargo bench -p dashu-int \
+///   --features fma-ntt,tuning --bench tuning -- crossover_fma_ntt_three_prime
 /// ```
 ///
 /// # Verdict (AMD Ryzen 5 7535U, AVX2 with a fused multiply-add)

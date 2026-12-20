@@ -8,7 +8,8 @@
   test builds. They are gated behind `postgres-tests` and run by a dedicated `test-postgres` CI
   job.
 - Reorganized the float test suite: public inline tests moved to matching `tests/` modules,
-  self-oracle multi-precision sweeps were replaced by fixed directed regression anchors, the
+  the transcendental self-oracle sweeps were replaced by fixed directed regression anchors (the
+  sunk Q11 fast-path differential suite keeps its exact/high-precision comparisons), the
   arithmetic property suite moved from the excluded `fuzz/` crate to `tests/arith_prop.rs`, and
   the `rkyv_v08` tests moved into the single cfg-gated `tests/rkyv.rs`.
 - A result no longer gets unlimited precision because of its value. An exact zero or one from a

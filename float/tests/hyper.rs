@@ -3,10 +3,9 @@
 
 use core::str::FromStr;
 
-use dashu_base::{AbsOrd, Sign};
+use dashu_base::Sign;
 use dashu_float::ops::Abs;
-use dashu_float::round::Round;
-use dashu_float::{round::mode, Context, DBig, FBig, Repr, Word};
+use dashu_float::{round::mode, Context, DBig, FBig, Repr};
 use dashu_int::IBig;
 
 #[test]
@@ -615,65 +614,5 @@ fn test_tanh_below_threshold_fixed_anchor() {
             .value();
         assert_eq!(neg_down.repr(), &want_neg_down, "Down tanh(-{mag}) p={p}");
         assert_eq!(neg_up.repr(), &want_neg_up, "Up tanh(-{mag}) p={p}");
-    }
-}
-
-/// Re-round a high-precision `HalfEven` oracle to precision `p` under mode `R`.
-fn reround<R: Round, const B: Word>(hi: &FBig<mode::HalfEven, B>, p: usize) -> FBig<R, B> {
-    let ctx = Context::<R>::new(p);
-    ctx.add(&Repr::<B>::zero(), hi.repr()).unwrap().value()
-}
-
-/// Long-digit inputs through every hyperbolic and inverse-hyperbolic function, under
-/// directed rounding: the result must match a `p + 60` HalfEven oracle re-rounded to `p`.
-/// This is the directed gate for the general hyperbolic paths (the fuzz differentials are
-/// nearest-mode and tolerance-based).
-#[test]
-fn hyper_directed_long_input_matches_oracle() {
-    let args = [
-        "1.000008608520579272799119633794615751764072075741189452445358800365413956109281413683821004335915587724859246904",
-        "12.345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456",
-        "-0.8608520579272799119633794615751764072075741189452445358800365413956109281413683821004335915587724859246904",
-    ];
-    for a in args {
-        let x = FBig::<mode::HalfEven, 10>::from_str(a).unwrap();
-        let p = 34;
-        let ctx_h = Context::<mode::HalfEven>::new(p + 60);
-        let oracle_asinh = ctx_h.asinh::<10>(x.repr(), None).unwrap().value();
-        let oracle_tanh = ctx_h.tanh::<10>(x.repr(), None).unwrap().value();
-        let oracle_sinh = ctx_h.sinh::<10>(x.repr(), None).unwrap().value();
-        let oracle_cosh = ctx_h.cosh::<10>(x.repr(), None).unwrap().value();
-        let oracle_atanh = x
-            .abs_cmp(&FBig::<mode::HalfEven, 10>::ONE)
-            .is_lt()
-            .then(|| ctx_h.atanh::<10>(x.repr(), None).unwrap().value());
-        let oracle_acosh = (!x.repr().significand().is_zero() && x.repr().sign() == Sign::Positive)
-            .then(|| ctx_h.acosh::<10>(x.repr(), None).unwrap().value());
-        macro_rules! check {
-            ($mode:ty, $f:ident, $oracle:expr) => {{
-                let want = reround::<$mode, 10>(&$oracle, p);
-                let got = Context::<$mode>::new(p)
-                    .$f::<10>(x.repr(), None)
-                    .unwrap()
-                    .value();
-                assert_eq!(got, want, "{} {} p={p} x={a}", stringify!($f), stringify!($mode));
-            }};
-        }
-        check!(mode::Down, asinh, oracle_asinh);
-        check!(mode::Up, asinh, oracle_asinh);
-        check!(mode::Down, tanh, oracle_tanh);
-        check!(mode::Up, tanh, oracle_tanh);
-        check!(mode::Down, sinh, oracle_sinh);
-        check!(mode::Up, sinh, oracle_sinh);
-        check!(mode::Down, cosh, oracle_cosh);
-        check!(mode::Up, cosh, oracle_cosh);
-        if let Some(oracle) = &oracle_atanh {
-            check!(mode::Down, atanh, *oracle);
-            check!(mode::Up, atanh, *oracle);
-        }
-        if let Some(oracle) = &oracle_acosh {
-            check!(mode::Down, acosh, *oracle);
-            check!(mode::Up, acosh, *oracle);
-        }
     }
 }

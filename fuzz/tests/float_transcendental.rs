@@ -556,4 +556,68 @@ proptest! {
         }
     }
 
+
+    /// Hyperbolic and inverse-hyperbolic functions under directed modes vs MPFR's
+    /// `sinh_round`/`cosh_round`/`tanh_round`/`asinh_round`/`acosh_round`/`atanh_round`
+    /// (bit-exact under the mode under test). The crate tests keep fixed directed anchors
+    /// for saturation/overflow/near-tie cases; this is the general-argument correctness gate.
+    #[test]
+    #[ignore]
+    fn fbig_hyperbolic_directed_fuzz(x in small_x()) {
+        let xs = format!("{x:e}");
+        for prec in fuzz::sampled_precisions_decimal(fuzz::case_key(&[&x])) {
+            let xr = rug_at(&xs, rug_bits(x.repr(), prec)).unwrap();
+            directed_check!(sinh, sinh_round, Up, x, xr, prec, xs);
+            directed_check!(sinh, sinh_round, Down, x, xr, prec, xs);
+            directed_check!(sinh, sinh_round, Zero, x, xr, prec, xs);
+            directed_check!(sinh, sinh_round, HalfEven, x, xr, prec, xs);
+            directed_check!(cosh, cosh_round, Up, x, xr, prec, xs);
+            directed_check!(cosh, cosh_round, Down, x, xr, prec, xs);
+            directed_check!(cosh, cosh_round, Zero, x, xr, prec, xs);
+            directed_check!(cosh, cosh_round, HalfEven, x, xr, prec, xs);
+            directed_check!(tanh, tanh_round, Up, x, xr, prec, xs);
+            directed_check!(tanh, tanh_round, Down, x, xr, prec, xs);
+            directed_check!(tanh, tanh_round, Zero, x, xr, prec, xs);
+            directed_check!(tanh, tanh_round, HalfEven, x, xr, prec, xs);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn fbig_asinh_directed_fuzz(x in fuzz::dbig_strategy(-50..=50)) {
+        let xs = format!("{x:e}");
+        for prec in fuzz::sampled_precisions_decimal(fuzz::case_key(&[&x])) {
+            let xr = rug_at(&xs, rug_bits(x.repr(), prec)).unwrap();
+            directed_check!(asinh, asinh_round, Up, x, xr, prec, xs);
+            directed_check!(asinh, asinh_round, Down, x, xr, prec, xs);
+            directed_check!(asinh, asinh_round, Zero, x, xr, prec, xs);
+            directed_check!(asinh, asinh_round, HalfEven, x, xr, prec, xs);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn fbig_acosh_directed_fuzz(x in fuzz::pos_dbig_strategy(0..=50)) {
+        let xs = format!("{x:e}");
+        for prec in fuzz::sampled_precisions_decimal(fuzz::case_key(&[&x])) {
+            let xr = rug_at(&xs, rug_bits(x.repr(), prec)).unwrap();
+            directed_check!(acosh, acosh_round, Up, x, xr, prec, xs);
+            directed_check!(acosh, acosh_round, Down, x, xr, prec, xs);
+            directed_check!(acosh, acosh_round, Zero, x, xr, prec, xs);
+            directed_check!(acosh, acosh_round, HalfEven, x, xr, prec, xs);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn fbig_atanh_directed_fuzz(x in fuzz::unit_dbig()) {
+        let xs = format!("{x:e}");
+        for prec in fuzz::sampled_precisions_decimal(fuzz::case_key(&[&x])) {
+            let xr = rug_at(&xs, rug_bits(x.repr(), prec)).unwrap();
+            directed_check!(atanh, atanh_round, Up, x, xr, prec, xs);
+            directed_check!(atanh, atanh_round, Down, x, xr, prec, xs);
+            directed_check!(atanh, atanh_round, Zero, x, xr, prec, xs);
+            directed_check!(atanh, atanh_round, HalfEven, x, xr, prec, xs);
+        }
+    }
 }

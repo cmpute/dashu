@@ -1,7 +1,10 @@
 use core::str::FromStr;
 
 use dashu_base::{Approximation::*, ParseError};
-use dashu_float::{round::Rounding::*, DBig};
+use dashu_float::round::Rounding::*;
+use dashu_float::round::{mode::*, Round, Rounding};
+use dashu_float::{DBig, Word};
+use dashu_int::IBig;
 
 mod helpers;
 
@@ -358,4 +361,178 @@ fn test_remaining_precision() {
         assert_eq!(result.precision(), 0);
     }
     assert_eq!(unlimited.quantize(0).value().precision(), 0);
+}
+
+// Rounding-classifier tables moved from `src/round.rs` (public `Round` trait).
+
+#[test]
+fn test_from_fract() {
+    #[rustfmt::skip]
+    fn test_all_rounding<const B: Word, const D: usize>(
+        input: &(i32, i32, Rounding, Rounding, Rounding, Rounding, Rounding, Rounding),
+    ) {
+        let (value, fract, rnd_zero, rnd_away, rnd_up, rnd_down, rnd_halfeven, rnd_halfaway) = *input;
+        let (value, fract) = (IBig::from(value), IBig::from(fract));
+        assert_eq!(Zero::round_fract::<B>(&value, fract.clone(), D), rnd_zero);
+        assert_eq!(Away::round_fract::<B>(&value, fract.clone(), D), rnd_away);
+        assert_eq!(Up::round_fract::<B>(&value, fract.clone(), D), rnd_up);
+        assert_eq!(Down::round_fract::<B>(&value, fract.clone(), D), rnd_down);
+        assert_eq!(HalfEven::round_fract::<B>(&value, fract.clone(), D), rnd_halfeven);
+        assert_eq!(HalfAway::round_fract::<B>(&value, fract, D), rnd_halfaway);
+    }
+
+    // cases for radix = 2, 2 digit fraction
+    #[rustfmt::skip]
+    let binary_cases = [
+        // (integer value, fraction part, roundings...)
+        // Mode: Zero  , Away  , Up    , Down  , HEven,  HAway
+        ( 0,  3, NoOp  , AddOne, AddOne, NoOp  , AddOne, AddOne),
+        ( 0,  2, NoOp  , AddOne, AddOne, NoOp  , NoOp  , AddOne),
+        ( 0,  1, NoOp  , AddOne, AddOne, NoOp  , NoOp  , NoOp  ),
+        ( 0,  0, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        ( 0, -1, NoOp  , SubOne, NoOp  , SubOne, NoOp  , NoOp  ),
+        ( 0, -2, NoOp  , SubOne, NoOp  , SubOne, NoOp  , SubOne),
+        ( 0, -3, NoOp  , SubOne, NoOp  , SubOne, SubOne, SubOne),
+        ( 1,  3, NoOp  , AddOne, AddOne, NoOp  , AddOne, AddOne),
+        ( 1,  2, NoOp  , AddOne, AddOne, NoOp  , AddOne, AddOne),
+        ( 1,  1, NoOp  , AddOne, AddOne, NoOp  , NoOp  , NoOp  ),
+        ( 1,  0, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        ( 1, -1, SubOne, NoOp  , NoOp  , SubOne, NoOp  , NoOp  ),
+        ( 1, -2, SubOne, NoOp  , NoOp  , SubOne, SubOne, NoOp  ),
+        ( 1, -3, SubOne, NoOp  , NoOp  , SubOne, SubOne, SubOne),
+        (-1,  3, AddOne, NoOp  , AddOne, NoOp  , AddOne, AddOne),
+        (-1,  2, AddOne, NoOp  , AddOne, NoOp  , AddOne, NoOp  ),
+        (-1,  1, AddOne, NoOp  , AddOne, NoOp  , NoOp  , NoOp  ),
+        (-1,  0, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        (-1, -1, NoOp  , SubOne, NoOp  , SubOne, NoOp  , NoOp  ),
+        (-1, -2, NoOp  , SubOne, NoOp  , SubOne, SubOne, SubOne),
+        (-1, -3, NoOp  , SubOne, NoOp  , SubOne, SubOne, SubOne),
+    ];
+    binary_cases.iter().for_each(test_all_rounding::<2, 2>);
+
+    // cases for radix = 3, 1 digit fraction
+    #[rustfmt::skip]
+    let tenary_cases = [
+        // (integer value, fraction part, roundings...)
+        // Mode: Zero,   Away  , Up    , Down  , HEven , HAway
+        ( 0,  2, NoOp,   AddOne, AddOne, NoOp  , AddOne, AddOne),
+        ( 0,  1, NoOp,   AddOne, AddOne, NoOp  , NoOp  , NoOp  ),
+        ( 0,  0, NoOp,   NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        ( 0, -1, NoOp,   SubOne, NoOp  , SubOne, NoOp  , NoOp  ),
+        ( 0, -2, NoOp,   SubOne, NoOp  , SubOne, SubOne, SubOne),
+        ( 1,  2, NoOp,   AddOne, AddOne, NoOp  , AddOne, AddOne),
+        ( 1,  1, NoOp,   AddOne, AddOne, NoOp  , NoOp  , NoOp  ),
+        ( 1,  0, NoOp,   NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        ( 1, -1, SubOne, NoOp  , NoOp  , SubOne, NoOp  , NoOp  ),
+        ( 1, -2, SubOne, NoOp  , NoOp  , SubOne, SubOne, SubOne),
+        (-1,  2, AddOne, NoOp  , AddOne, NoOp  , AddOne, AddOne),
+        (-1,  1, AddOne, NoOp  , AddOne, NoOp  , NoOp  , NoOp  ),
+        (-1,  0, NoOp,   NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        (-1, -1, NoOp,   SubOne, NoOp  , SubOne, NoOp  , NoOp  ),
+        (-1, -2, NoOp,   SubOne, NoOp  , SubOne, SubOne, SubOne),
+    ];
+    tenary_cases.iter().for_each(test_all_rounding::<3, 1>);
+
+    // cases for radix = 10, 1 digit fraction
+    #[rustfmt::skip]
+    let decimal_cases = [
+        // (integer value, fraction part, roundings...)
+        // Mode: Zero  , Away  , Up    , Down  , HEven , HAway
+        ( 0,  7, NoOp  , AddOne, AddOne, NoOp  , AddOne, AddOne),
+        ( 0,  5, NoOp  , AddOne, AddOne, NoOp  , NoOp  , AddOne),
+        ( 0,  2, NoOp  , AddOne, AddOne, NoOp  , NoOp  , NoOp  ),
+        ( 0,  0, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        ( 0, -2, NoOp  , SubOne, NoOp  , SubOne, NoOp  , NoOp  ),
+        ( 0, -5, NoOp  , SubOne, NoOp  , SubOne, NoOp  , SubOne),
+        ( 0, -7, NoOp  , SubOne, NoOp  , SubOne, SubOne, SubOne),
+        ( 1,  7, NoOp  , AddOne, AddOne, NoOp  , AddOne, AddOne),
+        ( 1,  5, NoOp  , AddOne, AddOne, NoOp  , AddOne, AddOne),
+        ( 1,  2, NoOp  , AddOne, AddOne, NoOp  , NoOp  , NoOp  ),
+        ( 1,  0, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        ( 1, -2, SubOne, NoOp  , NoOp  , SubOne, NoOp  , NoOp  ),
+        ( 1, -5, SubOne, NoOp  , NoOp  , SubOne, SubOne, NoOp  ),
+        ( 1, -7, SubOne, NoOp  , NoOp  , SubOne, SubOne, SubOne),
+        (-1,  7, AddOne, NoOp  , AddOne, NoOp  , AddOne, AddOne),
+        (-1,  5, AddOne, NoOp  , AddOne, NoOp  , AddOne, NoOp  ),
+        (-1,  2, AddOne, NoOp  , AddOne, NoOp  , NoOp  , NoOp  ),
+        (-1,  0, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        (-1, -2, NoOp  , SubOne, NoOp  , SubOne, NoOp  , NoOp  ),
+        (-1, -5, NoOp  , SubOne, NoOp  , SubOne, SubOne, SubOne),
+        (-1, -7, NoOp  , SubOne, NoOp  , SubOne, SubOne, SubOne),
+    ];
+    decimal_cases.iter().for_each(test_all_rounding::<10, 1>);
+}
+
+#[test]
+fn test_from_ratio() {
+    #[rustfmt::skip]
+    fn test_all_rounding(
+        input: &(i32, i32, i32, Rounding, Rounding, Rounding, Rounding, Rounding, Rounding),
+    ) {
+        let (value, num, den, rnd_zero, rnd_away, rnd_up, rnd_down, rnd_halfeven, rnd_halfaway) = *input;
+        let (value, num, den) = (IBig::from(value), IBig::from(num), IBig::from(den));
+        assert_eq!(Zero::round_ratio(&value, num.clone(), &den), rnd_zero);
+        assert_eq!(Away::round_ratio(&value, num.clone(), &den), rnd_away);
+        assert_eq!(Up::round_ratio(&value, num.clone(), &den), rnd_up);
+        assert_eq!(Down::round_ratio(&value, num.clone(), &den), rnd_down);
+        assert_eq!(HalfEven::round_ratio(&value, num.clone(), &den), rnd_halfeven);
+        assert_eq!(HalfAway::round_ratio(&value, num, &den), rnd_halfaway);
+    }
+
+    // cases for radix = 2, 2 digit fraction
+    #[rustfmt::skip]
+    let test_cases = [
+        // (integer value, mumerator, denominator, roundings...)
+        // Mode:     Zero  , Away  , Up    , Down  , HEven , HAway
+        ( 0,  0,  2, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        ( 0,  1,  2, NoOp  , AddOne, AddOne, NoOp  , NoOp  , AddOne),
+        ( 0, -1,  2, NoOp  , SubOne, NoOp  , SubOne, NoOp  , SubOne),
+        ( 0,  0, -2, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        ( 0,  1, -2, NoOp  , SubOne, NoOp  , SubOne, NoOp  , SubOne),
+        ( 0, -1, -2, NoOp  , AddOne, AddOne, NoOp  , NoOp  , AddOne),
+        ( 1,  0,  2, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        ( 1,  1,  2, NoOp  , AddOne, AddOne, NoOp  , AddOne, AddOne),
+        ( 1, -1,  2, SubOne, NoOp  , NoOp  , SubOne, SubOne, NoOp  ),
+        ( 1,  0, -2, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        ( 1,  1, -2, SubOne, NoOp  , NoOp  , SubOne, SubOne, NoOp  ),
+        ( 1, -1, -2, NoOp  , AddOne, AddOne, NoOp  , AddOne, AddOne),
+        (-1,  0,  2, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        (-1,  1,  2, AddOne, NoOp  , AddOne, NoOp  , AddOne, NoOp  ),
+        (-1, -1,  2, NoOp  , SubOne, NoOp  , SubOne, SubOne, SubOne),
+        (-1,  0, -2, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        (-1,  1, -2, NoOp  , SubOne, NoOp  , SubOne, SubOne, SubOne),
+        (-1, -1, -2, AddOne, NoOp  , AddOne, NoOp  , AddOne, NoOp  ),
+
+        ( 0, -2,  3, NoOp  , SubOne, NoOp  , SubOne, SubOne, SubOne),
+        ( 0, -1,  3, NoOp  , SubOne, NoOp  , SubOne, NoOp  , NoOp  ),
+        ( 0,  0,  3, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        ( 0,  1,  3, NoOp  , AddOne, AddOne, NoOp  , NoOp  , NoOp  ),
+        ( 0,  2,  3, NoOp  , AddOne, AddOne, NoOp  , AddOne, AddOne),
+        ( 0, -2, -3, NoOp  , AddOne, AddOne, NoOp  , AddOne, AddOne),
+        ( 0, -1, -3, NoOp  , AddOne, AddOne, NoOp  , NoOp  , NoOp  ),
+        ( 0,  0, -3, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        ( 0,  1, -3, NoOp  , SubOne, NoOp  , SubOne, NoOp  , NoOp  ),
+        ( 0,  2, -3, NoOp  , SubOne, NoOp  , SubOne, SubOne, SubOne),
+        ( 1, -2,  3, SubOne, NoOp  , NoOp  , SubOne, SubOne, SubOne),
+        ( 1, -1,  3, SubOne, NoOp  , NoOp  , SubOne, NoOp  , NoOp  ),
+        ( 1,  0,  3, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        ( 1,  1,  3, NoOp  , AddOne, AddOne, NoOp  , NoOp  , NoOp  ),
+        ( 1,  2,  3, NoOp  , AddOne, AddOne, NoOp  , AddOne, AddOne),
+        ( 1, -2, -3, NoOp  , AddOne, AddOne, NoOp  , AddOne, AddOne),
+        ( 1, -1, -3, NoOp  , AddOne, AddOne, NoOp  , NoOp  , NoOp  ),
+        ( 1,  0, -3, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        ( 1,  1, -3, SubOne, NoOp  , NoOp  , SubOne, NoOp  , NoOp  ),
+        ( 1,  2, -3, SubOne, NoOp  , NoOp  , SubOne, SubOne, SubOne),
+        (-1, -2,  3, NoOp  , SubOne, NoOp  , SubOne, SubOne, SubOne),
+        (-1, -1,  3, NoOp  , SubOne, NoOp  , SubOne, NoOp  , NoOp  ),
+        (-1,  0,  3, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        (-1,  1,  3, AddOne, NoOp  , AddOne, NoOp  , NoOp  , NoOp  ),
+        (-1,  2,  3, AddOne, NoOp  , AddOne, NoOp  , AddOne, AddOne),
+        (-1, -2, -3, AddOne, NoOp  , AddOne, NoOp  , AddOne, AddOne),
+        (-1, -1, -3, AddOne, NoOp  , AddOne, NoOp  , NoOp  , NoOp  ),
+        (-1,  0, -3, NoOp  , NoOp  , NoOp  , NoOp  , NoOp  , NoOp  ),
+        (-1,  1, -3, NoOp  , SubOne, NoOp  , SubOne, NoOp  , NoOp  ),
+        (-1,  2, -3, NoOp  , SubOne, NoOp  , SubOne, SubOne, SubOne),
+    ];
+    test_cases.iter().for_each(test_all_rounding);
 }

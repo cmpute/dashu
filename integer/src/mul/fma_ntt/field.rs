@@ -539,24 +539,6 @@ mod tests {
     }
 
     #[test]
-    fn test_fma_probe() {
-        // The fused path must round a*b - h exactly once: with a = b = 2^48 + 1
-        // the exact residual of the rounded product is 1.
-        let a = (1u64 << 48) as f64 + 1.0;
-        let h = a * a;
-        assert_eq!(a.mul_add(a, -h), 1.0);
-    }
-
-    #[test]
-    fn test_round_ties_even() {
-        assert_eq!(0.5f64.round_ties_even(), 0.0);
-        assert_eq!(1.5f64.round_ties_even(), 2.0);
-        assert_eq!(2.5f64.round_ties_even(), 2.0);
-        assert_eq!((-0.5f64).round_ties_even(), -0.0);
-        assert_eq!((-1.5f64).round_ties_even(), -2.0);
-    }
-
-    #[test]
     fn test_constant_bit_patterns() {
         // The bit patterns were produced by the reference search in
         // `mul/ntt/compute_constants.py`; any change here invalidates the

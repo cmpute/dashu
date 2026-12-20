@@ -261,7 +261,6 @@ pub fn add_signed_mul(
 mod tests {
     use super::*;
     use crate::test_utils::{pattern_words, schoolbook_mul};
-    use crate::UBig;
     #[cfg(not(feature = "std"))]
     use alloc::vec;
 
@@ -327,32 +326,6 @@ mod tests {
         let mut memory2 = alloc2.memory();
         let _c = add_signed_mul(&mut c, Negative, &a, &b, &mut memory2);
         assert!(c.iter().all(|&w| w == 0));
-    }
-
-    /// Dispatch-path regression: every ratio/size combination in and around
-    /// the band must multiply correctly through the public dispatcher with
-    /// the exact budget `mul::memory_requirement_up_to` grants (this caught
-    /// a budget under-allocation where a Toom-3 chunk tail re-dispatched
-    /// into this kernel). Uses the identity a*b == a*(b-1) + a.
-    #[test]
-    fn toom42_dispatch_budget_sweep() {
-        for &ys in &[96usize, 128, 256, 512, 1024] {
-            for &ratio in &[1.5f64, 2.0, 2.6, 4.0] {
-                let xs = ((ys as f64) * ratio).round() as usize;
-                if xs < ys {
-                    continue;
-                }
-                let a = pattern_words(xs, 0x5150_5150_5150_5151);
-                let b = pattern_words(ys, 0xc0de_c0de_c0de_c0df);
-                let ua = UBig::from_words(&a);
-                let ub = UBig::from_words(&b);
-                let ub1 = &ub - 1u8;
-                // a*b == a*(b-1) + a  (any allocation bug corrupts one side)
-                let full = &ua * &ub;
-                let part = &ua * &ub1;
-                assert_eq!(full - &part, ua, "identity failed at {xs}x{ys}");
-            }
-        }
     }
 }
 

@@ -63,7 +63,9 @@ while (($#)); do
         *) FILTERS+=("$1"); shift ;;
     esac
 done
+# The proptest macro re-reads its own env vars and would override the sharded budget/seed.
 export FUZZ_CASES
+unset PROPTEST_CASES PROPTEST_RNG_SEED
 
 # validate the numeric knobs (flag name, variable, value)
 for spec in "j:JOBS" "s:SHARDS" "c:FUZZ_CASES"; do

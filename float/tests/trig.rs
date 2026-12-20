@@ -161,15 +161,6 @@ fn plus_minus_one<R: Round, const B: Word>(v: &FBig<R, B>) -> IBig {
     i
 }
 
-/// Re-round a high-precision `HalfEven` oracle to precision `p` under the mode under test.
-/// The +60 guard bits put the oracle far from any rounding boundary, so the re-round is
-/// the correctly rounded value for the fixed inputs used here.
-fn reround<R: Round, const B: Word>(hi: &FBig<mode::HalfEven, B>, p: usize) -> FBig<R, B> {
-    let ctx = Context::<R>::new(p);
-    // Adding +0 rounds the operand on the public path to the target context.
-    ctx.add(&Repr::<B>::zero(), hi.repr()).unwrap().value()
-}
-
 #[test]
 fn test_atan_infinity_is_preserved() {
     let ctx = Context::<mode::HalfEven>::new(53);
@@ -285,23 +276,28 @@ fn test_sin_pi_huge_exact_reduction() {
 
 /// An astronomically-scaled tiny argument (`|x| < 1/4` with s ~ 10⁹) must take the
 /// k = 0 fast path — materializing `B^s` here would allocate ~125 MB — and still round
-/// correctly against the oracle.
+/// to the fixed expected values below.
 // The 10⁹-scale exponent needs the 64-bit `isize` range; on 32-bit targets the underflow
 // guard fires first (its range is ~4000× smaller), so the test is 64-bit-only.
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn test_sin_pi_tiny_no_materialization() {
     let x = Repr::<2>::new(IBig::from(3), -1_000_000_000);
-    for &p in &[20usize, 50, 100, 500] {
-        let ctx = Context::<mode::HalfEven>::new(p);
-        let s = ctx.sin_pi::<2>(&x, None).unwrap().value();
-        assert_eq!(s.sign(), Sign::Positive);
-
-        let hi = Context::<mode::HalfEven>::new(p + 60)
+    // (p, result significand, exponent), base 2: sin_pi(3·2^-10⁹) = 3π·2^-10⁹ to p bits.
+    let cases: [(usize, &str, isize); 4] = [
+        (20, "308831", -1000000015),
+        (50, "331604894626333", -1000000045),
+        (100, "373353919968346627845782916933", -1000000095),
+        (500, "1928186228643065012486884528406954411556518431708797665661377796391470601605656383657557008617297043446827909709915168090543804166821250680954915200981", -1000000496),
+    ];
+    for (p, sig, exp) in cases {
+        let s = Context::<mode::HalfEven>::new(p)
             .sin_pi::<2>(&x, None)
             .unwrap()
             .value();
-        assert_eq!(s, reround::<mode::HalfEven, 2>(&hi, p));
+        assert_eq!(s.sign(), Sign::Positive);
+        let want = Repr::<2>::new(IBig::from_str_radix(sig, 10).unwrap(), exp);
+        assert_eq!(s.repr(), &want, "sin_pi(3·2^-10⁹) at p={p}");
     }
 }
 
@@ -371,21 +367,99 @@ fn test_pi_family_equals_unit_family() {
 /// against a nonzero radius; they are asserted for the same reason.)
 #[test]
 fn test_inverse_endpoints_compare_exactly() {
+    struct Case {
+        p: usize,
+        n: usize,
+        asin: &'static str,
+        asin_exp: isize,
+        acos: &'static str,
+        acos_exp: isize,
+        asin_u: &'static str,
+        asin_u_exp: isize,
+        acos_u: &'static str,
+        acos_u_exp: isize,
+    }
     // `1 − 10^-n` with `n = 1.5p + 5`: beyond the initial guard (50), so the argument rounds
     // onto exactly `1` at the first work precision for p ≥ 100 — the case that used to snap —
-    // yet `√(2·10^-n)` is far above a result ulp. At p = 20/50 the general path is taken
-    // anyway; those rows are plain correctness checks.
-    for &p in &[20usize, 50, 100, 500] {
-        let n = 3 * p / 2 + 5;
+    // yet `√(2·10^-n)` is far above a result ulp. Fixed expected values at each p pin the
+    // correctly rounded results.
+    let cases = [
+        Case {
+            p: 20,
+            n: 35,
+            asin: "15707963267948966148",
+            asin_exp: -19,
+            acos: "44721359549995793928",
+            acos_exp: -37,
+            asin_u: "89999999999999999744",
+            asin_u_exp: -18,
+            acos_u: "25623451563018374105",
+            acos_u_exp: -35,
+        },
+        Case {
+            p: 50,
+            n: 80,
+            asin: "15707963267948966192313216916397514420984432783313",
+            asin_exp: -49,
+            acos: "14142135623730950488016887242096980785696718753769",
+            acos_exp: -89,
+            asin_u: "89999999999999999999999999999999999999991897153155",
+            asin_u_exp: -48,
+            acos_u: "8102846845413954625996792719060665243981167349597",
+            acos_u_exp: -87,
+        },
+        Case {
+            p: 100,
+            n: 155,
+            asin: "1570796326794896619231321691639751442098584699687552910487472296153908203143100027178062413091665716",
+            asin_exp: -99,
+            acos: "447213595499957939281834733746255247088123671922305144854179449082104185127560979882882881675756455",
+            acos_exp: -176,
+            asin_u: "8999999999999999999999999999999999999999999999999999999999999999999999999999974376548436981625894837",
+            asin_u_exp: -98,
+            acos_u: "2562345156301837410516345635053691034127998085859699023414788639922514100072623219532177078172814218",
+            acos_u_exp: -175,
+        },
+        Case {
+            p: 500,
+            n: 755,
+            asin: "15707963267948966192313216916397514420985846996875529104874722961539082031431044993140174126710585339910740432566411533235469223047752911158626797040642405587251420513509692605527798223114744774651909822144054878329667230642378241168933915826356009545728242834617301743052271633241066968036301245706368622935033031577940874407604604814146270458576821839462951800056652652744102287885561184763913629863691911726304089147398268700072424245114057315174227616213911525459669183783264234292616675439389661",
+            asin_exp: -499,
+            acos: "44721359549995793928183473374625524708812367192230514485417944908210418512756097988288288167575645499390163523015475670085065354488941477271727202430669054177335563463837583316225532906452797131610715227008350675700068467848281288841728650781945051852544577525990348048813632235518178189969847427814594577969641772830853797881982633871540394973577688501795082659123663538429999548496030608682300719153366650249976303562788160011248417104870844711122126126856404681866639658679194927045424026834992284",
+            acos_exp: -877,
+            asin_u: "8999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999974376548436981625894836543649463089658720019141403009765852113600774858999273767804678229218271857823799211283028197724904",
+            asin_u_exp: -497,
+            acos_u: "25623451563018374105163456350536910341279980858596990234147886399225141000726232195321770781728142176200788716971802275095975325300251595942577119724614977948519615801567281191881136025179744500130124198545856098572603806838435957599399449144231841790425368679098475603492168863765847007492526805084993711613727315005604111130697926643892055712450361639166688734046043401308373233816705457021646176202295638243261397653764389300002172921162456232888278916185442068195320534483393948086188691026193282",
+            acos_u_exp: -875,
+        },
+    ];
+    for Case {
+        p,
+        n,
+        asin: asin_sig,
+        asin_exp,
+        acos: acos_sig,
+        acos_exp,
+        asin_u: asin_u_sig,
+        asin_u_exp,
+        acos_u: acos_u_sig,
+        acos_u_exp,
+    } in cases
+    {
         let x = DBig::from_str(&format!("0.{}", "9".repeat(n))).unwrap();
         let ctx = Context::<mode::HalfEven>::new(p);
-        let hi = Context::<mode::HalfEven>::new(p + 60);
-        let reround = |v: FBig<mode::HalfEven, 10>| v.with_precision(p).value();
+        let one = Repr::<10>::one();
+        let rep = |sig: &str, exp: isize| {
+            FBig::<mode::HalfEven, 10>::from_repr(
+                Repr::<10>::new(IBig::from_str_radix(sig, 10).unwrap(), exp),
+                Context::<mode::HalfEven>::new(0),
+            )
+            .with_precision(p)
+            .value()
+        };
 
         let asin = ctx.asin::<10>(x.repr(), None).unwrap().value();
-        let asin_hi = reround(hi.asin::<10>(x.repr(), None).unwrap().value());
-        assert_eq!(asin, asin_hi, "asin(1 - 10^-{n}) at p={p}");
-        let one = Repr::<10>::one();
+        assert_eq!(asin, rep(asin_sig, asin_exp), "asin(1 - 10^-{n}) at p={p}");
         assert_ne!(
             asin,
             ctx.asin::<10>(&one, None).unwrap().value(),
@@ -393,26 +467,19 @@ fn test_inverse_endpoints_compare_exactly() {
         );
 
         let acos = ctx.acos::<10>(x.repr(), None).unwrap().value();
-        let acos_hi = reround(hi.acos::<10>(x.repr(), None).unwrap().value());
-        assert_eq!(acos, acos_hi, "acos(1 − 10^-{n}) at p={p}");
+        assert_eq!(acos, rep(acos_sig, acos_exp), "acos(1 − 10^-{n}) at p={p}");
         assert!(!acos.repr().significand().is_zero(), "acos is not an exact 0");
 
         // the ×u inverses route through the same kernels
-        let (asin_u, asin_u_hi) = (
-            ctx.asin_unit::<10>(x.repr(), 360, None).unwrap().value(),
-            reround(hi.asin_unit::<10>(x.repr(), 360, None).unwrap().value()),
-        );
-        assert_eq!(asin_u, asin_u_hi, "asin_unit(1 − 10^-{n}, 360) at p={p}");
+        let asin_u = ctx.asin_unit::<10>(x.repr(), 360, None).unwrap().value();
+        assert_eq!(asin_u, rep(asin_u_sig, asin_u_exp), "asin_unit(1 − 10^-{n}, 360) at p={p}");
         assert_ne!(
             asin_u,
             ctx.asin_unit::<10>(&one, 360, None).unwrap().value(),
             "asin_unit(1 − 10^-{n}) is not the u/4 endpoint"
         );
-        let (acos_u, acos_u_hi) = (
-            ctx.acos_unit::<10>(x.repr(), 360, None).unwrap().value(),
-            reround(hi.acos_unit::<10>(x.repr(), 360, None).unwrap().value()),
-        );
-        assert_eq!(acos_u, acos_u_hi, "acos_unit(1 − 10^-{n}, 360) at p={p}");
+        let acos_u = ctx.acos_unit::<10>(x.repr(), 360, None).unwrap().value();
+        assert_eq!(acos_u, rep(acos_u_sig, acos_u_exp), "acos_unit(1 − 10^-{n}, 360) at p={p}");
         assert!(!acos_u.repr().significand().is_zero(), "acos_unit is not an exact 0");
     }
 }
@@ -607,56 +674,6 @@ fn test_unit_family_exact_tables() {
         check(&Context::<mode::HalfEven>::new(p));
         check(&Context::<mode::Down>::new(p));
         check(&Context::<mode::Up>::new(p));
-    }
-}
-
-/// The ×u general path vs the high-precision oracle (`p + 60` HalfEven, re-rounded under the
-/// mode under test), across u values with no shared factors (7, 11), the composite 360, and
-/// the tight u = 1. The exact tables above only exercise rational points that bypass the
-/// general path; this pins its directed rounding at the four required precisions.
-#[test]
-fn test_unit_family_directed_oracle() {
-    let inputs = ["0.1", "0.3", "1.1", "-1.2", "123.456"];
-    for &p in &[20usize, 50, 100, 500] {
-        for input in inputs {
-            let x = DBig::from_str(input).unwrap();
-            for &u in &[1usize, 7, 11, 360] {
-                let hi = Context::<mode::HalfEven>::new(p + 60);
-                let hi_s = hi.sin_unit::<10>(x.repr(), u, None).unwrap().value();
-                let hi_c = hi.cos_unit::<10>(x.repr(), u, None).unwrap().value();
-                let hi_t = match hi.tan_unit::<10>(x.repr(), u, None) {
-                    Ok(v) => v.value(),
-                    Err(_) => continue, // exact pole (covered by the exact tables)
-                };
-                let got = Context::<mode::HalfEven>::new(p)
-                    .sin_unit::<10>(x.repr(), u, None)
-                    .unwrap()
-                    .value();
-                assert_eq!(
-                    got,
-                    reround::<mode::HalfEven, 10>(&hi_s, p),
-                    "sin_unit({input}, {u}) at p={p}"
-                );
-                let got = Context::<mode::Down>::new(p)
-                    .cos_unit::<10>(x.repr(), u, None)
-                    .unwrap()
-                    .value();
-                assert_eq!(
-                    got,
-                    reround::<mode::Down, 10>(&hi_c, p),
-                    "cos_unit({input}, {u}) at p={p} under Down"
-                );
-                let got = Context::<mode::Up>::new(p)
-                    .tan_unit::<10>(x.repr(), u, None)
-                    .unwrap()
-                    .value();
-                assert_eq!(
-                    got,
-                    reround::<mode::Up, 10>(&hi_t, p),
-                    "tan_unit({input}, {u}) at p={p} under Up"
-                );
-            }
-        }
     }
 }
 

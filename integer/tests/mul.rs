@@ -279,3 +279,106 @@ fn test_mul_all_ones_large() {
     check(2500, &UBig::from_words(&words(15000)));
     check(4000, &UBig::from_words(&words(13000)));
 }
+
+/// Public `UBig::sqr` vs multiplication over the simple-kernel size range and
+/// carry-heavy patterns (moved out of `src/sqr/simple.rs`).
+mod sqr_matches_mul {
+    use dashu_int::{UBig, Word};
+
+    fn pattern_words(len: usize, step: u64) -> Vec<Word> {
+        (0..len)
+            .map(|i| {
+                let w = (i as u64 + 1).wrapping_mul(step).wrapping_add(i as u64) as Word;
+                if i + 1 == len && w == 0 {
+                    1
+                } else {
+                    w
+                }
+            })
+            .collect()
+    }
+
+    /// Fixed step constants (odd, mixed bit runs) — one operand flavor per
+    /// former random seed.
+    const STEPS: [u64; 6] = [
+        0x0123_4567_89ab_cdef,
+        0xfedc_ba98_7654_3211,
+        0x1357_9bdf_2468_ace1,
+        0x0f0f_0f0f_0f0f_0f0f,
+        0x3333_3333_3333_3335,
+        0x5eed_5eed_5eed_5eed,
+    ];
+
+    #[test]
+    fn sqr_matches_mul_simple_range() {
+        // sizes 2..=128 span simple directly (<=30) and as the basecase of karatsuba/toom
+        for words in 2..=128 {
+            for &step in &STEPS {
+                let a = UBig::from_words(&pattern_words(words, step));
+                assert_eq!(a.sqr(), &a * &a, "sqr != mul at words={words} step={step:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn sqr_matches_mul_adversarial() {
+        // patterns that stress carry propagation: all-ones, single high bit, mixed
+        for words in [2, 3, 4, 5, 7, 8, 15, 16, 17, 30, 31, 32, 48] {
+            let ones = vec![Word::MAX; words];
+            let a = UBig::from_words(&ones);
+            assert_eq!(a.sqr(), &a * &a, "all-ones mismatch at words={words}");
+
+            let mut hi: Vec<Word> = vec![0; words];
+            hi[words - 1] = Word::MAX;
+            let a = UBig::from_words(&hi);
+            assert_eq!(a.sqr(), &a * &a, "single-high-bit mismatch at words={words}");
+
+            let mixed: Vec<Word> = (0..words)
+                .map(|k| {
+                    if k % 2 == 0 {
+                        Word::MAX
+                    } else {
+                        Word::from(1u8)
+                    }
+                })
+                .collect();
+            let a = UBig::from_words(&mixed);
+            assert_eq!(a.sqr(), &a * &a, "mixed mismatch at words={words}");
+        }
+    }
+}
+
+/// Public-dispatcher budget regression for shapes in and around the Toom-4x2 band
+/// (moved out of `src/mul/toom_4_2.rs`).
+#[test]
+fn toom42_dispatch_budget_sweep() {
+    use dashu_int::{UBig, Word};
+    fn pattern_words(len: usize, step: u64) -> Vec<Word> {
+        (0..len)
+            .map(|i| {
+                let w = (i as u64 + 1).wrapping_mul(step).wrapping_add(i as u64) as Word;
+                if i + 1 == len && w == 0 {
+                    1
+                } else {
+                    w
+                }
+            })
+            .collect()
+    }
+    for &ys in &[96usize, 128, 256, 512, 1024] {
+        for &ratio in &[1.5f64, 2.0, 2.6, 4.0] {
+            let xs = ((ys as f64) * ratio).round() as usize;
+            if xs < ys {
+                continue;
+            }
+            let a = pattern_words(xs, 0x5150_5150_5150_5151);
+            let b = pattern_words(ys, 0xc0de_c0de_c0de_c0df);
+            let ua = UBig::from_words(&a);
+            let ub = UBig::from_words(&b);
+            let ub1 = &ub - 1u8;
+            let full = &ua * &ub;
+            let part = &ua * &ub1;
+            assert_eq!(full - &part, ua, "identity failed at {xs}x{ys}");
+        }
+    }
+}

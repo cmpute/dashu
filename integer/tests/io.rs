@@ -362,9 +362,14 @@ fn test_macros() {
         format!("{:x}", ubig!(0x1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)),
         "1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     );
-    assert_eq!(ubig!(100 base 32), UBig::from(1024u32));
+    assert_eq!(UBig::from_str_radix("100", 32).unwrap(), UBig::from(1024u32));
     assert_eq!(
-        format!("{}", ubig!(ppppppppppppppppppp base 32).in_radix(32)),
+        format!(
+            "{}",
+            UBig::from_str_radix("ppppppppppppppppppp", 32)
+                .unwrap()
+                .in_radix(32)
+        ),
         "ppppppppppppppppppp"
     );
 
@@ -380,14 +385,24 @@ fn test_macros() {
         format!("{:x}", ibig!(-0x1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)),
         "-1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     );
-    assert_eq!(ibig!(100 base 32), IBig::from(1024i32));
-    assert_eq!(ibig!(-100 base 32), IBig::from(-1024i32));
+    assert_eq!(IBig::from_str_radix("100", 32).unwrap(), IBig::from(1024i32));
+    assert_eq!(IBig::from_str_radix("-100", 32).unwrap(), IBig::from(-1024i32));
     assert_eq!(
-        format!("{}", ibig!(ppppppppppppppppppp base 32).in_radix(32)),
+        format!(
+            "{}",
+            IBig::from_str_radix("ppppppppppppppppppp", 32)
+                .unwrap()
+                .in_radix(32)
+        ),
         "ppppppppppppppppppp"
     );
     assert_eq!(
-        format!("{}", ibig!(-ppppppppppppppppppp base 32).in_radix(32)),
+        format!(
+            "{}",
+            IBig::from_str_radix("-ppppppppppppppppppp", 32)
+                .unwrap()
+                .in_radix(32)
+        ),
         "-ppppppppppppppppppp"
     );
 }

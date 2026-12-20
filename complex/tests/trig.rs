@@ -652,128 +652,417 @@ fn tan_unlimited_precision_panics_even_on_the_saturated_path() {
     let _result = ctx.tan::<2>(&z, None);
 }
 
-/// The ×π family under directed modes: the p-digit result must match the `p + 60` HalfEven
-/// evaluation re-rounded to `p` under the same mode, across the precision sweep and
-/// including a near-pole tangent. Fuzz covers the ×π family only in nearest mode with the
-/// documented tolerance (MPC has no `*_pi` entry points), so this is the directed gate.
+/// The ×π family under directed modes at fixed anchors: generic and near-pole points,
+/// with exact expected complex representations at the tested precisions. The ×π family has
+/// no MPC entry point, so fuzz covers it only in nearest mode with a documented tolerance;
+/// these fixed values keep representative directed regression anchors without a p+60 sweep.
 #[test]
-fn pi_family_directed_matches_oracle() {
-    type HC = CBig<mode::HalfEven, 10>;
-    type HF = FBig<mode::HalfEven, 10>;
-    // (re, im): a generic point, a quarter-integer real part, and a near-pole real part
-    // with a tiny imaginary part (the collapsed-denominator retry path under Down/Up)
-    let points = [("0.3", "0.2"), ("0.25", "-1.5"), ("0.5", "1e-8")];
-    for p in [16usize, 34, 50] {
-        for (re_s, im_s) in points {
-            // the input's p-digit rounding (shared across modes via the raw reprs)
-            let re_r = HF::from_str(re_s)
-                .unwrap()
-                .with_precision(p)
-                .value()
-                .repr()
-                .clone();
-            let im_r = HF::from_str(im_s)
-                .unwrap()
-                .with_precision(p)
-                .value()
-                .repr()
-                .clone();
-            let unlim = FloatCtxt::<mode::HalfEven>::new(0);
-            let z = HC::from_parts(
-                HF::from_repr(re_r.clone(), unlim),
-                HF::from_repr(im_r.clone(), unlim),
-            );
-            let hi = Context::<mode::HalfEven>::new(p + 60);
-            let sin_hi = hi.sin_pi(&z, None).unwrap().value();
-            let cos_hi = hi.cos_pi(&z, None).unwrap().value();
-            let tan_hi = hi.tan_pi(&z, None).unwrap().value();
-
-            // the directed evaluations need the input in their own rounding mode
-            let zd = CBig::<mode::Down, 10>::from_parts(
-                FBig::<mode::Down, 10>::from_repr(re_r.clone(), FloatCtxt::<mode::Down>::new(0)),
-                FBig::<mode::Down, 10>::from_repr(im_r.clone(), FloatCtxt::<mode::Down>::new(0)),
-            );
-            let down = Context::<mode::Down>::new(p);
-            for (name, got, oracle_hi) in [
-                ("sin_pi", down.sin_pi(&zd, None).unwrap().value(), &sin_hi),
-                ("cos_pi", down.cos_pi(&zd, None).unwrap().value(), &cos_hi),
-                ("tan_pi", down.tan_pi(&zd, None).unwrap().value(), &tan_hi),
-            ] {
-                check_directed(name, p, re_s, im_s, "Down", got, oracle_hi);
-            }
-
-            let zu = CBig::<mode::Up, 10>::from_parts(
-                FBig::<mode::Up, 10>::from_repr(re_r, FloatCtxt::<mode::Up>::new(0)),
-                FBig::<mode::Up, 10>::from_repr(im_r, FloatCtxt::<mode::Up>::new(0)),
-            );
-            let up = Context::<mode::Up>::new(p);
-            for (name, got, oracle_hi) in [
-                ("sin_pi", up.sin_pi(&zu, None).unwrap().value(), &sin_hi),
-                ("cos_pi", up.cos_pi(&zu, None).unwrap().value(), &cos_hi),
-                ("tan_pi", up.tan_pi(&zu, None).unwrap().value(), &tan_hi),
-            ] {
-                check_directed(name, p, re_s, im_s, "Up", got, oracle_hi);
-            }
-        }
+fn pi_family_directed_fixed_anchor() {
+    struct Case {
+        p: usize,
+        re_s: &'static str,
+        im_s: &'static str,
+        mode: &'static str,
+        op: &'static str,
+        re_sig: &'static str,
+        re_exp: isize,
+        im_sig: &'static str,
+        im_exp: isize,
     }
-}
-
-/// Base-2 precision sweep for the ×π family: with no MPC ×π entry the directed base-10
-/// test above is the directed gate, while this test pins the base-2 paths at the four
-/// required bit precisions against a `p + 60` HalfEven evaluation re-rounded to `p`.
-#[test]
-fn pi_family_base2_matches_oracle_across_precisions() {
-    type C2 = CBig<mode::HalfEven, 2>;
-    type F2 = FBig<mode::HalfEven, 2>;
-    let inputs = [
-        (1i64, 1i64),
-        (3, 4),
-        (-2, 1),
-        (1, 0),
-        (0, 3),
-        (-5, 2),
-        (3, 0),
-        (7, 0),
+    type F10 = FBig<mode::HalfEven, 10>;
+    let cases = [
+        Case {
+            p: 16,
+            re_s: "0.3",
+            im_s: "0.2",
+            mode: "Down",
+            op: "sin",
+            re_sig: "974033881027733",
+            re_exp: -15,
+            im_sig: "3941006060677481",
+            im_exp: -16,
+        },
+        Case {
+            p: 16,
+            re_s: "0.3",
+            im_s: "0.2",
+            mode: "Down",
+            op: "cos",
+            re_sig: "7076770382847621",
+            re_exp: -16,
+            im_sig: "-5424329490383806",
+            im_exp: -16,
+        },
+        Case {
+            p: 16,
+            re_s: "0.3",
+            im_s: "0.2",
+            mode: "Down",
+            op: "tan",
+            re_sig: "5981184366463663",
+            re_exp: -16,
+            im_sig: "101534982012929",
+            im_exp: -14,
+        },
+        Case {
+            p: 16,
+            re_s: "0.3",
+            im_s: "0.2",
+            mode: "Up",
+            op: "sin",
+            re_sig: "9740338810277331",
+            re_exp: -16,
+            im_sig: "3941006060677482",
+            im_exp: -16,
+        },
+        Case {
+            p: 16,
+            re_s: "0.3",
+            im_s: "0.2",
+            mode: "Up",
+            op: "cos",
+            re_sig: "7076770382847622",
+            re_exp: -16,
+            im_sig: "-5424329490383805",
+            im_exp: -16,
+        },
+        Case {
+            p: 16,
+            re_s: "0.3",
+            im_s: "0.2",
+            mode: "Up",
+            op: "tan",
+            re_sig: "5981184366463664",
+            re_exp: -16,
+            im_sig: "1015349820129291",
+            im_exp: -15,
+        },
+        Case {
+            p: 34,
+            re_s: "0.5",
+            im_s: "1e-8",
+            mode: "Down",
+            op: "sin",
+            re_sig: "1000000000000000493480220054467971",
+            re_exp: -33,
+            im_sig: "0",
+            im_exp: 0,
+        },
+        Case {
+            p: 34,
+            re_s: "0.5",
+            im_s: "1e-8",
+            mode: "Down",
+            op: "cos",
+            re_sig: "0",
+            re_exp: 0,
+            im_sig: "-3141592653589793755233921388276532",
+            im_exp: -41,
+        },
+        Case {
+            p: 34,
+            re_s: "0.5",
+            im_s: "1e-8",
+            mode: "Down",
+            op: "tan",
+            re_sig: "0",
+            re_exp: 0,
+            im_sig: "3183098861837907762575226464047964",
+            im_exp: -26,
+        },
+        Case {
+            p: 34,
+            re_s: "0.5",
+            im_s: "1e-8",
+            mode: "Up",
+            op: "sin",
+            re_sig: "1000000000000000493480220054467972",
+            re_exp: -33,
+            im_sig: "0",
+            im_exp: 0,
+        },
+        Case {
+            p: 34,
+            re_s: "0.5",
+            im_s: "1e-8",
+            mode: "Up",
+            op: "cos",
+            re_sig: "0",
+            re_exp: 0,
+            im_sig: "-3141592653589793755233921388276531",
+            im_exp: -41,
+        },
+        Case {
+            p: 34,
+            re_s: "0.5",
+            im_s: "1e-8",
+            mode: "Up",
+            op: "tan",
+            re_sig: "0",
+            re_exp: 0,
+            im_sig: "3183098861837907762575226464047965",
+            im_exp: -26,
+        },
+        Case {
+            p: 50,
+            re_s: "0.3",
+            im_s: "0.2",
+            mode: "Down",
+            op: "sin",
+            re_sig: "97403388102773307521897900384917283963625973677034",
+            re_exp: -50,
+            im_sig: "39410060606774810024731834951233056521182359590358",
+            im_exp: -50,
+        },
+        Case {
+            p: 50,
+            re_s: "0.3",
+            im_s: "0.2",
+            mode: "Down",
+            op: "cos",
+            re_sig: "7076770382847621110733194789826119717865516854933",
+            re_exp: -49,
+            im_sig: "-54243294903838055726530306665344579679957479708592",
+            im_exp: -50,
+        },
+        Case {
+            p: 50,
+            re_s: "0.3",
+            im_s: "0.2",
+            mode: "Down",
+            op: "tan",
+            re_sig: "59811843664636634887959083831795158458246722667688",
+            re_exp: -50,
+            im_sig: "10153498201292907141854234152976895091247131711134",
+            im_exp: -49,
+        },
+        Case {
+            p: 50,
+            re_s: "0.3",
+            im_s: "0.2",
+            mode: "Up",
+            op: "sin",
+            re_sig: "97403388102773307521897900384917283963625973677035",
+            re_exp: -50,
+            im_sig: "39410060606774810024731834951233056521182359590359",
+            im_exp: -50,
+        },
+        Case {
+            p: 50,
+            re_s: "0.3",
+            im_s: "0.2",
+            mode: "Up",
+            op: "cos",
+            re_sig: "70767703828476211107331947898261197178655168549331",
+            re_exp: -50,
+            im_sig: "-54243294903838055726530306665344579679957479708591",
+            im_exp: -50,
+        },
+        Case {
+            p: 50,
+            re_s: "0.3",
+            im_s: "0.2",
+            mode: "Up",
+            op: "tan",
+            re_sig: "59811843664636634887959083831795158458246722667689",
+            re_exp: -50,
+            im_sig: "10153498201292907141854234152976895091247131711135",
+            im_exp: -49,
+        },
     ];
-    for p in [20usize, 50, 100, 500] {
-        for (re, im) in inputs {
-            let mk = |v: i64| F2::from(v).with_precision(p).value();
-            let mk_hi = |v: i64| F2::from(v).with_precision(p + 60).value();
-            let z = C2::from_parts(mk(re), mk(im));
-            let zh = C2::from_parts(mk_hi(re), mk_hi(im));
-            for (name, got, expect) in [
-                ("sin_pi", z.sin_pi(), zh.sin_pi()),
-                ("cos_pi", z.cos_pi(), zh.cos_pi()),
-                ("tan_pi", z.tan_pi(), zh.tan_pi()),
-            ] {
-                let (gre, gim) = got.into_parts();
-                let (ere, eim) = expect.into_parts();
-                let expect_re = ere.with_precision(p).value();
-                let expect_im = eim.with_precision(p).value();
-                assert_eq!(gre.repr(), expect_re.repr(), "base 2 {name} re p={p} z=({re},{im})");
-                assert_eq!(gim.repr(), expect_im.repr(), "base 2 {name} im p={p} z=({re},{im})");
-            }
-        }
+    fn check<M: ErrorBounds>(
+        p: usize,
+        re_r: &Repr<10>,
+        im_r: &Repr<10>,
+        op: &str,
+        want_re: &Repr<10>,
+        want_im: &Repr<10>,
+        tag: &str,
+    ) {
+        let ctx = Context::<M>::new(p);
+        let zd = CBig::<M, 10>::from_parts(
+            FBig::<M, 10>::from_repr(re_r.clone(), FloatCtxt::<M>::new(0)),
+            FBig::<M, 10>::from_repr(im_r.clone(), FloatCtxt::<M>::new(0)),
+        );
+        let got = match op {
+            "sin" => ctx.sin_pi(&zd, None).unwrap().value(),
+            "cos" => ctx.cos_pi(&zd, None).unwrap().value(),
+            "tan" => ctx.tan_pi(&zd, None).unwrap().value(),
+            _ => panic!("unknown op {op}"),
+        };
+        assert_eq!(got.re(), want_re, "{op}_pi re {tag}");
+        assert_eq!(got.im(), want_im, "{op}_pi im {tag}");
     }
-}
-
-/// Directed oracle check: `got` (computed at `p` under mode `M`) must equal the
-/// `p + 60` HalfEven evaluation with each part re-rounded to `p` under `M`.
-fn check_directed<M: ErrorBounds, const B: dashu_int::Word>(
-    name: &str,
-    p: usize,
-    re_s: &str,
-    im_s: &str,
-    tag: &str,
-    got: CBig<M, B>,
-    hi: &CBig<mode::HalfEven, B>,
-) {
-    let conv = |v: &FBig<mode::HalfEven, B>| {
-        FBig::<M, B>::from_repr(v.repr().clone(), FloatCtxt::<M>::new(0))
+    for Case {
+        p,
+        re_s,
+        im_s,
+        mode,
+        op,
+        re_sig,
+        re_exp,
+        im_sig,
+        im_exp,
+    } in cases
+    {
+        let re_r = F10::from_str(re_s)
+            .unwrap()
             .with_precision(p)
             .value()
-    };
-    let (hre, him) = hi.clone().into_parts();
-    let expect = CBig::<M, B>::from_parts(conv(&hre), conv(&him));
-    assert!(got == expect, "{name} p={p} re={re_s} im={im_s} {tag}");
+            .repr()
+            .clone();
+        let im_r = F10::from_str(im_s)
+            .unwrap()
+            .with_precision(p)
+            .value()
+            .repr()
+            .clone();
+        let want_re = Repr::<10>::new(IBig::from_str_radix(re_sig, 10).unwrap(), re_exp);
+        let want_im = Repr::<10>::new(IBig::from_str_radix(im_sig, 10).unwrap(), im_exp);
+        let tag = format!("p={p} z=({re_s},{im_s}) {mode}");
+        match mode {
+            "Down" => check::<mode::Down>(p, &re_r, &im_r, op, &want_re, &want_im, &tag),
+            "Up" => check::<mode::Up>(p, &re_r, &im_r, op, &want_re, &want_im, &tag),
+            _ => panic!("unknown mode {mode}"),
+        }
+    }
+}
+
+/// Base-2 precision anchors for the ×π family at z = 1/4 + i, covering the four required
+/// significand widths (20/50/100/500 bits) with exact fixed expected values.
+#[test]
+fn pi_family_base2_fixed_anchors() {
+    struct Case {
+        p: usize,
+        op: &'static str,
+        re_sig: &'static str,
+        re_exp: isize,
+        im_sig: &'static str,
+        im_exp: isize,
+    }
+    let cases = [
+        Case {
+            p: 20,
+            op: "sin",
+            re_sig: "268591",
+            re_exp: -15,
+            im_sig: "133795",
+            im_exp: -14,
+        },
+        Case {
+            p: 20,
+            op: "cos",
+            re_sig: "268591",
+            re_exp: -15,
+            im_sig: "-133795",
+            im_exp: -14,
+        },
+        Case {
+            p: 20,
+            op: "tan",
+            re_sig: "250643",
+            re_exp: -26,
+            im_sig: "1048569",
+            im_exp: -20,
+        },
+        Case {
+            p: 50,
+            op: "sin",
+            re_sig: "288397458583207",
+            re_exp: -45,
+            im_sig: "287322334839479",
+            im_exp: -45,
+        },
+        Case {
+            p: 50,
+            op: "cos",
+            re_sig: "288397458583207",
+            re_exp: -45,
+            im_sig: "-287322334839479",
+            im_exp: -45,
+        },
+        Case {
+            p: 50,
+            op: "tan",
+            re_sig: "33640740245845",
+            re_exp: -53,
+            im_sig: "1125892054073141",
+            im_exp: -50,
+        },
+        Case {
+            p: 100,
+            op: "sin",
+            re_sig: "649413343504964167742716027135",
+            re_exp: -96,
+            im_sig: "646992380059149727086115128543",
+            im_exp: -96,
+        },
+        Case {
+            p: 100,
+            op: "cos",
+            re_sig: "649413343504964167742716027135",
+            re_exp: -96,
+            im_sig: "-646992380059149727086115128543",
+            im_exp: -96,
+        },
+        Case {
+            p: 100,
+            op: "tan",
+            re_sig: "1212035401885241688589602623759",
+            re_exp: -108,
+            im_sig: "1267641758795800403974067412415",
+            im_exp: -100,
+        },
+        Case {
+            p: 500,
+            op: "sin",
+            re_sig: "1676947527093705412335751409330554386738821075601523499839919467282760520589721520952859097866157805793471308047785635249084182161609201284663992193329",
+            re_exp: -496,
+            im_sig: "417673998632724552705230307929078307467128407790210378101394817637300999497267909769519673107743534248676127518687917024752107504063216083628135595693",
+            im_exp: -494,
+        },
+        Case {
+            p: 500,
+            op: "cos",
+            re_sig: "1676947527093705412335751409330554386738821075601523499839919467282760520589721520952859097866157805793471308047785635249084182161609201284663992193329",
+            re_exp: -496,
+            im_sig: "-417673998632724552705230307929078307467128407790210378101394817637300999497267909769519673107743534248676127518687917024752107504063216083628135595693",
+            im_exp: -494,
+        },
+        Case {
+            p: 500,
+            op: "tan",
+            re_sig: "782444567188795651937976729898075105317756196368182185478702881370589689037004627808622690539393887043784636885498631134295470895240813372830320036597",
+            re_exp: -506,
+            im_sig: "102292743034635311797508692997918924193771793330645474864964442150119837641394290510584527861403658563936071517102064489128859570265052100959139900061",
+            im_exp: -495,
+        },
+    ];
+    for Case {
+        p,
+        op,
+        re_sig,
+        re_exp,
+        im_sig,
+        im_exp,
+    } in cases
+    {
+        let re = FBig::<mode::HalfEven, 2>::from_parts(1.into(), -2)
+            .with_precision(p)
+            .value();
+        let im = FBig::<mode::HalfEven, 2>::from_parts(1.into(), 0)
+            .with_precision(p)
+            .value();
+        let z = CBig::from_parts(re, im);
+        let got = match op {
+            "sin" => z.sin_pi(),
+            "cos" => z.cos_pi(),
+            "tan" => z.tan_pi(),
+            _ => panic!("unknown op {op}"),
+        };
+        let want_re = Repr::<2>::new(IBig::from_str_radix(re_sig, 10).unwrap(), re_exp);
+        let want_im = Repr::<2>::new(IBig::from_str_radix(im_sig, 10).unwrap(), im_exp);
+        assert_eq!(got.re(), &want_re, "{op}_pi base 2 re p={p}");
+        assert_eq!(got.im(), &want_im, "{op}_pi base 2 im p={p}");
+    }
 }

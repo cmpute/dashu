@@ -9,8 +9,8 @@ fn test_zeroize_gives_zero() {
     let mut values = [
         UBig::ZERO,
         UBig::ONE,
-        UBig::from(123456789u64),
-        (UBig::ONE << 200) + UBig::from(7u8),
+        ubig!(123456789),
+        (UBig::ONE << 200) + ubig!(7),
     ];
     for v in values.iter_mut() {
         v.zeroize();
@@ -25,8 +25,8 @@ fn test_zeroize_gives_zero() {
         IBig::ZERO,
         IBig::ONE,
         IBig::NEG_ONE,
-        IBig::from(-123456789i64),
-        IBig::from(-1) << 200,
+        ibig!(-123456789),
+        ibig!(-1) << 200,
     ];
     for v in values.iter_mut() {
         v.zeroize();

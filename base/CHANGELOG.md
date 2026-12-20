@@ -13,8 +13,9 @@
 - Move the public-API tests for `Approximation`, `DivRem`/`DivRemEuclid`, `Gcd`/`ExtendedGcd`,
   `SquareRootRem`/`CubicRootRem`, `EstimatedLog2`, `Signed`/`AbsOrd` and `FloatEncoding` out of
   inline test modules into `tests/` integration tests. The inline random root loops become
-  bounded `tests/root_prop.rs` property tests (proptest is now a dev-dependency), and only the
-  private no-std `log2_fp8`/`ceil_log2_fp8` test stays inline.
+  bounded `tests/root_prop.rs` property tests, the cheap primitive-trait property checks moved
+  from the fuzz crate to `tests/primitives_prop.rs` (proptest is now a dev-dependency), and only
+  the private no-std `log2_fp8`/`ceil_log2_fp8` test stays inline.
 
 ## 0.6.2
 

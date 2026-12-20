@@ -28,7 +28,7 @@ use super::repr::{Montgomery, MontgomeryInner, MontgomeryLargeRepr, MontgomeryLa
 /// products dispatch to Karatsuba/Toom (and eventually the transform kernels)
 /// and the quadratic loop loses: the reduction-only measurements put the
 /// break-even at ~576 words and a 1.08× win at 640, growing to ~12× at 16 384
-/// words (see `threshold_tests::crossover_redc_mul_low`).
+/// words (see the `tuning_bench` entry `crossover_redc_mul_low`).
 const THRESHOLD_REDC_MUL_LOW_DEFAULT: usize = 640;
 
 /// Smallest usable value of the mul_low-REDC threshold (used to clamp tuning).

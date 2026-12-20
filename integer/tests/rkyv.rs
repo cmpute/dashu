@@ -4,8 +4,11 @@
 
 #![cfg(any(feature = "rkyv_v07", feature = "rkyv_v08"))]
 
+mod helpers;
+
 #[cfg(feature = "rkyv_v07")]
 mod v07 {
+    use crate::{ibig, ubig};
     use dashu_base::Sign;
     use dashu_int::{IBig, UBig};
     use rkyv_v07 as rkyv;
@@ -13,11 +16,11 @@ mod v07 {
     #[test]
     fn rkyv_ubig_roundtrip() {
         let values = [
-            UBig::from(0u8),
-            UBig::from(1u8),
-            UBig::from(123456789u64),
-            UBig::from(1u8) << 100,
-            (UBig::from(3u8) << 300) + UBig::from(5u8),
+            ubig!(0),
+            ubig!(1),
+            ubig!(123456789),
+            ubig!(1) << 100,
+            (ubig!(3) << 300) + ubig!(5),
         ];
         for v in &values {
             let bytes = rkyv::to_bytes::<_, 512>(v).unwrap();
@@ -36,12 +39,12 @@ mod v07 {
     #[test]
     fn rkyv_ibig_roundtrip() {
         let values = [
-            IBig::from(0),
-            IBig::from(-1),
-            IBig::from(1),
-            IBig::from(123456789i64),
-            IBig::from(-123456789i64),
-            (IBig::from(-1)) << 200,
+            ibig!(0),
+            ibig!(-1),
+            ibig!(1),
+            ibig!(123456789),
+            ibig!(-123456789),
+            (ibig!(-1)) << 200,
         ];
         for v in &values {
             let bytes = rkyv::to_bytes::<_, 512>(v).unwrap();
@@ -62,6 +65,7 @@ mod v07 {
 
 #[cfg(feature = "rkyv_v08")]
 mod v08 {
+    use crate::{ibig, ubig};
     use dashu_base::Sign;
     use dashu_int::{IBig, UBig, Word};
     use rkyv_v08 as rkyv;
@@ -69,11 +73,11 @@ mod v08 {
     #[test]
     fn rkyv_ubig_roundtrip() {
         let values = [
-            UBig::from(0u8),
-            UBig::from(1u8),
-            UBig::from(123456789u64),
-            UBig::from(1u8) << 100,
-            (UBig::from(3u8) << 300) + UBig::from(5u8),
+            ubig!(0),
+            ubig!(1),
+            ubig!(123456789),
+            ubig!(1) << 100,
+            (ubig!(3) << 300) + ubig!(5),
         ];
         for v in &values {
             let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(v).unwrap();
@@ -94,12 +98,12 @@ mod v08 {
     #[test]
     fn rkyv_ibig_roundtrip() {
         let values = [
-            IBig::from(0),
-            IBig::from(-1),
-            IBig::from(1),
-            IBig::from(123456789i64),
-            IBig::from(-123456789i64),
-            (IBig::from(-1)) << 200,
+            ibig!(0),
+            ibig!(-1),
+            ibig!(1),
+            ibig!(123456789),
+            ibig!(-123456789),
+            (ibig!(-1)) << 200,
         ];
         for v in &values {
             let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(v).unwrap();
