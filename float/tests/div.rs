@@ -1191,7 +1191,7 @@ mod triage {
 }
 
 mod triage_range {
-    use dashu_base::{Approximation::*, Sign};
+    use dashu_base::Approximation::*;
     use dashu_float::{
         round::{mode, Round, Rounding},
         Context, FBig, FpError, Repr, Word,
