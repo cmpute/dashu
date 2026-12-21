@@ -200,10 +200,10 @@ impl<R: ErrorBounds> Context<R> {
     ///
     /// The integer square root of the exponent-aligned significand (which carries ~2·p digits) is
     /// computed exactly, and its rounding to `p` digits is decided in a single step from the round
-    /// digit and the `sqrtrem` remainder (the sticky part) — the same principle as MPFR. When the
-    /// root has `p + 1` digits it is rounded directly to `p` digits, avoiding the double rounding
-    /// that a rem-vs-root + re-round path incurs. The decision is exact in every base, so the
-    /// result (and its `Exact`/`Inexact` flag) needs no further certification.
+    /// digit and the sticky remainder of the integer root. When the root has `p + 1` digits it is
+    /// rounded directly to `p` digits, avoiding the double rounding that a rem-vs-root + re-round
+    /// path incurs. The decision is exact in every base, so the result (and its `Exact`/`Inexact`
+    /// flag) needs no further certification.
     ///
     /// # Panics
     ///
