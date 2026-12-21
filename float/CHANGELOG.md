@@ -50,6 +50,92 @@
   from".
 
 ### Fix
+- Fix `x - x` and `x + (-x)` returning `-0` (outside `mode::Down`) when the operands have
+  exponent `-1` (e.g. `0.5 - 0.5`, `0.3 - 0.3`), and panicking when the operands sit at
+  exponent `isize::MAX`.
+- Fix the exact `Repr` `+` / `-` operators: a sum of zeros is `-0` only for `(-0) + (-0)` /
+  `(-0) - (+0)` regardless of operand order, and an exact cancellation is always `+0`.
+- Fix `FBig::signum` returning a precision-1 value instead of the exact `ONE` / `ZERO` /
+  `NEG_ONE`, which rounded `x * x.signum()` to one digit for unlimited-precision `x`.
+- Fix `FBig / FBig` with an unlimited-precision (or otherwise over-wide) dividend: it failed a
+  debug assertion in debug builds and returned an unrounded or wrongly rounded quotient in
+  release builds.
+- Fix `Product` of an empty iterator of `CachedFBig` returning `0` instead of `1`.
+- Fix `%` / `Context::rem` returning `+0` instead of `-0` when a negative dividend is an exact
+  multiple of the divisor.
+- Fix `%`, `rem_euclid` and `div_rem_euclid` taking time and memory proportional to the
+  exponent gap between the operands (base-2 `%` ran out of memory for a large gap);
+  `rem_euclid` / `div_euclid` now panic on an infinite operand like `%`.
+- Fix `ceil` and `split_at_point` returning `+0` instead of `-0` for the zero integral /
+  fractional part of a negative number; `split_at_point` now matches `(trunc(), fract())`
+  exactly and panics on `+inf` as it did on `-inf`.
+- Fix `fract()` (and the precision of `trunc()`) for values below one that the magnitude
+  estimate did not recognize: `fract()` reset the precision of values in `[0.01, 1)` to their
+  number of fractional digits.
+- Fix `quantize` returning `+0` for a negative value that rounds to zero, overflowing (debug
+  builds) for a quantum exponent near `isize::MIN`, and returning a nonzero significand at the
+  sentinel exponent `isize::MAX` (a factor of the base too small when the carry went beyond
+  it): a result outside the exponent range now saturates like an overflowing multiplication.
+- Fix `Context::fma` ignoring the sign of a zero product: `fma(+0, 1, -0)` is now `+0`
+  (outside `mode::Down`), matching `add` / `sub`; and reporting the `Underflow` / `Overflow` of
+  the product `a·b` when `c + a·b` is representable (`fma` returned `0` for
+  `3 + 2^(isize::MIN - 2)`): the exponent range is checked on the rounded result.
+- Fix `Context::mul` tagging an exactly representable product of wide operands as
+  `Inexact(_, NoOp)`.
+- Fix the `Rounding` flag of an inexact `add` / `sub` whose operands partly cancel: it is now
+  relative to the truncated exact value like every other operation (e.g. `mode::Away` reported
+  `NoOp` for `4 - 1` rounded to `4`).
+- Fix `Context::mul` / `sqr` / `cubic` / `div` (and the operators) reporting `Underflow` /
+  `Overflow` from the operand exponents when the rounded result is representable, e.g.
+  `2 / (3·2^(isize::MIN+1))`, or narrow operands whose exponents sum to `isize::MIN`.
+- Fix `FBig + FBig` / `FBig - FBig` returning a nonzero significand at the sentinel exponent
+  instead of saturating like the other operators when the sum overflows the exponent range.
+- Fix `<<` / `>>` moving a value onto (or past) the sentinel exponents: an out-of-range shift
+  now overflows / underflows like a multiplication by a power of the base, and `<< 0` / `>> 0`
+  no longer change a value whose exponent is `isize::MAX` or `isize::MIN`.
+- Fix `Sum` returning `-0` for a sum of `+0` addends under `mode::Down`, taking time and memory
+  proportional to the exponent gaps between the addends at limited precision, and returning a
+  nonzero significand at the sentinel exponent (or the wrong saturation endpoint) when the sum
+  overflows the exponent range: it now saturates like `+`, and partial sums may leave the
+  range.
+- Fix `CachedFBig::ulp` panicking on infinities and (debug builds) on exponents near the ends
+  of the `isize` range; it now delegates to `FBig::ulp`. `ulp()` / `ulp_lb()` (and the error
+  bounds) of `-0` are no longer one digit smaller than for `+0`, and the exponent sum is
+  formed in a wider type and saturated once, so a multi-digit significand next to the largest
+  exponent gets the right ulp instead of being saturated halfway through the sum.
+- `ErrorBounds::error_bounds`: the round-to-nearest bounds no longer exceed half an ulp in odd
+  bases (which made transcendental functions misround there, e.g. `ln(1296)` in base 3),
+  `mode::Down` / `mode::Up` return zero bounds for unlimited-precision values instead of
+  panicking, `mode::HalfEven` includes the ties of floats with an even last digit (it was the
+  other way round), and the bound facing zero is narrowed below powers of the base.
+- Fix the correct-rounding certification (Ziv loop) next to a power of the base: `ErrorBounds`
+  used a full ulp on the toward-zero side of `±B^k`, where the neighbour is in the finer binade
+  below, so a value just below a power of the base could be returned as that power
+  (`exp`/`powi` returning `1` for `0.99949…` at 3 digits, `powf(x, 0.5)` returning `8` for
+  `3.9993` at 1 bit, `15^-16` at 1 bit). The ties-to-even inclusion flags of `HalfEven` now
+  use the significand parity at the precision.
+- Fix the `Exact`/`Inexact` flag (and the rounding direction) reported by the Ziv-backed
+  functions (`exp`, `ln`, `log2`, `log10`, `powi`, `powf`, …): it described the working
+  approximation rather than the true value, so an inexact result could be flagged `Exact`
+  (`ln(55)` at 2 bits, `183^-8` at 53 bits) or carry the wrong direction, and under `Zero` a
+  result above the true value could be returned.
+- Fix `powi` failing with `ZivRetryLimitExceeded` (a panic through `FBig::powi`) when the
+  exact power is a rounding tie (`5^2` at 1 decimal digit under `HalfEven`).
+- Fix `acos` / `asin` next to `±1` and `acosh` next to `1` tripping a debug assertion when the
+  argument is wider than the working precision; the internal `Ball::sqrt` now covers the lower
+  end of its input ball.
+- Fix `Repr::new` and `FBig::from_parts` reading a zero significand at exponent `-1`,
+  `isize::MAX` or `isize::MIN` as `-0` / `+inf` / `-inf`: zero is `+0` at every exponent.
+  Base conversion keeps the sign of a zero (the `-1` sentinel was carrying it before), so
+  `DBig::NEG_ZERO.to_binary()` stays `-0` and `cbig!(-0.0)` keeps its signed zero. Serde
+  deserialization now rebuilds a `Repr` from its encoded `(significand, exponent)` parts, so
+  signed zeros and infinities still round-trip through the special exponent encodings.
+- Fix `+`, `-`, `*` between an unlimited-precision `FBig` (or `CachedFBig`) and an integer
+  rounding the result to the number of digits of the integer (`12.34 + 1u8` was `10`): the
+  result stays exact.
+- Fix `Context::rem` panicking on a zero divisor: it returns `Err(FpError::Indeterminate)`.
+- Fix `%`, `rem_euclid`, `div_euclid` and `Context::rem` running out of memory for a zero
+  dividend and a divisor with a huge exponent.
 - `FBig::from_parts_const` honors `min_precision` for a zero significand, as documented
   (`from_parts_const(Sign::Positive, 0, -3, Some(4))` has precision 4; the result was the
   unlimited-precision `ZERO`, whatever the requested precision). Without a `min_precision` (or
