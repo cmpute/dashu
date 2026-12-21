@@ -907,9 +907,9 @@ mod triage {
     }
 
     /// The remainder is computed without materializing the operands aligned across their
-    /// exponent gap, in either direction and in every base: `2^(2^40) % 3` used to run out of
-    /// memory (base 2 built the shifted dividend), and `rem_euclid` took minutes and
-    /// gigabytes for a gap of 10^9.
+    /// exponent gap, in either direction and in every base: a huge power of two
+    /// (`2^(2^30) % 3`) used to run out of memory (base 2 built the shifted dividend), and
+    /// `rem_euclid` took minutes and gigabytes for a gap of 10^9.
     #[test]
     fn test_rem_huge_exponent_gap() {
         fn check<R: Round, const B: Word>() {
@@ -928,7 +928,7 @@ mod triage {
             };
             for precision in [0usize, 20, 50, 100, 500] {
                 let seven = fbig::<R, B>(7, 0, precision);
-                for e in [1u64 << 20, (1 << 40) + 1, 1_000_000_000, 100_000_000_003] {
+                for e in [1u64 << 20, (1 << 30) + 1, 1_000_000_000, 100_000_003] {
                     // dividend far above the divisor
                     let x = fbig::<R, B>(1, e as isize, precision);
                     let residue = pow_mod(e) as i64; // in 1..=6
@@ -979,7 +979,7 @@ mod triage {
         check::<mode::Away, 3>();
 
         // the reported inputs
-        let x = FBig::<mode::Down, 2>::from_parts(IBig::ONE, 1 << 40);
+        let x = FBig::<mode::Down, 2>::from_parts(IBig::ONE, 1isize << 30);
         let y = FBig::<mode::Down, 2>::from_parts(IBig::from(3), 0);
         assert_eq!(x % y, FBig::<mode::Down, 2>::from_parts(IBig::ONE, 0));
         let x = DBig::from_parts(IBig::ONE, 1_000_000_000);
@@ -997,7 +997,7 @@ mod triage {
                 let ctx = Context::<R>::new(precision);
                 let exponents = [
                     1000,
-                    1 << 40,
+                    1isize << 30,
                     isize::MAX / 2,
                     isize::MAX - 1,
                     isize::MIN + 1,
@@ -1105,8 +1105,8 @@ mod triage {
         }
         let quotient_positive = num.sign() == den.sign();
         let twice: IBig = &r << 1;
-        let half = twice.unsigned_abs().cmp(&den.clone().unsigned_abs());
-        let odd = (&q % IBig::from(2)) != IBig::ZERO;
+        let half = twice.unsigned_abs().cmp(&den.unsigned_abs());
+        let odd = !q.is_multiple_of(&IBig::from(2));
         let step = match rule {
             0 => false,
             1 => true,

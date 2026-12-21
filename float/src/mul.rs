@@ -623,7 +623,7 @@ impl<R: Round> Context<R> {
             significand: prod,
             exponent: folded,
         } = Repr::<B>::new(&a.significand * &b.significand, 0);
-        let prod = if sign == Negative { -prod } else { prod };
+        let prod = prod * sign;
         let prod_exponent = a.exponent as i128 + b.exponent as i128 + folded as i128;
         if prod_exponent <= isize::MIN as i128 || prod_exponent >= isize::MAX as i128 {
             return self.fma_wide(c, prod, prod_exponent);
