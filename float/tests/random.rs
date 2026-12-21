@@ -532,5 +532,5 @@ fn test_uniform_distant_exponents() {
     check::<10>(&mut rng, isize::MIN / 2, 3);
     check::<2>(&mut rng, -5, isize::MAX / 2);
     check::<10>(&mut rng, isize::MIN / 4, isize::MAX / 4);
-    check::<3>(&mut rng, -1_000_000_000_000, 1_000_000_000_000);
+    check::<3>(&mut rng, isize::MIN / 4, isize::MAX / 4);
 }

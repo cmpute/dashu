@@ -1696,11 +1696,7 @@ fn test_base_change_huge_exponent() {
     use dashu_float::round::mode::Down;
 
     for precision in [1usize, 20, 50, 100, 500] {
-        for e in [
-            1_000_000_000_000isize,
-            -1_000_000_000_000,
-            123_456_789_012_345,
-        ] {
+        for e in [isize::MAX / 8, -(isize::MAX / 8), isize::MAX / 4] {
             let down = FBig::<Down, 2>::from_parts(IBig::from(3), e)
                 .with_base_and_precision::<10>(precision);
             let up = FBig::<Up, 2>::from_parts(IBig::from(3), e)
