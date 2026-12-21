@@ -502,9 +502,8 @@ fn test_add_sub_exponent_gap_beyond_isize() {
         let (e1, e2) = exponents;
         let (large, small) = (Repr::<B>::new(a.clone(), e1), Repr::<B>::new(b.clone(), e2));
         // a sum has no guard digit; the two differences work one digit wider
-        let expected = [(expected[0], 256), (expected[1], 257), (expected[2], 257)].map(
-            |((n, neg, rnd), precision)| (neighbor::<B>(n, neg, a, e1, precision), rnd),
-        );
+        let expected = [(expected[0], 256), (expected[1], 257), (expected[2], 257)]
+            .map(|((n, neg, rnd), precision)| (neighbor::<B>(n, neg, a, e1, precision), rnd));
         let context = Context::<R>::new(256);
 
         let cases = [
@@ -547,42 +546,66 @@ fn test_add_sub_exponent_gap_beyond_isize() {
                 $exponents,
                 $a,
                 $b,
-                [(Mid, false, NoOp), (Below, false, NoOp), (Below, true, NoOp)],
+                [
+                    (Mid, false, NoOp),
+                    (Below, false, NoOp),
+                    (Below, true, NoOp),
+                ],
             );
             check::<mode::Away, $base>(
                 $name,
                 $exponents,
                 $a,
                 $b,
-                [(Above, false, AddOne), (Mid, false, AddOne), (Mid, true, SubOne)],
+                [
+                    (Above, false, AddOne),
+                    (Mid, false, AddOne),
+                    (Mid, true, SubOne),
+                ],
             );
             check::<mode::Up, $base>(
                 $name,
                 $exponents,
                 $a,
                 $b,
-                [(Above, false, AddOne), (Mid, false, AddOne), (Below, true, NoOp)],
+                [
+                    (Above, false, AddOne),
+                    (Mid, false, AddOne),
+                    (Below, true, NoOp),
+                ],
             );
             check::<mode::Down, $base>(
                 $name,
                 $exponents,
                 $a,
                 $b,
-                [(Mid, false, NoOp), (Below, false, NoOp), (Mid, true, SubOne)],
+                [
+                    (Mid, false, NoOp),
+                    (Below, false, NoOp),
+                    (Mid, true, SubOne),
+                ],
             );
             check::<mode::HalfEven, $base>(
                 $name,
                 $exponents,
                 $a,
                 $b,
-                [(Mid, false, NoOp), (Mid, false, AddOne), (Mid, true, SubOne)],
+                [
+                    (Mid, false, NoOp),
+                    (Mid, false, AddOne),
+                    (Mid, true, SubOne),
+                ],
             );
             check::<mode::HalfAway, $base>(
                 $name,
                 $exponents,
                 $a,
                 $b,
-                [(Mid, false, NoOp), (Mid, false, AddOne), (Mid, true, SubOne)],
+                [
+                    (Mid, false, NoOp),
+                    (Mid, false, AddOne),
+                    (Mid, true, SubOne),
+                ],
             );
         }};
     }

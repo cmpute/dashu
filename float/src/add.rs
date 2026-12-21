@@ -508,7 +508,10 @@ impl<R: Round> Context<R> {
             shl_digits_in_place::<B>(&mut lhs.significand, lshift);
 
             low = (rhs_sign * r, rshift);
-            (lhs.significand + rhs_sign * rhs_signif, lhs.exponent.saturating_sub(lshift as isize))
+            (
+                lhs.significand + rhs_sign * rhs_signif,
+                lhs.exponent.saturating_sub(lshift as isize),
+            )
         } else {
             // otherwise directly shift lhs to required position
             /* Before:

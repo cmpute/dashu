@@ -1186,7 +1186,6 @@ fn test_exp_generic_base_fixed_anchor() {
     assert_eq!(got.repr(), &Repr::<3>::new(sig, -29));
 }
 
-
 // ---------------------------------------------------------------------------------------------
 // Regressions from the correct-rounding certification (the Ziv containment test).
 // ---------------------------------------------------------------------------------------------

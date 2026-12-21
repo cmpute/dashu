@@ -239,7 +239,6 @@ fn repr_add_neg_zero_is_identity() {
     assert_eq!(&r::<10>(1, 0) + &r::<10>(-1, 0), Repr::<10>::zero());
 }
 
-
 // ---------------------------------------------------------------------------
 // Regressions for the Sum reports of the Hegel triage (from the #129 triage).
 // ---------------------------------------------------------------------------

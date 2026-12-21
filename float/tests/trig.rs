@@ -888,4 +888,3 @@ fn test_acos_asin_next_to_one_wide_argument() {
         }
     }
 }
-
