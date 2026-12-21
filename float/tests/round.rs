@@ -551,7 +551,7 @@ fn test_ulp_near_exponent_limits() {
             isize::MAX - 1,
             isize::MIN + 1000,
         ] {
-            let x: F = FBig::new(Repr::new(sig.clone(), e), Context::new(precision));
+            let x: F = FBig::from_repr(Repr::new(sig.clone(), e), Context::new(precision));
             let expected = e as i128 + 20 - precision as i128;
             assert_eq!(x.ulp().repr(), &Repr::new(1.into(), expected as isize), "{e} {precision}");
             assert!(x.ulp_lb() < x.ulp(), "{e} {precision}");
@@ -565,14 +565,14 @@ fn test_ulp_near_exponent_limits() {
             }
             let sig = (IBig::ONE << bits) - IBig::ONE;
             let e = isize::MAX - 3;
-            let x: FBig<Zero, 2> = FBig::new(Repr::new(sig, e), Context::new(precision));
+            let x: FBig<Zero, 2> = FBig::from_repr(Repr::new(sig, e), Context::new(precision));
             let expected = e as i128 + bits as i128 - precision as i128;
             assert_eq!(x.ulp().repr(), &Repr::new(1.into(), expected as isize));
             assert!(x.ulp_lb() < x.ulp());
         }
     }
     // an ulp below the range still saturates at the smallest exponent instead of panicking
-    let x: F = FBig::new(Repr::new(sig, isize::MIN + 2), Context::new(25));
+    let x: F = FBig::from_repr(Repr::new(sig, isize::MIN + 2), Context::new(25));
     assert_eq!(x.ulp().repr().exponent(), isize::MIN);
     assert_eq!(x.ulp_lb().repr().exponent(), isize::MIN);
 }
