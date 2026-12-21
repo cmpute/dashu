@@ -4,40 +4,33 @@
 //! They exercise add/sub/mul/div, sign handling, automatic GCD reduction, and the
 //! `Relaxed` value view.
 
+mod helpers;
 use dashu_int::{IBig, UBig};
 use dashu_ratio::RBig;
 use proptest::prelude::*;
 
-fn rbig() -> impl Strategy<Value = RBig> {
-    (any::<i64>(), any::<u64>())
-        .prop_filter("nonzero denominator", |(_, d)| *d != 0)
-        .prop_map(|(n, d)| RBig::from_parts(IBig::from(n), UBig::from(d)))
-}
-
-fn nonzero_rbig() -> impl Strategy<Value = RBig> {
-    rbig().prop_filter("nonzero value", |c| c.numerator() != &IBig::ZERO)
-}
+const BASE_CASES: u32 = 4096;
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 128, ..Default::default() })]
+    #![proptest_config(helpers::proptest_config(BASE_CASES))]
 
     /// a + c == c + a,  a * c == c * a.
     #[test]
-    fn commutative(a in rbig(), c in rbig()) {
+    fn commutative(a in helpers::rbig_strategy(), c in helpers::rbig_strategy()) {
         prop_assert_eq!(a.clone() + c.clone(), c.clone() + a.clone());
         prop_assert_eq!(a.clone() * c.clone(), c.clone() * a.clone());
     }
 
     /// (a + c) + e == a + (c + e),  and likewise for multiplication.
     #[test]
-    fn associative(a in rbig(), c in rbig(), e in rbig()) {
+    fn associative(a in helpers::rbig_strategy(), c in helpers::rbig_strategy(), e in helpers::rbig_strategy()) {
         prop_assert_eq!((a.clone() + c.clone()) + e.clone(), a.clone() + (c.clone() + e.clone()));
         prop_assert_eq!((a.clone() * c.clone()) * e.clone(), a.clone() * (c.clone() * e.clone()));
     }
 
     /// a + 0 == a,  a - a == 0,  a * 1 == a.
     #[test]
-    fn identities(a in rbig()) {
+    fn identities(a in helpers::rbig_strategy()) {
         prop_assert_eq!(a.clone() + RBig::ZERO, a.clone());
         prop_assert_eq!(a.clone() - a.clone(), RBig::ZERO);
         prop_assert_eq!(a.clone() * RBig::ONE, a.clone());
@@ -45,7 +38,7 @@ proptest! {
 
     /// (a / c) * c == a   (c != 0).
     #[test]
-    fn div_mul_inverse(a in rbig(), c in nonzero_rbig()) {
+    fn div_mul_inverse(a in helpers::rbig_strategy(), c in helpers::nonzero_rbig_strategy()) {
         prop_assert_eq!((a.clone() / c.clone()) * c.clone(), a.clone());
     }
 
@@ -73,9 +66,9 @@ fn rbig_reduce_large_lopsided() {
     // L = Q*R + 1, then gcd(L+R, L) reduces through L/R (huge quotient Q, large divisor R).
     // R and Q are fixed all-ones values chosen only for their size; the reduction path is
     // selected by operand length, not value.
-    let r = (UBig::from(1u8) << (100 * Word::BITS as usize)) - UBig::from(1u8); // ~100 words
-    let q = (UBig::from(1u8) << (50 * Word::BITS as usize)) - UBig::from(1u8); // ~50 words
-    let l = &q * &r + UBig::from(1u64);
+    let r = (ubig!(1) << (100 * Word::BITS as usize)) - ubig!(1); // ~100 words
+    let q = (ubig!(1) << (50 * Word::BITS as usize)) - ubig!(1); // ~50 words
+    let l = &q * &r + ubig!(1);
     let num = IBig::from(&l + &r);
     let den = l;
 

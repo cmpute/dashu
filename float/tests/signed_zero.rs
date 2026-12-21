@@ -5,7 +5,7 @@ use core::str::FromStr;
 use dashu_base::{Abs, ParseError, Sign};
 use dashu_float::{round::mode, Context, DBig, FBig, Repr};
 
-mod helper_macros;
+mod helpers;
 
 /// The default binary FBig (Zero rounding mode).
 type F = FBig;
@@ -25,7 +25,7 @@ fn test_sign_shortcuts_across_precisions() {
             assert_eq!(exact(-1).nth_root(5), exact(-1));
             assert_eq!(
                 negative.powi((-3).into()),
-                FBig::<R>::from_repr(Repr::new((-1).into(), -3), context)
+                FBig::<R>::from_repr(Repr::new(ibig!(-1), -3), context)
             );
             for sign in [Sign::Positive, Sign::Negative] {
                 let zero = FBig::<R>::from_repr(Repr::zero_with_sign(sign), context);
@@ -397,7 +397,7 @@ fn signed_zero_formatting() {
     assert_eq!(format!("{:+e}", nz2), "-0@0");
 
     // a negative value that rounds to zero keeps its sign too
-    let tiny = DBig::from_str("-0.001").unwrap();
+    let tiny = dbig!(-0.001);
     assert_eq!(format!("{:.0}", tiny), "-0");
     assert_eq!(format!("{:+.0}", tiny), "-0");
 
@@ -408,4 +408,29 @@ fn signed_zero_formatting() {
         assert_eq!(format!("{v:e}"), "-0e0");
     }
     assert!(DBig::from_str("+0").unwrap().repr().is_pos_zero());
+}
+
+// ---- Repr encoding tests moved from float/src/repr.rs ----
+
+#[test]
+fn infinity_encoding() {
+    use dashu_base::Sign;
+    assert_eq!(Repr::<2>::infinity().exponent(), isize::MAX);
+    assert_eq!(Repr::<10>::neg_infinity().exponent(), isize::MIN);
+    assert!(Repr::<2>::infinity().is_infinite());
+    assert!(Repr::<10>::neg_infinity().is_infinite());
+    assert!(!Repr::<2>::infinity().is_finite());
+    assert_eq!(Repr::<2>::infinity().sign(), Sign::Positive);
+    assert_eq!(Repr::<10>::neg_infinity().sign(), Sign::Negative);
+}
+
+#[test]
+fn neg_zero_encoding() {
+    use dashu_base::Sign;
+    assert_eq!(Repr::<2>::neg_zero().exponent(), -1);
+    assert!(Repr::<2>::neg_zero().is_neg_zero());
+    assert!(!Repr::<2>::neg_zero().is_pos_zero());
+    assert!(!Repr::<2>::neg_zero().is_infinite());
+    assert_eq!(Repr::<2>::neg_zero().sign(), Sign::Negative);
+    assert_eq!(Repr::<2>::zero().sign(), Sign::Positive);
 }

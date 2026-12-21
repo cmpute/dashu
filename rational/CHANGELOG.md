@@ -21,6 +21,14 @@
 - `RBig::simplest_from_float` locates the rounding interval by probing points with `to_float`
   instead of taking it from `ErrorBounds::error_bounds`, and converts a value with unlimited
   precision exactly.
+- Tests: the inline parse, conversion, formatting, exponentiation and `dashu-float`/rkyv unit
+  tests moved into the `tests/` integration tests (merged where they overlapped). Shared
+  literal macros, proptest configuration and strategies live in `tests/helpers.rs`; the broad
+  parse/format and simplification sweeps became bounded property tests in `tests/io_prop.rs`
+  and `tests/simplify_prop.rs`, and the single `tests/rkyv.rs` target now tests the rkyv 0.7
+  and 0.8 round trips behind their feature gates (fixing the rkyv alias test build). Fixed
+  rational fixtures use the `rbig!` helper macro where expressible, keeping direct constructors
+  for dynamic or shifted values.
 
 ### Fix
 - `from_str`, `from_str_radix` and `from_str_with_radix_prefix` of `RBig`/`Relaxed` return

@@ -2,7 +2,7 @@ use dashu_ratio::{RBig, Relaxed};
 use postcard::{from_bytes, to_allocvec};
 use serde_json::{from_str, to_string};
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_rbig_serde() {
@@ -129,7 +129,7 @@ fn test_serde_zero_denominator() {
         assert!(from_bytes::<RBig>(&bytes).is_err(), "{}/0 was accepted", num);
         assert!(from_bytes::<Relaxed>(&bytes).is_err(), "{}/0 was accepted", num);
     }
-    let bytes = to_allocvec(&(IBig::from(6), UBig::from(4u8))).unwrap();
+    let bytes = to_allocvec(&(ibig!(6), ubig!(4))).unwrap();
     assert_eq!(from_bytes::<RBig>(&bytes).unwrap(), rbig!(3 / 2));
     assert_eq!(from_bytes::<Relaxed>(&bytes).unwrap(), rbig!(~3/2));
 

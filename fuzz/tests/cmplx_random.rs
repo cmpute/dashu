@@ -8,7 +8,7 @@
 //! counterexample. Shared build/compare helpers live in `fuzz::cmplx`.
 //!
 //! Run with: `cargo test --manifest-path fuzz/Cargo.toml --test cmplx_random -- --ignored --nocapture`
-//! (override the precision sweep with `FUZZ_PRECISIONS=53`, case count with `PROPTEST_CASES=N`.)
+//! (override the precision sweep with `FUZZ_PRECISIONS=53`, case count with `FUZZ_CASES=N`.)
 
 use fuzz::cmplx::*;
 use proptest::prelude::*;

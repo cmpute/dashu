@@ -1,20 +1,22 @@
 //! Cross-validation of the Montgomery (`monty`) module against the Barrett-style
 //! `modular::Reduced` implementation.
 
+mod helpers;
+
 use dashu_int::{fast_div::ConstDivisor, monty::MontgomeryRepr, UBig, Word};
 
 /// A spread of odd moduli exercising the Single, Double and Large code paths.
 fn moduli() -> Vec<UBig> {
     vec![
-        UBig::from(3u8),
-        UBig::from(101u8),
-        UBig::from(0x1234_5679u32),
-        UBig::from(u64::MAX),  // single word on 64-bit, double on 32-bit
-        UBig::from(u128::MAX), // double word on 64-bit, large on 32-bit
-        UBig::from(2u8).pow(127) - UBig::ONE, // Mersenne prime M127
-        UBig::from(2u8).pow(521) - UBig::ONE, // Mersenne prime M521 (multi-word)
-        UBig::from(2u8).pow(607) - UBig::ONE, // Mersenne prime M607 (multi-word)
-        (UBig::from(2u8).pow(333) / 3u8) | UBig::ONE, // an arbitrary large odd modulus
+        ubig!(3),
+        ubig!(101),
+        ubig!(0x1234_5679),
+        UBig::from(u64::MAX),          // single word on 64-bit, double on 32-bit
+        UBig::from(u128::MAX),         // double word on 64-bit, large on 32-bit
+        ubig!(2).pow(127) - UBig::ONE, // Mersenne prime M127
+        ubig!(2).pow(521) - UBig::ONE, // Mersenne prime M521 (multi-word)
+        ubig!(2).pow(607) - UBig::ONE, // Mersenne prime M607 (multi-word)
+        (ubig!(2).pow(333) / 3u8) | UBig::ONE, // an arbitrary large odd modulus
     ]
 }
 
@@ -23,13 +25,13 @@ fn values(m: &UBig) -> Vec<UBig> {
     vec![
         UBig::ZERO,
         UBig::ONE,
-        UBig::from(2u8),
-        UBig::from(7u8),
-        UBig::from(123u32),
+        ubig!(2),
+        ubig!(7),
+        ubig!(123),
         m.clone() - UBig::ONE,
-        m.clone() - UBig::from(2u8),
-        m.clone() + UBig::from(5u8), // larger than m (reduce must wrap)
-        m.clone() * 2u32 + UBig::from(3u8),
+        m.clone() - ubig!(2),
+        m.clone() + ubig!(5), // larger than m (reduce must wrap)
+        m.clone() * 2u32 + ubig!(3),
     ]
 }
 
@@ -63,13 +65,7 @@ fn cross_check_mul_sqr_add_sub() {
 
 #[test]
 fn cross_check_pow() {
-    let exponents = [
-        UBig::ZERO,
-        UBig::ONE,
-        UBig::from(2u8),
-        UBig::from(3u8),
-        UBig::from(50u8),
-    ];
+    let exponents = [UBig::ZERO, UBig::ONE, ubig!(2), ubig!(3), ubig!(50)];
     for m in moduli() {
         let monty = MontgomeryRepr::new(m.clone());
         let barrett = ConstDivisor::new(m.clone());
@@ -110,16 +106,9 @@ fn cross_check_inv() {
 #[test]
 fn fermat_little_theorem() {
     // For a prime p and gcd(a, p) = 1: a^(p-1) == 1 (mod p).
-    for p in [
-        UBig::from(2u8).pow(127) - UBig::ONE,
-        UBig::from(2u8).pow(607) - UBig::ONE,
-    ] {
+    for p in [ubig!(2).pow(127) - UBig::ONE, ubig!(2).pow(607) - UBig::ONE] {
         let ring = MontgomeryRepr::new(p.clone());
-        for a in [
-            UBig::from(2u8),
-            UBig::from(123u32),
-            UBig::from(0xdeadbeefu32),
-        ] {
+        for a in [ubig!(2), ubig!(123), ubig!(0xdeadbeef)] {
             let ma = ring.reduce(a.clone());
             let result = ma.pow(&(p.clone() - UBig::ONE)).residue();
             assert_eq!(result, UBig::ONE, "Fermat failed for {a} mod {p}");
@@ -144,11 +133,11 @@ fn is_zero() {
     // One modulus per size class on every word size: 3 and 101 fit a word, 2^31 + 1 needs two
     // 16-bit words, 2^64 - 1 needs two 32-bit words, 2^96 + 1 needs two 64-bit words, and
     // 2^160 + 1 needs at least three words even with 64-bit words.
-    let k = UBig::from(0x1234_5679u32).pow(19);
+    let k = ubig!(0x1234_5679).pow(19);
     for m in [
-        UBig::from(3u8),
-        UBig::from(101u8),
-        UBig::from(0x8000_0001u32),
+        ubig!(3),
+        ubig!(101),
+        ubig!(0x8000_0001),
         UBig::from(u64::MAX),
         (UBig::ONE << 96) + UBig::ONE,
         (UBig::ONE << 160) + UBig::ONE,
@@ -157,8 +146,8 @@ fn is_zero() {
         let values = [
             UBig::ZERO,
             UBig::ONE,
-            UBig::from(2u8),
-            UBig::from(7u8),
+            ubig!(2),
+            ubig!(7),
             &m - UBig::ONE,
             m.clone(),
             &m + UBig::ONE,
@@ -184,8 +173,8 @@ fn is_zero() {
 
 #[test]
 fn mixed_rings_panic() {
-    let m1 = UBig::from(101u8);
-    let m2 = UBig::from(103u8);
+    let m1 = ubig!(101);
+    let m2 = ubig!(103);
     let r1 = MontgomeryRepr::new(m1);
     let r2 = MontgomeryRepr::new(m2);
     let a = r1.reduce(5u8);
@@ -199,7 +188,7 @@ fn mixed_rings_panic() {
 #[test]
 #[should_panic(expected = "Montgomery modulus must be odd")]
 fn even_modulus_panics() {
-    let _ = MontgomeryRepr::new(UBig::from(100u8));
+    let _ = MontgomeryRepr::new(ubig!(100));
 }
 
 /// Odd moduli with enough words for the sub-quadratic multiplication kernels.
@@ -208,14 +197,12 @@ fn large_moduli() -> Vec<UBig> {
     vec![
         ones(145), // R mod m = 1: Montgomery forms keep their length
         ones(146),
-        ones(172) - UBig::from(2u8),
+        ones(172) - ubig!(2),
         (UBig::ONE << 3904) + UBig::ONE, // 62 words
-        (UBig::ONE << 4096) - UBig::from(159u8),
-        UBig::from(3u8).pow(10000), // 248 words
+        (UBig::ONE << 4096) - ubig!(159),
+        ubig!(3).pow(10000), // 248 words
         // a dense 145-word modulus
-        (UBig::from(0x9E3779B97F4A7C15u64).pow(145) >> 7)
-            | UBig::ONE
-            | (UBig::ONE << (64 * 145 - 1)),
+        (ubig!(0x9E3779B97F4A7C15).pow(145) >> 7) | UBig::ONE | (UBig::ONE << (64 * 145 - 1)),
     ]
 }
 
@@ -228,12 +215,12 @@ fn large_ring_operands_shorter_than_modulus() {
         let monty = MontgomeryRepr::new(m.clone());
         let barrett = ConstDivisor::new(m.clone());
         let m_words = (dashu_base::BitTest::bit_len(&m) + 63) / 64;
-        let y = &m - UBig::from(2u8);
+        let y = &m - ubig!(2);
         let (my, by) = (monty.reduce(y.clone()), barrett.reduce(y.clone()));
 
         let lens = (1..m_words).step_by(7).chain(90..=115).chain([m_words - 1]);
         for words in lens.filter(|&w| w < m_words) {
-            let x = (UBig::ONE << (64 * words)) - UBig::from(3u8);
+            let x = (UBig::ONE << (64 * words)) - ubig!(3);
             let (mx, bx) = (monty.reduce(x.clone()), barrett.reduce(x.clone()));
             assert_eq!(mx.residue(), x, "monty reduce, {words} words");
             assert_eq!(bx.residue(), x, "barrett reduce, {words} words");
@@ -257,7 +244,7 @@ fn large_ring_operands_shorter_than_modulus() {
 
             if words % 16 == 0 {
                 let cube = (&xx * &x) % &m;
-                let three = UBig::from(3u8);
+                let three = ubig!(3);
                 assert_eq!(mx.pow(&three).residue(), cube, "monty pow, {words} words");
                 assert_eq!(bx.pow(&three).residue(), cube, "barrett pow, {words} words");
             }
@@ -273,7 +260,7 @@ fn large_ring_operands_shorter_than_modulus() {
 fn cross_check_mul_low_threshold_rings() {
     for words in [40usize, 130, 300, 1100, 4000, 4001, 4200] {
         // An odd modulus with a nonzero top word at every word width.
-        let m = (UBig::ONE << (Word::BITS as usize * words)) - UBig::from(9u8);
+        let m = (UBig::ONE << (Word::BITS as usize * words)) - ubig!(9);
         // The transform-band sizes ride the packed spectra (the realistic large-ring
         // construction), the smaller ones carry none.
         let monty = MontgomeryRepr::new_with_spectra(m.clone());
@@ -286,9 +273,9 @@ fn cross_check_mul_low_threshold_rings() {
                 .collect::<Vec<_>>()
         } else {
             vec![
-                (&m - UBig::ONE, &m - UBig::from(2u8)),
-                (UBig::from(123456789u32), &m - UBig::ONE),
-                (UBig::from(123456789u32), UBig::from(987654321u32)),
+                (&m - UBig::ONE, &m - ubig!(2)),
+                (ubig!(123456789), &m - UBig::ONE),
+                (ubig!(123456789), ubig!(987654321)),
             ]
         };
         for (a, b) in pairs {
@@ -306,12 +293,8 @@ fn cross_check_mul_low_threshold_rings() {
         }
 
         // A short exponentiation rides the same reduction.
-        let e = if words <= 300 {
-            UBig::from(50u8)
-        } else {
-            UBig::from(3u8)
-        };
-        let a = &m - UBig::from(5u8);
+        let e = if words <= 300 { ubig!(50) } else { ubig!(3) };
+        let a = &m - ubig!(5);
         let (ma, ba) = (monty.reduce(a.clone()), barrett.reduce(a.clone()));
         assert_eq!(ma.pow(&e).residue(), ba.pow(&e).residue(), "pow, {words} words");
     }

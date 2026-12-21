@@ -2,7 +2,7 @@ use dashu_float::{DBig, Repr};
 use postcard::{from_bytes, to_allocvec};
 use serde_json::{from_str, to_string};
 
-mod helper_macros;
+mod helpers;
 type FBig = dashu_float::FBig;
 
 #[test]
@@ -74,13 +74,12 @@ fn test_dbig_serde() {
 
 #[test]
 fn test_dbig_serde_preserves_precision() {
-    use core::str::FromStr;
     // values whose significant-digit count is below the context precision: the
     // human-readable format must round-trip the *precision*, not just the value.
     let cases: &[(DBig, usize)] = &[
-        (DBig::from_str("1.23").unwrap().with_precision(7).unwrap(), 7),
-        (DBig::from_str("100").unwrap().with_precision(5).unwrap(), 5),
-        (DBig::from_str("-0.5").unwrap().with_precision(3).unwrap(), 3),
+        (dbig!(1.23).with_precision(7).unwrap(), 7),
+        (dbig!(100).with_precision(5).unwrap(), 5),
+        (dbig!(-0.5).with_precision(3).unwrap(), 3),
     ];
     for (value, expected_prec) in cases {
         // human-readable (json string) preserves precision

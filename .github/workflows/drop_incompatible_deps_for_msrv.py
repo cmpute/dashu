@@ -5,13 +5,15 @@
 # `diesel-2.3.9` requires 1.86). They aren't core surface, so the
 # MSRV check drops them. Stable still exercises them via `--all-features`.
 #
-# Also removes `criterion` and `postgres` dev-deps, whose transitive
-# dependencies are incompatible with older Cargo's dependency resolver.
+# Also removes `criterion` dev-deps and the optional postgres/diesel
+# integration dependencies, whose transitive dependencies are incompatible
+# with older Cargo's dependency resolver.
 #
 # `--fma-only` strips just the `fma-ntt` feature and its `wide` dependency
 # (rust-version 1.90), for intermediate toolchain jobs (1.85) that are past
 # the 1.68 dependency rot but still below the FMA engine's requirement.
 
+import os
 import re
 import shutil
 import sys
@@ -19,20 +21,32 @@ import sys
 fma_only = '--fma-only' in sys.argv
 
 if not fma_only:
-    # Strip criterion from dev-dependencies and postgres from float's dev-deps.
-    for manifest in ['base/Cargo.toml', 'integer/Cargo.toml', 'rational/Cargo.toml']:
+    # Strip criterion dev-dependencies and the optional postgres/diesel
+    # integration dependencies.
+    for manifest in ['base/Cargo.toml', 'integer/Cargo.toml', 'rational/Cargo.toml', 'complex/Cargo.toml']:
         text = open(manifest).read()
         text = re.sub(r'\n*criterion = \{.*\n', '\n', text)
         open(manifest, 'w').write(text)
 
     text = open('float/Cargo.toml').read()
     text = re.sub(r'\n*criterion = \{.*\n', '\n', text)
-    text = re.sub(r'\n*postgres = \{.*\n', '\n', text)
+    text = re.sub(
+        r'\n*(?:# test-only external-service client; keep out of default builds\n)?postgres = \{.*\n',
+        '\n', text)
     open('float/Cargo.toml', 'w').write(text)
 
     # Strip the postgres/diesel feature flags + optional deps from
     # float's manifest, and the `[[test]] name = "postgres"` entry.
+    # The `postgres-tests` gate is multi-line and references the removed
+    # `dep:postgres`/diesel features, so it must be stripped as a block.
     text = open('float/Cargo.toml').read()
+    text = re.sub(
+        r'^# Test-only gate for the external PostgreSQL.*\n'
+        r'(?:^#.*\n)*'
+        r'^postgres-tests = \[\n'
+        r'(?:^[ \t]+.*\n)*'
+        r'^\]\n',
+        '', text, flags=re.MULTILINE)
     for pat in [
         r'^diesel = \["diesel_v2"\]\n',
         r'^postgres-types = \["postgres-types_v02"\]\n',
@@ -100,5 +114,6 @@ if not fma_only:
         '', text)
     open('float/src/third_party/mod.rs', 'w').write(text)
 
-    shutil.rmtree('float/tests/postgres.rs', ignore_errors=True)
+    if os.path.exists('float/tests/postgres.rs'):
+        os.remove('float/tests/postgres.rs')
     shutil.rmtree('float/src/third_party/postgres', ignore_errors=True)

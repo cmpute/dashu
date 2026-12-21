@@ -22,7 +22,7 @@ use proptest::prelude::*;
 /// Bounds covering the interesting crossing points of the sequence.
 fn bounds_for(a: &UBig, b: &UBig) -> Vec<UBig> {
     let mut bounds = vec![UBig::ZERO, a >> 1usize, a >> 2usize];
-    bounds.push(a / UBig::from(3u8));
+    bounds.push(a / ubig!(3));
     if b > &UBig::ZERO {
         bounds.push(b - UBig::ONE);
     }
@@ -30,8 +30,10 @@ fn bounds_for(a: &UBig, b: &UBig) -> Vec<UBig> {
     bounds
 }
 
+const BASE_CASES: u32 = 4096;
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(helpers::proptest_config(BASE_CASES))]
 
     #[test]
     fn partial_euclid_matches_reference(

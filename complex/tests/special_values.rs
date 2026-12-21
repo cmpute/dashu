@@ -219,3 +219,54 @@ fn sqrt_neg_infinity_is_infinite_input() {
     let neg_inf = CBig::from(F::NEG_INFINITY);
     assert_eq!(ctx().sqrt(&neg_inf), Err(FpError::InfiniteInput));
 }
+
+/// Annex-G signed-zero behavior of the transcendental and square shortcuts at `±0 ± i·0`
+/// (moved from the fuzz crate as a deterministic four-point table).
+#[test]
+fn transcendental_signed_zero_signs() {
+    let ctx = Context::<HalfEven>::new(50);
+    let zero = |neg: bool| {
+        F::from_repr(
+            dashu_float::Repr::zero_with_sign(Sign::from(neg)),
+            dashu_float::Context::<HalfEven>::new(50),
+        )
+    };
+    for (re_neg, im_neg) in [(false, false), (false, true), (true, false), (true, true)] {
+        let re_sign = Sign::from(re_neg);
+        let im_sign = Sign::from(im_neg);
+        let product_sign = Sign::from(re_neg != im_neg);
+        let c = C::from_parts(zero(re_neg), zero(im_neg));
+
+        // sin(±0 + i·0) = ±0 + i·0, cos(±0 + i·0) = 1 + i·(signed x·y).
+        let (s, co) = ctx.sin_cos(&c, None);
+        let s = s.unwrap().value();
+        let co = co.unwrap().value();
+        assert_eq!(s.re().sign(), re_sign, "sin re sign z=({re_neg}, {im_neg})");
+        assert_eq!(s.im().sign(), im_sign, "sin im sign z=({re_neg}, {im_neg})");
+        assert!(co.re().significand().is_one(), "cos re = 1");
+        assert_eq!(co.im().sign(), product_sign, "cos im sign");
+
+        // sqr(±0 + i·0) = +0 + i·(signed 2·x·y).
+        let sq = ctx.sqr(&c).unwrap().value();
+        assert_eq!(sq.re().sign(), Sign::Positive, "sqr re sign");
+        assert_eq!(sq.im().sign(), product_sign, "sqr im sign");
+
+        // log(±0 + i·0) = -∞ + i·(±π if re negative, ±0 if re positive).
+        let lg = ctx.log(&c, None).unwrap().value();
+        assert!(lg.re().is_infinite(), "log re -inf");
+        if re_neg {
+            assert!(!lg.im().significand().is_zero(), "log im = ±π");
+        } else {
+            assert!(lg.im().significand().is_zero(), "log im = ±0");
+        }
+        assert_eq!(lg.im().sign(), im_sign, "log im sign");
+
+        // tan / tanh(±0 + i·0) = ±0 + i·0 — parts carry the input zero signs.
+        let t = ctx.tan(&c, None).unwrap().value();
+        assert_eq!(t.re().sign(), re_sign, "tan re sign");
+        assert_eq!(t.im().sign(), im_sign, "tan im sign");
+        let th = ctx.tanh(&c, None).unwrap().value();
+        assert_eq!(th.re().sign(), re_sign, "tanh re sign");
+        assert_eq!(th.im().sign(), im_sign, "tanh im sign");
+    }
+}

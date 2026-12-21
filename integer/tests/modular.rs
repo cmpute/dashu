@@ -1,6 +1,6 @@
 use dashu_int::fast_div::ConstDivisor;
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_clone() {

@@ -3,9 +3,13 @@ use core::{
     ops::{Mul, MulAssign},
 };
 use dashu_base::Approximation::*;
-use dashu_float::{round::Rounding::*, Context};
+use dashu_base::Sign::{Negative, Positive};
+use dashu_float::round::mode;
+use dashu_float::round::Rounding::*;
+use dashu_float::{Context, FBig, FpError, Repr, Word};
+use dashu_int::IBig;
 
-mod helper_macros;
+mod helpers;
 
 fn test_mul<'a, T>(a: &'a T, b: &'a T, c: &'a T)
 where
@@ -141,4 +145,112 @@ fn test_mul_zero_precision() {
     let b = dbig!(-99);
     test_mul(&a, &a, &dbig!(9801));
     test_mul(&a, &b, &dbig!(-98e2));
+}
+
+// ---- regression tests moved from float/src/mul.rs ----
+
+fn r<const B: Word>(sig: i128, exp: isize) -> Repr<B> {
+    Repr::new(IBig::from(sig), exp)
+}
+
+/// A zero product ⇒ result is `c`; a zero `c` ⇒ result is `a·b`.
+#[test]
+fn test_fma_zero_operands() {
+    let ctx = Context::<mode::HalfAway>::new(5);
+    let (z, a, c) = (r::<10>(0, 0), r::<10>(3, 0), r::<10>(7, 0));
+    // a·b == 0 (z·a): result is c.
+    assert_eq!(ctx.fma(&z, &a, &c, Positive).unwrap().value().repr(), &c);
+    // c == 0: result is a·b (3·3 = 9).
+    assert_eq!(ctx.fma(&a, &a, &z, Positive).unwrap().value().repr(), &r::<10>(9, 0));
+}
+
+/// Any infinite operand ⇒ `InfiniteInput`.
+#[test]
+fn test_fma_infinity_is_error() {
+    let ctx = Context::<mode::HalfAway>::new(5);
+    let (inf, a) = (Repr::<10>::infinity(), r::<10>(3, 0));
+    assert_eq!(ctx.fma(&inf, &a, &a, Positive), Err(FpError::InfiniteInput));
+    assert_eq!(ctx.fma(&a, &a, &inf, Positive), Err(FpError::InfiniteInput));
+}
+
+/// An exact-zero result is `-0` under roundTowardNegative (Down), exercising
+/// the `cancel_zero` path (IEEE 754 §6.3).
+#[test]
+fn test_fma_exact_zero_is_neg_zero_under_down() {
+    let ctx = Context::<mode::Down>::new(5);
+    // 2·3 + (-6) = 0 exactly.
+    let (a, b, c) = (r::<10>(2, 0), r::<10>(3, 0), r::<10>(-6, 0));
+    let got = ctx.fma(&a, &b, &c, Positive).unwrap().value();
+    assert!(got.repr().is_neg_zero(), "expected -0, got {:?}", got.repr());
+}
+
+// The `FBig * FBig` operator routes through `Context::mul` + `unwrap_fp`, so an exponent
+// underflow saturates to the directed endpoint (not a mode-blind signed zero): 2^isize::MIN · 0.5
+// = 2^(isize::MIN − 1) underflows; Up → smallest positive, Down → +0.
+#[test]
+fn test_mul_directed_underflow() {
+    let p = 53;
+    let floor_up = FBig::<mode::Up, 2>::from_parts(IBig::ONE, isize::MIN)
+        .with_precision(p)
+        .value();
+    let floor_down = FBig::<mode::Down, 2>::from_parts(IBig::ONE, isize::MIN)
+        .with_precision(p)
+        .value();
+    let half_up = FBig::<mode::Up, 2>::from_parts(IBig::ONE, -1)
+        .with_precision(p)
+        .value();
+    let half_down = FBig::<mode::Down, 2>::from_parts(IBig::ONE, -1)
+        .with_precision(p)
+        .value();
+    let up = floor_up * &half_up;
+    let down = floor_down * &half_down;
+    assert_eq!(up.repr().significand(), &IBig::ONE);
+    assert_eq!(up.repr().exponent(), isize::MIN);
+    assert!(down.repr().is_pos_zero());
+    assert!(up > down);
+}
+
+// Fixed directed exact anchors replacing the former p+60 FMA oracle sweeps.
+#[test]
+fn test_fma_fixed_exact_anchors() {
+    // decimal: 1.5 * 2 + 0.25 = 3.25 at precision 3 (exact); c - a*b = -2.75.
+    let ctx = Context::<mode::HalfEven>::new(3);
+    let (a, b, c) = (r::<10>(15, -1), r::<10>(2, 0), r::<10>(25, -2));
+    assert!(matches!(ctx.fma(&a, &b, &c, Positive), Ok(Exact(_))));
+    assert_eq!(ctx.fma(&a, &b, &c, Positive).unwrap().value().repr(), &r::<10>(325, -2));
+    assert_eq!(ctx.fma(&a, &b, &c, Negative).unwrap().value().repr(), &r::<10>(-275, -2));
+
+    // binary: 1.25 * 1.5 + 0.875 = 2.75 exact at precision 4; 0.875 - 1.25*1.5 = -1.
+    let ctx = Context::<mode::HalfEven>::new(4);
+    let (a, b, c) = (r::<2>(5, -2), r::<2>(3, -1), r::<2>(7, -3));
+    assert_eq!(ctx.fma(&a, &b, &c, Positive).unwrap().value().repr(), &r::<2>(11, -2));
+    assert_eq!(ctx.fma(&a, &b, &c, Negative).unwrap().value().repr(), &r::<2>(-1, 0));
+
+    // tiny exact product: 10^-200 * 10^-200 + 0 = 10^-400 at precision 1.
+    let ctx = Context::<mode::HalfEven>::new(1);
+    let (a, b, z) = (r::<10>(1, -200), r::<10>(1, -200), r::<10>(0, 0));
+    assert_eq!(ctx.fma(&a, &b, &z, Positive).unwrap().value().repr(), &r::<10>(1, -400));
+}
+
+// ±1.5 at precision 1 is an exact midpoint; each rounding mode selects its neighbor.
+#[test]
+fn test_fma_near_midpoint_directed_modes() {
+    let one = r::<10>(1, 0);
+    let half = r::<10>(5, -1);
+    let neg_half = r::<10>(-5, -1);
+    macro_rules! check {
+        ($mode:ty, $pos:expr, $neg:expr) => {{
+            let ctx = Context::<$mode>::new(1);
+            let pos = ctx.fma(&one, &one, &half, Positive).unwrap().value();
+            assert_eq!(pos.repr(), &$pos, "{} +1.5", stringify!($mode));
+            let neg = ctx.fma(&one, &one, &neg_half, Negative).unwrap().value();
+            assert_eq!(neg.repr(), &$neg, "{} -1.5", stringify!($mode));
+        }};
+    }
+    check!(mode::Zero, r::<10>(1, 0), r::<10>(-1, 0));
+    check!(mode::Away, r::<10>(2, 0), r::<10>(-2, 0));
+    check!(mode::Up, r::<10>(2, 0), r::<10>(-1, 0));
+    check!(mode::Down, r::<10>(1, 0), r::<10>(-2, 0));
+    check!(mode::HalfEven, r::<10>(2, 0), r::<10>(-2, 0));
+    check!(mode::HalfAway, r::<10>(2, 0), r::<10>(-2, 0));
 }

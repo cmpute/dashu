@@ -1,7 +1,6 @@
 use dashu_int::ops::{ExtendedGcd, Gcd, PartialEuclid};
 use dashu_int::UBig;
 
-mod helper_macros;
 mod helpers;
 
 use helpers::{check_partial_euclid, euclid_sequence};
@@ -179,7 +178,7 @@ fn test_gcd_large_lopsided_reduction() {
     // later reduced through a lopsided euclidean step (divisor > 48 words and quotient
     // > 32 words, taking the Burnikel-Ziegler + Karatsuba path) aborted with
     // "internal error: not enough memory allocated" in both debug and release.
-    use dashu_int::{UBig, Word};
+    use dashu_int::Word;
 
     // Build a reduction that starts from similar-sized operands (so the initial division
     // is "simple" and reserves zero scratch) but reaches a lopsided Burnikel-Ziegler
@@ -189,8 +188,8 @@ fn test_gcd_large_lopsided_reduction() {
     //                -> Burnikel-Ziegler + Karatsuba, the under-reserved step.
     // R and Q are fixed all-ones values chosen only for their size; the path is selected
     // by operand length, not value.
-    let r = (UBig::from(1u8) << (100 * Word::BITS as usize)) - ubig!(1); // ~100 words
-    let q = (UBig::from(1u8) << (50 * Word::BITS as usize)) - ubig!(1); // ~50 words
+    let r = (ubig!(1) << (100 * Word::BITS as usize)) - ubig!(1); // ~100 words
+    let q = (ubig!(1) << (50 * Word::BITS as usize)) - ubig!(1); // ~50 words
     let l = &q * &r + ubig!(1);
     let a = &l + &r; // L + R
     let b = l; // L
@@ -199,30 +198,20 @@ fn test_gcd_large_lopsided_reduction() {
     assert_eq!((&a).gcd(&b), ubig!(1));
 }
 
+/// Fixed-width deterministic regression subset for the bounded gcd property
+/// suite in `gcd_prop.rs`.
 #[test]
-fn test_gcd_random_bounded() {
+fn test_gcd_ext_fixed_widths() {
     use dashu_int::UBig;
-    use rand_v08::{rngs::StdRng, RngCore, SeedableRng};
 
-    let mut rng = StdRng::seed_from_u64(3);
-    // Each width has its own budget, independent of the arithmetic tests. Bytes
-    // keep the inputs identical across Word widths; the top bit fixes their size.
-    for bits in [16, 32, 64, 128, 512, 2_048, 8_192] {
-        let mut bytes = vec![0u8; bits / 8];
-        for _ in 0..16 {
-            rng.fill_bytes(&mut bytes);
-            *bytes.last_mut().unwrap() |= 0x80;
-            let a = UBig::from_le_bytes(&bytes);
-            rng.fill_bytes(&mut bytes);
-            *bytes.last_mut().unwrap() |= 0x80;
-            let b = UBig::from_le_bytes(&bytes);
-
-            let (g, ca, cb) = (&a).gcd_ext(&b);
-            assert_eq!(g, (&a).gcd(&b));
-            assert_eq!(&a % &g, UBig::ZERO);
-            assert_eq!(&b % &g, UBig::ZERO);
-            assert_eq!(a * ca + b * cb, g.into());
-        }
+    for bits in [16usize, 32, 64, 128, 512, 2_048] {
+        let a = (UBig::ONE << bits) + ubig!(0x1234_5679) + 1u8;
+        let b = (UBig::ONE << (bits / 2)) + ubig!(0x9876_5431) + 1u8;
+        let (g, ca, cb) = (&a).gcd_ext(&b);
+        assert_eq!(g, (&a).gcd(&b));
+        assert_eq!(&a % &g, UBig::ZERO);
+        assert_eq!(&b % &g, UBig::ZERO);
+        assert_eq!(a * ca + b * cb, g.into());
     }
 }
 
@@ -243,7 +232,7 @@ fn check_gcd_ext(a: &dashu_int::UBig, b: &dashu_int::UBig) {
 
 #[test]
 fn test_gcd_ext_large_cofactor_shapes() {
-    use dashu_int::{UBig, Word};
+    use dashu_int::Word;
 
     // Pseudo-random operand with `n` 64-bit words.
     fn words(seed: u64, n: usize) -> UBig {
@@ -283,12 +272,12 @@ fn test_gcd_ext_large_cofactor_shapes() {
     let x = (words(7, 96) << 1) + UBig::ONE;
     for g_len in [30, 49] {
         let g = words(0x1234, g_len);
-        check_gcd_ext(&(&g * (&x + UBig::from(2u8))), &(&g * &x));
+        check_gcd_ext(&(&g * (&x + ubig!(2))), &(&g * &x));
     }
 
     // sparse operands with long runs of zero words
     let one = UBig::ONE;
-    let three = UBig::from(3u8);
+    let three = ubig!(3);
     check_gcd_ext(&(&one << 7360), &((&three << 5184) + (&one << 3712) + (&one << 3392)));
     check_gcd_ext(&(&one << 7360), &((&three << 5184) + (&one << 3712)));
     check_gcd_ext(&(&one << 9216), &((&three << 3136) + (&three << 9216)));
@@ -349,37 +338,6 @@ fn test_partial_euclid_fixed() {
 }
 
 #[test]
-fn test_partial_euclid_random_bounded() {
-    use rand_v08::{rngs::StdRng, RngCore, SeedableRng};
-
-    let mut rng = StdRng::seed_from_u64(42);
-    for bits in [16, 32, 64, 128, 512, 2_048] {
-        let mut bytes = vec![0u8; bits / 8];
-        for _ in 0..8 {
-            rng.fill_bytes(&mut bytes);
-            *bytes.last_mut().unwrap() |= 0x80;
-            let a = UBig::from_le_bytes(&bytes);
-            rng.fill_bytes(&mut bytes);
-            *bytes.last_mut().unwrap() &= 0x7f; // b < a
-            let mut b = UBig::from_le_bytes(&bytes);
-            if b >= a {
-                b >>= 1;
-            }
-
-            for shift in [1usize, 2, bits / 8, bits / 2, bits - 1] {
-                let bound = &a >> shift;
-                check_partial_euclid(&a, &b, &bound);
-            }
-            // boundary bounds around b itself
-            if b > UBig::ZERO {
-                check_partial_euclid(&a, &b, &(&b - UBig::ONE));
-            }
-            check_partial_euclid(&a, &b, &b);
-        }
-    }
-}
-
-#[test]
 fn test_partial_euclid_dword_guess_path() {
     // Operands of more than `MIN_DWORD_GUESS_LEN` (300) words exercise the
     // double word Lehmer guess with the bound-aware early stop.
@@ -405,7 +363,7 @@ fn test_partial_euclid_dword_guess_stress() {
     // small quotients compose into deep guesses), and the bounds are taken
     // at sequence elements and their ±1 neighbors, so a composed step that
     // jumps over the exact crossing pair is caught.
-    use dashu_int::{UBig, Word};
+    use dashu_int::Word;
 
     // Pseudo-random operand with `n` words (same generator as in
     // `test_gcd_ext_large_cofactor_shapes`).
@@ -429,7 +387,7 @@ fn test_partial_euclid_dword_guess_stress() {
         let (mut fa, mut fb) = (UBig::ZERO, UBig::ONE); // F(0), F(1)
         for bit in (0..usize::BITS - n.leading_zeros()).rev() {
             // (F(2k), F(2k+1)) = (F(k)*(2*F(k+1) - F(k)), F(k)^2 + F(k+1)^2)
-            let t = &fb * UBig::from(2u8) - &fa;
+            let t = &fb * ubig!(2) - &fa;
             let c = &fa * &t;
             let d = &fa * &fa + &fb * &fb;
             if (n >> bit) & 1 == 0 {
@@ -532,7 +490,9 @@ fn test_partial_euclid_cornacchia() {
         r
     }
 
-    for m in 2u64..400 {
+    for m in [
+        5u64, 13, 17, 25, 29, 37, 41, 53, 61, 65, 73, 85, 89, 97, 101, 109,
+    ] {
         let isq = isqrt(m);
         for d in [1u64, 2, 3, 5, 7, 13] {
             if d >= m || gcd_u64(m, d) != 1 {

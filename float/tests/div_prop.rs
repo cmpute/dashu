@@ -27,7 +27,6 @@ use dashu_int::{IBig, UBig};
 use proptest::prelude::*;
 
 // only the division oracle is used here; the product oracles serve `high.rs`
-#[allow(dead_code)]
 mod helpers;
 use helpers::quotient_oracle;
 
@@ -308,13 +307,7 @@ fn wide_tie<const B: Word>() -> impl Strategy<Value = Case> {
             let k = base.pow(precision - 1) + (random % &span);
             // (k + 1/2)·B^m + c / den = [(2k + 1)·B^m·den + 2c] / (2·den) with c = den / 4
             let numer = ((&k + &k + UBig::ONE) * base.pow(m)) * &den + (&den >> 1 >> 1);
-            (
-                signed(numer, negative),
-                exp_num,
-                (den * UBig::from(2u8)).into(),
-                exp_den,
-                precision,
-            )
+            (signed(numer, negative), exp_num, (den * ubig!(2)).into(), exp_den, precision)
         })
 }
 
@@ -345,13 +338,9 @@ fn near_tie<const B: Word>() -> impl Strategy<Value = Case> {
                 let base = UBig::from_word(B);
                 let k = base.pow(precision - 1) + (random % &span);
                 let numer = (&k + &k + UBig::ONE) * q + offset.unsigned_abs();
-                let numer = if offset < 0 {
-                    numer - UBig::from(2u8)
-                } else {
-                    numer
-                };
+                let numer = if offset < 0 { numer - ubig!(2) } else { numer };
                 let mut numer = signed(numer, negative);
-                let mut denom = UBig::from(2u8) * q;
+                let mut denom = ubig!(2) * q;
                 if s >= 0 {
                     numer *= base.pow(s as usize);
                 } else {
@@ -418,8 +407,10 @@ fn integers(num: &str, den: &str) -> (IBig, IBig) {
     (num.parse().unwrap(), den.parse().unwrap())
 }
 
+const BASE_CASES: u32 = 3500;
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 256, ..Default::default() })]
+    #![proptest_config(helpers::proptest_config(BASE_CASES))]
 
     /// Random operands of every shape, sign and exponent.
     #[test]
@@ -552,21 +543,15 @@ fn div_fixed_cases() -> Result<(), Mismatch> {
     // and a negative wide dividend
     let cases = [
         (
-            IBig::from(&UBig::from(10u8).pow(100) + UBig::ONE),
+            IBig::from(&ubig!(10).pow(100) + UBig::ONE),
             0,
-            IBig::from(UBig::from(3u8).pow(60)),
+            IBig::from(ubig!(3).pow(60)),
             0,
             37,
         ),
-        (
-            IBig::from((UBig::ONE << 599) + UBig::from(12345u32)),
-            0,
-            IBig::from(343u32),
-            0,
-            50,
-        ),
-        (IBig::from(1u8), 0, IBig::from((&UBig::ONE << 700) | UBig::ONE), 0, 50),
-        (-IBig::from((&UBig::ONE << 1023) + UBig::ONE), 0, IBig::from(1009u32), 0, 9),
+        (IBig::from((UBig::ONE << 599) + ubig!(12345)), 0, ibig!(343), 0, 50),
+        (ibig!(1), 0, IBig::from((&UBig::ONE << 700) | UBig::ONE), 0, 50),
+        (-IBig::from((&UBig::ONE << 1023) + UBig::ONE), 0, ibig!(1009), 0, 9),
     ];
     for (num, exp_num, den, exp_den, precision) in cases {
         check_case_all_bases(&(num, exp_num, den, exp_den, precision))?;
@@ -596,9 +581,9 @@ fn div_int_fixed_cases() -> Result<(), Mismatch> {
     }
 
     let cases = [
-        (IBig::from(&UBig::from(10u8).pow(100) + UBig::ONE), UBig::from(3u8).pow(60), 37),
-        (IBig::from((UBig::ONE << 599) + UBig::from(12345u32)), UBig::from(343u32), 50),
-        (-IBig::from((&UBig::ONE << 1023) + UBig::ONE), UBig::from(1009u32), 9),
+        (IBig::from(&ubig!(10).pow(100) + UBig::ONE), ubig!(3).pow(60), 37),
+        (IBig::from((UBig::ONE << 599) + ubig!(12345)), ubig!(343), 50),
+        (-IBig::from((&UBig::ONE << 1023) + UBig::ONE), ubig!(1009), 9),
     ];
     for (num, den, precision) in cases {
         check_int_all_bases(&num, &den, precision)?;
@@ -616,8 +601,8 @@ fn div_precision_sweep() -> Result<(), Mismatch> {
     let cases = [
         (a, 0isize, b, 0isize),
         (c, 0, d, 0),
-        (IBig::from(UBig::ONE << 517), 0, IBig::from(UBig::from(3u8)).pow(300), 0),
-        (IBig::from(&UBig::from(10u8).pow(200) + UBig::ONE), 0, IBig::from(997u32), 0),
+        (IBig::from(UBig::ONE << 517), 0, IBig::from(ubig!(3)).pow(300), 0),
+        (IBig::from(&UBig::from(10u8).pow(200) + UBig::ONE), 0, ibig!(997), 0),
         (
             IBig::from((UBig::ONE << 1499) / 7u8),
             -3,

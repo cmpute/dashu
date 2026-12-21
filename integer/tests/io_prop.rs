@@ -3,6 +3,7 @@
 //! power row from the reciprocal floor up — must format exactly as its parse
 //! reads it back, in the base-10 fast path and in the generic radix path.
 
+mod helpers;
 use dashu_int::{IBig, UBig, Word};
 use proptest::prelude::*;
 
@@ -70,7 +71,10 @@ fn test_reciprocal_rows_round_trip() {
     }
 }
 
+const BASE_CASES: u32 = 272;
+
 proptest! {
+    #![proptest_config(helpers::proptest_config(BASE_CASES))]
     #[test]
     fn test_reciprocal_round_trip(
         words in 64usize..=600,
@@ -81,12 +85,13 @@ proptest! {
     }
 }
 
+const BASE_CASES_LARGE: u32 = 16;
+
 proptest! {
     // The sizes whose powers from the reciprocal floor up take part: 4100
     // to 8079 words are split by the 2020-word power, 8080 up by it and by
-    // the 4040-word one. A conversion of this size costs seconds unoptimized,
-    // so debug builds take a few cases only.
-    #![proptest_config(ProptestConfig::with_cases(if cfg!(debug_assertions) { 8 } else { 128 }))]
+    // the 4040-word one. A conversion of this size costs seconds unoptimized.
+    #![proptest_config(helpers::proptest_config(BASE_CASES_LARGE))]
     #[test]
     fn test_reciprocal_round_trip_large(
         words in 4100usize..=9000,

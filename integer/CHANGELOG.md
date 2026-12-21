@@ -26,6 +26,25 @@
 
 [#151]: https://github.com/cmpute/dashu/issues/151
 
+### Change
+- Reorganize the test suite by validation layer: public-API cases moved from inline
+  `src` test modules to integration files (`convert`, `remove`, `sqrt`, `num_integer`,
+  `modular_symbols`, `div_exact`, `const_div`, `mul`, `reducer`, `rkyv`, and the new split
+  property files including `div_exact_prop.rs`),
+  private kernel/selection tests stay inline with fixed boundary vectors instead of random
+  loops, and the hidden `tuning` harness now hosts the crossover/timing tools (`tuning_bench`
+  module with `entries()`/`validate()`/`run()`, the `tuning` bench caller, and the
+  `tuning_bench` contract test) behind the existing `tuning` feature. The
+  `probe_chunked_3_schoolbook` self-check of the probe-only three/four-prime executors now
+  also runs through that harness rather than the regular test suite (it is a tuning-tool
+  self-check, not a production correctness gate). Criterion benches keep only stable public
+  micro-shapes, and the several-GiB multiplication campaign moved to
+  `fuzz/tests/integer_stress.rs`. Fixed literal constants in `tests/` use the
+  `ubig!`/`ibig!` helper macros where expressible, and the large private FMA-NTT/SS
+  kernel test trees were split into submodules under the inline size cap, retaining
+  fixed boundary/layout/routing coverage, fixed oracle vectors, and the residue/high-window
+  boundary scans (no random loops; duplicate fixed-vector tests removed).
+
 ## 0.6.4
 
 ### Add

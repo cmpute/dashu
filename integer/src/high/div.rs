@@ -53,6 +53,13 @@ mod threshold {
     }
 }
 
+/// Whether a window of `n` words takes the exact base-case division instead
+/// of the recursive split.
+#[inline]
+fn div_high_basecase(n: usize) -> bool {
+    n <= threshold::simple()
+}
+
 /// Temporary memory required by [`div_high`] for a window of `n` words.
 ///
 /// A recursive level splits `n = k + l` (`k = 2n/3`, `l = n/3`) and uses, in
@@ -62,7 +69,7 @@ mod threshold {
 /// call. The bump allocator reuse closed scopes, so the requirement is the
 /// maximum over the three.
 pub(crate) fn memory_requirement_up_to(n: usize) -> Layout {
-    if n <= threshold::simple() {
+    if div_high_basecase(n) {
         div::memory_requirement_exact(2 * n, n)
     } else {
         let l = n - 2 * (n / 3);
@@ -91,7 +98,7 @@ fn div_high_core(out: &mut [Word], words: &mut [Word], d: &[Word], memory: &mut 
     debug_assert!(out.len() == n && words.len() == 2 * n && n >= 2);
     debug_assert!(d[n - 1] >> (WORD_BITS - 1) != 0);
 
-    if n <= threshold::simple() {
+    if div_high_basecase(n) {
         // Exact division of the full window: the truncated quotient is the
         // best possible approximation (error below one ulp, one-sided).
         let fast_top = FastDivideNormalized2::new(highest_dword(d));
@@ -280,5 +287,47 @@ mod tests {
         let mut words = [0, 0, 0, 1 << (WORD_BITS - 1)];
         assert!(div_high_core(&mut out, &mut words, &divisor, &mut allocation.memory()));
         assert_eq!(out, [0, 0]);
+    }
+
+    /// Both sides of the base-case/recursive-split threshold are selected,
+    /// the memory layouts follow the switch, and fixed operands satisfy the
+    /// certified error bound on each side.
+    #[test]
+    fn test_div_high_threshold_engagement() {
+        use crate::IBig;
+        use alloc::vec;
+
+        let t = threshold::simple();
+        assert!(div_high_basecase(t - 1));
+        assert!(div_high_basecase(t));
+        assert!(!div_high_basecase(t + 1));
+
+        assert_eq!(memory_requirement_up_to(t), div::memory_requirement_exact(2 * t, t));
+        assert_eq!(memory_requirement_up_to(t).size(), 0);
+        assert!(memory_requirement_up_to(t + 1).size() > 0);
+
+        let word_bits = WORD_BITS as usize;
+        for n in [t, t + 1] {
+            let denom = (UBig::ONE << (n * word_bits)) - UBig::ONE; // normalized, n words
+            let numer = &denom << (n * word_bits); // quotient is exactly B^n
+            let mut words = vec![0 as Word; 2 * n];
+            let nw = numer.as_words();
+            assert!(nw.len() <= 2 * n);
+            words[..nw.len()].copy_from_slice(nw);
+            let mut d_words = vec![0 as Word; n];
+            d_words.copy_from_slice(denom.as_words());
+
+            let mut out = vec![0 as Word; n];
+            let mut allocation = MemoryAllocation::new(memory_requirement_up_to(n));
+            let carry = div_high_core(&mut out, &mut words, &d_words, &mut allocation.memory());
+            let mut q = UBig::from_words(&out);
+            if carry {
+                q += UBig::ONE << (n * word_bits);
+            }
+            let diff = IBig::from(&q * &denom) - IBig::from(numer.clone());
+            let diff = if diff < IBig::ZERO { -diff } else { diff };
+            let bound = IBig::from(2 * n as u32 + 2) * IBig::from(denom.clone());
+            assert!(diff <= bound, "n={n}: diff {diff} > bound {bound}");
+        }
     }
 }

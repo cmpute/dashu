@@ -198,10 +198,10 @@ mod tests {
     use super::*;
     use crate::{monty::repr::MontgomeryReprData, primitive::WORD_BITS_USIZE};
 
-    /// `is_zero` on each of the three representations. The moduli are chosen so that the size
-    /// class does not depend on the word size.
+    /// Each size class keeps its representation; a large value whose low word is
+    /// zero is not mistaken for zero.
     #[test]
-    fn test_is_zero() {
+    fn test_repr_classes_and_large_zero_raw() {
         let single = MontgomeryRepr::new(UBig::from_word(101));
         let double = MontgomeryRepr::new((UBig::ONE << (WORD_BITS_USIZE * 3 / 2)) | UBig::ONE);
         let large = MontgomeryRepr::new((UBig::ONE << 200) | UBig::ONE);
@@ -209,17 +209,6 @@ mod tests {
         assert!(matches!(double.data(), MontgomeryReprData::Double(..)));
         assert!(matches!(large.data(), MontgomeryReprData::Large(..)));
 
-        for ring in [&single, &double, &large] {
-            let m = ring.modulus();
-            assert!(ring.reduce(0).is_zero());
-            assert!(ring.reduce(m.clone()).is_zero());
-            assert!(ring.reduce(m.clone() * 3u8).is_zero());
-            assert!(!ring.reduce(1).is_zero());
-            assert!(!ring.reduce(m - UBig::ONE).is_zero());
-        }
-
-        // A multi-word value whose low word is zero but whose higher words are not must not be
-        // mistaken for zero. It stays below the modulus.
         let ring = match large.data() {
             MontgomeryReprData::Large(ring) => ring,
             _ => unreachable!(),

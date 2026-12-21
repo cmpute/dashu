@@ -29,10 +29,12 @@ so `rkyv::archived_root` yields the words in place with no byte conversion on an
 possible same-architecture encoding, at the cost of a layout that depends on the target's `Word`
 width and endianness. In particular:
 
-- `rkyv_v07` and `rkyv_v08` can be enabled **together** (their derive-generated types are namespaced
-  through crate aliases, so they don't collide); the unversioned `rkyv` feature currently selects
-  0.8. rkyv 0.8 requires Rust ≥ 1.81 (see the [MSRV policy](../faq.md#msrv-and-feature-policy)) and
-  is excluded from the 1.68 MSRV build; its archives store multi-byte words little-endian by default.
+- For `FBig`/`DBig`, `RBig`/`Relaxed`, and `CBig`, `rkyv_v07` and `rkyv_v08` are **mutually
+  exclusive** (their derive-generated type names collide); if both features are enabled, 0.7 takes
+  precedence. The integer types implement 0.7 and 0.8 independently and can support both at once.
+  The unversioned `rkyv` feature currently selects 0.8. rkyv 0.8 requires Rust ≥ 1.81 (see the
+  [MSRV policy](../faq.md#msrv-and-feature-policy)) and is excluded from the 1.68 MSRV build; its
+  archives store multi-byte words little-endian by default.
 
 - An archive is **not portable across 32/64-bit targets** (the `Word` size differs) or across machines with different endianness.
 - rkyv itself does not guarantee archive compatibility across rkyv versions, and the `size_16/32/64` offset-width feature must match on both ends.

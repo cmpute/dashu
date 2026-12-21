@@ -9,8 +9,9 @@
 
 use core::str::FromStr;
 use dashu::float::ops::Abs;
-use dashu::float::round::mode::HalfAway;
-use dashu::float::{Context, DBig, FpError, Repr};
+use dashu::float::round::mode::{Down, HalfAway, HalfEven, Up, Zero};
+use dashu::float::round::Round;
+use dashu::float::{Context, DBig, FBig, FpError, Repr};
 use dashu::integer::IBig;
 use fuzz::{CLOSE_K, within_k_ulps};
 use proptest::prelude::*;
@@ -23,6 +24,44 @@ fn rug_bits(x: &Repr<10>, prec: usize) -> u32 {
     let x_bits = (x_mag * 3.322).ceil() as u32 + 500;
     let p_bits = ((prec.max(100) as f64) * 3.322).ceil() as u32;
     p_bits + x_bits
+}
+
+/// Round the high-precision MPFR value to `prec` decimal digits under `R` via dashu's
+/// separately-validated rounding primitive (same technique as `float_transcendental.rs`).
+fn round_to_prec<R: Round>(rug_hi: &Float, prec: usize) -> FBig<R, 10> {
+    let hi = FBig::<R, 10>::from_str(&rug_hi.to_string_radix(10, None)).unwrap();
+    hi.with_precision(prec).value()
+}
+
+/// Check a directed result against MPFR's upward/downward approximations at `prec` digits.
+fn directed_eq<R: Round>(d: &FBig<R, 10>, up: &Float, down: &Float, prec: usize) -> bool {
+    let r_up = round_to_prec::<R>(up, prec);
+    let r_down = round_to_prec::<R>(down, prec);
+    d.repr() == r_up.repr() || (r_up.repr() != r_down.repr() && d.repr() == r_down.repr())
+}
+
+macro_rules! directed_unit_check {
+    ($op:ident, $rug_method:ident, $mode:ident, $x:ident, $xr:ident, $u:ident, $prec:ident, $x_str:ident) => {{
+        let d = match Context::<$mode>::new($prec).$op::<10>($x.repr(), $u as usize, None) {
+            Ok(v) => v.value(),
+            Err(_) => continue,
+        };
+        if d.repr().is_infinite() {
+            continue;
+        }
+        let mut up = $xr.clone();
+        up.$rug_method($u, rug::float::Round::Up);
+        let mut down = $xr.clone();
+        down.$rug_method($u, rug::float::Round::Down);
+        prop_assert!(
+            directed_eq::<$mode>(&d, &up, &down, $prec),
+            concat!(stringify!($op), " ", stringify!($mode), " u={} x={} prec={}: dashu={}"),
+            $u,
+            $x_str,
+            $prec,
+            d
+        );
+    }};
 }
 
 proptest! {
@@ -424,6 +463,38 @@ proptest! {
             );
         }
     }
+
+    /// The ×u forward family under directed modes vs MPFR's
+    /// `sin_u_round`/`cos_u_round`/`tan_u_round` across u = 1, 7, 11, 360. This is the
+    /// general-path directed correctness gate; the crate tests keep the exact tables.
+    #[test]
+    #[ignore]
+    fn fbig_sin_unit_directed_fuzz(
+        x in fuzz::dbig_strategy(-50..=50),
+        u in prop::sample::select(vec![1u32, 7, 11, 360]),
+    ) {
+        let x_str = format!("{x:e}");
+        for prec in fuzz::fuzz_precisions_decimal() {
+            let bits = rug_bits(x.repr(), prec);
+            let x_rug = match Float::parse(&x_str) {
+                Ok(p) => Float::with_val(bits, p),
+                Err(_) => return Ok(()),
+            };
+            directed_unit_check!(sin_unit, sin_u_round, Up, x, x_rug, u, prec, x_str);
+            directed_unit_check!(sin_unit, sin_u_round, Down, x, x_rug, u, prec, x_str);
+            directed_unit_check!(sin_unit, sin_u_round, Zero, x, x_rug, u, prec, x_str);
+            directed_unit_check!(sin_unit, sin_u_round, HalfEven, x, x_rug, u, prec, x_str);
+            directed_unit_check!(cos_unit, cos_u_round, Up, x, x_rug, u, prec, x_str);
+            directed_unit_check!(cos_unit, cos_u_round, Down, x, x_rug, u, prec, x_str);
+            directed_unit_check!(cos_unit, cos_u_round, Zero, x, x_rug, u, prec, x_str);
+            directed_unit_check!(cos_unit, cos_u_round, HalfEven, x, x_rug, u, prec, x_str);
+            directed_unit_check!(tan_unit, tan_u_round, Up, x, x_rug, u, prec, x_str);
+            directed_unit_check!(tan_unit, tan_u_round, Down, x, x_rug, u, prec, x_str);
+            directed_unit_check!(tan_unit, tan_u_round, Zero, x, x_rug, u, prec, x_str);
+            directed_unit_check!(tan_unit, tan_u_round, HalfEven, x, x_rug, u, prec, x_str);
+        }
+    }
+
 }
 
 /// The exact-case lattice vs MPFR across u: for x = v/8 (v an integer) every forward result
@@ -559,4 +630,5 @@ fn fbig_tan_large_exponent_regression() {
             "large-exponent tan regression failed at prec={prec}: dashu={tan_d}, rug={tan_r}"
         );
     }
+
 }

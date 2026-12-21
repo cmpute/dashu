@@ -90,8 +90,19 @@ name = "serde"
 required-features = ["serde"]
 
 [[test]]
+name = "num_order"
+required-features = ["num-order"]
+
+[[test]]
+name = "num_complex"
+required-features = ["num-complex"]
+
+[[test]]
+name = "zeroize"
+required-features = ["zeroize"]
+
+[[test]]
 name = "rkyv"
-required-features = ["rkyv"]
 
 [[bench]]
 name = "arith"

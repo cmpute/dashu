@@ -76,3 +76,8 @@ pub use sqr_low::sqr_low;
 pub(crate) use mul_low::{
     memory_requirement_exact_prepared as mul_low_memory_exact_prepared, mul_low_into,
 };
+
+#[cfg(feature = "tuning")]
+pub(crate) use mul::tuning as mul_tuning;
+#[cfg(feature = "tuning")]
+pub(crate) use mul_low::tuning as mul_low_tuning;

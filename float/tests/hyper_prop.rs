@@ -5,29 +5,16 @@
 //! both terms are ≈ e^{2|x|}/4, so subtracting them to get 1 loses ≈2·log₁₀(cosh x)
 //! digits, which would exceed the tolerance.
 
+mod helpers;
 use dashu_float::ops::Abs;
 use dashu_float::DBig;
-use dashu_int::IBig;
+use helpers::{tol, x_in};
 use proptest::prelude::*;
 
-const P: usize = 50;
-
-/// `10^(-P + slack)` — a tolerance in ulp at precision `P` (base 10).
-fn tol(slack: isize) -> DBig {
-    DBig::from_parts(IBig::from(1), -(P as isize) + slack)
-}
-
-/// Random `DBig` at precision `P` with value `m * 10^-4` for `m in [min, max]`.
-fn x_in(min: i64, max: i64) -> impl Strategy<Value = DBig> {
-    (min..=max).prop_map(|m| {
-        DBig::from_parts(IBig::from(m), -4)
-            .with_precision(P)
-            .value()
-    })
-}
+const BASE_CASES: u32 = 512;
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 64, ..Default::default() })]
+    #![proptest_config(helpers::proptest_config(BASE_CASES))]
 
     /// cosh²(x) - sinh²(x) == 1  (small |x|: avoids the cancellation for large |x|)
     #[test]

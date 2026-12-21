@@ -5,7 +5,7 @@ use dashu_float::{DBig, FBig};
 use dashu_ratio::RBig;
 use num_order::{NumHash, NumOrd};
 
-mod helper_macros;
+mod helpers;
 
 type FBin = FBig;
 
@@ -152,7 +152,7 @@ fn test_hash_relaxed_common_factor_of_modulus() {
     let ip = IBig::from(p.clone());
 
     // the neighbouring common factors never were a problem
-    for k in [&p - UBig::from(2u8), p.clone(), &p + UBig::from(2u8)] {
+    for k in [&p - ubig!(2), p.clone(), &p + ubig!(2)] {
         let r = Relaxed::from_parts(IBig::from(k.clone()), k);
         assert!(r.num_eq(&IBig::ONE));
         assert_eq!(hash(&r), hash(&IBig::ONE));
@@ -168,13 +168,13 @@ fn test_hash_relaxed_common_factor_of_modulus() {
     // other values, with the modulus cancelling once or twice
     let p2 = p.sqr();
     let cases = [
-        (IBig::from(3), UBig::from(5u8)),
-        (IBig::from(-7), UBig::from(3u8)),
-        (IBig::from(-1), UBig::ONE),
+        (ibig!(3), ubig!(5)),
+        (ibig!(-7), ubig!(3)),
+        (ibig!(-1), UBig::ONE),
         (ip.clone(), UBig::ONE), // an integer divisible by the modulus
-        (IBig::from(-5) * &ip, UBig::ONE),
+        (ibig!(-5) * &ip, UBig::ONE),
         (IBig::ONE, p.clone()), // a denominator divisible by the modulus
-        (IBig::from(-3), &p * UBig::from(5u8)),
+        (ibig!(-3), &p * ubig!(5)),
     ];
     for (num, den) in cases {
         let reduced = RBig::from_parts(num.clone(), den.clone());

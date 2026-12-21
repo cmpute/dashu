@@ -6,8 +6,8 @@
 //! The checks set process-wide environment variables, so this file must
 //! contain exactly one `#[test]` function.
 
+mod helpers;
 use std::env;
-use std::str::FromStr as _;
 
 use dashu_int::ops::{DivRem, Gcd};
 use dashu_int::{UBig, Word};
@@ -89,14 +89,12 @@ fn ss_backend() {
 
 fn regression_fixed_cases() {
     // decimal spot-check with an independently known product
-    let a = UBig::from_str(
-        "31415926535897932384626433832795028841971693993751058209749445923078164062862089986280",
-    )
-    .unwrap();
-    let b = UBig::from_str(
-        "8214808651328230664709384460955058223172535940812848111745028410270193852110555964462294895493038196",
-    )
-    .unwrap();
+    let a = ubig!(
+        31415926535897932384626433832795028841971693993751058209749445923078164062862089986280
+    );
+    let b = ubig!(
+        8214808651328230664709384460955058223172535940812848111745028410270193852110555964462294895493038196
+    );
     let expected = &a * &b; // trusted scalar ladder at these (small) sizes
     let expected_sqr = a.sqr();
 
@@ -115,8 +113,10 @@ fn zero_and_small_unaffected() {
     assert_eq!(got, &a * &b);
 }
 
+const BASE_CASES: u32 = 256;
+
 fn matches_ladder_proptest() {
-    proptest!(|(seed in any::<u64>(), la in 4usize..300usize, lb in 4usize..300usize)| {
+    proptest!(helpers::proptest_config(BASE_CASES), |(seed in any::<u64>(), la in 4usize..300usize, lb in 4usize..300usize)| {
         let a = rand_words(seed, la);
         let b = rand_words(seed ^ 0xDEAD_BEEF, lb);
 
@@ -173,7 +173,7 @@ fn power_windows() {
     } else {
         10_000_000
     };
-    let base = UBig::from(10u32);
+    let base = ubig!(10);
     // The half stays on the ladder, so its square is an independent
     // reference for the power.
     let half = with_dispatch(Dispatch::Off, || base.pow(n / 2));
@@ -267,7 +267,7 @@ fn envelope_budget_consumers() {
     let b = rand_words(23, lb);
     let g = rand_words(5, lb);
     let x = rand_words(7, 97);
-    let y = &x + UBig::from(1u8); // consecutive integers are coprime
+    let y = &x + ubig!(1); // consecutive integers are coprime
     let (u, v) = (&g * &x, &g * &y);
 
     let got = with_dispatch(Dispatch::Always, || ((&a).div_rem(&b), u.gcd(&v)));

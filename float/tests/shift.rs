@@ -1,6 +1,6 @@
 use dashu_float::DBig;
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 #[rustfmt::skip::macros(fbig)]
@@ -24,4 +24,14 @@ fn test_shift() {
 #[should_panic]
 fn test_shift_inf() {
     let _ = DBig::INFINITY >> 1;
+}
+
+#[test]
+fn test_shr_assign_shifts_once() {
+    // Regression: shr_assign previously subtracted rhs twice.
+    use dashu_float::{round::mode::HalfEven, FBig};
+    let mut x = FBig::<HalfEven>::try_from(8.0f64).unwrap(); // 2^3
+    x >>= 1; // 2^2 = 4
+    let y = FBig::<HalfEven>::try_from(4.0f64).unwrap();
+    assert_eq!(x, y);
 }

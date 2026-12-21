@@ -2,8 +2,9 @@ use core::{
     fmt::Debug,
     ops::{Mul, MulAssign},
 };
+use dashu_ratio::RBig;
 
-mod helper_macros;
+mod helpers;
 
 fn test_mul<'a, T>(a: &'a T, b: &'a T, c: &'a T)
 where
@@ -105,4 +106,65 @@ fn test_mul_with_int() {
     assert_eq!(ibig!(-2) * rbig!(~-1/2), rbig!(~1));
     assert_eq!(ibig!(-3) * rbig!(5 / 12), rbig!(-5 / 4));
     assert_eq!(ibig!(-3) * rbig!(~5/12), rbig!(~-5/4));
+}
+
+#[test]
+fn pow_non_negative() {
+    let a = rbig!(2 / 3);
+    assert_eq!(a.pow(0), RBig::ONE);
+    assert_eq!(a.pow(1), a);
+    assert_eq!(a.pow(5), rbig!(32 / 243));
+    // zero base with a non-negative exponent is well defined.
+    assert_eq!(RBig::ZERO.pow(0), RBig::ONE);
+    assert_eq!(RBig::ZERO.pow(5), RBig::ZERO);
+}
+
+#[test]
+fn pow_negative_positive_base() {
+    // (2/3)^-1 = 3/2,  (2/3)^-3 = 27/8
+    let a = rbig!(2 / 3);
+    assert_eq!(a.pow(-1), rbig!(3 / 2));
+    assert_eq!(a.pow(-3), rbig!(27 / 8));
+    // integer-valued base: 5^-1 = 1/5, 5^-2 = 1/25
+    let five = rbig!(5);
+    assert_eq!(five.pow(-1), rbig!(1 / 5));
+    assert_eq!(five.pow(-2), rbig!(1 / 25));
+}
+
+#[test]
+fn pow_negative_base() {
+    let a = rbig!(-2 / 3);
+    // odd exponents keep the sign: (-2/3)^-1 = -3/2,  (-2/3)^-3 = -27/8
+    assert_eq!(a.pow(-1), rbig!(-3 / 2));
+    assert_eq!(a.pow(-3), rbig!(-27 / 8));
+    // even exponents collapse to positive: (-2/3)^-2 = 9/4
+    assert_eq!(a.pow(-2), rbig!(9 / 4));
+    // reciprocal of an even unsigned power: (-6/35)^-2 = 1225/36, ^-4 = 1500625/1296
+    let b = rbig!(-6 / 35);
+    assert_eq!(b.pow(-2), rbig!(1225 / 36));
+    assert_eq!(b.pow(-4), rbig!(1500625 / 1296));
+}
+
+#[test]
+fn pow_relaxed_matches_rbig() {
+    let a = rbig!(-2 / 3);
+    for n in [-3isize, -2, -1, 0, 1, 2, 3] {
+        assert_eq!(a.clone().relax().pow(n).canonicalize(), a.pow(n));
+    }
+    // a non-canonical Relaxed (common factor 3) still yields the same value
+    // after canonicalization.
+    let relaxed = rbig!(~6/9);
+    assert_eq!(relaxed.pow(-1).canonicalize(), rbig!(3 / 2));
+}
+
+#[test]
+#[should_panic(expected = "Divisor or denominator must not be zero")]
+fn pow_zero_base_negative_panics() {
+    let _ = RBig::ZERO.pow(-1);
+}
+
+#[test]
+#[should_panic(expected = "Divisor or denominator must not be zero")]
+fn pow_zero_base_negative_even_panics() {
+    let _ = RBig::ZERO.pow(-2);
 }

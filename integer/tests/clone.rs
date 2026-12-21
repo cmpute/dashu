@@ -1,4 +1,4 @@
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_clone_inline_and_heap() {

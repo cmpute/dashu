@@ -1,6 +1,6 @@
 use dashu_base::EstimatedLog2;
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_log_ubig() {

@@ -5,6 +5,18 @@
 ### Change
 - Use sign multiplication for the signed-zero square case and compare magnitudes without
   constructing redundant absolute-value temporaries in tests.
+- Reorganized the test suite: public inline tests moved from `src/` into integration-test
+  files (`tests/{add,mul,div,iter,misc,cbig,cached,convert,io,cmp,root,exp,log,trig,hyper,num_order,num_complex,zeroize}.rs`),
+  shared strategies and the calibrated proptest configuration were consolidated into
+  `tests/helpers.rs`, and copy-pasted multi-precision self-oracle sweeps were removed
+  (correctness remains owned by the fuzz differentials plus fixed/directed anchors).
+  Added explicit `num_order`, `num_complex`, and `zeroize` feature-gated test targets.
+  Added the test-local `cbig!` literal helper macro (a subset of `dashu-macros::cbig!`
+  syntax) and used it for fixed complex test constants.
+
+### Fix
+- The rkyv integration test now keeps both version-specific tests in one cfg-gated file
+  (`mod v07`/`mod v08`), fixing the `--features rkyv` (v08 alias) test build.
 
 ## 0.6.2
 

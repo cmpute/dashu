@@ -1,8 +1,8 @@
 use core::cmp::Ordering;
-use dashu_float::{DBig, FBig};
+use dashu_float::{DBig, FBig, Repr};
 use num_order::{NumHash, NumOrd};
 
-mod helper_macros;
+mod helpers;
 
 type FBin = FBig;
 
@@ -286,7 +286,7 @@ fn test_ord_zero_with_float() {
         for x in [1e-300f64, 0.25, 0.5, 1.0, 3.0, 1e300] {
             let exact = dashu_float::FBig::<HalfEven, 2>::try_from(x).unwrap();
             let third = context
-                .div::<2>(exact.repr(), &Repr::new(3.into(), 0))
+                .div::<2>(exact.repr(), &Repr::new(ibig!(3), 0))
                 .unwrap()
                 .value();
             assert_eq!(exact.num_partial_cmp(&x), Some(Ordering::Equal));
@@ -332,7 +332,7 @@ fn test_ord_with_float_extreme_exponent() {
         (isize::MIN / 4 - 1, Ordering::Less),
         (isize::MIN + 1, Ordering::Less),
     ] {
-        let d = DBig::from_parts(IBig::from(7), exp);
+        let d = DBig::from_parts(ibig!(7), exp);
         for f in floats {
             assert_eq!(d.num_partial_cmp(&f), Some(expected), "7e{exp} vs {f:e}");
             assert_eq!(f.num_partial_cmp(&d), Some(expected.reverse()));
@@ -345,15 +345,14 @@ fn test_ord_with_float_extreme_exponent() {
 #[test]
 fn test_ord_same_base_large_exponent() {
     use dashu_float::round::mode::{HalfAway, Zero};
-    use dashu_int::IBig;
 
     // exponents stay within the intersection of the target `isize` ranges (see the
     // pointer-width portability note in AGENTS.md)
     for exp in [1isize << 20, isize::MAX - 200, isize::MIN + 200] {
-        let x = dashu_float::FBig::<Zero, 2>::from_parts(IBig::from(5), exp);
-        let same = dashu_float::FBig::<HalfAway, 2>::from_parts(IBig::from(5), exp);
-        let more = dashu_float::FBig::<HalfAway, 2>::from_parts(IBig::from(11), exp - 1);
-        let less = dashu_float::FBig::<HalfAway, 2>::from_parts(IBig::from(39), exp - 3);
+        let x = dashu_float::FBig::<Zero, 2>::from_parts(ibig!(5), exp);
+        let same = dashu_float::FBig::<HalfAway, 2>::from_parts(ibig!(5), exp);
+        let more = dashu_float::FBig::<HalfAway, 2>::from_parts(ibig!(11), exp - 1);
+        let less = dashu_float::FBig::<HalfAway, 2>::from_parts(ibig!(39), exp - 3);
         assert_eq!(x.num_cmp(&same), Ordering::Equal);
         assert_eq!(x.num_cmp(&more), Ordering::Less);
         assert_eq!(x.num_cmp(&less), Ordering::Greater);
@@ -362,9 +361,9 @@ fn test_ord_same_base_large_exponent() {
         assert_eq!(x.num_partial_cmp(&less), Some(Ordering::Greater));
         assert!(x.num_eq(&same));
 
-        let d = DBig::from_parts(IBig::from(5), exp);
+        let d = DBig::from_parts(ibig!(5), exp);
         assert_eq!(d.num_cmp(&d.clone()), Ordering::Equal);
-        assert_eq!(d.num_cmp(&DBig::from_parts(IBig::from(51), exp - 1)), Ordering::Less);
+        assert_eq!(d.num_cmp(&DBig::from_parts(ibig!(51), exp - 1)), Ordering::Less);
     }
 }
 
@@ -459,14 +458,14 @@ fn test_ord_cross_base_large_exponent() {
 #[test]
 fn test_ord_cross_base_equal_values() {
     use dashu_float::round::mode::Zero;
-    use dashu_int::{IBig, UBig};
+    use dashu_int::IBig;
     type F<const B: dashu_int::Word> = dashu_float::FBig<Zero, B>;
 
     for e in [1usize, 40, 300, 3000, 20000] {
         // s * 10^e = (s * 5^e) * 2^e
         for s in [1i32, 3, -7, 12345] {
             let d = F::<10>::from_parts(s.into(), e as isize);
-            let binary_signif = IBig::from(s) * IBig::from(UBig::from(5u8).pow(e));
+            let binary_signif = IBig::from(s) * IBig::from(ubig!(5).pow(e));
             let b = F::<2>::from_parts(binary_signif.clone(), e as isize);
             assert_eq!(d.num_cmp(&b), Ordering::Equal, "{s}e{e}");
             assert_eq!(b.num_cmp(&d), Ordering::Equal, "{s}e{e}");
@@ -479,7 +478,7 @@ fn test_ord_cross_base_equal_values() {
         }
         // s * 2^-e = (s * 5^e) * 10^-e
         let b = F::<2>::from_parts(3.into(), -(e as isize));
-        let decimal_signif = IBig::from(3) * IBig::from(UBig::from(5u8).pow(e));
+        let decimal_signif = ibig!(3) * IBig::from(ubig!(5).pow(e));
         let d = F::<10>::from_parts(decimal_signif.clone(), -(e as isize));
         assert_eq!(b.num_cmp(&d), Ordering::Equal, "3b-{e}");
         let next = F::<10>::from_parts(decimal_signif + IBig::ONE, -(e as isize));
@@ -560,4 +559,170 @@ fn test_ord_cross_base_matches_scaled_integers() {
     check::<8, 4>(&mut state);
     check::<16, 10>(&mut state);
     check::<36, 7>(&mut state);
+}
+
+// ---- tests moved from float/src/third_party/num_order.rs ----
+
+/// Hash a `NumHash` value to u64 for comparison.
+fn num_hash<T: NumHash>(value: &T) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::Hasher;
+    let mut hasher = DefaultHasher::new();
+    value.num_hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Capture the i128 residue a `NumHash` impl writes (the `i128` NumHash writes its value via
+/// `Hasher::write_i128`), so the *field element* can be compared directly.
+fn residue<T: NumHash>(value: &T) -> i128 {
+    struct Collector(i128);
+    impl core::hash::Hasher for Collector {
+        fn write_i128(&mut self, v: i128) {
+            self.0 = v;
+        }
+        fn write(&mut self, _: &[u8]) {}
+        fn finish(&self) -> u64 {
+            0
+        }
+    }
+    let mut c = Collector(0);
+    value.num_hash(&mut c);
+    c.0
+}
+
+// The base-2 Repr residue must equal num-order's f64 `fhash` for the same finite value — this
+// is what lets dashu-cmplx's CBig reuse Repr residues and stay in sync with num-order's
+// Complex<f64> hashing.
+#[test]
+fn test_fbig_num_hash_matches_f64() {
+    for v in [
+        1.0_f64,
+        2.0,
+        3.0,
+        0.5,
+        0.25,
+        -0.75,
+        100.0,
+        1e-10,
+        1e20,
+        123.456,
+        1.0 / 3.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        -0.0,
+    ] {
+        let f: FBin = core::convert::TryFrom::try_from(v).unwrap();
+        assert_eq!(residue(&f), residue(&v), "FBig/f64 num_hash disagree for {v}");
+    }
+}
+
+#[test]
+fn test_num_ord_repr_zero_vs_neg_zero() {
+    // +0 == -0 (IEEE 754)
+    assert_eq!(Repr::<2>::zero().num_cmp(&Repr::<2>::neg_zero()), Ordering::Equal);
+    assert_eq!(Repr::<2>::neg_zero().num_cmp(&Repr::<2>::zero()), Ordering::Equal);
+}
+
+#[test]
+fn test_num_ord_repr_neg_zero_vs_finite() {
+    let one = Repr::<2>::one();
+    let neg_one = Repr::<2>::neg_one();
+    // -0 < positive
+    assert_eq!(Repr::<2>::neg_zero().num_cmp(&one), Ordering::Less);
+    // -0 > negative
+    assert_eq!(Repr::<2>::neg_zero().num_cmp(&neg_one), Ordering::Greater);
+}
+
+#[test]
+fn test_num_ord_repr_infinities() {
+    // +inf > -inf
+    assert_eq!(Repr::<2>::infinity().num_cmp(&Repr::<2>::neg_infinity()), Ordering::Greater);
+    // -inf < +inf
+    assert_eq!(Repr::<2>::neg_infinity().num_cmp(&Repr::<2>::infinity()), Ordering::Less);
+    // +inf == +inf
+    assert_eq!(Repr::<2>::infinity().num_cmp(&Repr::<2>::infinity()), Ordering::Equal);
+    // -inf == -inf
+    assert_eq!(Repr::<2>::neg_infinity().num_cmp(&Repr::<2>::neg_infinity()), Ordering::Equal);
+}
+
+#[test]
+fn test_num_ord_repr_zero_vs_infinity() {
+    // +0 < +inf
+    assert_eq!(Repr::<2>::zero().num_cmp(&Repr::<2>::infinity()), Ordering::Less);
+    // -0 < +inf
+    assert_eq!(Repr::<2>::neg_zero().num_cmp(&Repr::<2>::infinity()), Ordering::Less);
+    // +0 > -inf
+    assert_eq!(Repr::<2>::zero().num_cmp(&Repr::<2>::neg_infinity()), Ordering::Greater);
+    // -0 > -inf
+    assert_eq!(Repr::<2>::neg_zero().num_cmp(&Repr::<2>::neg_infinity()), Ordering::Greater);
+}
+
+#[test]
+fn test_num_ord_repr_cross_base_zero() {
+    // Base-2 neg_zero == Base-10 zero
+    assert_eq!(Repr::<2>::neg_zero().num_cmp(&Repr::<10>::zero()), Ordering::Equal);
+    // Base-2 neg_zero == Base-10 neg_zero
+    assert_eq!(Repr::<2>::neg_zero().num_cmp(&Repr::<10>::neg_zero()), Ordering::Equal);
+}
+
+#[test]
+fn test_num_ord_repr_cross_base_infinity() {
+    // Base-2 +inf == Base-10 +inf
+    assert_eq!(Repr::<2>::infinity().num_cmp(&Repr::<10>::infinity()), Ordering::Equal);
+    // Base-2 +inf > Base-10 -inf
+    assert_eq!(Repr::<2>::infinity().num_cmp(&Repr::<10>::neg_infinity()), Ordering::Greater);
+    // Base-2 -inf == Base-10 -inf
+    assert_eq!(Repr::<2>::neg_infinity().num_cmp(&Repr::<10>::neg_infinity()), Ordering::Equal);
+}
+
+#[test]
+fn test_num_ord_fbig_neg_zero() {
+    let negz: FBin = FBig::from_repr_const(Repr::<2>::neg_zero());
+    let posz = FBin::ZERO;
+    assert_eq!(negz.num_cmp(&posz), Ordering::Equal);
+    assert_eq!(posz.num_cmp(&negz), Ordering::Equal);
+
+    // -0 < +1, -0 > -1
+    assert_eq!(negz.num_cmp(&FBin::ONE), Ordering::Less);
+    assert_eq!(negz.num_cmp(&FBin::NEG_ONE), Ordering::Greater);
+}
+
+#[test]
+fn test_num_ord_fbig_cross_base_zero() {
+    let negz: FBin = FBig::from_repr_const(Repr::<2>::neg_zero());
+    assert_eq!(negz.num_cmp(&DBig::ZERO), Ordering::Equal);
+    assert_eq!(DBig::ZERO.num_cmp(&negz), Ordering::Equal);
+}
+
+#[test]
+fn test_num_hash_repr_zero_neg_zero_equal() {
+    // +0 and -0 compare equal, so they must hash the same
+    assert_eq!(num_hash(&Repr::<2>::zero()), num_hash(&Repr::<2>::neg_zero()));
+    assert_eq!(num_hash(&Repr::<10>::zero()), num_hash(&Repr::<10>::neg_zero()));
+}
+
+#[test]
+fn test_num_hash_repr_infinities_same_sign() {
+    // Same-sign infinities hash the same
+    assert_eq!(num_hash(&Repr::<2>::infinity()), num_hash(&Repr::<10>::infinity()));
+    assert_eq!(num_hash(&Repr::<2>::neg_infinity()), num_hash(&Repr::<10>::neg_infinity()));
+}
+
+#[test]
+fn test_num_hash_repr_zero_matches_integer_zero() {
+    // +0 and -0 should hash the same as integer zero
+    assert_eq!(num_hash(&Repr::<2>::zero()), num_hash(&0i128));
+    assert_eq!(num_hash(&Repr::<2>::neg_zero()), num_hash(&0i128));
+}
+
+#[test]
+fn test_num_hash_fbig_neg_zero() {
+    let negz: FBin = FBig::from_repr_const(Repr::<2>::neg_zero());
+    assert_eq!(num_hash(&negz), num_hash(&FBin::ZERO));
+}
+
+#[test]
+fn test_num_hash_fbig_cross_base_zero() {
+    let negz: FBin = FBig::from_repr_const(Repr::<2>::neg_zero());
+    assert_eq!(num_hash(&negz), num_hash(&DBig::ZERO));
 }

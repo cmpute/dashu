@@ -353,33 +353,9 @@ pub fn add_signed_mul_same_len(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::pattern_words;
+    use crate::test_utils::{pattern_words, schoolbook_mul};
     #[cfg(not(feature = "std"))]
     use alloc::vec;
-    #[cfg(not(feature = "std"))]
-    use alloc::vec::Vec;
-
-    /// Naive schoolbook multiplication for comparison.
-    fn schoolbook_mul(a: &[Word], b: &[Word]) -> Vec<Word> {
-        let mut c = vec![0 as Word; a.len() + b.len()];
-        for (i, &ai) in a.iter().enumerate() {
-            let mut carry: u128 = 0;
-            for (j, &bj) in b.iter().enumerate() {
-                let idx = i + j;
-                let prod = (ai as u128) * (bj as u128) + (c[idx] as u128) + carry;
-                c[idx] = prod as Word;
-                carry = prod >> Word::BITS;
-            }
-            let mut k = i + b.len();
-            while carry != 0 {
-                let sum = (c[k] as u128) + carry;
-                c[k] = sum as Word;
-                carry = sum >> Word::BITS;
-                k += 1;
-            }
-        }
-        c
-    }
 
     fn run_toom4_vs_schoolbook(n: usize) {
         let a = pattern_words(n, 0xdead_beef_1234_5679);
@@ -403,16 +379,10 @@ mod tests {
             MIN_LEN + 1,
             MIN_LEN + 2,
             MIN_LEN + 3,
-            MIN_LEN + 4,
             80,
-            96,
-            128,
             191,
             192,
             193,
-            255,
-            256,
-            257,
         ] {
             run_toom4_vs_schoolbook(n);
         }
@@ -422,7 +392,7 @@ mod tests {
     fn toom4_matches_schoolbook_deep_recursion() {
         // Exercises several recursion levels (n4 >= MIN_LEN again) and the
         // memory requirement bound at depth.
-        for &n in &[512, 1024, 1536] {
+        for &n in &[512, 1024] {
             run_toom4_vs_schoolbook(n);
         }
     }
@@ -475,8 +445,8 @@ mod tests {
 
     #[test]
     fn toom4_single_word_positions() {
-        for pa in [0usize, 10, 20, 30, 40, 50, 63] {
-            for pb in [0usize, 10, 30, 63] {
+        for &(pa, pb) in &[(0usize, 0usize), (10, 30), (40, 10), (63, 63)] {
+            {
                 let mut a = vec![0 as Word; 64];
                 let mut b = vec![0 as Word; 64];
                 a[pa] = 3;

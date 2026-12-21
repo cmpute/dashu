@@ -73,7 +73,7 @@ fn check_squares(lens: &[usize]) {
 fn check_high_products(lens: &[usize]) {
     for &len in lens {
         let a = (UBig::ONE << (WORD_BITS * len)) - UBig::ONE;
-        let b = (UBig::ONE << (WORD_BITS * len - 1)) + UBig::from(12345u32);
+        let b = (UBig::ONE << (WORD_BITS * len - 1)) + ubig!(12345);
         for n in (1..=len).filter(|&n| n <= 3 || n + 2 >= len || n == len / 2) {
             for (x, y, (v, sticky)) in [
                 (&a, &b, mul_high(&a, &b, n)),
@@ -133,7 +133,7 @@ fn check_radix_round_trips(words_list: &[usize]) {
 fn check_mul_low_products(lens: &[usize]) {
     for &len in lens {
         let a = (UBig::ONE << (WORD_BITS * len)) - UBig::ONE;
-        let b = (UBig::ONE << (WORD_BITS * len - 1)) + UBig::from(12345u32);
+        let b = (UBig::ONE << (WORD_BITS * len - 1)) + ubig!(12345);
         for n in (1..=len).filter(|&n| n <= 3 || n + 2 >= len || n == len / 2) {
             let mask = (UBig::ONE << (WORD_BITS * n)) - UBig::ONE;
             for (x, y) in [(&a, &b), (&a, &a), (&b, &b)] {
@@ -151,10 +151,10 @@ fn check_mul_low_products(lens: &[usize]) {
 /// per-limb loop does; both must agree with plain arithmetic.
 fn check_monty_rings(words_list: &[usize]) {
     for &words in words_list {
-        let m = (UBig::ONE << (WORD_BITS * words)) - UBig::from(9u8);
+        let m = (UBig::ONE << (WORD_BITS * words)) - ubig!(9);
         let ring = MontgomeryRepr::new_with_spectra(m.clone());
-        let a = &m - UBig::from(7u8);
-        let b = &m - UBig::from(3u8);
+        let a = &m - ubig!(7);
+        let b = &m - ubig!(3);
         let (ma, mb) = (ring.reduce(a.clone()), ring.reduce(b.clone()));
         assert_eq!((&ma * &mb).residue(), (&a * &b) % &m, "{} words", words);
         assert_eq!(ma.sqr().residue(), a.sqr() % &m, "{} words", words);
@@ -162,7 +162,7 @@ fn check_monty_rings(words_list: &[usize]) {
         // a³ is assembled from the square so the house lint's dedicated operations
         // stay applicable (the operands here are deliberately distinct values).
         let a2 = a.sqr();
-        assert_eq!(ma.pow(&UBig::from(3u8)).residue(), (&a2 * &a) % &m, "{} words", words);
+        assert_eq!(ma.pow(&ubig!(3)).residue(), (&a2 * &a) % &m, "{} words", words);
     }
 }
 

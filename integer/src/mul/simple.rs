@@ -505,7 +505,6 @@ mod tests {
     use super::*;
     use crate::arch::word::Word;
     use alloc::vec::Vec;
-    use rand_v08::{rngs::StdRng, Rng, SeedableRng};
 
     /// Independent reference for `words[..n] += rhs[..n] * (m0 + m1 * B)` (B = 2^Word::BITS),
     /// returning the full `n + 2` result limbs (low `n` are the updated words, the top two are
@@ -536,38 +535,81 @@ mod tests {
         col.iter().map(|&c| c as Word).collect()
     }
 
+    /// Deterministic word patterns: zero, all-ones, alternating bits and a
+    /// sparse carry-chain-like pattern.
+    fn pattern_words(n: usize, kind: usize, step: u64) -> Vec<Word> {
+        (0..n)
+            .map(|i| match kind {
+                0 => 0,
+                1 => Word::MAX,
+                2 => {
+                    if i % 2 == 0 {
+                        (Word::MAX / 3) as Word
+                    } else {
+                        (Word::MAX / 3 * 2) as Word
+                    }
+                }
+                3 => {
+                    if i + 1 == n {
+                        Word::MAX
+                    } else {
+                        0
+                    }
+                }
+                _ => (i as u64 + 1)
+                    .wrapping_mul(step)
+                    .wrapping_add(kind as u64)
+                    .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                    .rotate_left(13) as Word,
+            })
+            .collect()
+    }
+
+    const LENGTHS: &[usize] = &[0, 1, 2, 3, 7, 11, 12, 13, 19, 20, 24, 31, 32, 33, 40];
+
     #[test]
     fn add_mul_dword_matches_reference_and_bmi2() {
-        let mut rng = StdRng::seed_from_u64(0x1234_5678_9abc_def0);
-        for _ in 0..4000 {
-            // Covers the scalar path (n < UNROLL_MIN_LEN), unrolled chunks with
-            // every tail length, and multiple full chunks.
-            let n = rng.gen_range(0..41usize); // 0..=40
-            let words: Vec<Word> = (0..n).map(|_| rng.gen()).collect();
-            let rhs: Vec<Word> = (0..n).map(|_| rng.gen()).collect();
-            let m0: Word = rng.gen();
-            let m1: Word = rng.gen();
+        for (li, &n) in LENGTHS.iter().enumerate() {
+            for kind in 0..5usize {
+                let words =
+                    pattern_words(n, kind, 0x1234_5678_9abc_def0u64.wrapping_add(li as u64));
+                let rhs = pattern_words(n, (kind + 2) % 5, 0xdead_beef_cafe_babeu64);
+                let m0 = pattern_words(1, (kind + 1) % 5, 0x1111_2222_3333_4444u64)[0];
+                let m1 = pattern_words(1, (kind + 3) % 5, 0x5555_6666_7777_8888u64)[0];
 
-            let expected = add_mul_dword_ref(&words, &rhs, m0, m1);
+                let expected = add_mul_dword_ref(&words, &rhs, m0, m1);
 
-            let mut w = words.clone();
-            let (cl, ch) = add_mul_dword_same_len_in_place_impl(&mut w, &rhs, m0, m1);
-            assert_eq!(&w[..], &expected[..n], "portable words mismatch");
-            assert_eq!(cl, expected[n], "portable carry_lo mismatch");
-            assert_eq!(ch, expected[n + 1], "portable carry_hi mismatch");
+                let mut w = words.clone();
+                let (cl, ch) = add_mul_dword_same_len_in_place_impl(&mut w, &rhs, m0, m1);
+                assert_eq!(&w[..], &expected[..n], "portable words mismatch n={n} kind={kind}");
+                assert_eq!(cl, expected[n], "portable carry_lo mismatch n={n} kind={kind}");
+                assert_eq!(ch, expected[n + 1], "portable carry_hi mismatch n={n} kind={kind}");
 
-            #[cfg(all(target_arch = "x86_64", feature = "std"))]
-            {
-                if std::is_x86_feature_detected!("bmi2") {
-                    let mut w2 = words.clone();
-                    // SAFETY: bmi2 was just confirmed at runtime.
-                    let (cl2, ch2) =
-                        unsafe { add_mul_dword_same_len_in_place_bmi2(&mut w2, &rhs, m0, m1) };
-                    assert_eq!(&w2[..], &expected[..n], "bmi2 words mismatch");
-                    assert_eq!(cl2, expected[n], "bmi2 carry_lo mismatch");
-                    assert_eq!(ch2, expected[n + 1], "bmi2 carry_hi mismatch");
-                    assert_eq!(&w[..], &w2[..], "portable != bmi2 words");
-                    assert_eq!((cl, ch), (cl2, ch2), "portable != bmi2 carries");
+                #[cfg(all(target_arch = "x86_64", feature = "std"))]
+                {
+                    if std::is_x86_feature_detected!("bmi2") {
+                        let mut w2 = words;
+                        // SAFETY: bmi2 was just confirmed at runtime.
+                        let (cl2, ch2) =
+                            unsafe { add_mul_dword_same_len_in_place_bmi2(&mut w2, &rhs, m0, m1) };
+                        assert_eq!(
+                            &w2[..],
+                            &expected[..n],
+                            "bmi2 words mismatch n={n} kind={kind}"
+                        );
+                        assert_eq!(cl2, expected[n], "bmi2 carry_lo mismatch n={n} kind={kind}");
+                        assert_eq!(
+                            ch2,
+                            expected[n + 1],
+                            "bmi2 carry_hi mismatch n={n} kind={kind}"
+                        );
+                        assert_eq!(&w[..], &w2[..], "portable != bmi2 words n={n} kind={kind}");
+                        assert_eq!(
+                            (cl, ch),
+                            (cl2, ch2),
+                            "portable != bmi2 carries n={n} kind={kind}"
+                        );
+                    }
                 }
             }
         }
@@ -575,33 +617,43 @@ mod tests {
 
     #[test]
     fn sub_mul_dword_bmi2_matches_portable() {
-        let mut rng = StdRng::seed_from_u64(0xdead_beef_cafe_babe);
-        for _ in 0..4000 {
-            // Covers the scalar path (n < UNROLL_MIN_LEN), unrolled chunks with
-            // every tail length, and multiple full chunks.
-            let n = 1 + rng.gen_range(0..40usize); // 1..=40
-            let words: Vec<Word> = (0..n).map(|_| rng.gen()).collect();
-            let rhs: Vec<Word> = (0..n).map(|_| rng.gen()).collect();
-            let m0: Word = rng.gen();
-            let m1: Word = rng.gen();
+        for (li, &n) in LENGTHS.iter().enumerate() {
+            if n == 0 {
+                continue; // the sub kernel requires a non-empty slice
+            }
+            for kind in 0..5usize {
+                let words =
+                    pattern_words(n, kind, 0xdead_beef_cafe_babeu64.wrapping_add(li as u64));
+                let rhs = pattern_words(n, (kind + 2) % 5, 0x1234_5678_9abc_def0u64);
+                let m0 = pattern_words(1, (kind + 1) % 5, 0x1111_2222_3333_4444u64)[0];
+                let m1 = pattern_words(1, (kind + 3) % 5, 0x5555_6666_7777_8888u64)[0];
 
-            let mut w_p = words.clone();
-            // The portable carries are only compared against the BMI2 kernel below; on
-            // targets without that cfg there is nothing to check them against.
-            #[cfg(all(target_arch = "x86_64", feature = "std"))]
-            let (cl_p, ch_p) = sub_mul_dword_same_len_in_place_impl(&mut w_p, &rhs, m0, m1);
-            #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
-            sub_mul_dword_same_len_in_place_impl(&mut w_p, &rhs, m0, m1);
+                let mut w_p = words.clone();
+                // The portable carries are only compared against the BMI2 kernel below; on
+                // targets without that cfg there is nothing to check them against.
+                #[cfg(all(target_arch = "x86_64", feature = "std"))]
+                let (cl_p, ch_p) = sub_mul_dword_same_len_in_place_impl(&mut w_p, &rhs, m0, m1);
+                #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
+                sub_mul_dword_same_len_in_place_impl(&mut w_p, &rhs, m0, m1);
 
-            #[cfg(all(target_arch = "x86_64", feature = "std"))]
-            {
-                if std::is_x86_feature_detected!("bmi2") {
-                    let mut w_b = words.clone();
-                    // SAFETY: bmi2 was just confirmed at runtime.
-                    let (cl_b, ch_b) =
-                        unsafe { sub_mul_dword_same_len_in_place_bmi2(&mut w_b, &rhs, m0, m1) };
-                    assert_eq!(&w_p[..], &w_b[..], "sub portable != bmi2 words");
-                    assert_eq!((cl_p, ch_p), (cl_b, ch_b), "sub portable != bmi2 carries");
+                #[cfg(all(target_arch = "x86_64", feature = "std"))]
+                {
+                    if std::is_x86_feature_detected!("bmi2") {
+                        let mut w_b = words;
+                        // SAFETY: bmi2 was just confirmed at runtime.
+                        let (cl_b, ch_b) =
+                            unsafe { sub_mul_dword_same_len_in_place_bmi2(&mut w_b, &rhs, m0, m1) };
+                        assert_eq!(
+                            &w_p[..],
+                            &w_b[..],
+                            "sub portable != bmi2 words n={n} kind={kind}"
+                        );
+                        assert_eq!(
+                            (cl_p, ch_p),
+                            (cl_b, ch_b),
+                            "sub portable != bmi2 carries n={n} kind={kind}"
+                        );
+                    }
                 }
             }
         }
