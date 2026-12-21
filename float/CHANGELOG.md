@@ -50,6 +50,92 @@
   from".
 
 ### Fix
+- Fix `sqrt` in non-binary bases: an exact root that is a rounding tie did not terminate
+  (`sqrt(225)` at 1 decimal digit under `HalfEven`), a perfect square was reported `Inexact` or
+  mis-rounded in base 4 and did not terminate in base 9 (`sqrt(36)`, `sqrt(441)`), an inexact
+  root could be flagged `Exact` (`sqrt(10^20 + 1)` at 4 digits), and the exponent arithmetic
+  overflowed next to `isize::MIN`/`isize::MAX`. `sqrt` is now a single correctly rounded step in
+  every base.
+- Fix `hypot` for operands far from the middle of the exponent range: spurious
+  `Underflow`/zero or a wrong exponent near `B^(isize::MIN/2)`, spurious `Overflow` near
+  `B^(isize::MAX/2)` when a significand is wider than the precision, and a running time
+  proportional to the exponent gap under directed rounding modes. `hypot` is now computed from
+  the exact sum of squares.
+- Fix `cbrt`, `nth_root` and `hypot` panicking on an unlimited-precision zero (`FBig::ZERO`,
+  `DBig::ZERO`); fix `cbrt`/`nth_root` of a value with an exponent next to
+  `isize::MIN`/`isize::MAX` (a debug overflow panic, a wrong exponent or significand in release
+  builds), and an even `nth_root` of `-0` reporting an out-of-domain error (it is `+0`, as
+  IEEE 754 defines rootn; `sqrt(-0)` remains `-0`).
+- Fix `log2` not terminating under directed rounding for a negative power of two in a
+  non-binary base (`log2(0.5)` in base 10), and `log10` likewise for a power of ten in a base
+  with other prime factors — the exact integer logarithm is now recognized in every base
+  (powers of two and of ten, including negative exponents), and `log10` of a power of ten
+  whose logarithm exceeds `isize` (`log10(100^e)` with `|e| > isize::MAX / 2`) is exact.
+- Fix `ln`/`log2`/`log10` panicking on a value with exponent `isize::MIN` (the value a
+  directed-mode underflow of `exp` saturates to).
+- Fix `exp` for arguments around `±isize::MAX·ln(B)`: a spurious `Underflow` at low precision
+  (e.g. `exp(-5.8e18)` at 1 bit), no termination or a spurious `Overflow` for a result within
+  the guard digits of either end of the exponent range, and a running time proportional to the
+  argument's exponent before an overflow was reported (also through `sinh`/`cosh`).
+- Fix `powi`: a spurious `Underflow`/`Overflow` for an exponent of `2^63` or more
+  (`0.999^(2^63)`) and for a negative exponent with a result just above the smallest exponent;
+  no termination for a base of `-1` with an exponent past `2^64` under `Down`/`Up`; an
+  out-of-memory panic for a base near one with an exponent past `2^64`; and the rounding
+  direction/flag under `Up`/`Down` for a negative base with an odd exponent above `2^64`.
+  A non-monotone `powi` at the exponent ceiling is pinned in an ignored test.
+- Fix `powf` not terminating under directed rounding (including `FBig`'s default `Zero`) when
+  the result is exactly representable (`powf(4, 0.5)`, `powf(0.25, 1.5)`); such results are
+  now returned as `Exact`. Fix `powf` returning a value up to `2^260` times too large for a
+  result just above the smallest exponent, and panicking with "precision cannot be 0" for a
+  trivially exact power (zero or unit exponent, zero or unit base) of unlimited-precision
+  operands. A zero base keeps the sign for an odd integer exponent: `powf(-0, 3)` is `-0` and
+  `powf(-0, -3)` is `-inf`, matching `powi` and IEEE 754 (it returned `+0`/`+inf`).
+- Fix `ln_1p` of a tiny argument rounding through a Ziv loop instead of directly (it could
+  underflow to 0 for exponents below `isize::MIN / 2`).
+- Fix `ConstCache::ln_base` for a base other than 2, 10 or a power of two returning a value
+  with `precision + 2` digits and several ulps of error; it is now the correctly rounded
+  `ln(B)`.
+- Fix `atan(±inf)` and `atan2` at infinite arguments or `x = 0` being rounded twice (they
+  scaled an already rounded π) and reporting the wrong flag.
+- Fix `asin_unit`/`acos_unit` treating other arguments (`2/3`, `1/3` in base 3, `2/5` in
+  base 5, …) as the exact `±1/2` row in odd bases; the row is now compared exactly through
+  `2|x| = 1`.
+- The trigonometric and hyperbolic functions no longer panic on an exact zero carrying
+  unlimited precision (`FBig::ZERO.sin()`); `acos(1)` and `acosh(1)` likewise.
+- Fix `sin`/`cos`/`tan` returning an exact `0` for an argument next to a multiple of π/2 that
+  has more digits than the context (a reduced argument that cancels onto zero dropped its
+  radius).
+- `sin`, `cos`, `tan`, `asin`, `atan`, `sinh`, `cosh`, `tanh`, `asinh`, `atanh` (and
+  `cos_unit`, `cosh_pi`, `acos_unit`, `atan_unit`, `atan2_unit` next to their exact values) of
+  a tiny argument are rounded directly: they report `Inexact` with the correct `Rounding` (not
+  `Exact`), take microseconds under the directed modes at any exponent, and no longer underflow
+  to `0` for exponents below `isize::MIN / 2`.
+- The transcendental functions report the `Rounding` flag of the true result, not of the
+  working approximation, when the two fall on opposite sides of the returned value.
+- `tanh` at saturation (and `exp_m1` at its `-1` saturation, and complex `tan`/`tanh`) report
+  the `Rounding` adjustment relative to the truncated significand, consistently with the
+  unsaturated path.
+- Fix `sinh_pi`/`cosh_pi`/`sinh_cosh_pi` running out of memory for a large argument at a low
+  precision, and `sinh`/`cosh` reporting an astronomically large argument as an overflow
+  immediately.
+- Fix `asinh`/`acosh` running out of memory for huge arguments (from about `2^(2^40)`).
+- Fix the trigonometric and hyperbolic functions of an argument within the precision of
+  `isize::MIN` reporting a spurious result (a positive underflow for a negative argument in
+  `sin_pi`/`tan_pi`, `±inf` in `sinh_pi`); they return an underflow with the sign of the
+  result, or the representable endpoint.
+- Fix `atan` of an argument above about `B^(isize::MAX/3)`, and `atan2` of a ratio that large
+  (or beyond the exponent range), returning `0` instead of the rounded `±π/2` (or `±π`).
+- Fix `atanh(±1)` panicking at unlimited precision instead of returning `±inf`, and the exact
+  rows of `sin_unit`, `cos_unit`, `sin_cos_unit`, `tan_unit`, `asin_unit`, `acos_unit`,
+  `atan_unit` and `atan2_unit` (`0`, `±1`, and the table ratios with a finite expansion in the
+  base) panicking at unlimited precision (`FBig::ONE.acos_unit(360)`).
+- `atan2` / `atan2_unit` use the higher of the operands' precisions for the result, as the
+  other binary operations do (they ignored the precision of the divisor).
+- In an odd base, the transcendental functions no longer fail to return for a result within
+  about `B^-129` ulps of the midpoint of two floats under the round-to-nearest modes
+  (`acos_unit(3^-140, 2)`, `atan_unit(3^140, 2)`, `atan2_unit(1, 3^-140, 2)`,
+  `asinh(3^-100)` at 255 digits); the inverse ×u functions next to a half-integer axis are
+  rounded directly.
 - Fix `x - x` and `x + (-x)` returning `-0` (outside `mode::Down`) when the operands have
   exponent `-1` (e.g. `0.5 - 0.5`, `0.3 - 0.3`), and panicking when the operands sit at
   exponent `isize::MAX`.
