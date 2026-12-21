@@ -449,6 +449,9 @@ fn test_exact_cancellation_ignores_operand_exponent() {
             for exponent in [-3, -2, -1, 0, 1, isize::MAX, isize::MIN] {
                 for significand in [1, -1, 3, -3] {
                     let repr = Repr::<B>::new(significand.into(), exponent);
+                    if precision > 0 && repr.is_finite() && repr.digits() > precision {
+                        continue; // the operand must fit the context precision
+                    }
                     let x = FBig::<R, B>::from_repr(repr.clone(), context);
                     let neg_x = -x.clone();
                     let results = [

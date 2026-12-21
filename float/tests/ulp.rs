@@ -130,6 +130,9 @@ fn test_cached_ulp_matches_fbig() {
                 Repr::new(1.into(), isize::MIN),
                 Repr::new((-1).into(), isize::MIN),
             ] {
+                if repr.is_finite() && repr.digits() > precision {
+                    continue; // the operand must fit the context precision
+                }
                 let plain = fbig::<R, B>(repr.clone(), precision);
                 let cache = Rc::new(RefCell::new(ConstCache::new()));
                 let cached = CachedFBig::<R, B>::from_repr(repr, Context::new(precision), cache);

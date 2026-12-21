@@ -55,7 +55,12 @@ fn test_shift_exponent_saturation() {
             for sig in [1i32, -1, 3, -3] {
                 let sign = Sign::from(sig < 0);
                 for exp in [0isize, 5, -5, max - 1, min + 1] {
-                    let x = FBig::<R, B>::from_repr(Repr::new(sig.into(), exp), ctx);
+                    let repr = Repr::<B>::new(sig.into(), exp);
+                    if repr.is_finite() && repr.digits() > precision {
+                        continue; // the operand must fit the context:
+                                  // a multi-digit significand does not
+                    }
+                    let x = FBig::<R, B>::from_repr(repr, ctx);
                     for amount in [0isize, 1, -1, 10, max - 1, max, min + 1, min, -max] {
                         // (shl by `amount`, shr by `amount`) as wide exponents
                         let cases = [
@@ -141,7 +146,10 @@ fn test_shift_by_zero_is_identity() {
                     isize::MIN,
                 ];
                 for exp in exponents {
-                    values.push(FBig::<R, B>::from_repr(Repr::new(sig.into(), exp), ctx));
+                    let repr = Repr::<B>::new(sig.into(), exp);
+                    if repr.is_infinite() || repr.digits() <= precision {
+                        values.push(FBig::<R, B>::from_repr(repr, ctx));
+                    }
                 }
             }
             // the saturation endpoints of this mode and precision

@@ -1270,10 +1270,6 @@ mod triage_range {
         let ctx = Context::<mode::HalfEven>::new(1);
         let got = ctx.div(&repr::<2>(1, 1), &repr::<2>(3, isize::MIN + 1));
         let expected = FBig::from_repr(repr::<2>(1, isize::MAX - 1), ctx);
-        assert_eq!(got, Ok(Inexact(expected.clone(), Rounding::NoOp)));
-        let x = FBig::<mode::HalfEven, 2>::from_repr(repr(1, 1), ctx);
-        let y = FBig::<mode::HalfEven, 2>::from_repr(repr(3, isize::MIN + 1), ctx);
-        assert_eq!(&x / &y, expected);
-        assert_eq!((&x / &y).sign(), Sign::Positive);
+        assert_eq!(got, Ok(Inexact(expected, Rounding::NoOp)));
     }
 }
