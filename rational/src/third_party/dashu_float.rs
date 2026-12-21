@@ -207,7 +207,7 @@ impl RBig {
         // adjacent one towards zero, unless the magnitude is a power of the base: the
         // floats below it are B times denser.
         let digits = repr.digits();
-        let precision = f.precision().max(digits); // a guard digit might be present
+        let precision = f.precision().max(digits); // `from_repr` checks the digit bound in debug builds only
         let base = UBig::from_word(B);
         let ulp =
             Self::from(base.clone()).pow(repr.exponent() + digits as isize - precision as isize);
