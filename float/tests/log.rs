@@ -1089,7 +1089,6 @@ fn test_ln_1p_tiny_arguments() {
             check::<mode::Down, 10>(p, k);
         }
     }
-
 }
 
 /// `ConstCache::ln_base` for a base without a cached series (not 2, 10 or a power of two) is

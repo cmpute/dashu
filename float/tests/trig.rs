@@ -4,8 +4,8 @@ use core::str::FromStr;
 
 use dashu_base::{AbsOrd, Approximation::Inexact, Sign};
 use dashu_float::ops::Abs;
-use dashu_float::round::Rounding::{AddOne, NoOp, SubOne};
 use dashu_float::round::mode::{Away, Down, HalfAway, HalfEven, Up, Zero};
+use dashu_float::round::Rounding::{AddOne, NoOp, SubOne};
 use dashu_float::round::{mode, ErrorBounds, Round};
 use dashu_float::{round, Context, DBig, FBig, FpError, Repr, Word};
 use dashu_int::IBig;

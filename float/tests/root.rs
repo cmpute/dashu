@@ -857,7 +857,6 @@ fn test_sqrt_extreme_exponents() {
     }
 }
 
-
 /// The root of a zero is exactly zero, so it needs no precision: `cbrt`, `nth_root` and
 /// `hypot(0, 0)` on an unlimited-precision zero (`FBig::try_from(0.0)`, `DBig::ZERO`) used to
 /// panic with "precision cannot be 0", while `sqrt` returned 0.
@@ -1042,7 +1041,6 @@ fn test_hypot_negligible_operand() {
     }
 }
 
-
 // ---------------------------------------------------------------------------------------------
 // hypot, against the same exact oracle (the exact sum of squares is the radicand)
 // ---------------------------------------------------------------------------------------------
@@ -1161,7 +1159,6 @@ fn test_hypot_toward_zero_does_not_round_up() {
     let expected = F10::from_parts(IBig::from(10u8).pow(36) + IBig::ONE, -36);
     assert_eq!(a.hypot(&b).repr(), expected.repr());
 }
-
 
 /// `nth_root` does not depend on where the operand sits in the exponent range: moving the
 /// exponent by a multiple of `n` moves the root's exponent by that multiple. Regression: for an
