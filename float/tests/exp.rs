@@ -1538,7 +1538,6 @@ mod exp_range {
                 check::<mode::Down, 10>(p, k);
             }
         }
-
     }
 }
 

@@ -197,4 +197,3 @@ fn tanh_signed_zero() {
         assert_eq!(t.im().is_neg_zero(), im_neg, "tanh im sign for {z}");
     }
 }
-
