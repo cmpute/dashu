@@ -13,7 +13,7 @@
 //! and `asinh`; `acosh(x<1)` and `atanh(|x|>1)` are domain errors.
 
 use crate::{
-    ball::{ulps, Ball},
+    ball::{ulp_mag, ulps, Ball},
     cmp::repr_cmp_same_base,
     error::{assert_limited_precision, FpError},
     exp::pow_chain_guard,
