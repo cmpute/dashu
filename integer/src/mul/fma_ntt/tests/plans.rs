@@ -1,6 +1,4 @@
 use super::*;
-use crate::memory::MemoryAllocation;
-use alloc::vec;
 
 #[test]
 fn test_plan_reference_shapes_and_rejections() {
@@ -45,15 +43,4 @@ fn test_whole_word_fallback_envelope() {
     assert!(
         memory_requirement_plan(&plan, 2 * n).size() <= memory_requirement_envelope(2 * n).size()
     );
-}
-
-#[test]
-fn test_exact_budget_allocation_fixed() {
-    let plan = plan(8, 8, Op::Mul).unwrap();
-    let layout = memory_requirement(8, 8, Op::Mul).unwrap();
-    let mut alloc = MemoryAllocation::new(layout);
-    let mut memory = alloc.memory();
-    let a = [1 as Word; 8];
-    let mut c = vec![0 as Word; 16];
-    assert_eq!(add_signed_product(&mut c, Sign::Positive, &a, &a, &plan, &mut memory), 0);
 }

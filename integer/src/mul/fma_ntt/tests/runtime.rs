@@ -1,8 +1,6 @@
 use super::common::*;
 use super::*;
-use crate::memory::MemoryAllocation;
 use alloc::vec;
-use alloc::vec::Vec;
 
 #[test]
 fn test_garner_lane_matches_scalar_fixed() {
@@ -38,44 +36,6 @@ fn test_garner_three_congruences_fixed() {
         assert_eq!(reduce(&limbs, P1), r1);
         assert_eq!(reduce(&limbs, P2), r2);
     }
-}
-
-#[test]
-fn test_forced_runtime_fixed_vectors() {
-    let a = [Word::MAX, Word::MAX];
-    let expected: Vec<Word> = [1u128, 0, 0xffff_ffff_ffff_fffe, 0xffff_ffff_ffff_ffff]
-        .iter()
-        .map(|&d| d as u64)
-        .collect();
-    assert_eq!(run_mul(&a, &a), expected);
-    assert_eq!(run_sqr(&a), expected);
-
-    // zero operand keeps the accumulator and reports zero carry
-    let plan = plan(2, 2, Op::Mul).unwrap();
-    let layout = memory_requirement(2, 2, Op::Mul).unwrap();
-    let mut alloc = MemoryAllocation::new(layout);
-    let mut memory = alloc.memory();
-    let mut c = vec![1 as Word, 2, 3, 4];
-    let carry = add_signed_product(&mut c, Sign::Positive, &[0, 0], &[7, 9], &plan, &mut memory);
-    assert_eq!(carry, 0);
-    assert_eq!(c, vec![1 as Word, 2, 3, 4]);
-
-    // subtracting from zero returns the borrow of the top word
-    let a = [0x0123_4567_89ab_cdef as Word, 0xfedc_ba98_7654_3211 as Word];
-    let b = [0x5a5a_5a5a_5a5a_5a5a as Word, 0xa5a5_a5a5_a5a5_a5a5 as Word];
-    let mut c = vec![0 as Word; 4];
-    let borrow = add_signed_product(&mut c, Sign::Negative, &a, &b, &plan, &mut memory);
-    assert_eq!(borrow, -1);
-    let prod = schoolbook_mul(&a, &b);
-    let mut expected = [0u64; 4];
-    let mut out_borrow = 0u64;
-    for k in 0..4 {
-        let (w1, b1) = 0u64.overflowing_sub(prod[k] as u64);
-        let (w2, b2) = w1.overflowing_sub(out_borrow);
-        expected[k] = w2;
-        out_borrow = u64::from(b1 | b2);
-    }
-    assert_eq!(c, expected);
 }
 
 #[test]

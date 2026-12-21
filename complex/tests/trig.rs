@@ -654,7 +654,8 @@ fn tan_unlimited_precision_panics_even_on_the_saturated_path() {
 
 /// The ×π family under directed modes at fixed anchors: generic, quarter-integer and near-pole
 /// points, with recorded expected complex representations at the tested precisions. The complex
-/// ×π family has no fuzz differential, so these fixed anchors are its directed crate-level check.
+/// ×π family has no directed fuzz differential (only nearest-mode fuzz with tolerance), so these
+/// fixed anchors are its directed crate-level check.
 #[test]
 fn pi_family_directed_fixed_anchor() {
     struct Case {
@@ -1264,7 +1265,7 @@ fn pi_family_base2_fixed_anchors() {
     }
 }
 
-/// Additional base-2 ×π anchors at other quarter-integer and real-axis points.
+/// Additional base-2 ×π anchors at the integer points (3, 4) and (-2, 1) for p = 20, 50, 100.
 #[test]
 fn pi_family_base2_extra_fixed_anchors() {
     struct Case {

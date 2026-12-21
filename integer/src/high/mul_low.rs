@@ -342,7 +342,7 @@ mod tests {
 
     #[test]
     fn test_mul_low_basecase_range() {
-        for n in [1usize, 2, THRESHOLD_SIMPLE_DEFAULT] {
+        for n in 1..=THRESHOLD_SIMPLE_DEFAULT {
             for &(ta, tb) in &CASES {
                 let a = pattern_words(n, ta);
                 let b = pattern_words(n, tb);
@@ -356,7 +356,7 @@ mod tests {
     fn test_mul_low_windows_beyond_operands() {
         // Windows wider than each individual operand but narrower than the
         // product (the block kernel's shape).
-        for n in [1usize, 2, 40] {
+        for n in 1..=40usize {
             for &(ta, tb) in &CASES {
                 let a = pattern_words(n, ta);
                 let b = pattern_words(n, tb);
@@ -373,7 +373,7 @@ mod tests {
     #[test]
     fn test_mul_low_full_fallback_range() {
         // Windows above the sweep's band take the full-product fallback.
-        for &n in &[97usize, 200, 400] {
+        for &n in &[97usize, 100, 120, 160, 200, 260, 300, 385, 400] {
             for &(ta, tb) in &CASES {
                 let a = pattern_words(n, ta);
                 let b = pattern_words(n, tb);
@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn test_mul_low_unbalanced() {
-        for &(wa, wb) in &[(128usize, 40usize), (300, 100)] {
+        for &(wa, wb) in &[(128usize, 40usize), (300, 100), (120, 120), (500, 130)] {
             let a = pattern_words(wa, 0x1234_5678_9abc_def1);
             let b = pattern_words(wb, 0x9abc_def0_1234_5679);
             for &n in &[wb, wa.min(2 * wb), wa.min(wb) / 2 + 1] {
@@ -401,7 +401,7 @@ mod tests {
     fn test_mul_low_edge_patterns() {
         // All-ones words: maximal carry chains.
         let ones = |len: usize| vec![Word::MAX; len];
-        for n in &[3usize, 97, 130] {
+        for n in &[3usize, 12, 40, 96, 97, 130] {
             check_case(&ones(*n), &ones(*n), *n);
             check_case(&ones(*n), &ones(*n), 2 * *n - 1);
         }
@@ -462,7 +462,7 @@ mod tests {
     #[test]
     fn test_mul_low_memory_layout_sound() {
         // Every allocation the kernels make must fit the advertised layout.
-        for &(na, nb) in &[(97usize, 97), (400, 130)] {
+        for &(na, nb) in &[(97usize, 97), (100, 40), (200, 200), (400, 130), (600, 3)] {
             let a = pattern_words(na, 0x0f0f_0f0f_0f0f_0f0f);
             let b = pattern_words(nb, 0xf0f0_f0f0_f0f0_f0f1);
             for &window in &[na / 2, na, na + nb - 1] {

@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn test_mul_high_basecase_range() {
-        for n in [1usize, 2, THRESHOLD_SIMPLE_DEFAULT] {
+        for n in 1..=THRESHOLD_SIMPLE_DEFAULT {
             for &(ta, tb) in &CASES {
                 let a = pattern_words(n, ta);
                 let b = pattern_words(n, tb);
@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn test_mul_high_unbalanced() {
-        for &(wa, wb) in &[(128usize, 40usize), (300, 100)] {
+        for &(wa, wb) in &[(128usize, 40usize), (300, 100), (120, 120), (500, 130)] {
             let a = pattern_words(wa, 0x1234_5678_9abc_def1);
             let b = pattern_words(wb, 0x9abc_def0_1234_5679);
             let n = wb.min(wa).min(100);
@@ -474,7 +474,7 @@ mod tests {
     fn test_mul_high_edge_patterns() {
         // All-ones words: maximal carry chains.
         let ones = |len: usize| alloc::vec![Word::MAX; len];
-        for n in &[3usize, 97, 130] {
+        for n in &[3usize, 12, 40, 96, 97, 130] {
             check_case(&ones(*n), &ones(*n), *n);
             check_case(&ones(*n), &ones(*n), *n / 2 + 1);
         }
@@ -538,7 +538,7 @@ mod tests {
         // Windows reaching one and two words beyond the smaller operand: the
         // base case then covers (nearly) full operands. This is the shape the
         // floating-point layer uses for equal-precision multiplication.
-        for n in [1usize, 2, 40] {
+        for n in 1..=40usize {
             for &(ta, tb) in &CASES {
                 let a = pattern_words(n, ta);
                 let b = pattern_words(n, tb);
@@ -580,7 +580,7 @@ mod tests {
     #[test]
     fn test_mul_high_recursive_range() {
         // Sizes spanning the first and second recursion levels.
-        for &n in &[97usize, 200, 400] {
+        for &n in &[97usize, 100, 120, 160, 200, 260, 300, 385, 400] {
             for &(ta, tb) in &CASES {
                 let a = pattern_words(n, ta);
                 let b = pattern_words(n, tb);
@@ -596,7 +596,7 @@ mod tests {
     #[test]
     fn test_mul_high_memory_layout_sound() {
         // Every allocation the recursion makes must fit the advertised layout.
-        for &n in &[97usize, 400] {
+        for &n in &[97usize, 120, 200, 400] {
             let a = pattern_words(n, 0x0f0f_0f0f_0f0f_0f0f);
             let b = pattern_words(n, 0xf0f0_f0f0_f0f0_f0f1);
             let mut buffer = Buffer::allocate(n + 3);

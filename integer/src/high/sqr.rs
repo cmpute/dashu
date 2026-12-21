@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn test_sqr_high_basecase_range() {
-        for n in [1usize, 2, THRESHOLD_SIMPLE_DEFAULT] {
+        for n in 1..=THRESHOLD_SIMPLE_DEFAULT {
             for &step in &CASES {
                 check_case(&pattern_words(n, step), n);
             }
@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn test_sqr_high_recursive_range() {
-        for &n in &[97usize, 200, 400] {
+        for &n in &[97usize, 100, 130, 200, 300, 400] {
             for &step in &CASES {
                 check_case(&pattern_words(n, step), n);
                 check_case(&pattern_words(n, step), n / 2 + 1);
@@ -262,7 +262,7 @@ mod tests {
     fn test_sqr_high_extended_windows() {
         // Windows reaching one and two words beyond the operand (the
         // equal-precision floating-point shape).
-        for n in [1usize, 2, 40] {
+        for n in 1..=40usize {
             for &step in &CASES {
                 check_case(&pattern_words(n, step), n + 1);
                 check_case(&pattern_words(n, step), n + 2);
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn test_sqr_high_edge_patterns() {
-        for n in &[3usize, 97, 130] {
+        for n in &[3usize, 40, 96, 97, 130] {
             check_case(&vec![Word::MAX; *n], *n);
         }
         let mut sparse = vec![0 as Word; 33];
@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn test_sqr_high_memory_layout_sound() {
-        for &n in &[97usize, 400] {
+        for &n in &[97usize, 130, 200, 400] {
             let a = pattern_words(n, 0x7e57_7e57_7e57_7e57);
             let mut buffer = Buffer::allocate(n + 3);
             buffer.push_zeros(n + 3);

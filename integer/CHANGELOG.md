@@ -42,7 +42,8 @@
   `fuzz/tests/integer_stress.rs`. Fixed literal constants in `tests/` use the
   `ubig!`/`ibig!` helper macros where expressible, and the large private FMA-NTT/SS
   kernel test trees were split into submodules under the inline size cap, retaining
-  fixed boundary/layout/routing coverage and fixed oracle vectors (no random loops).
+  fixed boundary/layout/routing coverage, fixed oracle vectors, and the residue/high-window
+  boundary scans (no random loops; duplicate fixed-vector tests removed).
 
 ## 0.6.4
 

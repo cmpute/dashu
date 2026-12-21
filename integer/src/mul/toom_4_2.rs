@@ -283,7 +283,7 @@ mod tests {
     fn toom42_matches_schoolbook() {
         // Ratio band edges, the n-selection branch point, odd-y structural
         // edges, and one recursion step.
-        for &ys in &[MIN_LEN, 200] {
+        for &ys in &[MIN_LEN, 96, 200] {
             let lo = 3 * ys / 2 + 1;
             run_toom42_vs_schoolbook(lo, ys);
             run_toom42_vs_schoolbook(2 * ys, ys);
