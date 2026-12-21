@@ -442,17 +442,15 @@ fn test_pow_unlimited_precision() {
 }
 
 /// The trivially exact powers need no precision: a zero or unit exponent, a zero or unit base.
-/// Regression: `powf` asserted a limited precision before its exact shortcuts, so
-/// `0^0` on the zeros made by `FBig::try_from(0.0)` (precision 0) panicked with "precision
-/// cannot be 0", while the same call on `FBig::from(0u8)` returned 1.
+/// Regression: `powf` asserted a limited precision before its exact shortcuts, so `0^0` on the
+/// unlimited-precision zero `FBig::ZERO` panicked with "precision cannot be 0", while the same
+/// call on `FBig::from(0u8)` returned 1.
 #[test]
 fn test_powf_exact_shortcuts_unlimited_precision() {
     type F = FBig<dashu_float::round::mode::HalfEven, 2>;
     let one = F::from(1u8);
-    // the unlimited-precision zeros (`try_from(0.0)` counts as one digit since #144)
     let p0 = F::ZERO;
     let n0 = -F::ZERO;
-    let p0f = F::try_from(0.0f32).unwrap();
     assert_eq!(p0.precision(), 0);
     assert_eq!(n0.precision(), 0);
     // the reported calls
@@ -461,7 +459,6 @@ fn test_powf_exact_shortcuts_unlimited_precision() {
     assert_eq!(p0.powf(&p0), one);
     assert_eq!(p0.powf(&n0), one);
     assert_eq!(n0.powf(&p0), one);
-    assert_eq!(p0f.powf(&p0f), one);
     assert_eq!(DBig::ZERO.powf(&DBig::ZERO), DBig::ONE);
     // the other exact shortcuts: x^1, 0^y, 1^y
     assert_eq!(F::ONE.powf(&F::ONE), one);
@@ -1107,20 +1104,21 @@ fn test_powi_negative_base_even_exp_near_ceiling() {
 // arch-independent; only this dedicated sharp test is 64-bit-only.
 #[test]
 fn test_exact_results_on_unlimited_precision() {
-    // Regression test: values carrying precision 0 (unlimited) — produced by
-    // `try_from(0.0)` and the `FBig::ONE`/`ZERO` constants — must still compute
-    // their exact-result special cases instead of panicking in
+    // Regression test: values carrying precision 0 (unlimited) — the `FBig::ONE`/`ZERO`
+    // constants — must still compute their exact-result special cases instead of panicking in
     // assert_limited_precision before reaching the shortcut.
     type F = FBig<mode::HalfEven, 2>;
 
-    let zero = F::try_from(0.0_f64).unwrap();
+    let zero = F::ZERO;
+    assert_eq!(zero.precision(), 0);
     assert_eq!(zero.exp(), F::ONE);
     assert_eq!(zero.exp_m1(), F::ZERO);
     assert_eq!(zero.sqrt(), F::ZERO);
     assert_eq!(zero.ln_1p(), F::ZERO);
 
-    // -0.0 preserves its sign through exp_m1 and sqrt.
-    let neg_zero = F::try_from(-0.0_f64).unwrap();
+    // -0 preserves its sign through exp_m1 and sqrt.
+    let neg_zero = -F::ZERO;
+    assert_eq!(neg_zero.precision(), 0);
     assert!(neg_zero.exp_m1().repr().is_neg_zero());
     assert!(neg_zero.sqrt().repr().is_neg_zero());
 

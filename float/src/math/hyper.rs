@@ -41,8 +41,8 @@ impl<R: ErrorBounds> Context<R> {
         if x.is_infinite() {
             return Ok(Exact(FBig::new(Repr::infinity_with_sign(x.sign()), *self)));
         }
-        // Exact results first: a zero carrying unlimited precision (`FBig::ZERO`,
-        // `try_from(0.0)`) must not trip the limited-precision assertion.
+        // Exact results first: a zero carrying unlimited precision (`FBig::ZERO` or
+        // `DBig::ZERO`) must not trip the limited-precision assertion.
         if x.significand.is_zero() {
             // sinh(±0) = ±0
             return Ok(Exact(FBig::new(signed_zero_repr(x), *self)));

@@ -1021,7 +1021,7 @@ fn test_atan_atan2_pi_multiples_correctly_rounded() {
 }
 
 /// Exact results at zero do not need a precision to round to: a zero carrying unlimited
-/// precision (`FBig::ZERO`, `try_from(0.0)`) used to panic with "precision cannot be 0".
+/// precision (`FBig::ZERO`) used to panic with "precision cannot be 0".
 #[test]
 fn test_exact_results_at_unlimited_precision_zero() {
     type F = FBig<HalfEven, 2>;

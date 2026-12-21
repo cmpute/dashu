@@ -130,8 +130,8 @@ impl<R: Round> Context<R> {
         if n == 1 {
             return self.finish_rounded(self.repr_round_ref(x));
         }
-        // (after the exact shortcuts: a precision-0 zero such as `FBig::try_from(0.0)` or
-        // `DBig::ZERO` has an exact root, as it does for `sqrt`)
+        // (after the exact shortcuts: a precision-0 zero such as `FBig::ZERO` or `DBig::ZERO`
+        // has an exact root, as it does for `sqrt`)
         assert_limited_precision(self.precision);
 
         // operate on the magnitude so that shifting/splitting keep a clean sign;
@@ -215,7 +215,7 @@ impl<R: ErrorBounds> Context<R> {
         if x.significand.is_zero() {
             // sqrt(+0) = +0, sqrt(-0) = -0 (preserve the sign of zero). Exact, so handle
             // it before the limited-precision assertion: a precision-0 (unlimited) value
-            // such as the one from `try_from(0.0)` must still compute sqrt(0) exactly.
+            // such as `FBig::ZERO` or `DBig::ZERO` must still compute sqrt(0) exactly.
             return Ok(Approximation::Exact(FBig::new(x.clone(), *self)));
         }
         assert_limited_precision(self.precision);
@@ -321,7 +321,7 @@ impl<R: ErrorBounds> Context<R> {
         }
         if a.significand.is_zero() && b.significand.is_zero() {
             // exact, so resolved before the limited-precision assertion (like `sqrt(0)`): a
-            // precision-0 zero such as `FBig::try_from(0.0)` or `DBig::ZERO` is a valid operand
+            // precision-0 zero such as `FBig::ZERO` or `DBig::ZERO` is a valid operand
             return Ok(Approximation::Exact(FBig::new(Repr::zero(), *self)));
         }
         assert_limited_precision(self.precision);

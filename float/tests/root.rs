@@ -858,8 +858,8 @@ fn test_sqrt_extreme_exponents() {
 }
 
 /// The root of a zero is exactly zero, so it needs no precision: `cbrt`, `nth_root` and
-/// `hypot(0, 0)` on an unlimited-precision zero (`FBig::try_from(0.0)`, `DBig::ZERO`) used to
-/// panic with "precision cannot be 0", while `sqrt` returned 0.
+/// `hypot(0, 0)` on an unlimited-precision zero (`FBig::ZERO`, `DBig::ZERO`) used to panic
+/// with "precision cannot be 0", while `sqrt` returned 0.
 #[test]
 fn test_roots_of_unlimited_precision_zero() {
     // `FBig::ZERO` is the unlimited-precision zero (`try_from(0.0)` counts as one digit since #144)

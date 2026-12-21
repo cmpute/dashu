@@ -662,8 +662,8 @@ impl<R: ErrorBounds> Context<R> {
         if x.is_infinite() {
             return Err(FpError::InfiniteInput);
         }
-        // Exact results first: a zero carrying unlimited precision (`FBig::ZERO`,
-        // `try_from(0.0)`) must not trip the limited-precision assertion.
+        // Exact results first: a zero carrying unlimited precision (`FBig::ZERO` or
+        // `DBig::ZERO`) must not trip the limited-precision assertion.
         if x.significand.is_zero() {
             // sin(±0) = ±0
             return signed_zero_normal(self, x);

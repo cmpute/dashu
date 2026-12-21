@@ -753,8 +753,7 @@ impl<R: ErrorBounds> Context<R> {
             return Err(FpError::InfiniteInput);
         }
         // Exact shortcuts first — they need no rounding, so they also cover unlimited precision
-        // (a zero made by `FBig::try_from(0.0)` carries precision 0), which everything below
-        // rejects.
+        // (the `FBig::ZERO`/`FBig::ONE` constants), which everything below rejects.
         if exp.is_pos_zero() || exp.is_neg_zero() {
             // pow(x, ±0) = 1 for any base (IEEE 754 §9.2.1); `-0` is numerically zero, so it
             // must take the same shortcut as `+0` (otherwise a negative base falls through to
