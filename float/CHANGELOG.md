@@ -50,6 +50,40 @@
   from".
 
 ### Fix
+- `to_f32`/`to_f64` round correctly at the ends of the binary range: a value strictly between half
+  the smallest subnormal and the smallest subnormal keeps no significand bit and is now rounded
+  once, directly against half the smallest subnormal (it used to be rounded to one bit and then
+  encoded again, so `(2^-1075, 1.5·2^-1075)` came out as zero under round-to-nearest); a value in
+  `(MAX, MAX + ½ulp)` now rounds to `MAX` instead of overflowing under round-to-nearest; and a
+  decimal or hexadecimal float whose exponent, scaled to base 2, overflows `isize` now reports
+  the overflow it is instead of passing an infinity to the encoder and panicking. A zero built
+  from a primitive float counts as one digit (`try_from(0.0)` has precision 1 instead of
+  unlimited).
+- `to_int`, `is_int` and the primitive `TryFrom` conversions treat a negative zero as the
+  integer zero: its `-1` exponent sentinel was read as a fractional part, so `-0.0` was reported
+  as non-integer, `to_int` produced `-0.5`-like fractions, and the unsigned conversions errored.
+- `with_precision` does not round a finite value at the top of the exponent range up to an
+  infinity under the inward modes (the rounding overflow was applied without checking the
+  rounded result's exponent).
+- Base conversion (`with_base`, `with_base_and_precision`, `to_binary`/`to_decimal`) is now
+  correctly rounded at every exponent: exponents beyond the double-word shortcut were estimated
+  from logarithms at twice the target precision and could be several ulps wrong (e.g. `2^-39`
+  came out as `4e-12` in decimal); it is evaluated exactly while an exact result or tie is
+  possible and by a directed bracketing loop beyond that. Zeros keep their sign in every base
+  (negative zero used to panic or lose its sign); converting to the same base rounds to the
+  requested precision; bases that are powers of one common root convert exactly at every
+  exponent; and `with_base` computes its precision exactly — it was one short when
+  `B^precision` is an exact power of the new base and returned 0 (unlimited) for narrow
+  significands.
+- `abs_cmp` between an `FBig` and a `UBig`/`IBig` compares magnitudes (signed order was used
+  when the estimates were close, so `(-1).abs_cmp(&...)` could be inverted).
+- `ulp`/`ulp_lb` form the exponent sum in a wider type and saturate once, so a multi-digit
+  significand next to the largest exponent gets the right ulp instead of being saturated halfway
+  through the sum.
+- Uniform sampling: `UniformFBig` samples stay inside the requested range, sampling time does
+  not grow with the exponent gap between the bounds, a zero sample is positive zero (never
+  `-0`), unlimited-precision bounds are handled, `Uniform01::new_open(0)` no longer loops with
+  zero digits, and empty or reversed ranges and zero-digit open intervals are rejected.
 - `FBig::from_parts_const` honors `min_precision` for a zero significand, as documented
   (`from_parts_const(Sign::Positive, 0, -3, Some(4))` has precision 4; the result was the
   unlimited-precision `ZERO`, whatever the requested precision). Without a `min_precision` (or
