@@ -855,3 +855,285 @@ fn test_ln_1p_endpoint_compare_exactly() {
         assert!(at_pole.repr().is_infinite() && at_pole.repr().sign() == Sign::Negative);
     }
 }
+
+// Correct rounding in an odd base under the round-to-nearest modes. The certification of a
+// rounded result relied on a "half ulp" that was rounded up to 2/3 of an ulp in base 3, so a
+// result up to 1/6 of an ulp on the wrong side of a midpoint was accepted: ln(1296) =
+// 7.16703787... lies above the midpoint 43/6 of 7 and 22/3, yet came out as 7.
+#[test]
+fn test_ln_odd_base_nearest() {
+    use dashu_float::round::mode::{HalfAway, HalfEven};
+    use dashu_int::IBig;
+
+    let x = FBig::<HalfAway, 3>::from_parts(IBig::from(1296), 0)
+        .with_precision(3)
+        .value();
+    assert_eq!(x.ln(), FBig::<HalfAway, 3>::from_parts(IBig::from(22), -1));
+    let x = FBig::<HalfEven, 3>::from_parts(IBig::from(1296), 0)
+        .with_precision(3)
+        .value();
+    assert_eq!(x.ln(), FBig::<HalfEven, 3>::from_parts(IBig::from(22), -1));
+}
+
+/// The `Exact`/`Inexact` flag of a logarithm describes the *true* value, not the working
+/// approximation: an irrational logarithm is never `Exact`, and the rounding direction matches
+/// the side of the result the true value is on.
+///
+/// Regression: `ln(55)` and `log10(31)` at 2 bits came back `Exact`, and `ln(2764)` at 24 bits
+/// was rounded up but flagged `NoOp`.
+#[test]
+fn test_log_rounding_flag() {
+    use dashu_float::{round::mode::HalfEven, Context, Repr};
+    type F = FBig<HalfEven, 2>;
+
+    // the reported cases
+    let ctx = Context::<HalfEven>::new(2);
+    let r = ctx.ln(&Repr::<2>::new(55.into(), 0), None).unwrap();
+    assert_eq!(r, Inexact(F::from(4u8), NoOp));
+    let r = ctx.log10(&Repr::<2>::new(31.into(), 0), None).unwrap();
+    assert_eq!(r, Inexact(F::from_parts(3.into(), -1), AddOne));
+    let r = Context::<HalfEven>::new(24).ln(&Repr::<2>::new(2764.into(), 0), None);
+    assert!(matches!(r, Ok(Inexact(_, AddOne))));
+}
+
+/// `log2` of an exact power of two and `log10` of an exact power of ten are the exact integer in
+/// every base and every rounding mode. Regression: in base 10 a negative power of two
+/// (`0.5 = 5·10⁻¹`, `0.25`, `0.125`) was not recognized, and the certification loop cannot
+/// terminate on an exactly representable result under `Down`/`Up`/`Zero`.
+#[test]
+fn test_log_exact_integer_results() {
+    use dashu_float::{
+        round::{mode, ErrorBounds},
+        Context, Repr,
+    };
+    use dashu_int::IBig;
+
+    fn check<R: ErrorBounds, const B: Word>(p: usize) {
+        let ctx = Context::<R>::new(p);
+        let exact = Context::<R>::new(0);
+        let int = |k: i32| Exact(FBig::<R, B>::from(k).with_precision(p).value());
+        let (two, ten) = (Repr::<B>::new(2.into(), 0), Repr::<B>::new(10.into(), 0));
+        for k in 1..=12 {
+            // 2^k and 10^k are integers in every base
+            let pow2 = exact.powi(&two, k.into()).unwrap().value();
+            assert_eq!(ctx.log2(pow2.repr(), None), Ok(int(k)), "log2(2^{k}) in base {B}");
+            let pow10 = exact.powi(&ten, k.into()).unwrap().value();
+            assert_eq!(ctx.log10(pow10.repr(), None), Ok(int(k)), "log10(10^{k}) in base {B}");
+            // negative powers are representable when the base has the prime factors
+            if B % 2 == 0 {
+                let x = Context::<R>::new(200).powi(&two, (-k).into()).unwrap();
+                assert!(matches!(x, Exact(_)));
+                let got = ctx.log2(x.value().repr(), None);
+                assert_eq!(got, Ok(int(-k)), "log2(2^-{k}) in base {B}");
+            }
+            if B == 10 {
+                let x = Repr::<B>::new(IBig::ONE, -(k as isize));
+                assert_eq!(ctx.log10(&x, None), Ok(int(-k)), "log10(10^-{k}) in base {B}");
+            }
+        }
+    }
+    fn check_all_modes<const B: Word>(p: usize) {
+        check::<mode::Zero, B>(p);
+        check::<mode::Away, B>(p);
+        check::<mode::Down, B>(p);
+        check::<mode::Up, B>(p);
+        check::<mode::HalfEven, B>(p);
+        check::<mode::HalfAway, B>(p);
+    }
+    for p in [5, 20, 50, 100, 500] {
+        check_all_modes::<2>(p);
+        check_all_modes::<10>(p);
+    }
+    check_all_modes::<3>(8);
+    check_all_modes::<16>(8);
+    check_all_modes::<30>(8);
+
+    // the reported calls
+    let half = Repr::<10>::new(5.into(), -1);
+    let got = Context::<mode::Down>::new(5).log2(&half, None);
+    assert_eq!(got, Ok(Exact(FBig::from(-1))));
+    let quarter = Repr::<10>::new(25.into(), -2);
+    let got = Context::<mode::Up>::new(5).log2(&quarter, None);
+    assert_eq!(got, Ok(Exact(FBig::from(-2))));
+    let eighth = Repr::<10>::new(125.into(), -3);
+    let got = Context::<mode::Zero>::new(5).log2(&eighth, None);
+    assert_eq!(got, Ok(Exact(FBig::from(-3))));
+    // near misses stay inexact
+    let x = Repr::<10>::new(126.into(), -3);
+    assert!(matches!(Context::<mode::Zero>::new(5).log2(&x, None), Ok(Inexact(..))));
+    let x = Repr::<10>::new(5.into(), -2);
+    assert!(matches!(Context::<mode::Down>::new(5).log2(&x, None), Ok(Inexact(..))));
+    // base 30: 0.1 = 3·30⁻¹
+    let tenth = Repr::<30>::new(3.into(), -1);
+    let got = Context::<mode::Down>::new(5).log10(&tenth, None);
+    assert_eq!(got, Ok(Exact(FBig::from(-1))));
+}
+
+/// The logarithms accept the whole exponent range. Regression: `ln(1·2^isize::MIN)` — the value
+/// a directed-mode underflow of `exp` saturates to — panicked ("attempt to negate with overflow"
+/// in debug builds, "out of memory" in release builds).
+#[test]
+fn test_ln_extreme_exponents() {
+    use dashu_float::{round::mode, Context, Repr};
+    use dashu_int::IBig;
+
+    fn check<const B: Word>(p: usize, e: isize) {
+        let ctx = Context::<mode::HalfEven>::new(p);
+        // ln(B^e) = e·ln(B): compare with the product computed at a higher precision
+        let x = Repr::<B>::new(IBig::ONE, e);
+        let got = ctx.ln(&x, None).unwrap().value();
+        let hi = Context::<mode::HalfEven>::new(p + 40);
+        let ln_base = hi.ln(&Repr::<B>::new(B.into(), 0), None).unwrap().value();
+        let want = hi
+            .mul(ln_base.repr(), &Repr::new(e.into(), 0))
+            .unwrap()
+            .value();
+        assert_eq!(got, want.with_precision(p).value(), "ln({B}^{e}) at {p} digits");
+    }
+    for e in [
+        isize::MIN,
+        isize::MIN + 1,
+        isize::MIN / 2,
+        isize::MAX - 1,
+        isize::MAX,
+    ] {
+        for p in [20, 50, 100, 500] {
+            check::<2>(p, e);
+        }
+        check::<10>(2, e);
+        check::<10>(30, e);
+        check::<3>(30, e);
+    }
+
+    // exp(-2^63) under Up saturates to the smallest positive value; its logarithm is finite
+    let x = FBig::<mode::Up, 2>::from_parts(IBig::from(-1), 63)
+        .with_precision(53)
+        .value()
+        .exp();
+    assert_eq!(x.repr().exponent(), isize::MIN);
+    let f = x.ln().to_f64().value();
+    let expected = isize::MIN as f64 * core::f64::consts::LN_2;
+    assert!(((f - expected) / expected).abs() < 1e-12);
+    // log2 of the same value is the exact integer
+    assert_eq!(x.log2().to_f64().value(), isize::MIN as f64);
+}
+
+/// A tiny `ln_1p` argument: `ln(1 + x) = x − x²/2 + …` rounds like `x` with a negative sticky
+/// part, at a cost that does not depend on how tiny `x` is (the certification loop would need a
+/// working precision proportional to `log(1/|x|)` to tell the result from `x`).
+#[test]
+fn test_ln_1p_tiny_arguments() {
+    use dashu_float::{
+        round::{mode, ErrorBounds},
+        Context, Repr,
+    };
+    use dashu_int::IBig;
+
+    fn check<R: ErrorBounds, const B: Word>(p: usize, k: isize) {
+        let ctx = Context::<R>::new(p);
+        let pad = p + 3;
+        for sig in [1i32, -1, 7, -7] {
+            let x = Repr::<B>::new(sig.into(), -k);
+            // x − B^(x.exponent − pad), exactly, rounded to the precision
+            let nudged = x.significand() * IBig::from(B).pow(pad) - IBig::ONE;
+            let nudged = Repr::<B>::new(nudged, x.exponent() - pad as isize);
+            let want = FBig::<R, B>::from_repr(nudged, Context::new(0)).with_precision(p);
+            assert_eq!(ctx.ln_1p(&x, None), Ok(want), "ln_1p({x:?}) at {p} digits");
+        }
+    }
+    for p in [1usize, 20, 50, 100, 500] {
+        for k in [2 * p as isize + 8, 5_000, 1_000_000_000, isize::MAX / 4] {
+            check::<mode::Zero, 2>(p, k);
+            check::<mode::Away, 2>(p, k);
+            check::<mode::Down, 2>(p, k);
+            check::<mode::Up, 2>(p, k);
+            check::<mode::HalfEven, 2>(p, k);
+            check::<mode::HalfAway, 10>(p, k);
+            check::<mode::Up, 10>(p, k);
+            check::<mode::Down, 10>(p, k);
+        }
+    }
+}
+
+/// `ConstCache::ln_base` for a base without a cached series (not 2, 10 or a power of two) is
+/// `ln(B)` rounded to the requested precision. Regression: it returned the raw working value —
+/// `precision + 2` digits, more than an `FBig` of that precision may hold, and up to 2.3 ulps
+/// from `ln(7)` at 166/167 digits.
+#[test]
+fn test_const_cache_ln_base_generic() {
+    use dashu_float::{
+        round::{mode, ErrorBounds},
+        ConstCache, Context, Repr,
+    };
+
+    fn check<R: ErrorBounds, const B: Word>(p: usize) {
+        let cached: FBig<R, B> = ConstCache::new().ln_base::<B, R>(p);
+        assert!(cached.repr().digits() <= p, "ln({B}) at {p} digits: {} digits", cached.digits());
+        assert_eq!(cached.precision(), p);
+        let want = Context::<R>::new(p)
+            .ln(&Repr::<B>::new(B.into(), 0), None)
+            .unwrap()
+            .value();
+        assert_eq!(cached, want, "ln({B}) at {p} digits");
+    }
+    for p in [1usize, 20, 50, 100, 165, 166, 167, 500] {
+        check::<mode::Zero, 7>(p);
+        check::<mode::HalfEven, 7>(p);
+        check::<mode::Up, 7>(p);
+        check::<mode::Zero, 3>(p);
+        check::<mode::HalfAway, 12>(p);
+        check::<mode::Down, 255>(p);
+    }
+}
+
+/// An exact integer logarithm is recognized whatever its size: `log10(100^e) = 2e` does not fit
+/// `isize` for `|e| > isize::MAX / 2`. Regression: `log10(100^(isize::MAX/2 + 1))` under a
+/// directed mode did not return — the exact shortcut gave up on a logarithm past `isize`, and
+/// the certification loop cannot terminate on an exactly representable result (the nearest
+/// modes returned it).
+#[test]
+fn test_log_exact_integer_past_isize() {
+    use dashu_float::{
+        round::{mode, ErrorBounds},
+        Context, Repr,
+    };
+    use dashu_int::IBig;
+
+    fn check<R: ErrorBounds>(p: usize) {
+        let ctx = Context::<R>::new(p);
+        let int = |m: i128| Ok(Exact(FBig::<R, 100>::from_parts(IBig::from(m), 0)));
+        for e in [
+            isize::MAX / 2,
+            isize::MAX / 2 + 1, // the reported call: 10^(2^63) on a 64-bit target
+            isize::MAX - 1,
+            isize::MIN / 2 - 1,
+            isize::MIN + 1,
+        ] {
+            let x = Repr::<100>::new(IBig::ONE, e);
+            assert_eq!(ctx.log10(&x, None), int(2 * e as i128), "log10(100^{e})");
+            let x = Repr::<100>::new(10.into(), e);
+            assert_eq!(ctx.log10(&x, None), int(2 * e as i128 + 1), "log10(10·100^{e})");
+        }
+        // likewise log2 in a base that is a higher power of two
+        for e in [isize::MAX - 1, isize::MIN + 1] {
+            let x = Repr::<16>::new(IBig::ONE, e);
+            let want = FBig::<R, 16>::from_parts(IBig::from(4 * e as i128), 0);
+            assert_eq!(ctx.log2(&x, None), Ok(Exact(want)), "log2(16^{e})");
+        }
+    }
+    // (every one of these precisions holds the integer exactly: at most 21 decimal digits)
+    for p in [20, 50, 100, 500] {
+        check::<mode::Zero>(p);
+        check::<mode::Away>(p);
+        check::<mode::Down>(p);
+        check::<mode::Up>(p);
+        check::<mode::HalfEven>(p);
+        check::<mode::HalfAway>(p);
+    }
+    // a precision too small for the integer rounds it, in the mode's direction
+    let x = Repr::<100>::new(IBig::ONE, isize::MAX - 1);
+    let down = Context::<mode::Down>::new(3).log10(&x, None).unwrap();
+    let up = Context::<mode::Up>::new(3).log10(&x, None).unwrap();
+    assert!(matches!(down, Inexact(_, NoOp)) && matches!(up, Inexact(_, AddOne)));
+    assert!(down.value() < up.value());
+}

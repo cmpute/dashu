@@ -499,12 +499,13 @@ fn tan_tanh_large_imaginary_saturation() {
                     ($mode:ty, $stays:expr) => {{
                         let ctx = Context::<$mode>::new(p);
                         let name = stringify!($mode);
-                        let expected_adj = if $stays {
+                        // the flag is the adjustment to the truncated all-nines significand
+                        let expected_adj = if !$stays {
                             Rounding::NoOp
                         } else if sign == Sign::Positive {
-                            Rounding::SubOne
-                        } else {
                             Rounding::AddOne
+                        } else {
+                            Rounding::SubOne
                         };
                         // `combine_parts` collapses an all-NoOp pair to `Exact` (the flag
                         // channel carries the per-component ulp *adjustment*, not exactness),

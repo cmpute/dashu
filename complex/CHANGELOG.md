@@ -15,6 +15,9 @@
   syntax) and used it for fixed complex test constants.
 
 ### Fix
+- In an odd base, the complex Ziv containment test falls back to rounding both exact ends of
+  the error interval, so a result within about `B^-129` ulps of a midpoint under a
+  round-to-nearest mode can be certified instead of exhausting the retry budget.
 - The rkyv integration test now keeps both version-specific tests in one cfg-gated file
   (`mod v07`/`mod v08`), fixing the `--features rkyv` (v08 alias) test build.
 

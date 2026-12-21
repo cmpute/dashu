@@ -74,7 +74,8 @@ fn test_special_results_keep_precision() {
             assert!(neg_zero.ln_1p().repr().is_neg_zero());
             assert!(neg_zero.exp_m1().repr().is_neg_zero());
             assert!(neg_zero.powi(3.into()).repr().is_neg_zero());
-            assert!(neg_zero.powf(&seven).repr().is_pos_zero());
+            // powf on a zero base keeps the sign for an odd integer exponent (F22)
+            assert!(neg_zero.powf(&seven).repr().is_neg_zero());
 
             // the limits at negative infinity
             let neg_inf = FBig::<R>::NEG_INFINITY
@@ -153,11 +154,11 @@ fn test_rounded_away_keeps_one_digit() {
                 assert_eq!(result.precision(), 1);
             }
 
-            // round, trunc, floor and ceil keep the sign of zero; the split does not
+            // round, trunc, floor, ceil and the split keep the sign of zero
             assert!(neg_tiny.round().repr().is_neg_zero());
             assert!(neg_tiny.trunc().repr().is_neg_zero());
-            assert!(neg_tiny.ceil().repr().is_pos_zero());
-            assert!(neg_tiny.split_at_point().0.repr().is_pos_zero());
+            assert!(neg_tiny.ceil().repr().is_neg_zero());
+            assert!(neg_tiny.split_at_point().0.repr().is_neg_zero());
 
             // the next operation has a precision to work with
             assert_eq!(tiny.round().sin().precision(), 1);

@@ -2,7 +2,7 @@ use crate::{
     error::{assert_finite, FpError, FpResult},
     fbig::FBig,
     round::{Round, Rounded},
-    utils::{ceil_usize, digit_len, split_digits, split_digits_ref},
+    utils::{ceil_usize, digit_len, shl_digits, split_digits, split_digits_ref},
 };
 use core::marker::PhantomData;
 use dashu_base::{Approximation::*, EstimatedLog2, Sign};
@@ -411,6 +411,32 @@ impl<const B: Word> Repr<B> {
         }
     }
 
+    /// Create a normalized `Repr` for `significand · B^exponent` (nonzero significand) from an
+    /// exponent that is not yet confined to the `isize` range, as the difference or sum of two
+    /// operand exponents is. The range check runs on the *normalized* exponent — trailing zero
+    /// digits of the significand are folded in first — so a value is reported out of range
+    /// only when it really is: [`FpError::Overflow`] when the exponent reaches `isize::MAX`,
+    /// [`FpError::Underflow`] when it reaches `isize::MIN` (the sentinel exponents).
+    pub(crate) fn new_wide(significand: IBig, exponent: i128) -> Result<Self, FpError> {
+        debug_assert!(!significand.is_zero());
+        let sign = significand.sign();
+        let Repr {
+            significand,
+            exponent: folded,
+        } = Self::new(significand, 0);
+        let exponent = exponent + folded as i128;
+        if exponent >= isize::MAX as i128 {
+            Err(FpError::Overflow(sign))
+        } else if exponent <= isize::MIN as i128 {
+            Err(FpError::Underflow(sign))
+        } else {
+            Ok(Repr {
+                significand,
+                exponent: exponent as isize,
+            })
+        }
+    }
+
     /// Create the `Repr` for a signed infinity from the mathematical sign of a result that
     /// overflowed.
     #[inline]
@@ -555,8 +581,13 @@ impl<const B: Word> Repr<B> {
         self.exponent + (self.digits_ub() as isize) < -1
     }
 
-    /// Create a [Repr] from the significand and exponent. This
+    /// Create a [Repr] for the value `significand * B^exponent`. This
     /// constructor will normalize the representation.
+    ///
+    /// A zero significand gives `+0` whatever the exponent is. The special values (`-0` and
+    /// the infinities) are not values of this form: build them with [`Repr::neg_zero`],
+    /// [`Repr::infinity`] and [`Repr::neg_infinity`]. In particular the parts returned by
+    /// [`Repr::into_parts`] for a special value do not give that value back.
     ///
     /// # Examples
     ///
@@ -570,9 +601,30 @@ impl<const B: Word> Repr<B> {
     /// let b = Repr::<10>::new(400.into(), -2);
     /// assert_eq!(b.significand(), &IBig::from(4));
     /// assert_eq!(b.exponent(), 0);
+    ///
+    /// // zero is `+0` at every exponent
+    /// assert!(Repr::<10>::new(IBig::ZERO, -1).is_pos_zero());
+    /// assert!(Repr::<10>::new(IBig::ZERO, isize::MAX).is_pos_zero());
     /// ```
     #[inline]
     pub fn new(significand: IBig, exponent: isize) -> Self {
+        if significand.is_zero() {
+            return Self::zero();
+        }
+        Self {
+            significand,
+            exponent,
+        }
+        .normalize()
+    }
+
+    /// Rebuild a [Repr] from its encoded `(significand, exponent)` pair, as [`Repr::into_parts`]
+    /// returns it. Unlike [`Repr::new`], a zero significand is read as the special value its
+    /// exponent encodes (`+0`, `-0`, `+inf`, `-inf`, see the struct-level docs); any other
+    /// exponent of a zero significand gives `+0`. This is what the deserializers use.
+    #[cfg_attr(not(feature = "serde"), allow(dead_code))]
+    #[inline]
+    pub(crate) fn from_encoded_parts(significand: IBig, exponent: isize) -> Self {
         Self {
             significand,
             exponent,
@@ -629,6 +681,9 @@ impl<const B: Word> Repr<B> {
     }
 
     /// Convert the float number into raw `(signficand, exponent)` parts
+    ///
+    /// For a special value these are the parts of its encoding (a zero significand with the
+    /// exponent described in the type-level docs), which [`Repr::new`] reads as `+0`.
     ///
     /// # Examples
     ///
@@ -786,6 +841,79 @@ impl<R: Round> Context<R> {
         } else {
             Exact(repr)
         }
+    }
+
+    /// Round the exact value `significand · B^exponent` (nonzero significand, exponent not yet
+    /// confined to the `isize` range) to the desired precision, and only then check the
+    /// exponent range (see [`Repr::new_wide`]). Checking the unrounded exponent instead
+    /// misreports a wide exact value whose lowest digit lies below the range while its
+    /// *rounded* form lies inside it (`15 · 2^isize::MIN` at one digit is `2^(isize::MIN + 4)`).
+    pub(crate) fn repr_round_wide<const B: Word>(
+        &self,
+        significand: IBig,
+        exponent: i128,
+    ) -> FpResult<Repr<B>> {
+        debug_assert!(!significand.is_zero());
+        // strip trailing zero digits first, so the split below sees a genuine low part
+        let Repr {
+            significand,
+            exponent: folded,
+        } = Repr::<B>::new(significand, 0);
+        let exponent = exponent + folded as i128;
+
+        let digits = digit_len::<B>(&significand);
+        if self.is_limited() && digits > self.precision {
+            let shift = digits - self.precision;
+            let (signif_hi, signif_lo) = split_digits::<B>(significand, shift);
+            let adjust = R::round_fract::<B>(&signif_hi, signif_lo, shift);
+            let repr = Repr::new_wide(signif_hi + adjust, exponent + shift as i128)?;
+            Ok(Inexact(repr, adjust))
+        } else {
+            Ok(Exact(Repr::new_wide(significand, exponent)?))
+        }
+    }
+
+    /// Round `v + δ` to this context's precision, where `δ` is a nonzero perturbation with the
+    /// sign `sticky` that is too small to be visible next to `v`: with `pad = max(0, precision +
+    /// 1 − digits(v))`, it must satisfy `|δ| ≤ B^(v.exponent − pad − 2)`.
+    ///
+    /// Such a `δ` can only act as a sticky part: every rounding boundary (a representable value
+    /// or a midpoint between two) near `v` is a multiple of half a unit in the last place of the
+    /// `precision + 1`-digit grid `v` is padded to, so none lies strictly between `v` and
+    /// `v + δ`, and `v + δ` rounds like `v` with one extra unit two digits further down. This is
+    /// how a function whose value is a known closed form plus a negligible tail (`exp(x) = 1 + x
+    /// + …` for a tiny `x`, `hypot(a, b) = |a| + …` for a negligible `b`) is rounded directly —
+    /// the Ziv loop would need a working precision proportional to `log(1/|δ|)` to see the tail.
+    ///
+    /// `v` must be finite and nonzero and the precision limited. The result is always inexact.
+    pub(crate) fn round_sticky<const B: Word>(
+        &self,
+        v: &Repr<B>,
+        sticky: Sign,
+    ) -> FpResult<FBig<R, B>> {
+        debug_assert!(self.is_limited() && v.is_finite() && !v.significand.is_zero());
+        let pad = (self.precision + 1).saturating_sub(v.digits()) + 2;
+        let unit = match sticky {
+            Sign::Positive => IBig::ONE,
+            Sign::Negative => IBig::NEG_ONE,
+        };
+        // Round in a frame whose exponent is zero, then restore the exponent with a range
+        // check: the padded significand's own exponent can lie below `isize::MIN`.
+        let rounded = self.repr_round(Repr {
+            significand: shl_digits::<B>(&v.significand, pad) + unit,
+            exponent: 0,
+        });
+        let exponent = rounded.value_ref().exponent as i128 + v.exponent as i128 - pad as i128;
+        if exponent >= isize::MAX as i128 {
+            return Err(FpError::Overflow(v.sign()));
+        }
+        if exponent <= isize::MIN as i128 {
+            return Err(FpError::Underflow(v.sign()));
+        }
+        Ok(rounded.map(|mut r| {
+            r.exponent = exponent as isize;
+            FBig::new(r, *self)
+        }))
     }
 
     /// Round the repr to the desired precision
