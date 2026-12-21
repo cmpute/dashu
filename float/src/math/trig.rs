@@ -602,8 +602,8 @@ impl<R: ErrorBounds> Context<R> {
         delta_exp: isize,
     ) -> Option<Rounded<FBig<R, B>>> {
         // k·u/4 = (k·u·B²/4)·B^-2 whenever 4 divides k·u·B² (always for an even base)
-        let ku = IBig::from(u) * IBig::from(k);
-        let scaled = &ku * IBig::from(B) * IBig::from(B);
+        let ku = IBig::from(u) * k;
+        let scaled = &ku * B * B;
         let (quarter, rem) = scaled.div_rem(IBig::from(4));
         if !rem.is_zero() {
             return self.round_near_quarter_ratio(sign, ku, dir, delta_exp);
@@ -1189,11 +1189,7 @@ impl<R: ErrorBounds> Context<R> {
         // (≈ ±2π·r/u) is an ordinary value with its own loop.
         match reduced.quadrant() {
             q @ (Quadrant::First | Quadrant::Third) => {
-                let sign = if q == Quadrant::First {
-                    Sign::Positive
-                } else {
-                    Sign::Negative
-                };
+                let sign = Sign::from(q != Quadrant::First);
                 if let Some(c) = self.tiny_cos_unit(&reduced, sign) {
                     return (self.sin_unit(x, u, cache), Ok(c));
                 }

@@ -1564,8 +1564,8 @@ fn test_atan_of_huge_argument() {
     let ctx = Context::<HalfAway>::new(10);
     let half_pi = DBig::from_str("1.570796327").unwrap();
     for e in [
-        3074457345618258582isize,
-        3074457345618258583,
+        isize::MAX / 3 - 20,
+        isize::MAX / 3 - 19,
         isize::MAX / 2 + 10,
         isize::MAX - 100,
     ] {
@@ -1576,11 +1576,7 @@ fn test_atan_of_huge_argument() {
         let f = DBig::from_parts(3.into(), e).with_precision(10).value();
         assert_eq!(f.atan(), half_pi);
     }
-    for e in [
-        -3074457345618258602isize,
-        -3074457345618258603,
-        isize::MIN + 100,
-    ] {
+    for e in [-(isize::MAX / 3), -(isize::MAX / 3) - 1, isize::MIN + 100] {
         let x = Repr::<10>::new(3.into(), e);
         let one = Repr::<10>::one();
         assert_eq!(ctx.atan2(&one, &x, None).unwrap().value(), half_pi, "atan2(1, 3e{e})");
@@ -1767,11 +1763,14 @@ fn test_unit_next_to_extremum_is_inexact() {
     assert_eq!((s, c.clone()), (one_up.clone(), ctx.cos_pi(near_half.repr(), None)));
     assert!(matches!(c, Ok(Inexact(..))));
     // base 2: 2^64 − 1 in units of 2^63 is one unit short of two turns
-    let x = FBig::<HalfEven, 2>::from((1u128 << 64) - 1);
-    assert_eq!(
-        ctx.cos_unit(x.repr(), 1usize << 63, None),
-        Ok(Inexact(FBig::<HalfEven, 2>::ONE, AddOne))
-    );
+    #[cfg(target_pointer_width = "64")]
+    {
+        let x = FBig::<HalfEven, 2>::from((1u128 << 64) - 1);
+        assert_eq!(
+            ctx.cos_unit(x.repr(), 1usize << 63, None),
+            Ok(Inexact(FBig::<HalfEven, 2>::ONE, AddOne))
+        );
+    }
     // towards zero the value is the float just inside ±1
     let down = Context::<Down>::new(10);
     let nines = FBig::<Down, 10>::from_str("0.9999999999").unwrap();

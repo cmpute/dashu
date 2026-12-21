@@ -273,7 +273,14 @@ fn test_tanh_saturation_flag() {
 #[test]
 fn test_sinh_cosh_pi_large_argument() {
     use dashu_float::FpError;
-    for e in [30isize, 38, 45, 60] {
+    // The reported 45..60 exponents overflow the 32-bit isize exponent range; the smaller
+    // exponents still exercise the same low-precision π·x uncertainty there.
+    let exponents: &[isize] = if cfg!(target_pointer_width = "64") {
+        &[30, 38, 45, 60]
+    } else {
+        &[18, 22, 25, 27]
+    };
+    for &e in exponents {
         let x = Repr::<2>::new(IBig::from(1), e);
         // the reference: 100 bits, truncated once more (truncations compose)
         let wide = Context::<mode::Zero>::new(100);
@@ -296,7 +303,7 @@ fn test_sinh_cosh_pi_large_argument() {
         }
     }
     // past the exponent range, however far: an overflow, not an attempt to reduce the argument
-    for e in [62isize, 70, 100_000, 1 << 40, isize::MAX - 10] {
+    for e in [62isize, 70, 100_000, 1isize << 30, isize::MAX - 10] {
         let x = Repr::<2>::new(IBig::from(1), e);
         let neg = -x.clone();
         for p in [1usize, 53] {
@@ -319,13 +326,13 @@ fn test_sinh_cosh_pi_large_argument() {
 
 /// `asinh` / `acosh` of a huge argument are `ln(2|x|)` to within `1/(2x²)`. The textbook
 /// compositions used to be formed regardless — `x² + 1` and `1 + (x + …)` aligned a unit
-/// against the argument digit for digit, and ran out of memory from `2^(2^40)` on.
+/// against the argument digit for digit, and ran out of memory for huge arguments.
 #[test]
 fn test_asinh_acosh_huge_argument() {
     type F = FBig<mode::HalfEven, 2>;
     for e in [
         1isize << 20,
-        1 << 40,
+        1isize << 30,
         isize::MAX / 2 - 100,
         isize::MAX - 100,
     ] {

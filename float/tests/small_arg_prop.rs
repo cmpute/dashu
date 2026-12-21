@@ -62,7 +62,7 @@ impl Spec {
     /// atanh) at the leading order, comfortably inside `[1/128, 1]` on this range. Everything is
     /// an integer multiple of `2^-s`; the two inexact divisions are rounded outward.
     fn oracle<R: ErrorBounds>(&self, x: &Repr<2>, p: usize) -> Option<Rounded<FBig<R, 2>>> {
-        let m = IBig::from(x.significand().clone().unsigned_abs());
+        let m = IBig::from(x.significand().unsigned_abs());
         let e = x.exponent();
         let (k, n) = if self.even { (2, 4) } else { (3, 5) };
         let s = (-e) as usize * n + 80;

@@ -836,7 +836,7 @@ impl<R: ErrorBounds> Context<R> {
         }
         let d = i128::try_from(d).ok()?;
         let n = i128::try_from(&n_mag).ok()?;
-        let n = if y.sign() == Sign::Negative { -n } else { n };
+        let n = n * y.sign();
 
         // x = c·Π qᵢ^Eᵢ must be a perfect d-th power
         let fx = Factored::new::<B>(&(&x.significand).unsigned_abs(), x.exponent, &[]);

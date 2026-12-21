@@ -1368,9 +1368,11 @@ fn test_powf_half_matches_sqrt() {
 mod exp_range {
     use core::str::FromStr;
     use dashu_base::{Approximation::*, Sign};
+    #[cfg(target_pointer_width = "64")]
+    use dashu_float::FpResult;
     use dashu_float::{
         round::{mode, ErrorBounds, Rounding::*},
-        Context, FBig, FpError, FpResult, Repr,
+        Context, FBig, FpError, Repr,
     };
     use dashu_int::{IBig, Word};
 
@@ -1379,12 +1381,13 @@ mod exp_range {
     /// square is rounded once, on the significands, and the exponents are added with a range
     /// check — the library's convention being that a finite value has its (normalized) exponent
     /// strictly between `isize::MIN` and `isize::MAX`.
+    #[cfg(target_pointer_width = "64")]
     fn exp_by_squaring<R: ErrorBounds, const B: Word>(
         p: usize,
         x: &Repr<B>,
     ) -> FpResult<FBig<R, B>> {
         assert!(B % 2 == 0);
-        let half_x = Repr::<B>::new(x.significand() * IBig::from(B / 2), x.exponent() - 1);
+        let half_x = Repr::<B>::new(x.significand() * (B / 2), x.exponent() - 1);
         let half = Context::<mode::HalfEven>::new(p + 40)
             .exp(&half_x, None)
             .unwrap()
@@ -1402,11 +1405,13 @@ mod exp_range {
         }
     }
 
+    #[cfg(target_pointer_width = "64")]
     fn check<R: ErrorBounds, const B: Word>(p: usize, x: &Repr<B>) {
         let got = Context::<R>::new(p).exp(x, None);
         assert_eq!(got, exp_by_squaring::<R, B>(p, x), "exp({x:?}) at {p} digits");
     }
 
+    #[cfg(target_pointer_width = "64")]
     fn check_modes<const B: Word>(p: usize, x: &Repr<B>) {
         check::<mode::HalfEven, B>(p, x);
         check::<mode::Zero, B>(p, x);
@@ -1564,7 +1569,7 @@ mod pow_range {
         let ctx = Context::<R>::new(p);
         let exact = Context::<R>::new(0);
         let x = exact.powi(z, d.into()).unwrap().value();
-        let y = Repr::<B>::new(inv_d.significand() * IBig::from(n), inv_d.exponent());
+        let y = Repr::<B>::new(inv_d.significand() * n, inv_d.exponent());
         let power = exact.powi(z, n.unsigned_abs().into()).unwrap().value();
         let want = if n >= 0 {
             Ok(power.with_precision(p))

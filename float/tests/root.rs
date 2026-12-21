@@ -670,8 +670,7 @@ fn exact<const B: Word>(r: &Repr<B>) -> FBig<mode::Zero, B> {
 }
 
 fn exact_sqr<const B: Word>(r: &Repr<B>) -> FBig<mode::Zero, B> {
-    let v = exact(r);
-    &v * &v
+    exact(r).sqr()
 }
 
 /// The correctly rounded `sqrt(sum)` at `p` digits under `R`, given any `p`-digit value `near`
@@ -707,9 +706,8 @@ fn sqrt_oracle<R: Round, const B: Word>(
     // sqrt(sum) vs (floor + next)/2  <=>  4·sum vs (floor + next)²
     let twice_mid = exact(&floor) + exact(&next);
     let four_sum = sum * exact(&Repr::<B>::new(4.into(), 0));
-    let adjust = R::round_low_part(&sig, Sign::Positive, || {
-        four_sum.partial_cmp(&(&twice_mid * &twice_mid)).unwrap()
-    });
+    let adjust =
+        R::round_low_part(&sig, Sign::Positive, || four_sum.partial_cmp(&twice_mid.sqr()).unwrap());
     Inexact(Repr::new(sig + adjust, exp), adjust)
 }
 

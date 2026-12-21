@@ -56,6 +56,7 @@ impl Factored {
     ///
     /// The base is factored by trial division up to `2^16`; a remaining factor is kept as a
     /// single atom (it is prime for every base below `2^32`).
+    #[allow(clippy::unnecessary_cast)] // `Word` is not u64 on every target
     pub fn new<const B: Word>(sig: &UBig, exponent: isize, extra: &[Word]) -> Self {
         debug_assert!(!sig.is_zero());
         let mut cofactor = sig.clone();
@@ -65,8 +66,9 @@ impl Factored {
             primes.push((q, valuation + multiplicity as i128 * exponent as i128));
         };
 
-        let mut rest = B;
-        let mut q: Word = 2;
+        // Use u64 for the loop variable so `q * q` does not overflow a 16-bit `Word`.
+        let mut rest = B as u64;
+        let mut q: u64 = 2;
         while q <= 0xFFFF && q * q <= rest {
             if rest % q == 0 {
                 let mut multiplicity = 0;
@@ -74,12 +76,12 @@ impl Factored {
                     rest /= q;
                     multiplicity += 1;
                 }
-                push(q, multiplicity, &mut cofactor);
+                push(q as Word, multiplicity, &mut cofactor);
             }
             q += 1;
         }
         if rest > 1 {
-            push(rest, 1, &mut cofactor);
+            push(rest as Word, 1, &mut cofactor);
         }
         for &q in extra {
             if B % q != 0 {
