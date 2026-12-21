@@ -56,9 +56,7 @@
   encoded again, so `(2^-1075, 1.5·2^-1075)` came out as zero under round-to-nearest); a value in
   `(MAX, MAX + ½ulp)` now rounds to `MAX` instead of overflowing under round-to-nearest; and a
   decimal or hexadecimal float whose exponent, scaled to base 2, overflows `isize` now reports
-  the overflow it is instead of passing an infinity to the encoder and panicking. A zero built
-  from a primitive float counts as one digit (`try_from(0.0)` has precision 1 instead of
-  unlimited).
+  the overflow it is instead of passing an infinity to the encoder and panicking.
 - `to_int`, `is_int` and the primitive `TryFrom` conversions treat a negative zero as the
   integer zero: its `-1` exponent sentinel was read as a fractional part, so `-0.0` was reported
   as non-integer, `to_int` produced `-0.5`-like fractions, and the unsigned conversions errored.
