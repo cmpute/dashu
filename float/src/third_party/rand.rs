@@ -125,9 +125,9 @@ impl<R: Round, const B: Word> UniformFBig<R, B> {
         let co_unit = exact.unwrap_fp(exact.sub(&Repr::one(), unit.repr()));
         let low_part = exact.unwrap_fp(exact.mul(&self.low, co_unit.repr()));
         let high_part = exact.unwrap_fp(exact.mul(&self.high, unit.repr()));
-        // (the sum may carry a guard digit; rounding down twice is rounding down once)
-        let sum = context.unwrap_fp(context.add(low_part.repr(), high_part.repr()));
-        let rounded = context.repr_round(sum.into_repr()).value();
+        let rounded = context
+            .unwrap_fp(context.add(low_part.repr(), high_part.repr()))
+            .into_repr();
         // A zero sample is +0: the directed rounding would make an exact cancellation (or a
         // product with a zero) a negative zero, which is not a sign that the range implies.
         let rounded = if rounded.significand.is_zero() {
