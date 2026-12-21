@@ -100,7 +100,9 @@
   range.
 - Fix `CachedFBig::ulp` panicking on infinities and (debug builds) on exponents near the ends
   of the `isize` range; it now delegates to `FBig::ulp`. `ulp()` / `ulp_lb()` (and the error
-  bounds) of `-0` are no longer one digit smaller than for `+0`.
+  bounds) of `-0` are no longer one digit smaller than for `+0`, and the exponent sum is
+  formed in a wider type and saturated once, so a multi-digit significand next to the largest
+  exponent gets the right ulp instead of being saturated halfway through the sum.
 - `ErrorBounds::error_bounds`: the round-to-nearest bounds no longer exceed half an ulp in odd
   bases (which made transcendental functions misround there, e.g. `ln(1296)` in base 3),
   `mode::Down` / `mode::Up` return zero bounds for unlimited-precision values instead of
@@ -125,7 +127,9 @@
 - Fix `Repr::new` and `FBig::from_parts` reading a zero significand at exponent `-1`,
   `isize::MAX` or `isize::MIN` as `-0` / `+inf` / `-inf`: zero is `+0` at every exponent.
   Base conversion keeps the sign of a zero (the `-1` sentinel was carrying it before), so
-  `DBig::NEG_ZERO.to_binary()` stays `-0` and `cbig!(-0.0)` keeps its signed zero.
+  `DBig::NEG_ZERO.to_binary()` stays `-0` and `cbig!(-0.0)` keeps its signed zero. Serde
+  deserialization now rebuilds a `Repr` from its encoded `(significand, exponent)` parts, so
+  signed zeros and infinities still round-trip through the special exponent encodings.
 - Fix `+`, `-`, `*` between an unlimited-precision `FBig` (or `CachedFBig`) and an integer
   rounding the result to the number of digits of the integer (`12.34 + 1u8` was `10`): the
   result stays exact.

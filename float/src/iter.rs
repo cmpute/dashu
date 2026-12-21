@@ -50,11 +50,11 @@ fn tail_sign<const B: Word>(addends: &[Repr<B>]) -> Option<Sign> {
 
 /// Correctly-rounded summation of finite floats.
 ///
-/// The result is the mathematically exact sum rounded a single time to the target context
-/// (MPFR `mpfr_sum` semantics): there is no per-step rounding. The target context is
-/// `Context::max` over all addend contexts (matching chained `+`). A sum beyond the exponent
-/// range saturates like `+` does (see [`Context::unwrap_fp`]); the range is judged on the
-/// rounded sum, so partial sums may leave it.
+/// The result is the mathematically exact sum rounded a single time to the target context:
+/// there is no per-step rounding. The target context is `Context::max` over all addend
+/// contexts (matching chained `+`). A sum beyond the exponent range saturates like `+` does
+/// (see [`Context::unwrap_fp`]); the range is judged on the rounded sum, so partial sums may
+/// leave it.
 ///
 /// The addends are accumulated exactly at the [`Repr`] level from the largest magnitude down.
 /// Once the partial sum is settled far enough above everything that is left — the rest lies
