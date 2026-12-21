@@ -576,3 +576,20 @@ fn test_ulp_near_exponent_limits() {
     assert_eq!(x.ulp().repr().exponent(), isize::MIN);
     assert_eq!(x.ulp_lb().repr().exponent(), isize::MIN);
 }
+
+/// The `-0` sign sentinel in the exponent must not leak into `ulp` / `ulp_lb`.
+#[test]
+fn test_ulp_of_signed_zeros() {
+    use dashu_float::{round::mode, Context, FBig, Repr};
+
+    for precision in [1usize, 20, 50, 100, 500] {
+        let ctx = Context::<mode::HalfEven>::new(precision);
+        let pz = FBig::<mode::HalfEven, 10>::from_repr(Repr::zero(), ctx);
+        let nz = FBig::<mode::HalfEven, 10>::from_repr(Repr::neg_zero(), ctx);
+        let expected = Repr::<10>::new(1.into(), -(precision as isize));
+        assert_eq!(pz.ulp().repr(), &expected);
+        assert_eq!(nz.ulp().repr(), &expected);
+        assert_eq!(pz.ulp_lb(), nz.ulp_lb());
+        assert!(nz.ulp_lb() < nz.ulp());
+    }
+}

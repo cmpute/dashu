@@ -544,6 +544,34 @@ fn converted_overflow_repr<const NewB: Word>(large: bool, sign: Sign) -> Rounded
     )
 }
 
+/// Build a normalized `Repr` for a nonzero integer significand times a power of the base with
+/// an exponent that can exceed the `isize` range (the product of an operand exponent with the
+/// root power of an exact base-conversion shortcut). Trailing zero digits are folded into the
+/// exponent before the range check, so a value whose normalized exponent fits is not rejected
+/// just because the unnormalized one left the range.
+fn converted_repr_wide<const B: Word>(
+    significand: IBig,
+    exponent: i128,
+) -> Result<Repr<B>, FpError> {
+    debug_assert!(!significand.is_zero());
+    let sign = significand.sign();
+    let Repr {
+        significand,
+        exponent: folded,
+    } = Repr::<B>::new(significand, 0);
+    let exponent = exponent + folded as i128;
+    if exponent >= isize::MAX as i128 {
+        Err(FpError::Overflow(sign))
+    } else if exponent <= isize::MIN as i128 {
+        Err(FpError::Underflow(sign))
+    } else {
+        Ok(Repr {
+            significand,
+            exponent: exponent as isize,
+        })
+    }
+}
+
 /// Number of significant bits a binary float format keeps for a value whose most-significant bit
 /// sits at position `msb`: `max_bits` across the normal range, but fewer for subnormals, whose
 /// spacing is fixed at `2^subnormal_exp` (e.g. `2^-1074` for f64, `2^-149` for f32). Rounding the
@@ -854,14 +882,19 @@ impl<R: Round> Context<R> {
             // shortcut if B is a power of NewB
             let n = ilog_exact(B, NewB);
             if n > 1 {
-                let exp = match repr.exponent.checked_mul(n as isize) {
-                    Some(e) => e,
-                    None => return converted_overflow_repr::<NewB>(repr.exponent > 0, repr.sign()),
+                let sign = repr.sign();
+                let exp = repr.exponent as i128 * n as i128;
+                let repr = match converted_repr_wide::<NewB>(repr.significand, exp) {
+                    Ok(repr) => repr,
+                    Err(FpError::Overflow(_)) => {
+                        return converted_overflow_repr::<NewB>(true, sign)
+                    }
+                    Err(_) => return converted_overflow_repr::<NewB>(false, sign),
                 };
                 // The value is exactly representable in the new base, but its significand can
                 // still be wider than the target precision (e.g. the single base-4 digit 3 is
                 // the two-digit binary 0b11) — round it like every other path does.
-                return self.repr_round(Repr::new(repr.significand, exp));
+                return self.repr_round(repr);
             }
         }
 
@@ -869,13 +902,18 @@ impl<R: Round> Context<R> {
         // B = root^i and NewB = root^j, B^exp = root^(i*exp) = root^rem * NewB^quot exactly
         let root = common_root(B, NewB);
         if root != 0 {
-            let (i, j) = (ilog_exact(B, root) as isize, ilog_exact(NewB, root) as isize);
-            let (exp, rem) = match repr.exponent.checked_mul(i) {
-                Some(e) => e.div_rem_euclid(j),
-                None => return converted_overflow_repr::<NewB>(repr.exponent > 0, repr.sign()),
+            let (i, j) = (ilog_exact(B, root) as i128, ilog_exact(NewB, root) as i128);
+            let wide = repr.exponent as i128 * i;
+            let exp = wide.div_euclid(j);
+            let rem = wide.rem_euclid(j) as usize;
+            let sign = repr.sign();
+            let signif = repr.significand * UBig::from_word(root).pow(rem);
+            let repr = match converted_repr_wide::<NewB>(signif, exp) {
+                Ok(repr) => repr,
+                Err(FpError::Overflow(_)) => return converted_overflow_repr::<NewB>(true, sign),
+                Err(_) => return converted_overflow_repr::<NewB>(false, sign),
             };
-            let signif = repr.significand * UBig::from_word(root).pow(rem as usize);
-            return self.repr_round(Repr::new(signif, exp));
+            return self.repr_round(repr);
         }
 
         // The exponent magnitude up to which a power of the base surely fits in a double word
@@ -917,21 +955,22 @@ impl<R: Round> Context<R> {
                 let sign = repr.sign();
                 let r_exp = UBig::from_word(r).pow(repr.exponent as usize);
                 let significand = repr.significand * r_exp;
-                let exp = match (a as isize).checked_mul(repr.exponent) {
-                    Some(e) => e,
-                    None => return converted_overflow_repr::<NewB>(true, sign),
+                let exp = a as i128 * repr.exponent as i128;
+                let new_repr = match converted_repr_wide::<NewB>(significand, exp) {
+                    Ok(repr) => repr,
+                    Err(_) => return converted_overflow_repr::<NewB>(true, sign),
                 };
-                let new_repr = Repr::<NewB>::new(significand, exp);
                 return self.repr_round(new_repr);
             } else {
                 let r_exp: IBig = UBig::from_word(r).pow((-repr.exponent) as usize).into();
                 if let Some(quot) = (&repr.significand).div_exact(r_exp, &()) {
                     // the quotient's sign is the dividend's (r_exp > 0)
-                    let exp = match (a as isize).checked_mul(repr.exponent) {
-                        Some(e) => e,
-                        None => return converted_overflow_repr::<NewB>(false, quot.sign()),
+                    let sign = quot.sign();
+                    let exp = a as i128 * repr.exponent as i128;
+                    let new_repr = match converted_repr_wide::<NewB>(quot, exp) {
+                        Ok(repr) => repr,
+                        Err(_) => return converted_overflow_repr::<NewB>(false, sign),
                     };
-                    let new_repr = Repr::<NewB>::new(quot, exp);
                     return self.repr_round(new_repr);
                 }
             }
@@ -996,7 +1035,7 @@ impl<R: Round> Context<R> {
         debug_assert!(self.precision != 0 && repr.is_finite() && !repr.significand.is_zero());
         let sign = repr.sign();
         let large = repr.exponent > 0;
-        let exponent = IBig::from(repr.exponent);
+        let exponent = repr.exponent;
         let (_, magnitude) = repr.significand.into_parts();
         let magnitude: Repr<NewB> = Repr::new(magnitude.into(), 0);
         let base: Repr<NewB> = Repr::new(Repr::<B>::BASE.into(), 0);
@@ -1006,10 +1045,21 @@ impl<R: Round> Context<R> {
             context: Context<R>,
             magnitude: &Repr<NewB>,
             base: &Repr<NewB>,
-            exponent: &IBig,
+            exponent: isize,
             sign: Sign,
         ) -> Result<Repr<NewB>, FpError> {
-            let power = context.powi(base, exponent.clone())?.value().into_repr();
+            // Split the exponent in half before powering: `base^q` is closer to 1 than
+            // `base^exponent` and its exponent always fits whenever the product does. This
+            // avoids the `powi` magnitude guard rejecting `B^isize::MIN` for a base-word
+            // power such as `2^isize::MIN` in decimal, whose exponent is in range after
+            // scaling by log_NewB(B).
+            let q = exponent.div_euclid(2);
+            let r = exponent.rem_euclid(2);
+            let half = context.powi(base, IBig::from(q))?.value().into_repr();
+            let mut power = context.mul(&half, &half)?.value().into_repr();
+            if r != 0 {
+                power = context.mul(&power, base)?.value().into_repr();
+            }
             let product = context.mul(magnitude, &power)?.value().into_repr();
             Ok(match sign {
                 Sign::Positive => product,
@@ -1021,8 +1071,8 @@ impl<R: Round> Context<R> {
         let mut guard = 32 / (Word::BITS - 1 - NewB.leading_zeros()) as usize + 2;
         loop {
             let work = self.precision.saturating_add(guard);
-            let low = end(Context::<Down>::new(work), &magnitude, &base, &exponent, sign);
-            let high = end(Context::<Up>::new(work), &magnitude, &base, &exponent, sign);
+            let low = end(Context::<Down>::new(work), &magnitude, &base, exponent, sign);
+            let high = end(Context::<Up>::new(work), &magnitude, &base, exponent, sign);
             let (low, high) = match (low, high) {
                 (Ok(low), Ok(high)) => (low, high),
                 // B^exponent left the exponent range of the new base

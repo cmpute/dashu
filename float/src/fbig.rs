@@ -358,10 +358,22 @@ impl<R: Round, const B: Word> FBig<R, B> {
     /// inside the range, at `isize::MAX - 13`).
     #[inline]
     fn ulp_exponent(&self, digits: usize, below: usize) -> isize {
-        let exponent = self.repr.exponent as i128 + digits as i128
+        let exponent = self.magnitude_exponent() as i128 + digits as i128
             - self.context.precision as i128
             - below as i128;
         exponent.clamp(isize::MIN as i128, isize::MAX as i128) as isize
+    }
+
+    /// The exponent to derive the ulp from: the stored exponent, except that a zero counts
+    /// as `0 · B^0` whatever its sign (the stored exponent of `-0` is the encoding of its
+    /// sign, not a magnitude).
+    #[inline]
+    fn magnitude_exponent(&self) -> isize {
+        if self.repr.significand.is_zero() {
+            0
+        } else {
+            self.repr.exponent
+        }
     }
 
     /// A cheap lower bound on [`ulp`](Self::ulp), guaranteed strictly smaller than it.

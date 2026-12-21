@@ -1881,3 +1881,39 @@ fn test_precision_change_near_max_exponent() {
     assert_eq!(x.clone().with_precision(2), Exact(x.clone()));
     assert_eq!(x.clone().with_precision(7).value().repr(), x.repr());
 }
+
+/// `3 · 2^isize::MIN` has a decimal exponent of about `-2.78e18` on 64-bit targets (inside the
+/// exponent range): the far path must not mistake the range error of `2^isize::MIN` alone for
+/// an underflow.
+#[test]
+fn test_base_change_min_exponent_multi_digit() {
+    let x = FBig::<HalfEven, 2>::from_parts(IBig::from(3), isize::MIN);
+    let (sig, exp) = if cfg!(target_pointer_width = "64") {
+        (2172445386633524173u64, -2776511644261678584i64)
+    } else {
+        (17029846578011194031u64, -646457012i64)
+    };
+    let want = Repr::<10>::new(IBig::from(sig), exp as isize);
+    let got = x.clone().with_base_and_precision::<10>(20);
+    assert!(
+        matches!(got, Inexact(ref v, NoOp) if v.repr() == &want && v.precision() == 20),
+        "{got:?}"
+    );
+    // `with_base` derives a finite precision from the two-digit input and must stay nonzero too
+    let got = x.with_base::<10>();
+    assert!(matches!(got, Inexact(v, _) if !v.repr().significand().is_zero()));
+}
+
+/// Exact base shortcuts must not reject an exponent product that only leaves `isize` before
+/// the common-root scale-back (4 = 2² to 8 = 2³: `2·e/3` still fits).
+#[test]
+fn test_base_change_common_root_exponent_overflow() {
+    let e = isize::MAX / 2 + 1;
+    let wide = e as i128 * 2;
+    let exp = wide.div_euclid(3) as isize;
+    let rem = wide.rem_euclid(3) as usize;
+    let x = FBig::<HalfEven, 4>::from_parts(IBig::ONE, e);
+    let want = Repr::<8>::new(IBig::from(1u64 << rem), exp);
+    let got = x.with_base_and_precision::<8>(10);
+    assert!(matches!(got, Exact(ref v) if v.repr() == &want), "{got:?}");
+}

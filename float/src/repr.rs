@@ -125,9 +125,11 @@ const fn negate_special_exponent(exp: isize) -> isize {
 /// A result that leaves the finite exponent range is canonicalized to the
 /// infinity: that happens when the split exponent `exponent + shift` saturates,
 /// or when the rounded significand's trailing zero digits fold (in `normalize`)
-/// across the sentinel. Such a value is not a valid finite result
+/// across the sentinel. Such a value is not a valid arithmetic result
 /// ([`Repr::check_finite_exponent`] rejects it), so callers with an error
-/// channel can map it to [`FpError::Overflow`].
+/// channel can map it to [`FpError::Overflow`]. The saturation endpoints encoded by
+/// directed rounding modes are a separate terminal representation (see
+/// [`Repr::is_finite`]).
 pub(crate) fn rounded_to_repr<const B: Word>(
     significand: IBig,
     exponent: isize,
@@ -314,6 +316,13 @@ impl<const B: Word> Repr<B> {
 
     /// Determine if the [Repr] represents a finite number
     ///
+    /// Note that a saturation endpoint produced by rounding under an inward mode at the edge
+    /// of the exponent range (for example `FBig::with_precision`) is encoded as a nonzero
+    /// significand with the sentinel exponent `isize::MAX` (or `isize::MIN` for an outward
+    /// underflow endpoint). Such a value is still classified as finite, but is a terminal
+    /// endpoint rather than an ordinary finite operand: arithmetic kernels canonicalize
+    /// out-of-range results to infinities instead of producing or consuming these encodings.
+    ///
     /// # Examples
     ///
     /// ```
@@ -398,7 +407,10 @@ impl<const B: Word> Repr<B> {
     ///
     /// Returns [`FpError::Overflow`] or [`FpError::Underflow`] when the exponent collides with
     /// the `+inf`/`-inf` sentinels (`isize::MAX` / `isize::MIN`). Zero-significand reprs
-    /// (canonical special values) always pass.
+    /// (canonical special values) always pass. The nonzero-significand saturation endpoints
+    /// at the sentinel exponents (e.g. `FBig::with_precision` under an inward mode) are
+    /// intentionally rejected too: this check guards arithmetic kernel results, where a
+    /// sentinel exponent means the caller must canonicalize the range error.
     pub(crate) fn check_finite_exponent(&self) -> Result<(), FpError> {
         if !self.significand.is_zero() {
             if self.exponent == isize::MAX {

@@ -62,7 +62,8 @@
   as non-integer, `to_int` produced `-0.5`-like fractions, and the unsigned conversions errored.
 - `with_precision` does not round a finite value at the top of the exponent range up to an
   infinity under the inward modes (the rounding overflow was applied without checking the
-  rounded result's exponent).
+  rounded result's exponent); the rounded saturation endpoint keeps its significand at the
+  ceiling exponent.
 - Base conversion (`with_base`, `with_base_and_precision`, `to_binary`/`to_decimal`) is now
   correctly rounded at every exponent: exponents beyond the double-word shortcut were estimated
   from logarithms at twice the target precision and could be several ulps wrong (e.g. `2^-39`
@@ -72,12 +73,15 @@
   requested precision; bases that are powers of one common root convert exactly at every
   exponent; and `with_base` computes its precision exactly — it was one short when
   `B^precision` is an exact power of the new base and returned 0 (unlimited) for narrow
-  significands.
+  significands. The far-exponent bracket splits the base power before multiplying by the
+  significand, so `3·2^isize::MIN` converts to a nonzero decimal instead of underflowing from
+  the range of `2^isize::MIN` alone, and exact-root shortcuts check their exponent in `i128`
+  before folding trailing zeros.
 - `abs_cmp` between an `FBig` and a `UBig`/`IBig` compares magnitudes (signed order was used
   when the estimates were close, so `(-1).abs_cmp(&...)` could be inverted).
 - `ulp`/`ulp_lb` form the exponent sum in a wider type and saturate once, so a multi-digit
   significand next to the largest exponent gets the right ulp instead of being saturated halfway
-  through the sum.
+  through the sum; the zero sign sentinel no longer lowers the ulp of `-0` below that of `+0`.
 - Uniform sampling: `UniformFBig` samples stay inside the requested range, sampling time does
   not grow with the exponent gap between the bounds, a zero sample is positive zero (never
   `-0`), unlimited-precision bounds are handled, `Uniform01::new_open(0)` no longer loops with
