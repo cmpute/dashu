@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fix
+- Remove the duplicated `FpError::ZivRetryLimitExceeded` arm in the float and complex error
+  mappings (`unwrap_float` / `unwrap_complex`): the second copy was unreachable and made
+  `dashu-python` compile with two `unreachable pattern` warnings. No behaviour change.
+
 ## 0.6.2
 
 ### Change
