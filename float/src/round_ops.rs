@@ -130,7 +130,7 @@ impl<R: Round, const B: Word> FBig<R, B> {
     ///
     /// # Panics
     ///
-    /// Panics if the number is infinte
+    /// Panics if the number is infinite
     pub fn split_at_point(self) -> (Self, Self) {
         assert_finite(&self.repr);
 
@@ -164,8 +164,9 @@ impl<R: Round, const B: Word> FBig<R, B> {
     /// **Note**: this function will adjust the precision accordingly! The fractional part
     /// of a number with a nonzero integral part gets the number of its fractional digits as
     /// precision; a number below one in magnitude is its own fractional part and is returned
-    /// unchanged (precision included); the (zero) fractional part of an integer has unlimited
-    /// precision and the sign of the number.
+    /// unchanged (precision included); the (zero) fractional part of an integer keeps a single
+    /// digit (or unlimited precision when the float itself is unlimited) and the sign of the
+    /// number.
     ///
     /// # Examples
     ///

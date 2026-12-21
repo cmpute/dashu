@@ -57,8 +57,7 @@ fn test_shift_exponent_saturation() {
                 for exp in [0isize, 5, -5, max - 1, min + 1] {
                     let repr = Repr::<B>::new(sig.into(), exp);
                     if repr.is_finite() && repr.digits() > precision {
-                        continue; // the operand must fit the context:
-                                  // a multi-digit significand does not
+                        continue; // the operand must fit the context precision
                     }
                     let x = FBig::<R, B>::from_repr(repr, ctx);
                     for amount in [0isize, 1, -1, 10, max - 1, max, min + 1, min, -max] {

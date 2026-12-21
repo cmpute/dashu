@@ -661,8 +661,8 @@ mod triage {
                     }
 
                     // a product far above the range next to an ordinary c is an overflow
-                    // (far: more than `precision + 1` digits, so that no rounding of the sum
-                    // has an exponent in range)
+                    // (far: more than the working precision's digits, so that no rounding of
+                    // the sum has an exponent in range)
                     let (x, y) = (repr::<B>(3, MAX / 2 + 1), repr::<B>(-7, MAX / 2 + 1000));
                     for c in &cs {
                         let overflow = Err(FpError::Overflow(-sign));

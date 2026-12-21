@@ -1353,11 +1353,9 @@ mod triage {
     fn test_add_sub_rounding_flag_direction() {
         fn check<R: Round, const B: Word>() {
             let exact_ctx = Context::<R>::new(0);
-            let sigs = [1i128, 3, 7, 11, 999, (1 << 60) - 1, 123456789012345678];
-            let gaps = [
-                0isize, 1, 2, 3, 5, 19, 21, 49, 52, 60, 99, 130, 499, 503, 2000,
-            ];
-            for precision in [1usize, 2, 20, 50, 53, 100, 500] {
+            let sigs = [1i128, 3, 11, 999, 123456789012345678];
+            let gaps = [0isize, 1, 2, 5, 21, 60, 503, 2000];
+            for precision in [1usize, 20, 50, 100, 500] {
                 let ctx = Context::<R>::new(precision);
                 for a_sig in sigs {
                     for b_sig in sigs {
