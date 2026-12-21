@@ -435,7 +435,6 @@ fn neg_zero_encoding() {
     assert_eq!(Repr::<2>::zero().sign(), Sign::Positive);
 }
 
-
 /// `x - x` and `x + (-x)` are `+0` (or `-0` under roundTowardNegative) whatever the operands'
 /// shared exponent is. The exponent used to leak into the zero result, so an operand at
 /// exponent `-1` (0.5, 0.3, 1.5…) cancelled to the `-0` encoding, and one at a sentinel

@@ -537,7 +537,6 @@ fn test_from_ratio() {
     test_cases.iter().for_each(test_all_rounding);
 }
 
-
 // ---------------------------------------------------------------------------
 // Regressions for the rounding-operation reports of the Hegel triage
 // (from the #129 triage).

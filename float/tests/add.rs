@@ -547,42 +547,66 @@ fn test_add_sub_exponent_gap_beyond_isize() {
                 $exponents,
                 $a,
                 $b,
-                [(Mid, false, NoOp), (Below, false, NoOp), (Below, true, NoOp)],
+                [
+                    (Mid, false, NoOp),
+                    (Below, false, NoOp),
+                    (Below, true, NoOp),
+                ],
             );
             check::<mode::Away, $base>(
                 $name,
                 $exponents,
                 $a,
                 $b,
-                [(Above, false, AddOne), (Mid, false, AddOne), (Mid, true, SubOne)],
+                [
+                    (Above, false, AddOne),
+                    (Mid, false, AddOne),
+                    (Mid, true, SubOne),
+                ],
             );
             check::<mode::Up, $base>(
                 $name,
                 $exponents,
                 $a,
                 $b,
-                [(Above, false, AddOne), (Mid, false, AddOne), (Below, true, NoOp)],
+                [
+                    (Above, false, AddOne),
+                    (Mid, false, AddOne),
+                    (Below, true, NoOp),
+                ],
             );
             check::<mode::Down, $base>(
                 $name,
                 $exponents,
                 $a,
                 $b,
-                [(Mid, false, NoOp), (Below, false, NoOp), (Mid, true, SubOne)],
+                [
+                    (Mid, false, NoOp),
+                    (Below, false, NoOp),
+                    (Mid, true, SubOne),
+                ],
             );
             check::<mode::HalfEven, $base>(
                 $name,
                 $exponents,
                 $a,
                 $b,
-                [(Mid, false, NoOp), (Mid, false, AddOne), (Mid, true, SubOne)],
+                [
+                    (Mid, false, NoOp),
+                    (Mid, false, AddOne),
+                    (Mid, true, SubOne),
+                ],
             );
             check::<mode::HalfAway, $base>(
                 $name,
                 $exponents,
                 $a,
                 $b,
-                [(Mid, false, NoOp), (Mid, false, AddOne), (Mid, true, SubOne)],
+                [
+                    (Mid, false, NoOp),
+                    (Mid, false, AddOne),
+                    (Mid, true, SubOne),
+                ],
             );
         }};
     }
