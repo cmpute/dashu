@@ -1,6 +1,6 @@
 use dashu_int::{IBig, UBig};
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_sum() {

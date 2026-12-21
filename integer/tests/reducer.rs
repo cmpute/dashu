@@ -1,7 +1,10 @@
+use dashu_base::BitTest as _;
 use dashu_int::fast_div::ConstDivisor;
+use dashu_int::monty::MontgomeryRepr;
+use dashu_int::UBig;
 use num_modular::Reducer;
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_reducer_add() {
@@ -339,4 +342,97 @@ fn test_reducer_sum_equal_to_modulus() {
         let doubled = reducer.dbl(reducer.transform(&m - ubig!(1)));
         assert_eq!(reducer.residue(doubled), (&m - ubig!(2)) % &m, "m = {m}");
     }
+}
+
+// Public `Reducer` trait semantics for both reducers (moved from `src/monty/reducer.rs`).
+
+fn assert_reducer_semantics<R: Reducer<UBig> + Clone>(reducer: R, m: &UBig, odd_only: bool) {
+    let a = ubig!(12345) % m;
+    let b = ubig!(6789) % m;
+
+    assert_eq!(reducer.modulus(), *m);
+
+    // round trip through the reduced form
+    assert_eq!(reducer.residue(reducer.transform(a.clone())), a);
+    // reduced forms pass the check, plain values out of range do not
+    assert!(reducer.check(&reducer.transform(a.clone())));
+    assert!(!reducer.check(m));
+
+    let ta = reducer.transform(a.clone());
+    let tb = reducer.transform(b.clone());
+
+    // arithmetic in reduced form agrees with plain arithmetic modulo m
+    assert_eq!(reducer.residue(reducer.add(&ta, &tb)), (&a + &b) % m);
+    assert_eq!(reducer.residue(reducer.sub(&ta, &tb)), (&a + m - &b) % m);
+    assert_eq!(reducer.residue(reducer.mul(&ta, &tb)), (&a * &b) % m);
+    assert_eq!(reducer.residue(reducer.sqr(ta.clone())), a.sqr() % m);
+    assert_eq!(reducer.residue(reducer.dbl(ta.clone())), (&a << 1) % m);
+    assert_eq!(reducer.residue(reducer.neg(ta.clone())), (m - &a) % m);
+    assert!(reducer.is_zero(&reducer.transform(UBig::ZERO)));
+
+    // modular exponentiation (small and multi-word exponents), checked
+    // against an independent square-and-multiply implementation
+    let naive_powmod = |base: &UBig, exp: &UBig| -> UBig {
+        let mut acc = UBig::ONE;
+        let mut sq = base % m;
+        for i in 0..exp.bit_len() {
+            if exp.bit(i) {
+                acc = &acc * &sq % m;
+            }
+            sq = sq.sqr() % m;
+        }
+        acc
+    };
+    assert_eq!(reducer.residue(reducer.pow(ta.clone(), &ubig!(3))), a.cubic() % m);
+    let big_exp = ubig!(2).pow(100) - UBig::ONE;
+    assert_eq!(reducer.residue(reducer.pow(ta.clone(), &big_exp)), naive_powmod(&a, &big_exp));
+
+    // modular inverse: a * inv(a) = 1 (requires gcd(a, m) == 1)
+    if odd_only {
+        let ta_inv = reducer
+            .inv(ta.clone())
+            .expect("inverse exists for prime modulus");
+        assert_eq!(reducer.residue(reducer.mul(&ta, &ta_inv)), UBig::ONE);
+    }
+}
+
+#[test]
+fn reducer_montgomery_single_word() {
+    let m = ubig!(101);
+    let reducer = MontgomeryRepr::new(m.clone());
+    assert_reducer_semantics(reducer, &m, true);
+}
+
+#[test]
+fn reducer_montgomery_double_word() {
+    // modulus larger than a single word
+    let m = ubig!(0x7fff_ffff_ffff_ffed);
+    let reducer = MontgomeryRepr::new(m.clone());
+    assert_reducer_semantics(reducer, &m, true);
+}
+
+#[test]
+fn reducer_montgomery_large() {
+    // 128-bit modulus exercises the multi-word REDC path
+    let m = ubig!(0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffed);
+    let reducer = MontgomeryRepr::new(m.clone());
+    assert_reducer_semantics(reducer, &m, true);
+}
+
+#[test]
+fn reducer_const_divisor() {
+    let m = ubig!(0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffed);
+    let reducer = ConstDivisor::new(m.clone());
+    assert_reducer_semantics(reducer.clone(), &m, true);
+
+    // even modulus works for the division based reducer
+    let m_even = ubig!(1000003) << 4;
+    let reducer = ConstDivisor::new(m_even.clone());
+    assert_reducer_semantics(reducer, &m_even, false);
+}
+
+#[test]
+#[should_panic(expected = "Montgomery modulus must be odd and greater than 1")]
+fn reducer_montgomery_rejects_even_modulus() {
+    MontgomeryRepr::new(ubig!(100));
 }

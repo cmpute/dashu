@@ -199,26 +199,3 @@ impl<R: Round, const B: Word> num_traits::Signed for FBig<R, B> {
         self.repr.sign() == Sign::Negative
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::num_traits::{FromPrimitive, One, Zero};
-    use crate::DBig;
-
-    #[test]
-    fn test_01() {
-        assert_eq!(DBig::from(0), DBig::zero());
-        assert_eq!(DBig::from(1), DBig::one());
-
-        assert!(DBig::from(0).is_zero());
-        assert!(!DBig::from(0).is_one());
-        assert!(!DBig::from(1).is_zero());
-        assert!(DBig::from(1).is_one());
-    }
-
-    #[test]
-    fn test_from() {
-        assert_eq!(DBig::from_usize(1), Some(DBig::one()));
-        assert_eq!(DBig::from_isize(-1), Some(-DBig::one()));
-    }
-}

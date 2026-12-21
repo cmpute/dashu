@@ -150,3 +150,254 @@ pub use third_party::*;
 pub mod fast_div {
     pub use super::div_const::ConstDivisor;
 }
+
+/// Hidden tuning harness router (feature `tuning`).
+///
+/// The timing and crossover calibration bodies live as co-located
+/// `#[cfg(feature = "tuning")]` child modules of their host modules, so they
+/// can call private kernels without widening any production visibility. This
+/// module only lists the stable entry names and routes to those hosts.
+///
+/// Run an entry with
+/// `cargo bench -p dashu-int --features tuning --bench tuning -- <name>`
+/// (add `--features tuning,fma-ntt` and a fused 64-bit target for the FMA
+/// entries). `list` prints the entry names.
+#[cfg(feature = "tuning")]
+#[doc(hidden)]
+pub mod tuning_bench {
+    /// All stable tuning entry names.
+    pub fn entries() -> &'static [&'static str] {
+        &[
+            "crossover_karatsuba",
+            "crossover_toom4",
+            "crossover_ss_chunked",
+            "crossover_ss",
+            "crossover_toom4_sqr",
+            "crossover_fma_ntt_sqr",
+            "crossover_ss_sqr",
+            "crossover_mulhigh",
+            "crossover_mul_low",
+            "crossover_redc_mul_low",
+            "bench_planner_sweep",
+            "bench_stage_breakdown",
+            "bench_transform_split",
+            "crossover_toom42",
+            "bench_stage_kernels",
+            "radix3_butterfly_ab",
+            "crossover_fma_ntt_8x192",
+            "crossover_fma_ntt_8x192_dispatch",
+            "crossover_fma_ntt_8x192_stages",
+            "crossover_fma_ntt",
+            "crossover_fma_ntt_window",
+            "crossover_fma_ntt_three_prime",
+            "bench_eight_prime_kernels",
+            "bench_transform_kernels",
+            "probe_chunked_3_schoolbook",
+        ]
+    }
+
+    fn is_fma_entry(name: &str) -> bool {
+        matches!(
+            name,
+            "crossover_fma_ntt_sqr"
+                | "bench_stage_kernels"
+                | "radix3_butterfly_ab"
+                | "crossover_fma_ntt_8x192"
+                | "crossover_fma_ntt_8x192_dispatch"
+                | "crossover_fma_ntt_8x192_stages"
+                | "crossover_fma_ntt"
+                | "crossover_fma_ntt_window"
+                | "crossover_fma_ntt_three_prime"
+                | "bench_eight_prime_kernels"
+                | "bench_transform_kernels"
+                | "probe_chunked_3_schoolbook"
+        )
+    }
+
+    /// Validate an entry name against the current target and features,
+    /// without running any timing body.
+    pub fn validate(name: &str) -> Result<(), String> {
+        if !entries().contains(&name) {
+            return Err(format!("unknown tuning entry: {name}"));
+        }
+        #[allow(unused_variables)]
+        let unavailable = |name: &str| -> Result<(), String> {
+            Err(format!("{name} is unavailable on this target or feature set"))
+        };
+        if is_fma_entry(name) {
+            #[cfg(all(
+                feature = "fma-ntt",
+                any(
+                    target_feature = "fma",
+                    all(target_arch = "aarch64", target_feature = "neon")
+                ),
+                not(any(
+                    force_bits = "16",
+                    force_bits = "32",
+                    target_pointer_width = "16",
+                    target_pointer_width = "32"
+                ))
+            ))]
+            {
+                return Ok(());
+            }
+            #[cfg(not(all(
+                feature = "fma-ntt",
+                any(
+                    target_feature = "fma",
+                    all(target_arch = "aarch64", target_feature = "neon")
+                ),
+                not(any(
+                    force_bits = "16",
+                    force_bits = "32",
+                    target_pointer_width = "16",
+                    target_pointer_width = "32"
+                ))
+            )))]
+            {
+                return unavailable(name);
+            }
+        }
+        match name {
+            "crossover_ss_chunked" | "crossover_ss" | "crossover_ss_sqr" => {
+                #[cfg(all(
+                    not(any(
+                        force_bits = "16",
+                        force_bits = "32",
+                        target_pointer_width = "16",
+                        target_pointer_width = "32"
+                    )),
+                    not(all(
+                        feature = "fma-ntt",
+                        any(
+                            target_feature = "fma",
+                            all(target_arch = "aarch64", target_feature = "neon")
+                        )
+                    ))
+                ))]
+                {
+                    Ok(())
+                }
+                #[cfg(not(all(
+                    not(any(
+                        force_bits = "16",
+                        force_bits = "32",
+                        target_pointer_width = "16",
+                        target_pointer_width = "32"
+                    )),
+                    not(all(
+                        feature = "fma-ntt",
+                        any(
+                            target_feature = "fma",
+                            all(target_arch = "aarch64", target_feature = "neon")
+                        )
+                    ))
+                )))]
+                {
+                    unavailable(name)
+                }
+            }
+            "bench_planner_sweep" | "bench_stage_breakdown" | "bench_transform_split" => {
+                #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+                {
+                    Ok(())
+                }
+                #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+                {
+                    unavailable(name)
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Run a tuning entry by name (validating it first).
+    pub fn run(name: &str) -> Result<(), String> {
+        validate(name)?;
+        match name {
+            "crossover_karatsuba" | "crossover_toom4" | "crossover_ss_chunked" | "crossover_ss" => {
+                crate::mul::tuning::run(name)
+            }
+            "crossover_toom4_sqr" | "crossover_fma_ntt_sqr" | "crossover_ss_sqr" => {
+                crate::sqr::tuning::run(name)
+            }
+            "crossover_mulhigh" => crate::high::mul_tuning::run(name),
+            "crossover_mul_low" => crate::high::mul_low_tuning::run(name),
+            "crossover_redc_mul_low" => crate::monty::mul_tuning::run(name),
+            #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+            "bench_planner_sweep" | "bench_stage_breakdown" => crate::mul::ss::tuning::run(name),
+            #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+            "bench_transform_split" => crate::mul::ss::transform_tuning::run(name),
+            "crossover_toom42" => crate::mul::toom_4_2_tuning::run(name),
+            "bench_stage_kernels" | "radix3_butterfly_ab" => {
+                #[cfg(all(
+                    feature = "fma-ntt",
+                    any(
+                        target_feature = "fma",
+                        all(target_arch = "aarch64", target_feature = "neon")
+                    ),
+                    not(any(
+                        force_bits = "16",
+                        force_bits = "32",
+                        target_pointer_width = "16",
+                        target_pointer_width = "32"
+                    ))
+                ))]
+                {
+                    crate::mul::fma_ntt::ntt_tuning::run(name)
+                }
+                #[cfg(not(all(
+                    feature = "fma-ntt",
+                    any(
+                        target_feature = "fma",
+                        all(target_arch = "aarch64", target_feature = "neon")
+                    ),
+                    not(any(
+                        force_bits = "16",
+                        force_bits = "32",
+                        target_pointer_width = "16",
+                        target_pointer_width = "32"
+                    ))
+                )))]
+                {
+                    Err(format!("{name} is unavailable on this target or feature set"))
+                }
+            }
+            name if is_fma_entry(name) => {
+                #[cfg(all(
+                    feature = "fma-ntt",
+                    any(
+                        target_feature = "fma",
+                        all(target_arch = "aarch64", target_feature = "neon")
+                    ),
+                    not(any(
+                        force_bits = "16",
+                        force_bits = "32",
+                        target_pointer_width = "16",
+                        target_pointer_width = "32"
+                    ))
+                ))]
+                {
+                    crate::mul::fma_ntt::tuning::run(name)
+                }
+                #[cfg(not(all(
+                    feature = "fma-ntt",
+                    any(
+                        target_feature = "fma",
+                        all(target_arch = "aarch64", target_feature = "neon")
+                    ),
+                    not(any(
+                        force_bits = "16",
+                        force_bits = "32",
+                        target_pointer_width = "16",
+                        target_pointer_width = "32"
+                    ))
+                )))]
+                {
+                    Err(format!("{name} is unavailable on this target or feature set"))
+                }
+            }
+            _ => Err(format!("unknown tuning entry: {name}")),
+        }
+    }
+}

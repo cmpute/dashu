@@ -1,7 +1,7 @@
 use dashu_base::EstimatedLog2;
 use dashu_ratio::{RBig, Relaxed};
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_log2_bounds_contain_log2() {

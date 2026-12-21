@@ -4,6 +4,8 @@
 //! an exact zero or one keeps the precision it was produced at, and rounding all the digits
 //! away leaves one digit. Neither turns a finite precision into an unlimited one.
 
+mod helpers;
+
 use core::str::FromStr;
 
 use dashu_base::{ParseError, Sign};
@@ -108,7 +110,7 @@ fn test_rounded_away_keeps_one_digit() {
         for precision in [20usize, 50, 100, 500] {
             let context = Context::<R>::new(precision);
             let one = FBig::<R>::from_repr(Repr::one(), context);
-            let five = FBig::<R>::from_repr(Repr::new(5.into(), 0), context);
+            let five = FBig::<R>::from_repr(Repr::new(ibig!(5), 0), context);
             // 2^-(p+3) has one digit at precision p and is below one half
             let tiny =
                 FBig::<R>::from_repr(Repr::new(IBig::ONE, -(precision as isize + 3)), context);
@@ -174,7 +176,7 @@ fn test_rounded_away_keeps_one_digit() {
         .unwrap()
         .with_precision(0)
         .value();
-    let integer = DBig::from_str("12").unwrap().with_precision(0).value();
+    let integer = dbig!(12).with_precision(0).value();
     assert_eq!(unlimited.round().precision(), 0);
     assert_eq!(unlimited.trunc().precision(), 0);
     assert_eq!(integer.fract().precision(), 0);
@@ -210,7 +212,7 @@ fn test_zero_constructors() {
     assert_eq!(FBin::from_repr_const(Repr::neg_zero(), 0).precision(), 0);
     assert_eq!(FBin::from_str("0").unwrap().precision(), 1);
     assert_eq!(FBin::from_str("0.00").unwrap().precision(), 3);
-    assert_eq!(DBig::from_str("0.000").unwrap().precision(), 4);
+    assert_eq!(dbig!(0.000).precision(), 4);
 }
 
 /// The reported cases, in decimal.
@@ -243,7 +245,7 @@ fn test_cached_results_keep_precision() {
     assert_eq!((x.ln().precision(), x.ln().sin().precision()), (4, 4));
     assert_eq!(x.powi(0.into()).precision(), 4);
     assert_eq!(x.clone() - x.clone(), x.ln());
-    let integer = C::with_cache(Repr::new(12.into(), 0), Context::new(2));
+    let integer = C::with_cache(dbig!(12).into_repr(), Context::new(2));
     assert_eq!(integer.fract().precision(), 1);
     assert_eq!(C::with_cache(Repr::one(), Context::new(0)).ln().precision(), 0);
 }

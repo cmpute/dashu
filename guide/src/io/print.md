@@ -50,7 +50,7 @@ assert_eq!(format!("{}", RBig::from_str("22/7")?), "22/7");
 assert_eq!(format!("{}", RBig::from_str("5/1")?), "5");
 ```
 
-For the positional (decimal) expansion use `in_expanded(10)`. `{:.N}` prints exactly `N` fractional digits; the `#` flag detects the repetend and parenthesizes it:
+For the positional (decimal) expansion use `in_expanded(10)`. `{:.N}` prints exactly `N` fractional digits (rounded to nearest). The `#` flag asks for the exact value: a repeating expansion is printed with its repetend detected and parenthesized, and a finite expansion is printed in full — unless a given precision cuts its digits, in which case the output rounds like `{:.N}`:
 
 ```rust
 use dashu::rational::RBig;
@@ -58,6 +58,10 @@ use dashu::rational::RBig;
 let x = RBig::from_parts(1.into(), 3u8.into());
 assert_eq!(format!("{:.4}", x.in_expanded(10)), "0.3333");
 assert_eq!(format!("{:#}", x.in_expanded(10)), "0.(3)");
+
+let eighth = RBig::from_parts(1.into(), 8u8.into());
+assert_eq!(format!("{:#}", eighth.in_expanded(10)), "0.125");
+assert_eq!(format!("{:#.2}", eighth.in_expanded(10)), "0.13");
 ```
 
 ## Complex Formatting

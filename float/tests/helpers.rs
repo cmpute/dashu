@@ -1,13 +1,18 @@
-//! Exact oracles and assertions shared by high-part integration tests.
+//! Helpers shared by the integration-test files.
+//!
+//! Each integration-test target includes this file with `mod helpers;` and
+//! uses only part of it, so unused items are expected in every target.
+#![allow(dead_code)]
 use dashu_base::{
     Approximation::{Exact, Inexact},
     DivRem, EstimatedLog2, UnsignedAbs,
 };
 use dashu_float::{
     round::{Round, Rounded},
-    Context, FBig, Repr, Word,
+    Context, DBig, FBig, Repr, Word,
 };
 use dashu_int::{IBig, UBig};
+use proptest::prelude::*;
 
 pub fn significand(words: &[Word]) -> IBig {
     IBig::from(UBig::from_words(words))
@@ -103,4 +108,162 @@ pub fn check_products<R: Round, const B: Word>(p: usize, a: &Repr<B>, b: &Repr<B
     check_mul::<R, B>(p, a, b);
     check_sqr::<R, B>(p, f);
     check_cubic::<R, B>(p, f);
+}
+
+/// Shared proptest configuration: `base_cases` is calibrated per block;
+/// `DASHU_PROPTEST_SCALE` scales every block by
+/// the same factor (default 1.0). Do not set `PROPTEST_CASES` in CI: the
+/// proptest 1.7 macro contextualizes the supplied config and would overwrite
+/// these cases with the absolute environment value.
+pub fn proptest_config(base_cases: u32) -> proptest::test_runner::Config {
+    let scale = std::env::var("DASHU_PROPTEST_SCALE")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(1.0);
+    let cases = ((base_cases as f64) * scale).round().max(1.0) as u32;
+    proptest::test_runner::Config {
+        cases,
+        max_shrink_iters: 1024,
+        ..Default::default()
+    }
+}
+
+#[macro_export]
+macro_rules! ubig {
+    ($val:tt) => {{
+        const STR: &::core::primitive::str = ::core::stringify!($val);
+        ::core::result::Result::expect(
+            ::dashu_int::UBig::from_str_with_radix_prefix(STR),
+            "invalid number",
+        )
+        .0
+    }};
+}
+
+#[macro_export]
+macro_rules! ibig {
+    (- $val:tt) => {
+        -<::dashu_int::IBig as ::core::convert::From<::dashu_int::UBig>>::from($crate::ubig!($val))
+    };
+    ($val:tt) => {
+        <::dashu_int::IBig as ::core::convert::From<::dashu_int::UBig>>::from($crate::ubig!($val))
+    };
+}
+
+/// Create a base-2 `FBig` from a fixed literal (a subset of `dashu_macros::fbig!` syntax).
+#[macro_export]
+macro_rules! fbig {
+    ($val:tt) => {{
+        const STR: &::core::primitive::str = ::core::stringify!($val);
+        let stripped = STR.strip_prefix('_').unwrap_or(STR);
+        ::core::result::Result::expect(
+            <::dashu_float::FBig as ::core::str::FromStr>::from_str(stripped),
+            "invalid number",
+        )
+    }};
+    ($val:tt - $exp:literal) => {{
+        const VAL_STR: &::core::primitive::str = ::core::stringify!($val);
+        const EXP_STR: &::core::primitive::str = ::core::stringify!($exp);
+        let stripped = VAL_STR.strip_prefix('_').unwrap_or(VAL_STR);
+        let concat = [stripped, &"-", EXP_STR].concat();
+        ::core::result::Result::expect(
+            <::dashu_float::FBig as ::core::str::FromStr>::from_str(&concat),
+            "invalid number",
+        )
+    }};
+    (-$val:tt) => {{
+        const STR: &::core::primitive::str = ::core::stringify!($val);
+        let stripped = STR.strip_prefix('_').unwrap_or(STR);
+        -::core::result::Result::expect(
+            <::dashu_float::FBig as ::core::str::FromStr>::from_str(stripped),
+            "invalid number",
+        )
+    }};
+    (-$val:tt - $exp:literal) => {{
+        const VAL_STR: &::core::primitive::str = ::core::stringify!($val);
+        const EXP_STR: &::core::primitive::str = ::core::stringify!($exp);
+        let stripped = VAL_STR.strip_prefix('_').unwrap_or(VAL_STR);
+        let concat = [stripped, &"-", EXP_STR].concat();
+        -::core::result::Result::expect(
+            <::dashu_float::FBig as ::core::str::FromStr>::from_str(&concat),
+            "invalid number",
+        )
+    }};
+}
+
+/// Create a base-10 `DBig` from a fixed literal (a subset of `dashu_macros::dbig!` syntax).
+#[macro_export]
+macro_rules! dbig {
+    ($val:tt) => {{
+        const STR: &::core::primitive::str = ::core::stringify!($val);
+        ::core::result::Result::expect(
+            <::dashu_float::DBig as ::core::str::FromStr>::from_str(STR),
+            "invalid number",
+        )
+    }};
+    ($val:tt - $exp:literal) => {{
+        const VAL_STR: &::core::primitive::str = ::core::stringify!($val);
+        const EXP_STR: &::core::primitive::str = ::core::stringify!($exp);
+        let concat = [VAL_STR, &"-", EXP_STR].concat();
+        ::core::result::Result::expect(
+            <::dashu_float::DBig as ::core::str::FromStr>::from_str(&concat),
+            "invalid number",
+        )
+    }};
+    (-$val:tt) => {{
+        const STR: &::core::primitive::str = ::core::stringify!($val);
+        -::core::result::Result::expect(
+            <::dashu_float::DBig as ::core::str::FromStr>::from_str(STR),
+            "invalid number",
+        )
+    }};
+    (-$val:tt - $exp:literal) => {{
+        const VAL_STR: &::core::primitive::str = ::core::stringify!($val);
+        const EXP_STR: &::core::primitive::str = ::core::stringify!($exp);
+        let concat = [VAL_STR, &"-", EXP_STR].concat();
+        -::core::result::Result::expect(
+            <::dashu_float::DBig as ::core::str::FromStr>::from_str(&concat),
+            "invalid number",
+        )
+    }};
+}
+
+/// Precision in decimal digits for the transcendental identity properties: `10^50` is about
+/// 166 bits, so the significand exceeds the native `u128` width and exercises the true
+/// arbitrary-precision paths.
+pub const PROP_PRECISION: usize = 50;
+
+/// `10^(-P + slack)` — a tolerance measured in ulp at precision `P` (base 10).
+pub fn tol(slack: isize) -> DBig {
+    DBig::from_parts(IBig::from(1), -(PROP_PRECISION as isize) + slack)
+}
+
+/// A precision-`P` `DBig` with value `m * 10^-4`.
+pub fn x_from(m: i64) -> DBig {
+    DBig::from_parts(IBig::from(m), -4)
+        .with_precision(PROP_PRECISION)
+        .value()
+}
+
+/// Random `DBig` at precision `P` with value `m * 10^-4` for `m in [min, max]`.
+pub fn x_in(min: i64, max: i64) -> impl Strategy<Value = DBig> {
+    (min..=max).prop_map(x_from)
+}
+
+/// Random positive precision-`P` `DBig` with value `m * 10^-4`, `m in 1..=max_m`.
+pub fn pos_x(max_m: i64) -> impl Strategy<Value = DBig> {
+    (1..=max_m).prop_map(x_from)
+}
+
+/// Random nonzero precision-`P` `DBig` with value `m * 10^-4`, `m in -max_m..=max_m`.
+pub fn signed_x(max_m: i64) -> impl Strategy<Value = DBig> {
+    (-max_m..=max_m)
+        .prop_map(x_from)
+        .prop_filter("nonzero", |x| *x != DBig::ZERO)
+}
+
+/// One at precision `P` (base 10).
+pub fn one() -> DBig {
+    DBig::ONE.with_precision(PROP_PRECISION).value()
 }

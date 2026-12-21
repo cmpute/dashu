@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Add
+- `PartialEuclid` trait with `partial_euclid(a, b, bound)`, generic over the right operand
+  (the associated `Output` type holds the unsigned magnitude): runs the Euclidean algorithm on
+  the absolute values of `(a, b)` and returns the adjacent remainder pair `(prev, curr)` at
+  the first position of the sequence where `curr <= bound` (with `prev > bound >= curr`).
+  This is the remainder oracle needed by Cornacchia's method for solving `x^2 + d*y^2 = m`.
+
+### Change
+- Move the public-API tests for `Approximation`, `DivRem`/`DivRemEuclid`, `Gcd`/`ExtendedGcd`,
+  `SquareRootRem`/`CubicRootRem`, `EstimatedLog2`, `Signed`/`AbsOrd` and `FloatEncoding` out of
+  inline test modules into `tests/` integration tests. The inline random root loops become
+  bounded `tests/root_prop.rs` property tests, the cheap primitive-trait property checks moved
+  from the fuzz crate to `tests/primitives_prop.rs` (proptest is now a dev-dependency), and only
+  the private no-std `log2_fp8`/`ceil_log2_fp8` test stays inline.
+
 ## 0.6.2
 
 ### Fix

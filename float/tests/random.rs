@@ -4,7 +4,7 @@ use dashu_float::{
 };
 use rand_v08::{distributions::uniform::Uniform, prelude::*};
 
-mod helper_macros;
+mod helpers;
 
 type FBig = dashu_float::FBig;
 

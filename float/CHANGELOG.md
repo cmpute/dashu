@@ -23,6 +23,21 @@
   hyperbolic compositions (`sinh`/`cosh`/`tanh` and the ×π family) drop their caller-side
   magnitude guard: the alignment kernel's sticky collapse alone handles astronomically wide
   exponent gaps. No result changes.
+- Added the test-only `postgres-tests` feature: the optional `postgres` client dependency and the
+  external PostgreSQL integration tests in `tests/postgres.rs` are no longer compiled in default
+  test builds. They are gated behind `postgres-tests` and run by a dedicated `test-postgres` CI
+  job.
+- Reorganized the float test suite: public inline tests moved to matching `tests/` modules,
+  the transcendental self-oracle sweeps were replaced by fixed directed regression anchors, the
+  arithmetic property suite moved from the excluded `fuzz/` crate to `tests/arith_prop.rs` (the
+  fast-path differentials keep their exact/high-precision comparisons there), and the `rkyv_v08`
+  tests moved into the single cfg-gated `tests/rkyv.rs`. Fixed decimal/binary fixtures use the
+  `dbig!`/`fbig!` helper macros where their subset syntax can express them, and the inline
+  `ball`/`mag` test modules were trimmed and split below the size cap.
+- Added the feature-gated `tests/zeroize.rs` target covering `Zeroize` for `Repr`, `Context`,
+  and `FBig`.
+- Generic directed `×u` coverage lives in the ignored MPFR fuzz target; crate tests keep the
+  exact unit-family tables and add fixed directed hyperbolic anchors.
 - A result no longer gets unlimited precision because of its value. An exact zero or one from a
   transcendental function (`ln(1)`, `log2(1)`, `log10(1)`, `ln_1p(±0)`, `exp(±0)`, `exp_m1(±0)`,
   `powi(x, 0)`, `powf(x, 0)`, `powf(1, y)`, `powf(±0, y)`, `exp_m1(-∞)`) has the precision of
@@ -46,6 +61,12 @@
   Three bits are worth less than one decimal digit, and such a number got a result with
   unlimited precision (`FBin::from_str("1")?.to_decimal()`), or a panic when the conversion
   was not lossless (`FBin::from_str("1.10")?.to_decimal()`); it is rounded to one digit now.
+- `FBig::from_parts_const` infers the same precision as `FBig::from_parts`: trailing zero
+  digits count, and a significand at the top of the `DoubleWord` range keeps its last digit
+  (`from_parts_const(Sign::Positive, 1230, 0, None)` has precision 4, it was 3).
+  `Repr::new_const` saturates the exponent at `isize::MAX` like `Repr::new` does (folding
+  trailing zeros next to `isize::MAX` overflowed: a panic in debug builds, a wrapped exponent
+  in release builds).
 
 
 ## 0.6.3

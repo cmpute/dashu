@@ -1088,6 +1088,45 @@ pub(crate) fn add_signed_mul_below_fft<'a>(
     dispatch(c, sign, a, b, false, memory)
 }
 
+/// The kernel selected by the multiplication ladder for a shape (`a >= b`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MulRoute {
+    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    Transform,
+    Toom42,
+    Simple,
+    Karatsuba,
+    Toom3,
+    Toom4,
+}
+
+/// Route selection for `a >= b` with the transform tier allowed or barred;
+/// shared by [`dispatch`] and the dispatch-engagement tests.
+#[inline]
+fn dispatch_route(a_len: usize, b_len: usize, allow_fft: bool) -> MulRoute {
+    debug_assert!(a_len >= b_len);
+    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    if allow_fft && transform::candidate(a_len, b_len, transform::Op::Mul).is_some() {
+        return MulRoute::Transform;
+    }
+    #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+    let _ = allow_fft;
+    if b_len >= threshold::toom42_min()
+        && b_len <= threshold::toom42_max()
+        && toom_4_2::in_band(a_len, b_len)
+    {
+        MulRoute::Toom42
+    } else if b_len <= threshold::simple() {
+        MulRoute::Simple
+    } else if b_len <= threshold::karatsuba() {
+        MulRoute::Karatsuba
+    } else if b_len <= threshold::toom4() {
+        MulRoute::Toom3
+    } else {
+        MulRoute::Toom4
+    }
+}
+
 fn dispatch<'a>(
     c: &mut [Word],
     sign: Sign,
@@ -1096,47 +1135,24 @@ fn dispatch<'a>(
     allow_fft: bool,
     memory: &mut Memory,
 ) -> SignedWord {
-    #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-    let _ = allow_fft;
     debug_assert!(c.len() == a.len() + b.len());
 
     if a.len() < b.len() {
         mem::swap(&mut a, &mut b);
     }
 
-    // The transform tier: one ladder position, one engine per target — the
-    // FMA-NTT where it is available, the SS FFT otherwise (see
-    // `transform`). The engines are substitutes, so a shape the target's
-    // engine rejects falls through to the Toom-4x2 band and the ladder
-    // below, never to another transform engine.
-    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-    if allow_fft {
-        if let Some(plan) = transform::candidate(a.len(), b.len(), transform::Op::Mul) {
-            return transform::execute(c, sign, a, b, &plan, memory);
+    match dispatch_route(a.len(), b.len(), allow_fft) {
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        MulRoute::Transform => {
+            let plan = transform::candidate(a.len(), b.len(), transform::Op::Mul)
+                .expect("route selected the transform tier");
+            transform::execute(c, sign, a, b, &plan, memory)
         }
-    }
-    #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-    let _ = (allow_fft, &a, &b);
-
-    if b.len() >= threshold::toom42_min()
-        && b.len() <= threshold::toom42_max()
-        && toom_4_2::in_band(a.len(), b.len())
-    {
-        toom_4_2::add_signed_mul(c, sign, a, b, memory)
-    } else if b.len() <= threshold::simple() {
-        simple::add_signed_mul(c, sign, a, b, memory)
-    } else if b.len() <= threshold::karatsuba() {
-        karatsuba::add_signed_mul(c, sign, a, b, memory)
-    } else if b.len() <= threshold::toom4() {
-        toom_3::add_signed_mul(c, sign, a, b, memory)
-    } else {
-        // The Toom-4 kernel chunks the long operand and re-dispatches the
-        // tail through [`add_signed_mul`], so it covers unbalanced shapes
-        // of any size — including the large shapes that reach the ladder
-        // although the transform tier would take them: with the tier barred
-        // (a pointwise product of the SS engine), or rejected by the FMA
-        // windows.
-        toom_4::add_signed_mul(c, sign, a, b, memory)
+        MulRoute::Toom42 => toom_4_2::add_signed_mul(c, sign, a, b, memory),
+        MulRoute::Simple => simple::add_signed_mul(c, sign, a, b, memory),
+        MulRoute::Karatsuba => karatsuba::add_signed_mul(c, sign, a, b, memory),
+        MulRoute::Toom3 => toom_3::add_signed_mul(c, sign, a, b, memory),
+        MulRoute::Toom4 => toom_4::add_signed_mul(c, sign, a, b, memory),
     }
 }
 
@@ -1182,40 +1198,203 @@ fn add_signed_mul_same_len_dispatch(
     let n = a.len();
     debug_assert!(b.len() == n && c.len() == 2 * n);
 
-    if n <= threshold::simple() {
-        simple::add_signed_mul_same_len(c, sign, a, b, memory)
-    } else if n <= threshold::karatsuba() {
-        karatsuba::add_signed_mul_same_len(c, sign, a, b, memory)
-    } else if n <= threshold::toom4() {
-        toom_3::add_signed_mul_same_len(c, sign, a, b, memory)
-    } else {
-        // The transform tier: one ladder position, one engine per target
-        // (see `mul::transform`). Equal-length shapes are never chunked
-        // and sit below the Toom-4x2 band, so the target engine's balanced
-        // window decides; a rejected shape falls through to the ladder
-        // below.
+    match same_len_route(n, allow_fft) {
+        MulRoute::Simple => simple::add_signed_mul_same_len(c, sign, a, b, memory),
+        MulRoute::Karatsuba => karatsuba::add_signed_mul_same_len(c, sign, a, b, memory),
+        MulRoute::Toom3 => toom_3::add_signed_mul_same_len(c, sign, a, b, memory),
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        if allow_fft {
-            if let Some(plan) = transform::candidate(n, n, transform::Op::Mul) {
-                return transform::execute(c, sign, a, b, &plan, memory);
-            }
+        MulRoute::Transform => {
+            let plan = transform::candidate(n, n, transform::Op::Mul)
+                .expect("route selected the transform tier");
+            transform::execute(c, sign, a, b, &plan, memory)
         }
-        toom_4::add_signed_mul_same_len(c, sign, a, b, memory)
+        MulRoute::Toom4 => toom_4::add_signed_mul_same_len(c, sign, a, b, memory),
+        MulRoute::Toom42 => unreachable!("equal-length shapes are never in the Toom-4x2 band"),
     }
 }
 
-#[cfg(all(test, feature = "std"))]
-mod threshold_tests {
+/// Route selection for an equal-length product, mirroring the ladder order
+/// of [`add_signed_mul_same_len_dispatch`].
+#[inline]
+fn same_len_route(n: usize, allow_fft: bool) -> MulRoute {
+    if n <= threshold::simple() {
+        MulRoute::Simple
+    } else if n <= threshold::karatsuba() {
+        MulRoute::Karatsuba
+    } else if n <= threshold::toom4() {
+        MulRoute::Toom3
+    } else {
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        if allow_fft && transform::candidate(n, n, transform::Op::Mul).is_some() {
+            return MulRoute::Transform;
+        }
+        #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+        let _ = allow_fft;
+        MulRoute::Toom4
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The chunked-SS entry must agree with the chunked Toom-4 path it
+    /// replaces, at a shape the tier routes chunked, on exactly its own
+    /// budget.
+    #[test]
+    #[cfg(all(
+        feature = "std",
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        )),
+        not(all(
+            feature = "fma-ntt",
+            any(
+                target_feature = "fma",
+                all(target_arch = "aarch64", target_feature = "neon")
+            )
+        ))
+    ))]
+    fn chunked_ss_entry_matches_toom4_chunks() {
+        use super::*;
+        use crate::arch::word::Word;
+        use crate::Sign::Positive;
+        let ys = 6 * threshold::ss().max(600);
+        let xs = 6 * ys;
+        let a: Vec<Word> = (0..xs)
+            .map(|i| (i as Word + 1).wrapping_mul(0x9E3779B97F4A7C15u64 as Word))
+            .collect();
+        let b: Vec<Word> = (0..ys)
+            .map(|i| (i as Word + 1).wrapping_mul(0xC6A4A7935BD1E995u64 as Word))
+            .collect();
+        let mut c_ss = vec![0 as Word; xs + ys];
+        let mut c_toom = vec![0 as Word; xs + ys];
+        {
+            let mut alloc =
+                crate::memory::MemoryAllocation::new(ss::memory_requirement_chunked(xs, ys));
+            let mut mem = alloc.memory();
+            let _c = ss::add_signed_mul_chunked(&mut c_ss, Positive, &a, &b, &mut mem);
+        }
+        {
+            let mut alloc =
+                crate::memory::MemoryAllocation::new(toom_4::memory_requirement_up_to(ys));
+            let mut mem = alloc.memory();
+            helpers::add_signed_mul_split_into_chunks(
+                &mut c_toom,
+                Positive,
+                &a,
+                &b,
+                ys,
+                &mut mem,
+                true,
+                toom_4::add_signed_mul_same_len,
+            );
+        }
+        assert_eq!(&c_ss[..], &c_toom[..]);
+    }
+
+    /// Dispatch engagement: every ladder switch is selected on both sides of
+    /// its threshold in the default build, the Toom-4x2 band and transform
+    /// tier agree with their predicates, and the dispatcher produces the
+    /// expected product on fixed boundary operands.
+    #[test]
+    fn dispatch_routes_across_every_threshold() {
+        use super::*;
+        use crate::arch::word::Word;
+        use crate::memory::MemoryAllocation;
+        use crate::test_utils::{pattern_words, schoolbook_mul};
+        use crate::Sign::Positive;
+        use alloc::vec;
+
+        let simple = threshold::simple();
+        let karatsuba = threshold::karatsuba();
+        let toom4 = threshold::toom4();
+
+        // simple -> karatsuba -> toom-3 -> toom-4 on balanced shapes.
+        assert_eq!(dispatch_route(simple, simple, false), MulRoute::Simple);
+        if simple < karatsuba {
+            assert_eq!(dispatch_route(simple + 1, simple + 1, false), MulRoute::Karatsuba);
+        }
+        assert_eq!(dispatch_route(karatsuba, karatsuba, false), MulRoute::Karatsuba);
+        if karatsuba < toom4 {
+            assert_eq!(dispatch_route(karatsuba + 1, karatsuba + 1, false), MulRoute::Toom3);
+        }
+        assert_eq!(dispatch_route(toom4, toom4, false), MulRoute::Toom3);
+        assert_eq!(dispatch_route(toom4 + 1, toom4 + 1, false), MulRoute::Toom4);
+        assert_eq!(same_len_route(simple, false), MulRoute::Simple);
+        assert_eq!(same_len_route(karatsuba, false), MulRoute::Karatsuba);
+        assert_eq!(same_len_route(toom4, false), MulRoute::Toom3);
+        assert_eq!(same_len_route(toom4 + 1, false), MulRoute::Toom4);
+
+        // Toom-4x2 band: selected inside, declined on both sides.
+        let band_b = threshold::toom42_min();
+        if band_b <= threshold::toom42_max() && band_b >= toom_4_2::MIN_LEN {
+            let band_a = 2 * band_b;
+            if toom_4_2::in_band(band_a, band_b) {
+                assert_eq!(dispatch_route(band_a, band_b, false), MulRoute::Toom42);
+                assert_ne!(same_len_route(band_b, false), MulRoute::Toom42);
+            }
+            // Outside the band on both ratio sides, and below the band floor.
+            assert_ne!(dispatch_route(band_b, band_b, false), MulRoute::Toom42);
+            if band_b >= 2 * toom_4_2::MIN_LEN {
+                assert_ne!(dispatch_route(3 * band_b, band_b, false), MulRoute::Toom42);
+            }
+            let below = toom_4_2::MIN_LEN.saturating_sub(1).max(1);
+            assert_ne!(dispatch_route(2 * below, below, false), MulRoute::Toom42);
+        }
+
+        // Transform tier: the classifier agrees with `transform::candidate`.
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        {
+            let ss = threshold::ss();
+            if ss != usize::MAX {
+                assert_ne!(dispatch_route(ss - 1, ss - 1, true), MulRoute::Transform);
+                assert_eq!(dispatch_route(ss, ss, true), MulRoute::Transform);
+                assert_eq!(dispatch_route(3 * ss, ss, true), MulRoute::Transform);
+            }
+            for (a, b) in [
+                (1024usize, 1024usize),
+                (2800, 2800),
+                (6000, 6000),
+                (20000, 10000),
+            ] {
+                let expected = transform::candidate(a, b, transform::Op::Mul).is_some();
+                assert_eq!(
+                    dispatch_route(a, b, true) == MulRoute::Transform,
+                    expected,
+                    "transform route for ({a}, {b})"
+                );
+            }
+        }
+
+        // Fixed boundary operands verify the actual dispatcher product.
+        let check = |a_len: usize, b_len: usize| {
+            let a = pattern_words(a_len, 0x0123_4567_89ab_cdef);
+            let b = pattern_words(b_len, 0xfedc_ba98_7654_3211);
+            let mut c = vec![0 as Word; a_len + b_len];
+            let mut alloc = MemoryAllocation::new(memory_requirement_exact(a_len + b_len, b_len));
+            let mut memory = alloc.memory();
+            let carry = add_signed_mul(&mut c, Positive, &a, &b, &mut memory);
+            assert_eq!(carry, 0);
+            assert_eq!(&c[..], &schoolbook_mul(&a, &b)[..]);
+        };
+        check(simple + 1, simple + 1);
+        check(karatsuba + 1, karatsuba + 1);
+        check(2 * band_b, band_b);
+    }
+}
+
+#[cfg(feature = "tuning")]
+pub(crate) mod tuning {
     use super::*;
     use crate::arch::word::Word;
     use crate::Sign::Positive;
 
-    /// Compare karatsuba vs toom-3 at various word counts to find [`THRESHOLD_KARATSUBA`].
-    /// Run with:
-    ///   cargo test -p dashu-int --release -- mul::threshold_tests::crossover_karatsuba --nocapture --ignored
-    #[test]
-    #[ignore]
-    #[cfg(feature = "std")]
+    /// Compare karatsuba vs toom-3 at various word counts to find
+    /// `THRESHOLD_KARATSUBA_DEFAULT`. Run with:
+    ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_karatsuba
+    #[allow(clippy::let_underscore_must_use)]
     fn crossover_karatsuba() {
         use std::time::Instant;
 
@@ -1299,12 +1478,10 @@ mod threshold_tests {
         }
     }
 
-    /// Compare toom-3 vs toom-4 at various word counts to find [`THRESHOLD_TOOM4_MUL`].
-    /// Run with:
-    ///   cargo test -p dashu-int --release -- mul::threshold_tests::crossover_toom4 --nocapture --ignored
-    #[test]
-    #[ignore]
-    #[cfg(feature = "std")]
+    /// Compare toom-3 vs toom-4 at various word counts to find
+    /// `THRESHOLD_TOOM4_MUL_DEFAULT`. Run with:
+    ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_toom4
+    #[allow(clippy::let_underscore_must_use)]
     fn crossover_toom4() {
         use std::time::Instant;
 
@@ -1369,68 +1546,9 @@ mod threshold_tests {
         }
     }
 
-    /// The chunked-SS entry must agree with the chunked Toom-4 path it
-    /// replaces, at a shape the tier routes chunked, on exactly its own
-    /// budget.
-    #[test]
-    #[cfg(all(
-        feature = "std",
-        not(any(
-            force_bits = "16",
-            force_bits = "32",
-            target_pointer_width = "16",
-            target_pointer_width = "32"
-        )),
-        not(all(
-            feature = "fma-ntt",
-            any(
-                target_feature = "fma",
-                all(target_arch = "aarch64", target_feature = "neon")
-            )
-        ))
-    ))]
-    fn chunked_ss_entry_matches_toom4_chunks() {
-        let ys = 6 * threshold::ss().max(600);
-        let xs = 6 * ys;
-        let a: Vec<Word> = (0..xs)
-            .map(|i| (i as Word + 1).wrapping_mul(0x9E3779B97F4A7C15u64 as Word))
-            .collect();
-        let b: Vec<Word> = (0..ys)
-            .map(|i| (i as Word + 1).wrapping_mul(0xC6A4A7935BD1E995u64 as Word))
-            .collect();
-        let mut c_ss = vec![0 as Word; xs + ys];
-        let mut c_toom = vec![0 as Word; xs + ys];
-        {
-            let mut alloc =
-                crate::memory::MemoryAllocation::new(ss::memory_requirement_chunked(xs, ys));
-            let mut mem = alloc.memory();
-            let _c = ss::add_signed_mul_chunked(&mut c_ss, Positive, &a, &b, &mut mem);
-        }
-        {
-            let mut alloc =
-                crate::memory::MemoryAllocation::new(toom_4::memory_requirement_up_to(ys));
-            let mut mem = alloc.memory();
-            helpers::add_signed_mul_split_into_chunks(
-                &mut c_toom,
-                Positive,
-                &a,
-                &b,
-                ys,
-                &mut mem,
-                true,
-                toom_4::add_signed_mul_same_len,
-            );
-        }
-        assert_eq!(&c_ss[..], &c_toom[..]);
-    }
-
     /// Compare the chunked SS path against chunked Toom-4 for heavily
     /// unbalanced operands. Run with:
-    ///   cargo test -p dashu-int --release \
-    ///     -- mul::threshold_tests::crossover_ss_chunked --ignored --nocapture
-    #[test]
-    #[ignore]
-    #[allow(clippy::let_underscore_must_use)]
+    ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_ss_chunked
     #[cfg(all(
         feature = "std",
         not(any(
@@ -1447,6 +1565,7 @@ mod threshold_tests {
             )
         ))
     ))]
+    #[allow(clippy::let_underscore_must_use)]
     fn crossover_ss_chunked() {
         use std::time::Instant;
 
@@ -1531,16 +1650,9 @@ mod threshold_tests {
     }
 
     /// Compare the Toom-4 ladder against the SS FFT at balanced word counts
-    /// around the transform threshold, to tune [`THRESHOLD_SS_NTT_DEFAULT`].
-    ///
+    /// around the transform threshold, to tune `THRESHOLD_SS_NTT_DEFAULT`.
     /// Run with:
-    /// ```sh
-    /// cargo test -p dashu-int --release \
-    ///   -- mul::threshold_tests::crossover_ss --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore]
-    #[allow(clippy::let_underscore_must_use)]
+    ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_ss
     #[cfg(all(
         feature = "std",
         not(any(
@@ -1557,6 +1669,7 @@ mod threshold_tests {
             )
         ))
     ))]
+    #[allow(clippy::let_underscore_must_use)]
     fn crossover_ss() {
         use std::time::Instant;
 
@@ -1635,4 +1748,50 @@ mod threshold_tests {
             );
         }
     }
+
+    pub(crate) fn run(name: &str) -> Result<(), String> {
+        match name {
+            "crossover_karatsuba" => crossover_karatsuba(),
+            "crossover_toom4" => crossover_toom4(),
+            #[cfg(all(
+                feature = "std",
+                not(any(
+                    force_bits = "16",
+                    force_bits = "32",
+                    target_pointer_width = "16",
+                    target_pointer_width = "32"
+                )),
+                not(all(
+                    feature = "fma-ntt",
+                    any(
+                        target_feature = "fma",
+                        all(target_arch = "aarch64", target_feature = "neon")
+                    )
+                ))
+            ))]
+            "crossover_ss_chunked" => crossover_ss_chunked(),
+            #[cfg(all(
+                feature = "std",
+                not(any(
+                    force_bits = "16",
+                    force_bits = "32",
+                    target_pointer_width = "16",
+                    target_pointer_width = "32"
+                )),
+                not(all(
+                    feature = "fma-ntt",
+                    any(
+                        target_feature = "fma",
+                        all(target_arch = "aarch64", target_feature = "neon")
+                    )
+                ))
+            ))]
+            "crossover_ss" => crossover_ss(),
+            _ => return Err(format!("{name} is unavailable on this target or feature set")),
+        }
+        Ok(())
+    }
 }
+
+#[cfg(feature = "tuning")]
+pub(crate) use toom_4_2::tuning as toom_4_2_tuning;

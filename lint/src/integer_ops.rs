@@ -1,5 +1,7 @@
 use crate::utils::{integer, integer_constant, number, peel, same_place, unborrow};
+use clippy_utils::visitors::for_each_expr;
 use clippy_utils::{diagnostics::span_lint_and_help, is_in_const_context, is_in_test};
+use core::ops::ControlFlow;
 use rustc_hir::{BinOpKind, Block, Expr, ExprKind, HirId, Stmt, StmtKind};
 use rustc_lint::{LateContext, LateLintPass};
 use rustc_session::{declare_lint, impl_lint_pass};
@@ -25,12 +27,21 @@ declare_lint! {
     Warn,
     "the same integer operands are divided separately for quotient and remainder"
 }
+declare_lint! {
+    /// Detect an exact integer division whose divisibility is evident where it is written:
+    /// a division by a greatest common divisor of the dividend, and a division inside a
+    /// remainder-guarded branch on the same operands. Ignore tests, which may intentionally
+    /// compare the division kernels.
+    pub MANUAL_DIV_EXACT,
+    Warn,
+    "an integer division is exact and can use DivExact::div_exact"
+}
 
 #[derive(Default)]
 pub struct IntegerOps {
     combined: Vec<HirId>,
 }
-impl_lint_pass!(IntegerOps => [MANUAL_IS_MULTIPLE_OF, MANUAL_BIT_TEST, MANUAL_DIV_REM]);
+impl_lint_pass!(IntegerOps => [MANUAL_IS_MULTIPLE_OF, MANUAL_BIT_TEST, MANUAL_DIV_REM, MANUAL_DIV_EXACT]);
 
 fn zero_test<'tcx>(
     cx: &LateContext<'_>,
@@ -97,6 +108,54 @@ impl<'tcx> LateLintPass<'tcx> for IntegerOps {
             || is_in_test(cx.tcx, expr.hir_id)
         {
             return;
+        }
+        // `a / gcd(...)` is exact when the gcd is taken over the dividend
+        if let ExprKind::Binary(op, dividend, divisor) = peel(expr).kind
+            && op.node == BinOpKind::Div
+            && let ExprKind::MethodCall(name, recv, args, _) = peel(divisor).kind
+            && name.ident.name.as_str() == "gcd"
+            && integer(cx, dividend)
+            && (same_place(cx, dividend, recv)
+                || args.iter().any(|arg| same_place(cx, dividend, arg)))
+        {
+            span_lint_and_help(
+                cx,
+                MANUAL_DIV_EXACT,
+                expr.span,
+                "this division by a gcd of the dividend is exact",
+                None,
+                "use `DivExact::div_exact` (`dashu_base`), which needs no remainder computation",
+            );
+            return;
+        }
+        // a division inside a remainder-guarded branch on the same operands is exact
+        if let ExprKind::If(cond, then, _) = peel(expr).kind
+            && let Some((rem, true)) = zero_test(cx, cond)
+            && let Some((a, b)) = binary(rem, BinOpKind::Rem)
+            && integer(cx, a)
+        {
+            let mut div_span = None;
+            for_each_expr(cx, then, |e| {
+                if let ExprKind::Binary(op, a_div, b_div) = peel(e).kind
+                    && op.node == BinOpKind::Div
+                    && same_place(cx, a_div, a)
+                    && same_place(cx, b_div, b)
+                {
+                    div_span = Some(e.span);
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
+            });
+            if let Some(div_span) = div_span {
+                span_lint_and_help(
+                    cx,
+                    MANUAL_DIV_EXACT,
+                    div_span,
+                    "this division is guarded by a divisibility test on the same operands",
+                    None,
+                    "use `DivExact::div_exact` (`dashu_base`); the guard proves the divisibility",
+                );
+            }
         }
         let Some((value, _)) = zero_test(cx, expr).or_else(|| {
             if let ExprKind::MethodCall(name, recv, [], _) = expr.kind

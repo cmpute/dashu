@@ -13,24 +13,6 @@ use crate::{
 use crate::helper_macros::debug_assert_zero;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 use crate::mul::transform;
-#[cfg(all(
-    test,
-    feature = "std",
-    not(any(
-        force_bits = "16",
-        force_bits = "32",
-        target_pointer_width = "16",
-        target_pointer_width = "32"
-    )),
-    not(all(
-        feature = "fma-ntt",
-        any(
-            target_feature = "fma",
-            all(target_arch = "aarch64", target_feature = "neon")
-        )
-    ))
-))]
-use crate::Sign;
 mod karatsuba;
 mod simple;
 /// The SS FFT's squaring entry, the counterpart of [`crate::mul::ss`]; like
@@ -332,45 +314,62 @@ pub fn sqr(b: &mut [Word], a: &[Word], memory: &mut Memory) {
     square_dispatch(b, a, true, memory);
 }
 
+/// The kernel selected for a square of `len` words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SquareRoute {
+    Simple,
+    Karatsuba,
+    #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+    Transform,
+    Toom3,
+    Toom4,
+}
+
+/// Route selection for a square of `len` words with the transform tier
+/// allowed or barred; shared by [`square_dispatch`] and its engagement tests.
+#[inline]
+fn square_route(len: usize, allow_fft: bool) -> SquareRoute {
+    if len <= threshold::simple() {
+        SquareRoute::Simple
+    } else if len <= threshold::karatsuba() {
+        SquareRoute::Karatsuba
+    } else {
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        if allow_fft && transform::candidate(len, len, transform::Op::Sqr).is_some() {
+            return SquareRoute::Transform;
+        }
+        #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
+        let _ = allow_fft;
+        if len <= threshold::toom4() {
+            SquareRoute::Toom3
+        } else {
+            SquareRoute::Toom4
+        }
+    }
+}
+
 fn square_dispatch(b: &mut [Word], a: &[Word], allow_fft: bool, memory: &mut Memory) {
     debug_assert!(a.len() >= 2, "use native multiplication when a is small");
     debug_assert!(b.len() == a.len() * 2);
     debug_assert!(b.iter().all(|&v| v == 0));
 
-    if a.len() <= threshold::simple() {
-        simple::square(b, a);
-    } else if a.len() <= threshold::karatsuba() {
-        karatsuba::square(b, a, memory);
-    } else {
-        // The transform tier: one ladder position, one engine per target
-        // (see `mul::transform`). Squares are always balanced, so only the
-        // target engine's balanced window decides; a rejected shape falls
-        // through to the Toom ladder below.
+    match square_route(a.len(), allow_fft) {
+        SquareRoute::Simple => simple::square(b, a),
+        SquareRoute::Karatsuba => karatsuba::square(b, a, memory),
         #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
-        if allow_fft {
-            if let Some(plan) = transform::candidate(a.len(), a.len(), transform::Op::Sqr) {
-                debug_assert_zero!(transform::execute_sqr(b, a, &plan, memory));
-                return;
-            }
+        SquareRoute::Transform => {
+            let plan = transform::candidate(a.len(), a.len(), transform::Op::Sqr)
+                .expect("route selected the transform tier");
+            debug_assert_zero!(transform::execute_sqr(b, a, &plan, memory));
         }
-        #[cfg(any(force_bits = "16", target_pointer_width = "16"))]
-        let _ = allow_fft;
-        if a.len() <= threshold::toom4() {
-            toom_3::square(b, a, memory);
-        } else {
-            // The Toom-4 square covers every length above its band: shapes
-            // the engine leaves fall through to it — those below its
-            // window, or with the tier barred from a ladder child or a
-            // pointwise square, of any length.
-            toom_4::square(b, a, memory);
-        }
+        SquareRoute::Toom3 => toom_3::square(b, a, memory),
+        SquareRoute::Toom4 => toom_4::square(b, a, memory),
     }
 }
 
 #[cfg(all(test, feature = "std"))]
-mod threshold_tests {
+mod tests {
     use super::*;
-    use crate::arch::word::Word;
 
     /// The range bound must dominate the exact budget everywhere below it and
     /// grow monotonically: the root and power recursions square at decreasing
@@ -394,12 +393,69 @@ mod threshold_tests {
         }
     }
 
-    /// Compare toom-3 vs toom-4 squaring to find [`THRESHOLD_TOOM4_SQR`].
-    /// Run with:
-    ///   DASHU_THRESHOLD_TOOM4_SQR=99999999 cargo test -p dashu-int --features tuning --release \
-    ///     -- sqr::threshold_tests::crossover_toom4_sqr --ignored --nocapture
+    /// Dispatch engagement: both sides of every square threshold, the
+    /// transform predicate agreement, and a fixed boundary product.
     #[test]
-    #[ignore]
+    fn square_routes_across_every_threshold() {
+        use crate::arch::word::Word;
+        use crate::memory::MemoryAllocation;
+        use crate::test_utils::{pattern_words, schoolbook_mul};
+        use alloc::vec;
+
+        let simple = threshold::simple();
+        let karatsuba = threshold::karatsuba();
+        let toom4 = threshold::toom4();
+        assert_eq!(square_route(simple, false), SquareRoute::Simple);
+        if simple < karatsuba {
+            assert_eq!(square_route(simple + 1, false), SquareRoute::Karatsuba);
+        }
+        assert_eq!(square_route(karatsuba, false), SquareRoute::Karatsuba);
+        if karatsuba < toom4 {
+            assert_eq!(square_route(karatsuba + 1, false), SquareRoute::Toom3);
+        }
+        assert_eq!(square_route(toom4, false), SquareRoute::Toom3);
+        assert_eq!(square_route(toom4 + 1, false), SquareRoute::Toom4);
+
+        #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
+        {
+            let ss = crate::mul::threshold::ss();
+            if ss != usize::MAX {
+                assert_ne!(square_route(ss - 1, true), SquareRoute::Transform);
+                assert_eq!(square_route(ss, true), SquareRoute::Transform);
+            }
+            for len in [1024usize, 1400, 1900, 2800, 6000] {
+                let expected = transform::candidate(len, len, transform::Op::Sqr).is_some();
+                assert_eq!(
+                    square_route(len, true) == SquareRoute::Transform,
+                    expected,
+                    "square route for len={len}"
+                );
+            }
+        }
+
+        let check = |n: usize| {
+            let a = pattern_words(n, 0x0123_4567_89ab_cdef);
+            let mut b = vec![0 as Word; 2 * n];
+            let mut alloc = MemoryAllocation::new(memory_requirement_exact(n));
+            let mut memory = alloc.memory();
+            sqr(&mut b, &a, &mut memory);
+            assert_eq!(&b[..], &schoolbook_mul(&a, &a)[..]);
+        };
+        check(simple + 1);
+        check(karatsuba + 1);
+    }
+}
+
+#[cfg(feature = "tuning")]
+pub(crate) mod tuning {
+    use super::*;
+    use crate::arch::word::Word;
+
+    /// Compare toom-3 vs toom-4 squaring to find `THRESHOLD_TOOM4_SQR_DEFAULT`.
+    /// Run with:
+    ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_toom4_sqr
+    /// (Use `DASHU_THRESHOLD_TOOM4_SQR=99999999` to force the toom-3 baseline.)
+    #[allow(clippy::let_underscore_must_use)]
     fn crossover_toom4_sqr() {
         use std::time::Instant;
 
@@ -455,21 +511,10 @@ mod threshold_tests {
     }
 
     /// Benchmark the forced FMA-NTT squaring backend against the dedicated
-    /// Toom-4 squaring, the integer-NTT squaring and the default dispatch
-    /// (which has the backend disabled by default).
-    ///
-    /// Run on the target machine with native codegen:
-    /// ```sh
-    /// RUSTFLAGS="-C target-cpu=native" cargo test -p dashu-int --release \
-    ///   --features fma-ntt,tuning --lib crossover_fma_ntt_sqr \
-    ///   -- --ignored --nocapture
-    /// ```
-    ///
-    /// Only ranges where the fma column beats the default column end to end
-    /// get written into `THRESHOLD_FMA_NTT_SQR_DEFAULT`.
-    #[test]
-    #[ignore]
-    #[allow(clippy::let_underscore_must_use)]
+    /// Toom-4 squaring, the integer-NTT squaring and the default dispatch.
+    /// Requires `--features tuning,fma-ntt` on a fused 64-bit target.
+    /// Run with:
+    ///   cargo bench -p dashu-int --features tuning,fma-ntt --bench tuning -- crossover_fma_ntt_sqr
     #[cfg(all(
         feature = "std",
         feature = "fma-ntt",
@@ -484,6 +529,7 @@ mod threshold_tests {
             target_pointer_width = "32"
         ))
     ))]
+    #[allow(clippy::let_underscore_must_use)]
     fn crossover_fma_ntt_sqr() {
         use std::time::Instant;
 
@@ -568,17 +614,9 @@ mod threshold_tests {
         }
     }
 
-    /// Compare the Toom-4 ladder against the SS FFT (the tier's engine on
-    /// targets without the FMA-NTT) at balanced word counts around the SS
-    /// threshold, to tune [`crate::mul::threshold::ss`] on the squaring
-    /// side. Run with:
-    /// ```sh
-    /// cargo test -p dashu-int --release \
-    ///   -- sqr::threshold_tests::crossover_ss_sqr --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore]
-    #[allow(clippy::let_underscore_must_use)]
+    /// Compare the Toom-4 ladder against the SS FFT on the squaring side,
+    /// to tune `crate::mul::threshold::ss` on the squaring side. Run with:
+    ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_ss_sqr
     #[cfg(all(
         feature = "std",
         not(any(
@@ -592,15 +630,10 @@ mod threshold_tests {
             any(
                 target_feature = "fma",
                 all(target_arch = "aarch64", target_feature = "neon")
-            ),
-            not(any(
-                force_bits = "16",
-                force_bits = "32",
-                target_pointer_width = "16",
-                target_pointer_width = "32"
-            ))
+            )
         ))
     ))]
+    #[allow(clippy::let_underscore_must_use)]
     fn crossover_ss_sqr() {
         use std::time::Instant;
 
@@ -657,7 +690,7 @@ mod threshold_tests {
             });
             let t_ss = time(&mut |mem| {
                 c_ss.fill(0);
-                let _ = ss::add_signed_sqr_same_len(&mut c_ss, Sign::Positive, &a, mem);
+                let _ = ss::add_signed_sqr_same_len(&mut c_ss, crate::Sign::Positive, &a, mem);
             });
 
             assert_eq!(&c_ss[..], &c_toom[..], "mismatch at n={n}");
@@ -673,5 +706,45 @@ mod threshold_tests {
                 t_toom / t_ss
             );
         }
+    }
+
+    pub(crate) fn run(name: &str) -> Result<(), String> {
+        match name {
+            "crossover_toom4_sqr" => crossover_toom4_sqr(),
+            #[cfg(all(
+                feature = "std",
+                feature = "fma-ntt",
+                any(
+                    target_feature = "fma",
+                    all(target_arch = "aarch64", target_feature = "neon")
+                ),
+                not(any(
+                    force_bits = "16",
+                    force_bits = "32",
+                    target_pointer_width = "16",
+                    target_pointer_width = "32"
+                ))
+            ))]
+            "crossover_fma_ntt_sqr" => crossover_fma_ntt_sqr(),
+            #[cfg(all(
+                feature = "std",
+                not(any(
+                    force_bits = "16",
+                    force_bits = "32",
+                    target_pointer_width = "16",
+                    target_pointer_width = "32"
+                )),
+                not(all(
+                    feature = "fma-ntt",
+                    any(
+                        target_feature = "fma",
+                        all(target_arch = "aarch64", target_feature = "neon")
+                    )
+                ))
+            ))]
+            "crossover_ss_sqr" => crossover_ss_sqr(),
+            _ => return Err(format!("{name} is unavailable on this target or feature set")),
+        }
+        Ok(())
     }
 }

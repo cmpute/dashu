@@ -1,7 +1,7 @@
 //! Shared strategies and helpers for the `fuzz` differential tests.
 //!
 //! The test binaries under `fuzz/tests/` are proptest-driven differentials against `rug` (GMP/MPFR/
-//! MPC), internal exact-then-round oracles, or large integer algebraic stress campaigns. They live
+//! MPC) or large integer algebraic stress campaigns. They live
 //! in a workspace-excluded crate and are run manually before a release; they are **not** part of
 //! CI's per-PR test job (CI only `cargo check`s this crate — see the `fuzz-check` workflow).
 //! Proptest gives shrinking: a failing differential reduces to a minimal counterexample.
@@ -59,8 +59,9 @@ fn env_usize(name: &str) -> Option<usize> {
 /// - **`FUZZ_SEED`** — pins the RNG (shard *i* gets `FUZZ_SEED + i`), making a sharded run
 ///   reproducible. Unset → proptest's entropy-based seed, so repeated runs explore new
 ///   inputs (the point of a fuzz suite); `run.sh` sets it for you when `FUZZ_SEED` is
-///   exported. Note that proptest's own `PROPTEST_RNG_SEED` is *not* honored (the explicit
-///   `rng_seed` above overrides it) — use `FUZZ_SEED`.
+///   exported. Use `FUZZ_SEED`; if proptest's own `PROPTEST_CASES` / `PROPTEST_RNG_SEED`
+///   are set, the proptest macro contextualizes the config and overrides these values
+///   (`run.sh` clears them and folds `PROPTEST_CASES` into `FUZZ_CASES`).
 pub fn fuzz_config() -> ProptestConfig {
     const DEFAULT_BUDGET: usize = 1024;
     // A zero budget would run no case at all and still report success, so it falls back to the

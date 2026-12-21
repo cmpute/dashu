@@ -103,7 +103,10 @@ required-features = ["num-traits"]
 
 [[test]]
 name = "rkyv"
-required-features = ["rkyv"]
+
+[[test]]
+name = "zeroize"
+required-features = ["zeroize"]
 
 [[bench]]
 name = "primitive"

@@ -915,5 +915,8 @@ fn inverse_power_of_two_mod_p(k: u32, p: u64) -> u64 {
     r
 }
 
+#[cfg(feature = "tuning")]
+pub(crate) mod tuning;
+
 #[cfg(test)]
 mod tests;

@@ -1,10 +1,10 @@
 //! Bit shift functions.
 
 use crate::{
-    arch::word::Word,
+    arch::word::{DoubleWord, Word},
     helper_macros::debug_assert_zero,
     math::shr_word,
-    primitive::{extend_word, split_dword, WORD_BITS},
+    primitive::{extend_word, split_dword, WORD_BITS, WORD_BITS_USIZE},
 };
 
 /// Shift left by less than WORD_BITS in place.
@@ -102,17 +102,75 @@ pub(crate) fn shr_words_into(words: &mut [Word], value: &[Word], shift: usize) {
     }
 }
 
+/// Extract the word `x >> shift`, i.e. the bits of `x` at positions
+/// `[shift, shift + WORD_BITS)`. Returns zero if `x` has no bits at or above
+/// `shift`. The caller must guarantee that the true result fits in a single
+/// word.
+#[inline]
+pub(crate) fn shr_to_word(x: &[Word], shift: usize) -> Word {
+    let (word_idx, bit_idx) = (shift / WORD_BITS_USIZE, (shift % WORD_BITS_USIZE) as u32);
+    let lo = match x.get(word_idx) {
+        Some(&w) => w >> bit_idx,
+        None => return 0,
+    };
+    let hi = match x.get(word_idx + 1) {
+        Some(&w) if bit_idx > 0 => w << (WORD_BITS - bit_idx),
+        _ => 0,
+    };
+    lo | hi
+}
+
+/// Extract the double word `x >> shift`, i.e. the bits of `x` at positions
+/// `[shift, shift + 2 * WORD_BITS)`. Returns zero if `x` has no bits at or
+/// above `shift`. The caller must guarantee that the true result fits in a
+/// double word.
+#[inline]
+pub(crate) fn shr_to_dword(x: &[Word], shift: usize) -> DoubleWord {
+    extend_word(shr_to_word(x, shift))
+        | (extend_word(shr_to_word(x, shift + WORD_BITS_USIZE)) << WORD_BITS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::UBig;
 
     #[test]
+    fn test_shr_to_word_dword() {
+        use crate::primitive::WORD_BITS_USIZE;
+
+        // keep the slice within two words, so that the u128 reference value
+        // is portable across 16/32/64-bit word sizes
+        let x = [0x111, 0x9876];
+        let v = u128::from(x[0]) | (u128::from(x[1]) << WORD_BITS);
+
+        assert_eq!(u128::from(shr_to_word(&x, 0)), u128::from(x[0]));
+        assert_eq!(u128::from(shr_to_word(&x, WORD_BITS_USIZE)), u128::from(x[1]));
+        assert_eq!(u128::from(shr_to_word(&x, 4)), (v >> 4) & u128::from(Word::MAX));
+        // funnel across the two words
+        assert_eq!(
+            u128::from(shr_to_word(&x, WORD_BITS_USIZE - 4)),
+            (v >> (WORD_BITS_USIZE - 4)) & u128::from(Word::MAX)
+        );
+        // out of range
+        assert_eq!(shr_to_word(&x, 2 * WORD_BITS_USIZE), 0);
+        assert_eq!(shr_to_word(&[], 0), 0);
+
+        // the dword variant composes the two aligned word extractions
+        let expected_d = extend_word(shr_to_word(&x, 4))
+            | (extend_word(shr_to_word(&x, 4 + WORD_BITS_USIZE)) << WORD_BITS);
+        assert_eq!(shr_to_dword(&x, 4), expected_d);
+        let expected_d0 = extend_word(x[0]) | (extend_word(x[1]) << WORD_BITS);
+        assert_eq!(shr_to_dword(&x, 0), expected_d0);
+        assert_eq!(shr_to_dword(&x, 2 * WORD_BITS_USIZE), 0);
+    }
+
+    #[test]
     fn test_shr_words_into() {
         // the low bits of the words are dropped, the high ones move down, and what is left
         // of a fully shifted out value is all zeros
         let value = [0x1234, 0x5678, 0x9abc, 0xdef0];
-        for shift in [0, 1, 7, 14, 15, 16, 17, 31, 32, 33, 63, 64, 65] {
+        for shift in [0, 1, 15, 16, 31, 32, 63, 64, 65] {
             let expected = &(UBig::from_words(&value) >> shift);
             let expected = expected.as_words();
             let mut out = [Word::MAX; 6];

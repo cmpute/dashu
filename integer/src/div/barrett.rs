@@ -509,9 +509,7 @@ mod tests {
     use crate::{test_utils::pattern_words, ubig::UBig};
     use alloc::{format, vec, vec::Vec};
 
-    /// Divisors of exactly `n` words, each with room to normalize: a fixed
-    /// carry-rich pattern, the largest divisor (all ones, whose reciprocal
-    /// has no fraction part), a power of two and its two neighbors.
+    /// Divisors of `n` words: a fixed pattern, all ones, and a power of two with its neighbors.
     fn divisor_cases(n: usize) -> Vec<Vec<Word>> {
         let mut pow2 = vec![0 as Word; n];
         pow2[n - 1] = 1 << (Word::BITS - 2);
@@ -529,8 +527,7 @@ mod tests {
         ]
     }
 
-    /// Dividends of at most `m` words: all ones (the maximal carries), a
-    /// fixed pattern, and multiples of `d` with remainder `d - 1` and `0`.
+    /// Dividends of at most `m` words with carries and remainders `d - 1` and `0`.
     fn dividend_cases(m: usize, d: &[Word]) -> Vec<Vec<Word>> {
         let d_ubig = UBig::from_words(d);
         let mut cases = vec![vec![Word::MAX; m], pattern_words(m, 0xfedc_ba98_7654_3211)];
@@ -545,8 +542,7 @@ mod tests {
         cases
     }
 
-    /// Divide `x` by the divisor through the engine, on whole block products
-    /// and then on wrapped ones, and check both against plain division.
+    /// Check the division engine on whole and wrapped block products against plain division.
     fn check_division(d: &[Word], ns_len: usize, x: &[Word]) {
         assert!(x.len() <= ns_len);
         let (x_ubig, d_ubig) = (UBig::from_words(x), UBig::from_words(d));
@@ -589,9 +585,7 @@ mod tests {
         d.last().unwrap().leading_zeros()
     }
 
-    /// The reciprocal splits match plain division: the formatter's shape (a
-    /// dividend below the divisor's square, two blocks) and the other block
-    /// layouts — one block, two short ones, three — on whole products.
+    /// The reciprocal splits match plain division on whole products.
     #[test]
     fn test_split_matches_division() {
         for n in [MIN_WORDS, MIN_WORDS + 1, 13, 40] {
@@ -607,11 +601,7 @@ mod tests {
         }
     }
 
-    /// The same, at a length where the block products run wrapped: the
-    /// narrowest ring is 128 words, so only a product wider than that is
-    /// narrower in the ring. (A build whose multiplication backend has no
-    /// wrapped product — the FMA-NTT engine's targets — runs it on whole
-    /// products alone.)
+    /// Wrapped block products, where the narrowest ring is 128 words.
     #[test]
     fn test_split_wrapped_products() {
         let n = 100;
@@ -629,9 +619,7 @@ mod tests {
         }
     }
 
-    /// The leading word of a split: a dividend whose top words still hold
-    /// the divisor gets the quotient's carry word, and one below the
-    /// divisor's length leaves a quotient of leading zeros.
+    /// Split quotient carry word and leading-zero quotient boundaries.
     #[test]
     fn test_split_quotient_carry() {
         let n = MIN_WORDS;
@@ -659,27 +647,21 @@ mod tests {
         }
     }
 
-    /// The block layout: half the quotient for a quotient about as long as
-    /// the divisor, one block below a third of it, and at most the divisor's
-    /// length above it.
+    /// Block layout boundaries: below a third, about equal, and capped lengths.
     #[test]
     fn test_choose_inv_len() {
         assert_eq!(choose_inv_len(1, 8), 1);
-        assert_eq!(choose_inv_len(2, 8), 2); // below a third: one block
+        assert_eq!(choose_inv_len(2, 8), 2);
         assert_eq!(choose_inv_len(3, 8), 2);
         assert_eq!(choose_inv_len(8, 8), 4);
         assert_eq!(choose_inv_len(9, 8), 5);
-        assert_eq!(choose_inv_len(16, 8), 7); // capped one below the divisor
-        assert_eq!(choose_inv_len(17, 8), 6); // three blocks of six
+        assert_eq!(choose_inv_len(16, 8), 7);
+        assert_eq!(choose_inv_len(17, 8), 6);
         assert_eq!(choose_inv_len(24, 8), 7);
-        assert_eq!(choose_inv_len(25, 8), 7); // four blocks of seven
+        assert_eq!(choose_inv_len(25, 8), 7);
     }
 
-    /// A divisor prepared for any length serves dividends at every ratio to
-    /// the divisor, through [`PreparedDivisor::new_for_any_length`]'s
-    /// longest reciprocal: the dividends span the two-block shape and long
-    /// quotients of whole and ragged block counts, with and without the
-    /// normalization shift carrying.
+    /// Any-length preparation serves both the two-block shape and long ragged quotients.
     #[test]
     fn test_any_length_matches_division() {
         for d in divisor_cases(MIN_WORDS + 4) {

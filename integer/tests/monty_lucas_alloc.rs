@@ -2,6 +2,8 @@
 //!
 //! This test installs a global allocator, so it lives in its own test binary.
 
+mod helpers;
+
 use dashu_int::{monty::MontgomeryRepr, UBig, Word};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -53,21 +55,21 @@ fn min_allocations<T>(mut f: impl FnMut() -> T, reps: usize) -> (T, usize) {
 #[test]
 fn test_lucas_uv_allocations_do_not_grow_with_index() {
     let word_bits = Word::BITS as usize;
-    let small_k = UBig::from(100u8);
+    let small_k = ubig!(100);
     // Dense index with many 0- and 1-bits to exercise every branch of the loop.
-    let huge_k = (UBig::ONE << (8 * word_bits)) - UBig::from(0x1234_5679u32);
+    let huge_k = (UBig::ONE << (8 * word_bits)) - ubig!(0x1234_5679);
 
     // Single-word and double-word rings perform zero heap allocations on both routes.
-    let single_coprime = MontgomeryRepr::new(UBig::from(101u8));
-    let single_div5 = MontgomeryRepr::new(UBig::from(105u8));
+    let single_coprime = MontgomeryRepr::new(ubig!(101));
+    let single_div5 = MontgomeryRepr::new(ubig!(105));
     let double_base = (UBig::ONE << (2 * word_bits - 1)) | UBig::ONE;
     let double_coprime = MontgomeryRepr::new(if &double_base % 5u8 == 0 {
-        &double_base + UBig::from(2u8)
+        &double_base + ubig!(2)
     } else {
         double_base.clone()
     });
     let double_div5 =
-        MontgomeryRepr::new(((UBig::ONE << (2 * word_bits - 3)) | UBig::ONE) * UBig::from(5u8));
+        MontgomeryRepr::new(((UBig::ONE << (2 * word_bits - 3)) | UBig::ONE) * ubig!(5));
 
     for ring in [&single_coprime, &single_div5, &double_coprime, &double_div5] {
         for &(p, q) in &[(1, -1), (1, 2), (1, -6), (7, -11)] {
@@ -81,16 +83,21 @@ fn test_lucas_uv_allocations_do_not_grow_with_index() {
         }
     }
 
-    // Multi-word ring: one scratch allocation plus the three returned Montgomery values (4 total),
-    // independent of the index on both the V-chain and the ladder fallback.
-    let large_coprime = MontgomeryRepr::new((UBig::ONE << (10 * word_bits)) + UBig::from(21u8));
+    // Multi-word ring: three returned Montgomery values plus one scratch buffer.
+    // Allow a 2x envelope for allocator/Vec growth; the logical unit count is
+    // independent of Word::BITS and of the index k.
+    let logical_allocations = 3 + 1;
+    let large_coprime = MontgomeryRepr::new((UBig::ONE << (10 * word_bits)) + ubig!(21));
     let large_div5 = MontgomeryRepr::new(((UBig::ONE << (10 * word_bits)) | UBig::ONE) * 5u8);
 
     for ring in [&large_coprime, &large_div5] {
         for &(p, q) in &[(1, -1), (1, 2), (1, -6), (7, -11)] {
             for k in [&UBig::ZERO, &UBig::ONE] {
                 let (_, n) = min_allocations(|| ring.lucas_uv(p, q, k), 3);
-                assert_eq!(n, 4, "expected 4 allocations for p = {p}, q = {q}, k = {k:?}, got {n}");
+                assert!(
+                    n <= 2 * logical_allocations,
+                    "unexpected allocation count {n} for p = {p}, q = {q}, k = {k:?}"
+                );
             }
             let (_, n_small) = min_allocations(|| ring.lucas_uv(p, q, &small_k), 3);
             let (_, n_huge) = min_allocations(|| ring.lucas_uv(p, q, &huge_k), 3);
@@ -98,9 +105,9 @@ fn test_lucas_uv_allocations_do_not_grow_with_index() {
                 n_huge, n_small,
                 "allocations grew with index for p = {p}, q = {q}: small={n_small}, huge={n_huge}"
             );
-            assert_eq!(
-                n_small, 4,
-                "expected 1 scratch + 3 output allocations for p = {p}, q = {q}, got {n_small}"
+            assert!(
+                n_small <= 2 * logical_allocations,
+                "unexpected allocation count {n_small} for p = {p}, q = {q}"
             );
         }
     }

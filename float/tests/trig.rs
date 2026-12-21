@@ -1,5 +1,12 @@
+mod helpers;
+
+use core::str::FromStr;
+
+use dashu_base::{AbsOrd, Sign};
 use dashu_float::ops::Abs;
-use dashu_float::{round, DBig, FBig, Repr};
+use dashu_float::round::{mode, ErrorBounds, Round};
+use dashu_float::{round, Context, DBig, FBig, FpError, Repr, Word};
+use dashu_int::IBig;
 
 #[test]
 fn test_pi() {
@@ -28,9 +35,9 @@ fn test_sin_cos() {
 
     let pi = DBig::pi(30);
     let (s, c) = pi.sin_cos();
-    assert!(s.abs() < DBig::from_parts(1.into(), -29));
+    assert!(s.abs() < dbig!(1e-29));
     let neg_one = -DBig::ONE.with_precision(30).value();
-    assert!((c - neg_one).abs() < DBig::from_parts(1.into(), -29));
+    assert!((c - neg_one).abs() < dbig!(1e-29));
 }
 
 #[test]
@@ -41,7 +48,7 @@ fn test_tan() {
     let pi = DBig::pi(30);
     let pi4: DBig = pi / 4;
     let tan_pi4 = pi4.tan();
-    assert!((tan_pi4 - DBig::ONE).abs() < DBig::from_parts(1.into(), -29));
+    assert!((tan_pi4 - DBig::ONE).abs() < dbig!(1e-29));
 }
 
 #[test]
@@ -53,7 +60,7 @@ fn test_atan() {
     let pi = DBig::pi(30);
     let pi4: DBig = pi / 4;
     let atan_one = one.atan();
-    assert!((atan_one - pi4).abs() < DBig::from_parts(1.into(), -29));
+    assert!((atan_one - pi4).abs() < dbig!(1e-29));
 }
 
 #[test]
@@ -63,20 +70,20 @@ fn test_asin_acos() {
 
     let pi = DBig::pi(30);
     let half_pi: DBig = &pi / 2;
-    assert!((x.acos() - half_pi).abs() < DBig::from_parts(1.into(), -29));
+    assert!((x.acos() - half_pi).abs() < dbig!(1e-29));
 
-    let half = DBig::from_parts(5.into(), -1).with_precision(30).value();
+    let half = dbig!(0.5).with_precision(30).value();
     let asin_half = half.asin();
     // asin(0.5) = pi/6
     let pi6: DBig = &pi / 6;
-    assert!((asin_half - pi6).abs() < DBig::from_parts(1.into(), -29));
+    assert!((asin_half - pi6).abs() < dbig!(1e-29));
 }
 
 #[test]
 #[should_panic]
 fn test_asin_out_of_domain_panics() {
     // asin(|x| > 1) is out of domain; the FBig convenience layer panics.
-    let two = DBig::from_parts(2.into(), 0).with_precision(10).value();
+    let two = dbig!(2).with_precision(10).value();
     let _ = two.asin();
 }
 
@@ -92,14 +99,14 @@ fn test_atan2() {
 
     // atan2(1, 0) = pi/2
     let half_pi: DBig = &pi / 2;
-    assert!((one.atan2(&zero) - half_pi.clone()).abs() < DBig::from_parts(1.into(), -29));
+    assert!((one.atan2(&zero) - half_pi.clone()).abs() < dbig!(1e-29));
 
     // atan2(0, -1) = pi
-    assert!((zero.atan2(&neg_one) - &pi).abs() < DBig::from_parts(1.into(), -29));
+    assert!((zero.atan2(&neg_one) - &pi).abs() < dbig!(1e-29));
 
     // atan2(-1, 0) = -pi/2
     let m_half_pi: DBig = -half_pi;
-    assert!((neg_one.atan2(&zero) - m_half_pi).abs() < DBig::from_parts(1.into(), -29));
+    assert!((neg_one.atan2(&zero) - m_half_pi).abs() < dbig!(1e-29));
 }
 
 #[test]
@@ -123,20 +130,724 @@ fn test_atan2_infinities() {
     // atan2(+inf, +inf) = pi/4
     let res: DBig = ctx.atan2(&inf, &inf, None).unwrap().value();
     let diff: DBig = res - &pi_4;
-    assert!(diff.abs() < DBig::from_parts(1.into(), -29));
+    assert!(diff.abs() < dbig!(1e-29));
 
     // atan2(+inf, -inf) = 3pi/4
     let res: DBig = ctx.atan2(&inf, &neg_inf, None).unwrap().value();
     let diff: DBig = res - &pi_3_4;
-    assert!(diff.abs() < DBig::from_parts(1.into(), -29));
+    assert!(diff.abs() < dbig!(1e-29));
 
     // atan2(-inf, +inf) = -pi/4
     let res: DBig = ctx.atan2(&neg_inf, &inf, None).unwrap().value();
     let diff: DBig = res + &pi_4;
-    assert!(diff.abs() < DBig::from_parts(1.into(), -29));
+    assert!(diff.abs() < dbig!(1e-29));
 
     // atan2(-inf, -inf) = -3pi/4
     let res: DBig = ctx.atan2(&neg_inf, &neg_inf, None).unwrap().value();
     let diff: DBig = res + &pi_3_4;
-    assert!(diff.abs() < DBig::from_parts(1.into(), -29));
+    assert!(diff.abs() < dbig!(1e-29));
+}
+
+// ---- trig regressions and exact tables moved from float/src/math/trig.rs ----
+
+/// Assert the value is a zero and report its sign; asserts non-zero-ness by construction.
+fn zero_sign<R: Round, const B: Word>(v: &FBig<R, B>) -> bool {
+    assert!(v.repr().significand().is_zero());
+    v.repr().is_neg_zero()
+}
+
+/// Assert the value is ±1 and return it as a sign-carrying integer.
+fn plus_minus_one<R: Round, const B: Word>(v: &FBig<R, B>) -> IBig {
+    let i = IBig::try_from(v.clone()).unwrap();
+    assert!(i == ibig!(1) || i == ibig!(-1));
+    i
+}
+
+#[test]
+fn test_atan_infinity_is_preserved() {
+    let ctx = Context::<mode::HalfEven>::new(53);
+    // atan(±inf) = ±π/2 — a finite result, preserved (not an error)
+    let r = ctx.atan::<2>(&Repr::<2>::infinity(), None).unwrap().value();
+    assert!(r.repr().sign() == Sign::Positive);
+    // it should be approximately π/2
+    assert!(r > FBig::<mode::HalfEven>::ONE);
+}
+
+/// Regression: a tiny *negative* argument used to panic in `reduce_to_quadrant`.
+/// `round()` of a value in (-1, 0) yields signed zero (exponent sentinel -1),
+/// which `IBig::try_from` now accepts as plain 0.
+#[test]
+fn test_trig_tiny_negative_no_panic() {
+    let ctx = Context::<mode::HalfAway>::new(30);
+    for &e in &[-1isize, -2, -10, -30] {
+        // x = -1 * BASE^e, a tiny negative value
+        let x = Repr::<10>::new(ibig!(-1), e);
+        let s = ctx.sin::<10>(&x, None).unwrap().value();
+        let c = ctx.cos::<10>(&x, None).unwrap().value();
+        let (ss, cc) = ctx.sin_cos::<10>(&x, None);
+        let ss = ss.unwrap().value();
+        let cc = cc.unwrap().value();
+        // sin is odd, cos is even: sin(x) ≈ x (negative), cos(x) ≈ 1
+        assert_eq!(s.sign(), Sign::Negative);
+        assert_eq!(c.sign(), Sign::Positive);
+        assert_eq!(ss.sign(), Sign::Negative);
+        assert_eq!(cc.sign(), Sign::Positive);
+    }
+}
+
+/// Regression: a 49-digit significand at precision 100 used to assertion-fail in `Context::sin`'s
+/// rounding logic (found during fuzzing). Promoted here from the excluded `fuzz/` crate so it runs
+/// in CI; rewritten to the current `Context::sin` API.
+#[test]
+fn test_sin_many_digit_rounding_no_panic() {
+    let x = dbig!(-5.525474318981006776603409487767135633516667011547942409467e-3);
+    let ctx = Context::<mode::HalfEven>::new(100);
+    let s = ctx.sin::<10>(x.repr(), None).unwrap().value();
+    // sin(x) ≈ x for a small negative x — completing without panicking is the regression guard.
+    assert_eq!(s.sign(), Sign::Negative);
+}
+
+/// tan near a pole (π/2) must not panic, and its sign must follow the pole side: just below →
+/// large positive (→ +∞), just above → large negative (→ −∞). Guards the pole check, which
+/// tests `cos` with `significand.is_zero()` (not `is_pos_zero`, which would miss `-0`) and
+/// assigns the infinity sign as `sign(sin)·sign(cos)`.
+#[test]
+fn test_tan_near_pole_signs_and_no_panic() {
+    let p = 53usize;
+    let ctx = Context::<mode::HalfEven>::new(p);
+    let half_pi = FBig::<mode::HalfEven>::pi(p) / 2u8;
+    // a clear offset either side of the pole (≈2⁻¹⁰, far larger than half_pi's rounding error)
+    let eps = FBig::<mode::HalfEven>::ONE >> 10;
+    let below = ctx
+        .tan::<2>((half_pi.clone() - &eps).repr(), None)
+        .unwrap()
+        .value();
+    let above = ctx
+        .tan::<2>((half_pi.clone() + &eps).repr(), None)
+        .unwrap()
+        .value();
+    assert_eq!(below.sign(), Sign::Positive, "tan just below π/2 is large positive");
+    assert_eq!(above.sign(), Sign::Negative, "tan just above π/2 is large negative");
+    // sanity: tan(π/4) = 1
+    let pi = FBig::<mode::HalfEven>::pi(p);
+    let q = ctx.tan::<2>((pi / 4u8).repr(), None).unwrap().value();
+    assert!(
+        (q.clone() - FBig::ONE).abs_cmp(&(FBig::ONE >> 40)).is_le(),
+        "tan(π/4) ≈ 1, got {q:?}"
+    );
+}
+
+/// The exact reduction mod 2 holds for arbitrarily large arguments: a huge integer part
+/// plus a `2^-10` residue must give exactly the same result as the bare residue (the
+/// radian `sin` would need ~1000 extra guard digits here), and huge integers hit the
+/// exact-case table through the no-materialization path.
+#[test]
+fn test_sin_pi_huge_exact_reduction() {
+    for &p in &[20usize, 50, 100, 500] {
+        let ctx = Context::<mode::HalfEven>::new(p);
+
+        // x = ((2^60 + 1)·2^950 + 1)·2^-10 ≡ 2^-10 (mod 2)
+        let sig = (((ibig!(1) << 60usize) + 1) << 950usize) + 1;
+        let x = Repr::<2>::new(sig, -10);
+        let residue = Repr::<2>::new(ibig!(1), -10);
+        assert_eq!(
+            ctx.sin_pi::<2>(&x, None).unwrap().value(),
+            ctx.sin_pi::<2>(&residue, None).unwrap().value(),
+            "sin_pi(huge) == sin_pi(2^-10) at p={p}"
+        );
+        assert_eq!(
+            ctx.cos_pi::<2>(&x, None).unwrap().value(),
+            ctx.cos_pi::<2>(&residue, None).unwrap().value(),
+            "cos_pi(huge) == cos_pi(2^-10) at p={p}"
+        );
+
+        // an even integer at a huge exponent: quarter_class must not materialize 2^940
+        let huge_int = Repr::<2>::new((ibig!(1) << 60usize) + 1, 940);
+        assert_eq!(ctx.sin_pi::<2>(&huge_int, None).unwrap().value(), FBig::<mode::HalfEven>::ZERO);
+        assert_eq!(ctx.cos_pi::<2>(&huge_int, None).unwrap().value(), FBig::<mode::HalfEven>::ONE);
+        // ...and an odd one at a small exponent: cos_pi(2^60+1) = -1 (odd integer)
+        assert_eq!(
+            ctx.cos_pi::<2>(&Repr::<2>::new((ibig!(1) << 60usize) + 1, 0), None)
+                .unwrap()
+                .value(),
+            FBig::<mode::HalfEven>::NEG_ONE
+        );
+    }
+}
+
+/// An astronomically-scaled tiny argument (`|x| < 1/4` with s ~ 10⁹) must take the
+/// k = 0 fast path — materializing `B^s` here would allocate ~125 MB — and still round
+/// to the fixed expected values below.
+// The 10⁹-scale exponent needs the 64-bit `isize` range; on 32-bit targets the underflow
+// guard fires first (its range is ~4000× smaller), so the test is 64-bit-only.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn test_sin_pi_tiny_no_materialization() {
+    let x = Repr::<2>::new(ibig!(3), -1_000_000_000);
+    // (p, result significand, exponent), base 2: sin_pi(3·2^-10⁹) = 3π·2^-10⁹ to p bits.
+    let cases: [(usize, &str, isize); 4] = [
+        (20, "308831", -1000000015),
+        (50, "331604894626333", -1000000045),
+        (100, "373353919968346627845782916933", -1000000095),
+        (500, "1928186228643065012486884528406954411556518431708797665661377796391470601605656383657557008617297043446827909709915168090543804166821250680954915200981", -1000000496),
+    ];
+    for (p, sig, exp) in cases {
+        let s = Context::<mode::HalfEven>::new(p)
+            .sin_pi::<2>(&x, None)
+            .unwrap()
+            .value();
+        assert_eq!(s.sign(), Sign::Positive);
+        let want = Repr::<2>::new(IBig::from_str_radix(sig, 10).unwrap(), exp);
+        assert_eq!(s.repr(), &want, "sin_pi(3·2^-10⁹) at p={p}");
+    }
+}
+
+/// `tan_pi` just off a pole: large positive below, large negative above (the poles
+/// themselves are `Indeterminate`).
+#[test]
+fn test_tan_pi_near_pole_signs() {
+    for &p in &[20usize, 50, 100, 500] {
+        let ctx = Context::<mode::HalfEven>::new(p);
+        let eps = FBig::<mode::HalfEven>::ONE >> 10;
+        // both operands must carry the context precision: at precision 1 the subtraction
+        // 0.5 − 2^-10 rounds back onto the exact pole
+        let half: FBig<mode::HalfEven> = FBig::ONE.with_precision(p).value() / 2u8;
+        let eps: FBig<mode::HalfEven> = eps.with_precision(p).value();
+        let below = ctx
+            .tan_pi::<2>((half.clone() - &eps).repr(), None)
+            .unwrap()
+            .value();
+        let above = ctx
+            .tan_pi::<2>((half.clone() + &eps).repr(), None)
+            .unwrap()
+            .value();
+        assert_eq!(below.sign(), Sign::Positive, "tan_pi just below 1/2 at p={p}");
+        assert_eq!(above.sign(), Sign::Negative, "tan_pi just above 1/2 at p={p}");
+    }
+}
+
+/// The ×π family is exactly the ×u family at u = 2: every value agrees.
+#[test]
+fn test_pi_family_equals_unit_family() {
+    for input in [
+        "0.1", "0.25", "0.3", "0.5", "1.2", "2.5", "-0.75", "10.1", "1e50",
+    ] {
+        let x = DBig::from_str(input).unwrap();
+        for &p in &[20usize, 50, 100, 500] {
+            let ctx = Context::<mode::HalfEven>::new(p);
+            assert_eq!(
+                ctx.sin_pi::<10>(x.repr(), None).unwrap().value(),
+                ctx.sin_unit::<10>(x.repr(), 2, None).unwrap().value(),
+                "sin_pi == sin_unit(2), x={input}"
+            );
+            assert_eq!(
+                ctx.cos_pi::<10>(x.repr(), None).unwrap().value(),
+                ctx.cos_unit::<10>(x.repr(), 2, None).unwrap().value()
+            );
+            let t_pi = ctx.tan_pi::<10>(x.repr(), None);
+            let t_u = ctx.tan_unit::<10>(x.repr(), 2, None);
+            assert!(
+                t_pi.is_err() == t_u.is_err() && t_pi.map(|v| v.value()) == t_u.map(|v| v.value())
+            );
+            let (s_pi, c_pi) = ctx.sin_cos_pi::<10>(x.repr(), None);
+            let (s_u, c_u) = ctx.sin_cos_unit::<10>(x.repr(), 2, None);
+            assert_eq!(s_pi.unwrap().value(), s_u.unwrap().value());
+            assert_eq!(c_pi.unwrap().value(), c_u.unwrap().value());
+        }
+    }
+}
+
+/// An argument that merely *rounds* onto `±1` is not the endpoint: the inverse functions have
+/// a vertical tangent there, so the true result sits `√(2δ)` away — many ulps of the result.
+///
+/// Regression: `asin_ball`'s endpoint branch keyed on `√(1−x²)` *collapsing* onto zero, and
+/// `Ball::sqrt` returned that zero with the radius dropped — so `asin(1 − 10⁻¹⁵⁵)` at 100
+/// digits returned exactly `π/2`, a result ~10⁹ ulps off, certified by the Ziv loop because
+/// the endpoint branch reports only a few ulps of radius. (The `acos`/×u rows restated here
+/// were saved by the loop's zero-candidate guard, which refuses to certify an exact zero
+/// against a nonzero radius; they are asserted for the same reason.)
+#[test]
+fn test_inverse_endpoints_compare_exactly() {
+    struct Case {
+        p: usize,
+        n: usize,
+        asin: &'static str,
+        asin_exp: isize,
+        acos: &'static str,
+        acos_exp: isize,
+        asin_u: &'static str,
+        asin_u_exp: isize,
+        acos_u: &'static str,
+        acos_u_exp: isize,
+    }
+    // `1 − 10^-n` with `n = 1.5p + 5`: beyond the initial guard (50), so the argument rounds
+    // onto exactly `1` at the first work precision for p ≥ 100 — the case that used to snap —
+    // yet `√(2·10^-n)` is far above a result ulp. Fixed expected values at each p pin the
+    // correctly rounded results.
+    let cases = [
+        Case {
+            p: 20,
+            n: 35,
+            asin: "15707963267948966148",
+            asin_exp: -19,
+            acos: "44721359549995793928",
+            acos_exp: -37,
+            asin_u: "89999999999999999744",
+            asin_u_exp: -18,
+            acos_u: "25623451563018374105",
+            acos_u_exp: -35,
+        },
+        Case {
+            p: 50,
+            n: 80,
+            asin: "15707963267948966192313216916397514420984432783313",
+            asin_exp: -49,
+            acos: "14142135623730950488016887242096980785696718753769",
+            acos_exp: -89,
+            asin_u: "89999999999999999999999999999999999999991897153155",
+            asin_u_exp: -48,
+            acos_u: "8102846845413954625996792719060665243981167349597",
+            acos_u_exp: -87,
+        },
+        Case {
+            p: 100,
+            n: 155,
+            asin: "1570796326794896619231321691639751442098584699687552910487472296153908203143100027178062413091665716",
+            asin_exp: -99,
+            acos: "447213595499957939281834733746255247088123671922305144854179449082104185127560979882882881675756455",
+            acos_exp: -176,
+            asin_u: "8999999999999999999999999999999999999999999999999999999999999999999999999999974376548436981625894837",
+            asin_u_exp: -98,
+            acos_u: "2562345156301837410516345635053691034127998085859699023414788639922514100072623219532177078172814218",
+            acos_u_exp: -175,
+        },
+        Case {
+            p: 500,
+            n: 755,
+            asin: "15707963267948966192313216916397514420985846996875529104874722961539082031431044993140174126710585339910740432566411533235469223047752911158626797040642405587251420513509692605527798223114744774651909822144054878329667230642378241168933915826356009545728242834617301743052271633241066968036301245706368622935033031577940874407604604814146270458576821839462951800056652652744102287885561184763913629863691911726304089147398268700072424245114057315174227616213911525459669183783264234292616675439389661",
+            asin_exp: -499,
+            acos: "44721359549995793928183473374625524708812367192230514485417944908210418512756097988288288167575645499390163523015475670085065354488941477271727202430669054177335563463837583316225532906452797131610715227008350675700068467848281288841728650781945051852544577525990348048813632235518178189969847427814594577969641772830853797881982633871540394973577688501795082659123663538429999548496030608682300719153366650249976303562788160011248417104870844711122126126856404681866639658679194927045424026834992284",
+            acos_exp: -877,
+            asin_u: "8999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999974376548436981625894836543649463089658720019141403009765852113600774858999273767804678229218271857823799211283028197724904",
+            asin_u_exp: -497,
+            acos_u: "25623451563018374105163456350536910341279980858596990234147886399225141000726232195321770781728142176200788716971802275095975325300251595942577119724614977948519615801567281191881136025179744500130124198545856098572603806838435957599399449144231841790425368679098475603492168863765847007492526805084993711613727315005604111130697926643892055712450361639166688734046043401308373233816705457021646176202295638243261397653764389300002172921162456232888278916185442068195320534483393948086188691026193282",
+            acos_u_exp: -875,
+        },
+    ];
+    for Case {
+        p,
+        n,
+        asin: asin_sig,
+        asin_exp,
+        acos: acos_sig,
+        acos_exp,
+        asin_u: asin_u_sig,
+        asin_u_exp,
+        acos_u: acos_u_sig,
+        acos_u_exp,
+    } in cases
+    {
+        let x = DBig::from_str(&format!("0.{}", "9".repeat(n))).unwrap();
+        let ctx = Context::<mode::HalfEven>::new(p);
+        let one = Repr::<10>::one();
+        let rep = |sig: &str, exp: isize| {
+            FBig::<mode::HalfEven, 10>::from_repr(
+                Repr::<10>::new(IBig::from_str_radix(sig, 10).unwrap(), exp),
+                Context::<mode::HalfEven>::new(0),
+            )
+            .with_precision(p)
+            .value()
+        };
+
+        let asin = ctx.asin::<10>(x.repr(), None).unwrap().value();
+        assert_eq!(asin, rep(asin_sig, asin_exp), "asin(1 - 10^-{n}) at p={p}");
+        assert_ne!(
+            asin,
+            ctx.asin::<10>(&one, None).unwrap().value(),
+            "asin(1 - 10^-{n}) is not the endpoint"
+        );
+
+        let acos = ctx.acos::<10>(x.repr(), None).unwrap().value();
+        assert_eq!(acos, rep(acos_sig, acos_exp), "acos(1 − 10^-{n}) at p={p}");
+        assert!(!acos.repr().significand().is_zero(), "acos is not an exact 0");
+
+        // the ×u inverses route through the same kernels
+        let asin_u = ctx.asin_unit::<10>(x.repr(), 360, None).unwrap().value();
+        assert_eq!(asin_u, rep(asin_u_sig, asin_u_exp), "asin_unit(1 − 10^-{n}, 360) at p={p}");
+        assert_ne!(
+            asin_u,
+            ctx.asin_unit::<10>(&one, 360, None).unwrap().value(),
+            "asin_unit(1 − 10^-{n}) is not the u/4 endpoint"
+        );
+        let acos_u = ctx.acos_unit::<10>(x.repr(), 360, None).unwrap().value();
+        assert_eq!(acos_u, rep(acos_u_sig, acos_u_exp), "acos_unit(1 − 10^-{n}, 360) at p={p}");
+        assert!(!acos_u.repr().significand().is_zero(), "acos_unit is not an exact 0");
+    }
+}
+
+/// The ×π exact-case table: quarter-integer arguments resolve exactly at every precision
+/// and rounding mode (they bypass the Ziv loop). Trimmed to representative rows per family
+/// (zeros with sign, ±1, parity, quarter-integers, poles).
+#[test]
+fn test_pi_family_exact_cases() {
+    fn check<R: ErrorBounds>(mode_ctx: &Context<R>, p: usize) {
+        let x = |v: &str| DBig::from_str(v).unwrap();
+        // sin_pi: integers -> ±0 with the sign of x; odd half-integers -> ±1
+        for (input, neg_zero, expect_one) in [
+            ("0", Some(false), None),
+            ("-1", Some(true), None),
+            ("-0.5", None, Some(false)),
+            ("2.5", None, Some(true)),
+        ] {
+            let s = mode_ctx
+                .sin_pi::<10>(x(input).repr(), None)
+                .unwrap()
+                .value();
+            match (neg_zero, expect_one) {
+                (Some(expected), _) => {
+                    assert_eq!(zero_sign(&s), expected, "sin_pi({input}) sign of zero, p={p}")
+                }
+                (_, Some(positive)) => assert_eq!(
+                    plus_minus_one(&s),
+                    IBig::from(if positive { 1 } else { -1 }),
+                    "sin_pi({input}) magnitude, p={p}"
+                ),
+                _ => panic!("test table row misconfigured"),
+            }
+        }
+
+        // cos_pi: integers -> ±1 by parity; odd half-integers -> +0
+        for (input, neg_one, is_zero) in [
+            ("0", false, false),
+            ("1", true, false),
+            ("2", false, false),
+            ("0.5", false, true),
+        ] {
+            let c = mode_ctx
+                .cos_pi::<10>(x(input).repr(), None)
+                .unwrap()
+                .value();
+            if is_zero {
+                assert!(!zero_sign(&c), "cos_pi({input}) is +0, p={p}");
+            } else {
+                assert_eq!(
+                    plus_minus_one(&c),
+                    IBig::from(if neg_one { -1 } else { 1 }),
+                    "cos_pi({input}), p={p}"
+                );
+            }
+        }
+
+        // tan_pi: integer zeros carry the sign of x; quarter-integers -> ±1; poles are indeterminate
+        for (input, neg_zero, expect_one) in [
+            ("0", Some(false), None),
+            ("-1", Some(true), None),
+            ("0.25", None, Some(true)),
+            ("-0.25", None, Some(false)),
+            ("0.75", None, Some(false)),
+            ("-0.75", None, Some(true)),
+        ] {
+            let t = mode_ctx
+                .tan_pi::<10>(x(input).repr(), None)
+                .unwrap()
+                .value();
+            match (neg_zero, expect_one) {
+                (Some(expected), _) => {
+                    assert_eq!(zero_sign(&t), expected, "tan_pi({input}), p={p}")
+                }
+                (_, Some(positive)) => assert_eq!(
+                    plus_minus_one(&t),
+                    IBig::from(if positive { 1 } else { -1 }),
+                    "tan_pi({input}), p={p}"
+                ),
+                _ => panic!("test table row misconfigured"),
+            }
+        }
+        for input in ["0.5", "2.5"] {
+            let x = x(input);
+            assert!(
+                matches!(mode_ctx.tan_pi::<10>(x.repr(), None), Err(FpError::Indeterminate)),
+                "tan_pi({input}) is an indeterminate pole, p={p}"
+            );
+        }
+
+        // sin_cos_pi agrees with the tables at half-integers
+        let x = x("-0.5");
+        let (s, c) = mode_ctx.sin_cos_pi::<10>(x.repr(), None);
+        assert_eq!(plus_minus_one(&s.unwrap().value()), ibig!(-1));
+        assert!(!zero_sign(&c.unwrap().value()));
+
+        // the string parser collapses "-0" to +0, so probe the -0 sentinel directly
+        let s = mode_ctx
+            .sin_pi::<10>(&Repr::neg_zero(), None)
+            .unwrap()
+            .value();
+        assert!(zero_sign(&s), "sin_pi(-0) is -0");
+        let t = mode_ctx
+            .tan_pi::<10>(&Repr::neg_zero(), None)
+            .unwrap()
+            .value();
+        assert!(zero_sign(&t), "tan_pi(-0) is -0");
+    }
+
+    for &p in &[20usize, 50, 100, 500] {
+        check(&Context::<mode::HalfEven>::new(p), p);
+        check(&Context::<mode::Down>::new(p), p);
+        check(&Context::<mode::Up>::new(p), p);
+    }
+}
+
+/// The ×u forward family's exact-value tables, in degrees (u = 360), u = 1 and u = 12,
+/// trimmed to representative rows per family across the required precision settings.
+#[test]
+fn test_unit_family_exact_tables() {
+    fn check<R: ErrorBounds>(mode_ctx: &Context<R>) {
+        let x = |v: &str| DBig::from_str(v).unwrap();
+        let sin_u = |v: &str, u: usize| {
+            mode_ctx
+                .sin_unit::<10>(x(v).repr(), u, None)
+                .unwrap()
+                .value()
+        };
+        let cos_u = |v: &str, u: usize| {
+            mode_ctx
+                .cos_unit::<10>(x(v).repr(), u, None)
+                .unwrap()
+                .value()
+        };
+        let tan_u = |v: &str, u: usize| {
+            mode_ctx
+                .tan_unit::<10>(x(v).repr(), u, None)
+                .unwrap()
+                .value()
+        };
+
+        // degrees: quarters and sixths
+        assert_eq!(sin_u("90", 360), dbig!(1));
+        assert_eq!(sin_u("270", 360), -dbig!(1));
+        let zero = sin_u("180", 360);
+        assert!(zero.repr().significand().is_zero() && !zero.repr().is_neg_zero());
+        assert_eq!(cos_u("90", 360), DBig::ZERO);
+        assert_eq!(cos_u("180", 360), -dbig!(1));
+        assert_eq!(sin_u("30", 360), dbig!(0.5));
+        assert_eq!(sin_u("210", 360), dbig!(-0.5));
+        assert_eq!(cos_u("60", 360), dbig!(0.5));
+        assert_eq!(cos_u("120", 360), dbig!(-0.5));
+        // degrees: tangent eighths and poles
+        assert_eq!(tan_u("45", 360), dbig!(1));
+        assert_eq!(tan_u("135", 360), -dbig!(1));
+        assert!(tan_u("180", 360).repr().is_pos_zero(), "tan_unit(180°) is +0 (sign of x)");
+        assert!(tan_u("-180", 360).repr().is_neg_zero(), "tan_unit(-180°) is -0 (sign of x)");
+        for pole in ["90", "270"] {
+            assert!(matches!(
+                mode_ctx.tan_unit::<10>(x(pole).repr(), 360, None),
+                Err(FpError::Indeterminate)
+            ));
+        }
+        // u = 1: sin_unit(x, 1) = sin(2πx)
+        assert_eq!(sin_u("0.25", 1), dbig!(1));
+        assert_eq!(sin_u("0.50", 1), DBig::ZERO);
+        // u = 12: sixth points
+        assert_eq!(sin_u("1", 12), dbig!(0.5));
+        assert_eq!(cos_u("2", 12), dbig!(0.5));
+        assert_eq!(cos_u("3", 12), DBig::ZERO);
+        // sin_cos_unit agrees with the separate evaluations
+        for deg in ["30", "45", "90", "100"] {
+            let xd = x(deg);
+            let (s, c) = mode_ctx.sin_cos_unit::<10>(xd.repr(), 360, None);
+            assert_eq!(s.unwrap().value(), sin_u(deg, 360), "sin_cos_unit sin {deg}°");
+            assert_eq!(c.unwrap().value(), cos_u(deg, 360), "sin_cos_unit cos {deg}°");
+        }
+        // u = 0 is out of domain for the forward family
+        let r1 = mode_ctx.sin_unit::<10>(x("1").repr(), 0, None);
+        let r2 = mode_ctx.cos_unit::<10>(x("1").repr(), 0, None);
+        let r3 = mode_ctx.tan_unit::<10>(x("1").repr(), 0, None);
+        let (r4s, r4c) = mode_ctx.sin_cos_unit::<10>(x("1").repr(), 0, None);
+        for (i, r) in [r1, r2, r3, r4s, r4c].into_iter().enumerate() {
+            assert!(
+                matches!(r.map(|_| ()), Err(FpError::OutOfDomain)),
+                "u = 0 is out of domain (slot {i})"
+            );
+        }
+    }
+
+    for &p in &[20usize, 50, 100, 500] {
+        check(&Context::<mode::HalfEven>::new(p));
+        check(&Context::<mode::Down>::new(p));
+        check(&Context::<mode::Up>::new(p));
+    }
+}
+
+/// The inverse ×u family: exact rows (in degrees), the u = 0 limits, domain errors, and the
+/// roundtrip identity on the degrees scale.
+#[test]
+fn test_inverse_unit_family() {
+    fn check<R: ErrorBounds>(mode_ctx: &Context<R>) {
+        let x = |v: &str| DBig::from_str(v).unwrap();
+        let u = 360usize;
+
+        // exact rows
+        assert_eq!(
+            mode_ctx
+                .asin_unit::<10>(x("1").repr(), u, None)
+                .unwrap()
+                .value(),
+            dbig!(90)
+        );
+        assert_eq!(
+            mode_ctx
+                .asin_unit::<10>(x("-1").repr(), u, None)
+                .unwrap()
+                .value(),
+            dbig!(-90)
+        );
+        assert_eq!(
+            mode_ctx
+                .asin_unit::<10>(x("0.5").repr(), u, None)
+                .unwrap()
+                .value(),
+            dbig!(30)
+        );
+        assert_eq!(
+            mode_ctx
+                .acos_unit::<10>(x("1").repr(), u, None)
+                .unwrap()
+                .value(),
+            DBig::ZERO
+        );
+        assert_eq!(
+            mode_ctx
+                .acos_unit::<10>(x("0").repr(), u, None)
+                .unwrap()
+                .value(),
+            dbig!(90)
+        );
+        assert_eq!(
+            mode_ctx
+                .acos_unit::<10>(x("-0.5").repr(), u, None)
+                .unwrap()
+                .value(),
+            dbig!(120)
+        );
+        assert_eq!(
+            mode_ctx
+                .atan_unit::<10>(x("1.0").repr(), u, None)
+                .unwrap()
+                .value(),
+            dbig!(45)
+        );
+        assert_eq!(
+            mode_ctx
+                .atan_unit::<10>(&Repr::infinity(), u, None)
+                .unwrap()
+                .value(),
+            dbig!(90)
+        );
+
+        // atan2_unit's C99 table, in u-fractions
+        let quarter = |a: &str, b: &str| {
+            mode_ctx
+                .atan2_unit::<10>(x(a).repr(), x(b).repr(), u, None)
+                .unwrap()
+                .value()
+        };
+        assert_eq!(quarter("1.0", "1.0"), dbig!(45));
+        assert_eq!(quarter("1.0", "-1.0"), dbig!(135));
+        assert_eq!(quarter("-1.0", "1.0"), dbig!(-45));
+        assert_eq!(quarter("-1.0", "-1.0"), dbig!(-135));
+        assert_eq!(quarter("0", "1"), DBig::ZERO);
+        assert_eq!(quarter("1", "0"), dbig!(90));
+        assert_eq!(quarter("0", "-1"), dbig!(180));
+        assert_eq!(
+            mode_ctx
+                .atan2_unit::<10>(&Repr::infinity(), &Repr::infinity(), u, None)
+                .unwrap()
+                .value(),
+            dbig!(45)
+        );
+        assert_eq!(
+            mode_ctx
+                .atan2_unit::<10>(&Repr::infinity(), &Repr::neg_infinity(), u, None)
+                .unwrap()
+                .value(),
+            dbig!(135)
+        );
+        // the rest of the table: the negative axes and the non-diagonal infinity rows.
+        // Infinities have no string spelling, so `row` takes the reprs directly.
+        let (inf, neg_inf) = (Repr::<10>::infinity(), Repr::<10>::neg_infinity());
+        let row =
+            |a: &Repr<10>, b: &Repr<10>| mode_ctx.atan2_unit::<10>(a, b, u, None).unwrap().value();
+        assert_eq!(quarter("-1", "0"), dbig!(-90));
+        assert_eq!(quarter("-0", "-1"), dbig!(-180));
+        assert_eq!(row(&neg_inf, &inf), dbig!(-45));
+        assert_eq!(row(&neg_inf, &neg_inf), dbig!(-135));
+        assert_eq!(row(&inf, x("1").repr()), dbig!(90));
+        assert_eq!(row(&neg_inf, x("1").repr()), dbig!(-90));
+        assert_eq!(row(x("1").repr(), &neg_inf), dbig!(180));
+        assert_eq!(row(x("-1").repr(), &neg_inf), dbig!(-180));
+        // the signed-zero rows carry the sign of y; `+0 == −0` compares equal, so they
+        // are asserted by sign
+        assert!(quarter("-0", "1").repr().is_neg_zero(), "atan2_unit(−0, +x) is −0");
+        assert!(row(x("1").repr(), &inf).repr().is_pos_zero(), "atan2_unit(+y, +inf) is +0");
+        assert!(row(x("-1").repr(), &inf).repr().is_neg_zero(), "atan2_unit(−y, +inf) is −0");
+        assert!(matches!(
+            mode_ctx.atan2_unit::<10>(x("0").repr(), x("0").repr(), u, None),
+            Err(FpError::OutOfDomain)
+        ));
+
+        // u = 0: the signed-zero limits
+        assert!(mode_ctx
+            .asin_unit::<10>(x("0.5").repr(), 0, None)
+            .unwrap()
+            .value()
+            .repr()
+            .significand()
+            .is_zero());
+        assert!(mode_ctx
+            .acos_unit::<10>(x("0.5").repr(), 0, None)
+            .unwrap()
+            .value()
+            .repr()
+            .is_pos_zero());
+
+        // domain errors
+        assert!(matches!(
+            mode_ctx.asin_unit::<10>(x("1.5").repr(), u, None),
+            Err(FpError::OutOfDomain)
+        ));
+        assert!(matches!(
+            mode_ctx.acos_unit::<10>(x("-1.5").repr(), u, None),
+            Err(FpError::OutOfDomain)
+        ));
+        // ... and the domain error outranks the u = 0 limit (the limit of a function
+        // that is undefined at this x for every u > 0 is not +0)
+        assert!(matches!(
+            mode_ctx.asin_unit::<10>(x("1.5").repr(), 0, None),
+            Err(FpError::OutOfDomain)
+        ));
+        assert!(matches!(
+            mode_ctx.acos_unit::<10>(x("-1.5").repr(), 0, None),
+            Err(FpError::OutOfDomain)
+        ));
+    }
+
+    for &p in &[20usize, 50, 100, 500] {
+        check(&Context::<mode::HalfEven>::new(p));
+        check(&Context::<mode::Down>::new(p));
+    }
+
+    // roundtrip: asin_unit(sin_unit(x)) ≈ x on the degrees scale, for x in the principal
+    // range [−90°, 90°] (beyond it asin folds into the range)
+    type HF = FBig<mode::HalfEven, 10>;
+    let ctx = Context::<mode::HalfEven>::new(50);
+    let tol = HF::from_parts(ibig!(1), -40);
+    for deg in ["10", "30", "45", "89.9", "90", "-42.7"] {
+        let x = HF::from_str(deg).unwrap().with_precision(50).value();
+        let s = ctx.sin_unit::<10>(x.repr(), 360, None).unwrap().value();
+        let back = ctx.asin_unit::<10>(s.repr(), 360, None).unwrap().value();
+        assert!(
+            (x.clone() - back).abs_cmp(&tol).is_le(),
+            "asin_unit(sin_unit({deg}°)) roundtrip"
+        );
+    }
 }

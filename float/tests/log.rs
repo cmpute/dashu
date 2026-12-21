@@ -1,8 +1,10 @@
-use dashu_base::{Approximation::*, EstimatedLog2};
-use dashu_float::{round::Rounding::*, DBig, FBig};
-use dashu_int::Word;
+use dashu_base::{Approximation::*, EstimatedLog2, Sign};
+use dashu_float::round::mode;
+use dashu_float::round::Rounding::*;
+use dashu_float::{Context, DBig, FBig, FpError, Repr};
+use dashu_int::{IBig, Word};
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 #[rustfmt::skip::macros(fbig)]
@@ -261,7 +263,7 @@ fn test_log2_fbig() {
 // true logarithm (971397245e16777285 got 55732964 for a log2 of 55732964.25).
 #[test]
 fn test_log2_bounds_large_exponent() {
-    use dashu_int::{IBig, UBig};
+    use dashu_int::IBig;
 
     // the reported case: floor(log2(971397245 * 10^16777285)) = 55732964 (the fraction is
     // about 0.2529), and its neighbor, whose floor is 55732960 (fraction about 0.9310)
@@ -277,8 +279,8 @@ fn test_log2_bounds_large_exponent() {
     }
     // a moderately large exponent, against the exact bit length of the integer
     for exp in [99_999usize, 100_000, 1_000_000] {
-        let floor_log2 = (UBig::from(971397245u32) * UBig::from(10u8).pow(exp)).bit_len() - 1;
-        let (lb, ub) = DBig::from_parts(IBig::from(971397245), exp as isize).log2_bounds();
+        let floor_log2 = (ubig!(971397245) * ubig!(10).pow(exp)).bit_len() - 1;
+        let (lb, ub) = DBig::from_parts(ibig!(971397245), exp as isize).log2_bounds();
         assert!((lb as f64) < (floor_log2 + 1) as f64, "exponent {exp}: lower {lb}");
         assert!((ub as f64) > floor_log2 as f64, "exponent {exp}: upper {ub}");
     }
@@ -343,5 +345,513 @@ fn test_log2_of_infinity() {
     for zero in [FBin::ZERO, -FBin::ZERO] {
         assert_eq!(zero.log2_bounds(), (f32::NEG_INFINITY, f32::NEG_INFINITY));
         assert_eq!(zero.log2_est(), f32::NEG_INFINITY);
+    }
+}
+
+// ---- regression tests moved from float/src/log.rs ----
+
+#[test]
+fn test_log10_domain() {
+    let ctx = Context::<mode::HalfEven>::new(53);
+    // log10(±0) = -inf (a value, not an error)
+    let r = ctx.log10::<2>(&Repr::<2>::zero(), None).unwrap().value();
+    assert!(r.repr().is_infinite());
+    assert_eq!(r.repr().sign(), Sign::Negative);
+    // log10(negative) is out of domain
+    assert!(matches!(
+        ctx.log10::<2>(&fbig!(-1).into_repr(), None),
+        Err(FpError::OutOfDomain)
+    ));
+    // an infinite input is rejected
+    assert!(matches!(ctx.log10::<2>(&Repr::infinity(), None), Err(FpError::InfiniteInput)));
+}
+
+#[test]
+fn test_log10_exact_power_of_ten() {
+    // log10(10^k) = k exactly under every rounding mode. Regression for the directed-rounding
+    // defect the power-of-ten shortcut exists for: rounding ln(x) and ln(10) each toward the
+    // mode and dividing once does not bound the quotient, so previously log10(10^-159) under
+    // `Up` returned -159 + 1 ulp.
+    let p = 53;
+    for k in [0isize, 1, -1, 5, -159, 1000, -1000] {
+        let x = Repr::<10>::new(ibig!(1), k); // 10^k (base 10: significand 1)
+        let r_down = Context::<mode::Down>::new(p)
+            .log10::<10>(&x, None)
+            .unwrap()
+            .value();
+        let r_up = Context::<mode::Up>::new(p)
+            .log10::<10>(&x, None)
+            .unwrap()
+            .value();
+        let r_zero = Context::<mode::Zero>::new(p)
+            .log10::<10>(&x, None)
+            .unwrap()
+            .value();
+        let r_he = Context::<mode::HalfEven>::new(p)
+            .log10::<10>(&x, None)
+            .unwrap()
+            .value();
+        assert_eq!(r_down.repr(), r_he.repr(), "Down != HalfEven for log10(10^{k})");
+        assert_eq!(r_up.repr(), r_he.repr(), "Up != HalfEven for log10(10^{k})");
+        assert_eq!(r_zero.repr(), r_he.repr(), "Zero != HalfEven for log10(10^{k})");
+        assert_eq!(r_he.to_int().value(), IBig::from(k), "value for log10(10^{k})");
+    }
+}
+
+#[test]
+fn test_log10_exact_power_of_ten_binary_base() {
+    // In base 2, 10^k is a float only via a 5^k-significand (e.g. 100 = 25·2^2); the
+    // valuation-based shortcut must still detect the exact log10.
+    let p = 53;
+    for (sig, e, want) in [(25i32, 2isize, 2i64), (5, 1, 1), (125, 3, 3), (50, 1, 2)] {
+        // 50·2^1 = 100 = 10^2 too (a non-normalized significand)
+        let x = Repr::<2>::new(IBig::from(sig), e);
+        let r_down = Context::<mode::Down>::new(p)
+            .log10::<2>(&x, None)
+            .unwrap()
+            .value();
+        let r_up = Context::<mode::Up>::new(p)
+            .log10::<2>(&x, None)
+            .unwrap()
+            .value();
+        let r_zero = Context::<mode::Zero>::new(p)
+            .log10::<2>(&x, None)
+            .unwrap()
+            .value();
+        let r_he = Context::<mode::HalfEven>::new(p)
+            .log10::<2>(&x, None)
+            .unwrap()
+            .value();
+        assert_eq!(r_down.to_int().value(), IBig::from(want), "log10({sig}·2^{e}) Down");
+        assert_eq!(r_up.to_int().value(), IBig::from(want), "log10({sig}·2^{e}) Up");
+        assert_eq!(r_zero.to_int().value(), IBig::from(want), "log10({sig}·2^{e}) Zero");
+        assert_eq!(r_he.to_int().value(), IBig::from(want), "log10({sig}·2^{e}) HalfEven");
+    }
+}
+
+#[test]
+fn test_log10_fbig_convenience() {
+    // FBig::log10 convenience layer: exact powers of ten in both bases.
+    let x = FBig::<mode::HalfEven, 10>::from_repr(dbig!(1000).into_repr(), Context::new(50));
+    assert_eq!(x.log10(), FBig::<mode::HalfEven, 10>::from(3u8));
+    // base-2 float 100 = 25·2^2
+    let x = FBig::<mode::HalfEven, 2>::from_repr(Repr::new(ibig!(25), 2), Context::new(50));
+    assert_eq!(x.log10(), FBig::<mode::HalfEven, 2>::from(2u8));
+}
+
+#[test]
+fn test_ln_zero_is_neg_infinity() {
+    let ctx = Context::<mode::HalfEven>::new(53);
+    let r = ctx.ln::<2>(&Repr::<2>::zero(), None).unwrap().value();
+    assert!(r.repr().is_infinite());
+    assert_eq!(r.repr().sign(), Sign::Negative);
+}
+
+#[test]
+fn test_log2_domain() {
+    let ctx = Context::<mode::HalfEven>::new(53);
+    // log2(±0) = -inf (a value, not an error)
+    let r = ctx.log2::<2>(&Repr::<2>::zero(), None).unwrap().value();
+    assert!(r.repr().is_infinite());
+    assert_eq!(r.repr().sign(), Sign::Negative);
+    // log2(negative) is out of domain
+    assert!(matches!(ctx.log2::<2>(&fbig!(-1).into_repr(), None), Err(FpError::OutOfDomain)));
+    // an infinite input is rejected
+    assert!(matches!(ctx.log2::<2>(&Repr::infinity(), None), Err(FpError::InfiniteInput)));
+}
+
+#[test]
+fn test_log2_exact_power_of_two() {
+    // log2(2^k) = k exactly under every rounding mode. Regression for the directed-rounding
+    // defect: rounding ln(x) and ln(2) each toward the mode and dividing once does not bound
+    // the quotient, so previously log2(2^-159) under `Up` returned -159 + 1 ulp.
+    let p = 53;
+    for k in [0isize, 1, -1, 5, 159, -159, 1000, -1000] {
+        let x = Repr::<2>::new(ibig!(1), k); // 2^k
+        let r_down = Context::<mode::Down>::new(p)
+            .log2::<2>(&x, None)
+            .unwrap()
+            .value();
+        let r_up = Context::<mode::Up>::new(p)
+            .log2::<2>(&x, None)
+            .unwrap()
+            .value();
+        let r_zero = Context::<mode::Zero>::new(p)
+            .log2::<2>(&x, None)
+            .unwrap()
+            .value();
+        let r_he = Context::<mode::HalfEven>::new(p)
+            .log2::<2>(&x, None)
+            .unwrap()
+            .value();
+        // Every directed mode produces the identical value — no mode-dependent ulp.
+        assert_eq!(r_down.repr(), r_he.repr(), "Down != HalfEven for log2(2^{k})");
+        assert_eq!(r_up.repr(), r_he.repr(), "Up != HalfEven for log2(2^{k})");
+        assert_eq!(r_zero.repr(), r_he.repr(), "Zero != HalfEven for log2(2^{k})");
+        // And that value is exactly k.
+        assert_eq!(r_he.to_int().value(), IBig::from(k), "value for log2(2^{k})");
+    }
+}
+
+#[test]
+fn test_log2_exact_power_of_two_decimal_base() {
+    // In a non-power-of-two base the shortcut still fires when the exponent is zero: a
+    // significand that is itself a power of two makes x = 2^m exactly.
+    let p = 53;
+    for (sig, want) in [(8i32, 3isize), (1024, 10), (2, 1), (32, 5)] {
+        let x = Repr::<10>::new(IBig::from(sig), 0);
+        let r_down = Context::<mode::Down>::new(p)
+            .log2::<10>(&x, None)
+            .unwrap()
+            .value();
+        let r_up = Context::<mode::Up>::new(p)
+            .log2::<10>(&x, None)
+            .unwrap()
+            .value();
+        let r_he = Context::<mode::HalfEven>::new(p)
+            .log2::<10>(&x, None)
+            .unwrap()
+            .value();
+        assert_eq!(r_down.repr(), r_he.repr(), "Down != HalfEven for log2({sig}) base 10");
+        assert_eq!(r_up.repr(), r_he.repr(), "Up != HalfEven for log2({sig}) base 10");
+        assert_eq!(r_he.to_int().value(), IBig::from(want), "value for log2({sig}) base 10");
+    }
+}
+
+/// Regression (issue #103): `ln` of a huge-exponent argument must reduce as
+/// `ln(m) + k·ln(B)` — the reduction may never materialize a power of the exponent *gap*
+/// (`ln(1e1000000000)` previously ballooned to gigabytes of integer and never returned).
+#[test]
+fn ln_huge_exponent_arguments() {
+    let ctx = Context::<mode::HalfEven>::new(34);
+    // ln(10^1000000000) = 10^9·ln(10), correctly rounded to 34 digits
+    let x = Repr::<10>::new(IBig::ONE, 1_000_000_000);
+    let r = ctx.ln::<10>(&x, None).unwrap().value();
+    assert_eq!(r.to_string(), "2302585092.994045684017991454684364");
+    // ln(10^-1000000000) = −ln(10^1000000000) — the s<0 path (double work precision)
+    let x = Repr::<10>::new(IBig::ONE, -1_000_000_000);
+    let r = ctx.ln::<10>(&x, None).unwrap().value();
+    assert_eq!(r.to_string(), "-2302585092.994045684017991454684364");
+    // a mid-size exponent on the same path (the previously-working regime)
+    let x = Repr::<10>::new(IBig::ONE, 1_000_000);
+    let r = ctx.ln::<10>(&x, None).unwrap().value();
+    assert_eq!(r.to_string(), "2302585.092994045684017991454684364");
+}
+
+// ln(1), log2(1), log10(1) and ln_1p(±0) are exact; like every result they carry the
+// context's precision (they used to be the precision-0 `FBig::ZERO`, so `ln(1).sin()`
+// panicked for want of a precision).
+#[test]
+fn test_exact_zero_keeps_precision() {
+    let ctx = Context::<mode::HalfEven>::new(53);
+    let one = Repr::<2>::new(ibig!(1), 0);
+    let results = [
+        ctx.ln::<2>(&one, None).unwrap(),                      // ln(1) = +0
+        ctx.log2::<2>(&one, None).unwrap(),                    // log2(1) = +0
+        ctx.log10::<2>(&one, None).unwrap(),                   // log10(1) = +0
+        ctx.ln_1p::<2>(&Repr::<2>::zero(), None).unwrap(),     // ln_1p(+0) = +0
+        ctx.ln_1p::<2>(&Repr::<2>::neg_zero(), None).unwrap(), // ln_1p(-0) = -0
+    ];
+    let names = ["ln(1)", "log2(1)", "log10(1)", "ln_1p(+0)", "ln_1p(-0)"];
+    for (name, result) in names.iter().zip(results) {
+        assert!(matches!(result, Exact(_)), "{name} should be exact");
+        let result = result.value();
+        assert!(result.repr().significand().is_zero(), "{name}");
+        assert_eq!(result.precision(), 53, "{name} lost the context precision");
+    }
+    let pos = ctx.ln_1p::<2>(&Repr::<2>::zero(), None).unwrap().value();
+    let neg = ctx
+        .ln_1p::<2>(&Repr::<2>::neg_zero(), None)
+        .unwrap()
+        .value();
+    assert!(pos.repr().is_pos_zero() && neg.repr().is_neg_zero());
+
+    // an unlimited precision is kept
+    let unlimited = Context::<mode::HalfEven>::new(0);
+    assert_eq!(unlimited.ln::<2>(&one, None).unwrap().value().precision(), 0);
+}
+
+// Fixed directed anchors (formerly an oracle sweep) for `log2` just below a power of two:
+// `log2(f64::MAX)` at precision p under Down and Up, as `(p, down_sig, down_exp, up_sig, up_exp)`.
+#[test]
+fn test_log2_just_below_power_of_two_directed() {
+    let x = FBig::<mode::HalfEven, 2>::try_from(f64::MAX).unwrap();
+    let cases: [(usize, &str, isize, &str, isize); 4] = [
+        (24, "16777215", -14, "8388608", -13),
+        (40, "1099511627775", -30, "549755813888", -29),
+        (53, "9007199254740991", -43, "4503599627370496", -42),
+        (64, "18446744073709551613", -54, "18446744073709551614", -54),
+    ];
+    for (p, down_sig, down_exp, up_sig, up_exp) in cases {
+        let want_down = Repr::<2>::new(IBig::from_str_radix(down_sig, 10).unwrap(), down_exp);
+        let want_up = Repr::<2>::new(IBig::from_str_radix(up_sig, 10).unwrap(), up_exp);
+        let got_down = Context::<mode::Down>::new(p)
+            .log2::<2>(x.repr(), None)
+            .unwrap()
+            .value();
+        let got_up = Context::<mode::Up>::new(p)
+            .log2::<2>(x.repr(), None)
+            .unwrap()
+            .value();
+        assert_eq!(got_down.repr(), &want_down, "p={p} Down");
+        assert_eq!(got_up.repr(), &want_up, "p={p} Up");
+        assert!(got_up.repr() >= got_down.repr(), "p={p} Up < Down");
+    }
+}
+
+// Fixed directed anchors for `log2` in the unit binade: x = 1 ± 2^-(p-2) at each required
+// precision, under Down and Up. These exercise the `s = -1` cancellation near 1 that the
+// former `log2_ball_matches_oracle` sweep covered.
+#[test]
+fn test_log2_directed_near_one_fixed_anchor() {
+    // (p, plus (1 + 2^-(p-2)) vs minus, Down (sig, exp), Up (sig, exp)), base 2.
+    let cases: [(usize, bool, &str, isize, &str, isize); 8] = [
+        (20, true, "378193", -36, "756387", -37),
+        (20, false, "-378195", -36, "-756389", -37),
+        (
+            50,
+            true,
+            "406082553034799",
+            -96,
+            "812165106069599",
+            -97,
+        ),
+        (
+            50,
+            false,
+            "-406082553034801",
+            -96,
+            "-812165106069601",
+            -97,
+        ),
+        (
+            100,
+            true,
+            "914416617264592211221101407493",
+            -197,
+            "457208308632296105610550703747",
+            -196,
+        ),
+        (
+            100,
+            false,
+            "-914416617264592211221101407497",
+            -197,
+            "-114302077158074026402637675937",
+            -194,
+        ),
+        (
+            500,
+            true,
+            "1180626099226068294854920739864041482104196632025133124524308286039519453336907085519424726867312121494861743422360772914351816163060286413921551294201",
+            -996,
+            "2361252198452136589709841479728082964208393264050266249048616572079038906673814171038849453734624242989723486844721545828703632326120572827843102588403",
+            -997,
+        ),
+        (
+            500,
+            false,
+            "-1180626099226068294854920739864041482104196632025133124524308286039519453336907085519424726867312121494861743422360772914351816163060286413921551294203",
+            -996,
+            "-2361252198452136589709841479728082964208393264050266249048616572079038906673814171038849453734624242989723486844721545828703632326120572827843102588405",
+            -997,
+        ),
+    ];
+    for (p, plus, down_sig, down_exp, up_sig, up_exp) in cases {
+        let k = p - 2;
+        let sig = IBig::ONE << k;
+        let x = if plus {
+            Repr::<2>::new(sig + IBig::ONE, -(k as isize))
+        } else {
+            Repr::<2>::new(sig - IBig::ONE, -(k as isize))
+        };
+        let down = Context::<mode::Down>::new(p)
+            .log2::<2>(&x, None)
+            .unwrap()
+            .value();
+        let up = Context::<mode::Up>::new(p)
+            .log2::<2>(&x, None)
+            .unwrap()
+            .value();
+        let want_down = Repr::<2>::new(IBig::from_str_radix(down_sig, 10).unwrap(), down_exp);
+        let want_up = Repr::<2>::new(IBig::from_str_radix(up_sig, 10).unwrap(), up_exp);
+        assert_eq!(down.repr(), &want_down, "log2 near 1 Down p={p} plus={plus}");
+        assert_eq!(up.repr(), &want_up, "log2 near 1 Up p={p} plus={plus}");
+        assert!(up.repr() >= down.repr(), "Up < Down p={p}");
+    }
+}
+
+// Fixed directed anchors for `ln` in the unit binade (formerly `ln_directed_near_one`):
+// x = 3/2 and x = 1 + 2^-23 at p = 24, under Down and Up.
+#[test]
+fn test_ln_directed_near_one_fixed_anchor() {
+    let cases: [(Repr<2>, &str, isize, &str, isize); 2] = [
+        (Repr::<2>::new(ibig!(3), -1), "13605151", -25, "13605152", -25),
+        (
+            Repr::<2>::new(IBig::from((1u64 << 23) + 1), -23),
+            "16777215",
+            -47,
+            "8388608",
+            -46,
+        ),
+    ];
+    for (x, down_sig, down_exp, up_sig, up_exp) in cases {
+        let want_down = Repr::<2>::new(IBig::from_str_radix(down_sig, 10).unwrap(), down_exp);
+        let want_up = Repr::<2>::new(IBig::from_str_radix(up_sig, 10).unwrap(), up_exp);
+        let got_down = Context::<mode::Down>::new(24)
+            .ln::<2>(&x, None)
+            .unwrap()
+            .value();
+        let got_up = Context::<mode::Up>::new(24)
+            .ln::<2>(&x, None)
+            .unwrap()
+            .value();
+        assert_eq!(got_down.repr(), &want_down, "ln({x:?}) Down");
+        assert_eq!(got_up.repr(), &want_up, "ln({x:?}) Up");
+        assert!(got_up.repr() >= got_down.repr(), "Up < Down");
+    }
+}
+
+// Fixed directed rows for huge-exponent `ln` (formerly an oracle sweep): ln(10^-10^9) at
+// precision 34 in base 10.
+#[test]
+fn test_ln_huge_exponent_directed_fixed_anchor() {
+    let x = Repr::<10>::new(IBig::ONE, -1_000_000_000);
+    let want_even = Repr::<10>::new(
+        IBig::from_str_radix("-2302585092994045684017991454684364", 10).unwrap(),
+        -24,
+    );
+    let want_down = Repr::<10>::new(
+        IBig::from_str_radix("-2302585092994045684017991454684365", 10).unwrap(),
+        -24,
+    );
+    let want_up = Repr::<10>::new(
+        IBig::from_str_radix("-2302585092994045684017991454684364", 10).unwrap(),
+        -24,
+    );
+    let ctx = Context::<mode::HalfEven>::new(34);
+    assert_eq!(ctx.ln::<10>(&x, None).unwrap().value().repr(), &want_even);
+    let down = Context::<mode::Down>::new(34)
+        .ln::<10>(&x, None)
+        .unwrap()
+        .value();
+    let up = Context::<mode::Up>::new(34)
+        .ln::<10>(&x, None)
+        .unwrap()
+        .value();
+    assert_eq!(down.repr(), &want_down);
+    assert_eq!(up.repr(), &want_up);
+    assert!(up.repr() >= down.repr());
+}
+
+// Base-2 huge-exponent `ln` at the four required precision settings, under every rounding
+// mode: `ln(2^k) = k·ln 2`, and for a power-of-two `k` scaling by `k` is an exact binary
+// exponent shift, so the rounded result must equal the scaled `ln(2)` exactly. Negation
+// swaps the directed modes for the negative exponent (`-2^20 ln 2`), hence the second mode
+// argument.
+#[test]
+fn test_ln_huge_exponent_base2_scaling_identity() {
+    let two = Repr::<2>::new(ibig!(2), 0);
+    for p in [20usize, 50, 100, 500] {
+        macro_rules! check {
+            ($mode:ty, $neg_mode:ty) => {{
+                let ctx = Context::<$mode>::new(p);
+                let ln2 = ctx.ln::<2>(&two, None).unwrap().value();
+                let (sig, exp) = (ln2.repr().significand().clone(), ln2.repr().exponent());
+                // ln(2^(2^30)) = 2^30 · ln 2
+                let x = Repr::<2>::new(IBig::ONE, 1isize << 30);
+                let got = ctx.ln::<2>(&x, None).unwrap().value();
+                let want = Repr::<2>::new(sig, exp + 30);
+                assert_eq!(got.repr(), &want, "{} ln(2^(2^30)) p={p}", stringify!($mode));
+                // ln(2^(-2^20)) = -2^20 · ln 2
+                let neg_ctx = Context::<$neg_mode>::new(p);
+                let ln2_neg = neg_ctx.ln::<2>(&two, None).unwrap().value();
+                let x = Repr::<2>::new(IBig::ONE, -(1isize << 20));
+                let got = ctx.ln::<2>(&x, None).unwrap().value();
+                let want = Repr::<2>::new(
+                    -ln2_neg.repr().significand().clone(),
+                    ln2_neg.repr().exponent() + 20,
+                );
+                assert_eq!(got.repr(), &want, "{} ln(2^(-2^20)) p={p}", stringify!($mode));
+            }};
+        }
+        check!(mode::HalfEven, mode::HalfEven);
+        check!(mode::Down, mode::Up);
+        check!(mode::Up, mode::Down);
+        check!(mode::Zero, mode::Zero);
+    }
+}
+
+// Fixed log10 anchors at the four required precision settings: log10(2) in base 10,
+// rounded to nearest-even from the independent high-precision value.
+#[test]
+fn test_log10_fixed_anchor() {
+    let cases: [(usize, &str, isize); 4] = [
+        (20, "30102999566398119521", -20),
+        (
+            50,
+            "30102999566398119521373889472449302676818988146211",
+            -50,
+        ),
+        (
+            100,
+            "3010299956639811952137388947244930267681898814621085413104274611271081892744245094869272521181861720",
+            -100,
+        ),
+        (
+            500,
+            "30102999566398119521373889472449302676818988146210854131042746112710818927442450948692725211818617204068447719143099537909476788113352350599969233370469557506450296425419340266181973431160294350118390289817858261715443953186192904635388469952023931084961246254040026331259462147884584731828267268398232619654279350763131754835092713896494691778576891805079000759954808781545971458503196487762612249229082911819095149899717161986047767650006782051791255732862866834200040292050983708457222489549429756",
+            -500,
+        ),
+    ];
+    for (p, sig, exp) in cases {
+        let got = Context::<mode::HalfEven>::new(p)
+            .log10::<10>(&Repr::<10>::new(ibig!(2), 0), None)
+            .unwrap()
+            .value();
+        let want = Repr::<10>::new(IBig::from_str_radix(sig, 10).unwrap(), exp);
+        assert_eq!(got.repr(), &want, "log10(2) at p={p}");
+    }
+}
+
+/// `ln_1p` compares its `−1` boundary *exactly*: `−1 + 10⁻ⁿ` is the finite `ln(10⁻ⁿ) = −n·ln(10)`,
+/// not `−∞`. Fixed expected values replace the former p+60 oracle; the exact pole is still `−∞`.
+#[test]
+fn test_ln_1p_endpoint_compare_exactly() {
+    let cases: [(usize, usize, &str, isize); 4] = [
+        (20, 35, "-80590478254791598941", -18),
+        (
+            50,
+            80,
+            "-18420680743952365472143931637474913660808811909030",
+            -47,
+        ),
+        (
+            100,
+            155,
+            "-3569006894140770810227886754760764521781707307374598112851658246499737544999896344365795667888877362",
+            -97,
+        ),
+        (
+            500,
+            755,
+            "-17384517452105044914335835482866949767388316239147235969051625652305173203064011225781778898426467152481856769519261177182241917261375191012830469636695801755595949422857937840370689205938060648889370965082688601881347788533414978272121560144936404689431752036721456920619454077792405671126503221676893517942019742784503429548545917603646128252408191186677521105322636636955314631995501015030678036863866028339240209514527112143645693076986433432606288758004064538576347988921777222192595245207653000",
+            -496,
+        ),
+    ];
+    for (p, n, sig, exp) in cases {
+        // −1 + 10^-n = −(10^n − 1)·10^-n
+        let x = Repr::<10>::new(-(ibig!(10).pow(n) - ibig!(1)), -(n as isize));
+        let ctx = Context::<mode::HalfEven>::new(p);
+        let v = ctx.ln_1p::<10>(&x, None).unwrap().value();
+        assert!(v.repr().is_finite(), "ln_1p(-1 + 10^-{n}) at p={p} is finite, not -inf");
+        let want = Repr::<10>::new(IBig::from_str_radix(sig, 10).unwrap(), exp);
+        assert_eq!(v.repr(), &want, "ln_1p(-1 + 10^-{n}) at p={p}");
+        // exactly −1 is still the pole
+        let at_pole = ctx
+            .ln_1p::<10>(&Repr::<10>::neg_one(), None)
+            .unwrap()
+            .value();
+        assert!(at_pole.repr().is_infinite() && at_pole.repr().sign() == Sign::Negative);
     }
 }

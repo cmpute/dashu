@@ -6,6 +6,13 @@
 - `UBig::bit_len()` / `IBig::bit_len()` as inherent `const` methods (the `BitTest` trait
   counterpart can not be `const`). `dashu-float` uses the bit length for the const digit-count
   check of `FBig::from_repr_const`.
+- Implement `PartialEuclid::partial_euclid` for `UBig` and `IBig` (owned and borrowed
+  operands, plus the mixed unsigned/signed combinations): the Euclidean algorithm with an
+  early stop, returning the adjacent remainder pair `(prev, curr)` at the first position of
+  the standard sequence where `curr <= bound`. `IBig` runs the sequence on the absolute
+  values and returns unsigned remainders. The multi-word kernel reuses the Lehmer machinery of
+  the gcd kernels; the composed guesses carry a certified bound margin so that the returned
+  pair is the exact first crossing pair (required by Cornacchia's method).
 - `ConstDivisor::sqrt_plan()` and `MontgomeryRepr::sqrt_plan()`: a `SqrtPlan` holding the part
   of the modular square root that depends on the modulus only, for many roots under one
   modulus. Its `sqrt` answers exactly as `Reduced::sqrt` and `Montgomery::sqrt` do (the smaller
@@ -21,6 +28,25 @@
   56.7 ms → 19.0 ms. ([#151])
 
 [#151]: https://github.com/cmpute/dashu/issues/151
+
+### Change
+- Reorganize the test suite by validation layer: public-API cases moved from inline
+  `src` test modules to integration files (`convert`, `remove`, `sqrt`, `num_integer`,
+  `modular_symbols`, `div_exact`, `const_div`, `mul`, `reducer`, `rkyv`, and the new split
+  property files including `div_exact_prop.rs`),
+  private kernel/selection tests stay inline with fixed boundary vectors instead of random
+  loops, and the hidden `tuning` harness now hosts the crossover/timing tools (`tuning_bench`
+  module with `entries()`/`validate()`/`run()`, the `tuning` bench caller, and the
+  `tuning_bench` contract test) behind the existing `tuning` feature. The
+  `probe_chunked_3_schoolbook` self-check of the probe-only three/four-prime executors now
+  also runs through that harness rather than the regular test suite (it is a tuning-tool
+  self-check, not a production correctness gate). Criterion benches keep only stable public
+  micro-shapes, and the several-GiB multiplication campaign moved to
+  `fuzz/tests/integer_stress.rs`. Fixed literal constants in `tests/` use the
+  `ubig!`/`ibig!` helper macros where expressible, and the large private FMA-NTT/SS
+  kernel test trees were split into submodules under the inline size cap, retaining
+  fixed boundary/layout/routing coverage, fixed oracle vectors, and the residue/high-window
+  boundary scans (no random loops; duplicate fixed-vector tests removed).
 
 ## 0.6.4
 

@@ -28,6 +28,7 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
         integer_ops::MANUAL_IS_MULTIPLE_OF,
         integer_ops::MANUAL_BIT_TEST,
         integer_ops::MANUAL_DIV_REM,
+        integer_ops::MANUAL_DIV_EXACT,
         abs_ops::REDUNDANT_ABS,
         redundant_clone::REDUNDANT_CLONE_BEFORE_UNSIGNED_ABS,
         conversion::REDUNDANT_BIG_CONVERSION,

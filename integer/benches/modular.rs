@@ -233,9 +233,8 @@ fn modular_sqrt(c: &mut Criterion) {
 
 /// Larger moduli for the Montgomery reduction: on a 64-bit target these run the fused
 /// per-limb REDC loop (up to ~512 words), the mul_low-based reduction above it, and the
-/// transform band of the products from 4096 words. To compare the two reduction paths,
-/// run with `--features tuning` and set `DASHU_THRESHOLD_REDC_MUL_LOW` to `0` (mul_low
-/// everywhere) or `18446744073709551615` (fused everywhere).
+/// transform band of the products from 4096 words. Path crossover tuning lives in the
+/// `tuning` harness (`crossover_redc_mul_low`), not in this criterion group.
 const MUL_LOW_BITS: &[usize] = &[16384, 32768, 65536, 131072, 262144, 1048576, 4194304];
 
 fn monty_large_mul(c: &mut Criterion) {

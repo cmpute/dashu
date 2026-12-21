@@ -1,6 +1,9 @@
-use dashu_int::ops::{ExtendedGcd, Gcd};
+use dashu_int::ops::{ExtendedGcd, Gcd, PartialEuclid};
+use dashu_int::UBig;
 
-mod helper_macros;
+mod helpers;
+
+use helpers::{check_partial_euclid, euclid_sequence};
 
 #[test]
 fn test_gcd_ubig_ibig() {
@@ -175,7 +178,7 @@ fn test_gcd_large_lopsided_reduction() {
     // later reduced through a lopsided euclidean step (divisor > 48 words and quotient
     // > 32 words, taking the Burnikel-Ziegler + Karatsuba path) aborted with
     // "internal error: not enough memory allocated" in both debug and release.
-    use dashu_int::{UBig, Word};
+    use dashu_int::Word;
 
     // Build a reduction that starts from similar-sized operands (so the initial division
     // is "simple" and reserves zero scratch) but reaches a lopsided Burnikel-Ziegler
@@ -185,8 +188,8 @@ fn test_gcd_large_lopsided_reduction() {
     //                -> Burnikel-Ziegler + Karatsuba, the under-reserved step.
     // R and Q are fixed all-ones values chosen only for their size; the path is selected
     // by operand length, not value.
-    let r = (UBig::from(1u8) << (100 * Word::BITS as usize)) - ubig!(1); // ~100 words
-    let q = (UBig::from(1u8) << (50 * Word::BITS as usize)) - ubig!(1); // ~50 words
+    let r = (ubig!(1) << (100 * Word::BITS as usize)) - ubig!(1); // ~100 words
+    let q = (ubig!(1) << (50 * Word::BITS as usize)) - ubig!(1); // ~50 words
     let l = &q * &r + ubig!(1);
     let a = &l + &r; // L + R
     let b = l; // L
@@ -195,30 +198,20 @@ fn test_gcd_large_lopsided_reduction() {
     assert_eq!((&a).gcd(&b), ubig!(1));
 }
 
+/// Fixed-width deterministic regression subset for the bounded gcd property
+/// suite in `gcd_prop.rs`.
 #[test]
-fn test_gcd_random_bounded() {
+fn test_gcd_ext_fixed_widths() {
     use dashu_int::UBig;
-    use rand_v08::{rngs::StdRng, RngCore, SeedableRng};
 
-    let mut rng = StdRng::seed_from_u64(3);
-    // Each width has its own budget, independent of the arithmetic tests. Bytes
-    // keep the inputs identical across Word widths; the top bit fixes their size.
-    for bits in [16, 32, 64, 128, 512, 2_048, 8_192] {
-        let mut bytes = vec![0u8; bits / 8];
-        for _ in 0..16 {
-            rng.fill_bytes(&mut bytes);
-            *bytes.last_mut().unwrap() |= 0x80;
-            let a = UBig::from_le_bytes(&bytes);
-            rng.fill_bytes(&mut bytes);
-            *bytes.last_mut().unwrap() |= 0x80;
-            let b = UBig::from_le_bytes(&bytes);
-
-            let (g, ca, cb) = (&a).gcd_ext(&b);
-            assert_eq!(g, (&a).gcd(&b));
-            assert_eq!(&a % &g, UBig::ZERO);
-            assert_eq!(&b % &g, UBig::ZERO);
-            assert_eq!(a * ca + b * cb, g.into());
-        }
+    for bits in [16usize, 32, 64, 128, 512, 2_048] {
+        let a = (UBig::ONE << bits) + ubig!(0x1234_5679) + 1u8;
+        let b = (UBig::ONE << (bits / 2)) + ubig!(0x9876_5431) + 1u8;
+        let (g, ca, cb) = (&a).gcd_ext(&b);
+        assert_eq!(g, (&a).gcd(&b));
+        assert_eq!(&a % &g, UBig::ZERO);
+        assert_eq!(&b % &g, UBig::ZERO);
+        assert_eq!(a * ca + b * cb, g.into());
     }
 }
 
@@ -239,7 +232,7 @@ fn check_gcd_ext(a: &dashu_int::UBig, b: &dashu_int::UBig) {
 
 #[test]
 fn test_gcd_ext_large_cofactor_shapes() {
-    use dashu_int::{UBig, Word};
+    use dashu_int::Word;
 
     // Pseudo-random operand with `n` 64-bit words.
     fn words(seed: u64, n: usize) -> UBig {
@@ -279,12 +272,12 @@ fn test_gcd_ext_large_cofactor_shapes() {
     let x = (words(7, 96) << 1) + UBig::ONE;
     for g_len in [30, 49] {
         let g = words(0x1234, g_len);
-        check_gcd_ext(&(&g * (&x + UBig::from(2u8))), &(&g * &x));
+        check_gcd_ext(&(&g * (&x + ubig!(2))), &(&g * &x));
     }
 
     // sparse operands with long runs of zero words
     let one = UBig::ONE;
-    let three = UBig::from(3u8);
+    let three = ubig!(3);
     check_gcd_ext(&(&one << 7360), &((&three << 5184) + (&one << 3712) + (&one << 3392)));
     check_gcd_ext(&(&one << 7360), &((&three << 5184) + (&one << 3712)));
     check_gcd_ext(&(&one << 9216), &((&three << 3136) + (&three << 9216)));
@@ -301,4 +294,275 @@ fn test_gcd_ext_large_cofactor_shapes() {
         check_gcd_ext(&(&one << (hi * w)), &b);
         check_gcd_ext(&((&one << (hi * w)) + &b), &(&b * &three));
     }
+}
+
+#[test]
+fn test_partial_euclid_fixed() {
+    let test_cases = [
+        // (a, b, bound)
+        // bound below every element: run the sequence to the end
+        (ubig!(144), ubig!(89), ubig!(0)), // (1, 0): gcd(144, 89) = 1
+        // small word-sized cases
+        (ubig!(144), ubig!(89), ubig!(13)), // (21, 13)
+        (ubig!(144), ubig!(89), ubig!(12)), // (13, 8)
+        // bound exactly equal to a remainder
+        (ubig!(100), ubig!(30), ubig!(10)), // (30, 10)
+        // the sequence terminates (curr == 0) before crossing the bound
+        (ubig!(100), ubig!(30), ubig!(9)), // (10, 0)
+        (ubig!(100), ubig!(20), ubig!(5)), // b divides a: (20, 0)
+        // b is already below the bound
+        (ubig!(100), ubig!(5), ubig!(10)), // (100, 5)
+        (ubig!(100), ubig!(1), ubig!(1)),  // (100, 1)
+        // multi-word cases (values cross-checked with the reference below)
+        (ubig!(34889), ubig!(12125), ubig!(186)), // (237, 64)
+        (
+            ubig!(0xffffffffffffffffffffffff1), // largest prime under 2^100
+            ubig!(0x7ffffffffffffffffffffff8d), // largest prime under 2^99
+            ubig!(0x3ffffffffffffffffffffff),   // ~2^98
+        ),
+        (
+            ubig!(0x1000000000000000000000000000000000000000000000000eb), // prime after 2^200
+            ubig!(0x3ffffffffffffffffffffffffffffffffffffd),              // prime under 2^150
+            ubig!(0x1fffffffffffffffffffffffff),                          // ~2^133
+        ),
+        (
+            ubig!(0x100000000000000000000000000000000000000000000000000000000000000000000000009d), // prime after 2^300
+            ubig!(0x1000000000000000000000000000000000000000000000000eb), // prime after 2^200
+            ubig!(0x10000000000000000000000000000000),                    // 2^133
+        ),
+    ];
+
+    for (a, b, bound) in &test_cases {
+        check_partial_euclid(a, b, bound);
+    }
+}
+
+#[test]
+fn test_partial_euclid_dword_guess_path() {
+    // Operands of more than `MIN_DWORD_GUESS_LEN` (300) words exercise the
+    // double word Lehmer guess with the bound-aware early stop.
+    use dashu_int::Word;
+
+    let w = Word::BITS as usize;
+    let a = (UBig::ONE << (400 * w)) - ubig!(1); // ~400 words
+    let b = (UBig::ONE << (399 * w)) - ubig!(1); // ~399 words
+    let bound = (UBig::ONE << (200 * w)) - ubig!(1);
+    check_partial_euclid(&a, &b, &bound);
+
+    // a bound deep in the sequence, forcing the reduction to continue through
+    // the word-guess phase after the operands have shrunk below 300 words
+    let bound2 = (UBig::ONE << (30 * w)) - ubig!(1);
+    check_partial_euclid(&a, &b, &bound2);
+}
+
+#[test]
+fn test_partial_euclid_dword_guess_stress() {
+    // End-to-end stress for the bound-aware margin inside the double word
+    // Lehmer guesses (operands of at least `MIN_DWORD_GUESS_LEN` words). The
+    // pairs below shrink slowly through the double word regime (long runs of
+    // small quotients compose into deep guesses), and the bounds are taken
+    // at sequence elements and their ±1 neighbors, so a composed step that
+    // jumps over the exact crossing pair is caught.
+    use dashu_int::Word;
+
+    // Pseudo-random operand with `n` words (same generator as in
+    // `test_gcd_ext_large_cofactor_shapes`).
+    fn words(seed: u64, n: usize) -> UBig {
+        let mut s = seed;
+        let mut bytes = Vec::new();
+        for _ in 0..n {
+            s = s.wrapping_add(0x9E3779B97F4A7C15);
+            let mut z = s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+            bytes.extend_from_slice(&(z ^ (z >> 31)).to_le_bytes());
+        }
+        *bytes.last_mut().unwrap() |= 0x80;
+        UBig::from_le_bytes(&bytes)
+    }
+
+    // (F(n+1), F(n)) by fast doubling: every quotient of the Euclid sequence
+    // of a consecutive Fibonacci pair is 1, the slowest possible descent.
+    fn fib_pair(n: usize) -> (UBig, UBig) {
+        let (mut fa, mut fb) = (UBig::ZERO, UBig::ONE); // F(0), F(1)
+        for bit in (0..usize::BITS - n.leading_zeros()).rev() {
+            // (F(2k), F(2k+1)) = (F(k)*(2*F(k+1) - F(k)), F(k)^2 + F(k+1)^2)
+            let t = &fb * ubig!(2) - &fa;
+            let c = &fa * &t;
+            let d = &fa * &fa + &fb * &fb;
+            if (n >> bit) & 1 == 0 {
+                fa = c;
+                fb = d;
+            } else {
+                fa = d.clone();
+                fb = c + d;
+            }
+        }
+        (fb, fa)
+    }
+
+    let w = Word::BITS as usize;
+    let cases = [
+        (words(0xABCD, 320), words(0x1234, 300)),
+        (words(0xBEEF, 400), words(0x5678, 350)), // descends through the threshold
+        ((UBig::ONE << (w * 320)) - UBig::ONE, (UBig::ONE << (w * 301)) - UBig::ONE),
+        fib_pair(28_000), // ~300 words, ~28000 quotient-1 sub-steps
+    ];
+
+    for (a, b) in &cases {
+        let seq = euclid_sequence(a, b);
+        let n = seq.len();
+        for &idx in &[1usize, n / 8, n / 4, n / 2, (3 * n) / 4, n - 3, n - 2] {
+            let r = &seq[idx];
+            if r == &UBig::ZERO {
+                continue;
+            }
+            for bound in [r - UBig::ONE, r.clone(), r + UBig::ONE] {
+                if &bound >= a {
+                    continue;
+                }
+                check_partial_euclid(a, b, &bound);
+            }
+        }
+    }
+}
+
+#[test]
+fn test_partial_euclid_ibig() {
+    // IBig runs the sequence on the absolute values; the remainders are
+    // unsigned regardless of the operand signs.
+    for (a, b) in [
+        (ibig!(34889), ibig!(12125)),
+        (ibig!(34889), ibig!(-12125)),
+        (ibig!(-34889), ibig!(12125)),
+        (ibig!(-34889), ibig!(-12125)),
+    ] {
+        let (prev, curr) = a.clone().partial_euclid(b.clone(), &ubig!(186));
+        assert_eq!((prev, curr), (ubig!(237), ubig!(64)));
+
+        // reference receivers
+        let (prev, curr) = (&a).partial_euclid(&b, &ubig!(186));
+        assert_eq!((prev, curr), (ubig!(237), ubig!(64)));
+    }
+
+    // mixed unsigned/signed operands
+    let (prev, curr) = ubig!(34889).partial_euclid(ibig!(-12125), &ubig!(186));
+    assert_eq!((prev, curr), (ubig!(237), ubig!(64)));
+    let (prev, curr) = ibig!(-34889).partial_euclid(ubig!(12125), &ubig!(186));
+    assert_eq!((prev, curr), (ubig!(237), ubig!(64)));
+}
+
+#[test]
+#[should_panic(expected = "partial_euclid requires a > b")]
+fn test_partial_euclid_panic_ibig_abs() {
+    // |5| == |-5| violates the precondition
+    let _ = ibig!(5).partial_euclid(ibig!(-5), &ubig!(1));
+}
+
+#[test]
+#[should_panic(expected = "partial_euclid requires a > b")]
+fn test_partial_euclid_panic_a_le_b() {
+    let _ = ubig!(5).partial_euclid(ubig!(5), &ubig!(1));
+}
+
+#[test]
+#[should_panic(expected = "partial_euclid requires a > bound")]
+fn test_partial_euclid_panic_a_le_bound() {
+    let _ = ubig!(5).partial_euclid(ubig!(3), &ubig!(5));
+}
+
+#[test]
+fn test_partial_euclid_cornacchia() {
+    // End-to-end validation of the exact crossing semantics with Cornacchia's
+    // method (Basilla 2004): solve x^2 + d*y^2 = m for small parameters.
+    //
+    // With a square root r of -d mod m reduced to r <= m/2 and r > sqrt(m),
+    // the Euclid sequence of (m, r) stops at the first remainder curr <=
+    // sqrt(m), and the check "(m - curr^2) is a perfect-square multiple of d"
+    // must succeed for that solution's root. Soundness is additionally
+    // verified for every root in range: whenever the check passes, the
+    // recovered pair must satisfy the equation.
+    fn isqrt(n: u64) -> u64 {
+        let mut r = 0u64;
+        while (r + 1) * (r + 1) <= n {
+            r += 1;
+        }
+        r
+    }
+
+    for m in [
+        5u64, 13, 17, 25, 29, 37, 41, 53, 61, 65, 73, 85, 89, 97, 101, 109,
+    ] {
+        let isq = isqrt(m);
+        for d in [1u64, 2, 3, 5, 7, 13] {
+            if d >= m || gcd_u64(m, d) != 1 {
+                continue; // requires gcd(d, m) = 1 and m > d
+            }
+            let neg_d = m - d; // -d mod m (d < m)
+
+            // soundness for every square root of -d in (sqrt(m), m/2]
+            for t in (isq + 1)..=(m / 2) {
+                if (t * t) % m != neg_d {
+                    continue;
+                }
+                let (prev, curr) = UBig::from(m).partial_euclid(UBig::from(t), &UBig::from(isq));
+                assert!(prev > UBig::from(isq));
+                assert!(curr <= UBig::from(isq));
+                let curr = u64::try_from(curr).unwrap();
+                if curr >= 1 && (m - curr * curr) % d == 0 {
+                    let y = (m - curr * curr) / d;
+                    let ys = isqrt(y);
+                    if ys * ys == y {
+                        // the recovered pair must solve the equation
+                        assert_eq!(curr * curr + d * ys * ys, m, "m = {m}, d = {d}, t = {t}");
+                    }
+                }
+            }
+
+            // completeness: for every primitive solution, if its root reduced
+            // to r <= m/2 stays above sqrt(m), Cornacchia must recover it
+            for x in 1..=isq {
+                let rem = m - x * x;
+                if rem % d != 0 {
+                    continue;
+                }
+                let y = rem / d;
+                let ys = isqrt(y);
+                if ys * ys != y || gcd_u64(x, ys) != 1 {
+                    continue;
+                }
+                // r = x * y^{-1} mod m
+                let mut inv = 1u64;
+                while (inv * ys) % m != 1 {
+                    inv += 1;
+                }
+                let r = (x % m) * inv % m;
+                let r = r.min(m - r);
+                if r <= isq {
+                    continue; // degenerate root, out of Cornacchia's range
+                }
+                let (prev, curr) = UBig::from(m).partial_euclid(UBig::from(r), &UBig::from(isq));
+                let curr = u64::try_from(curr).unwrap();
+                assert!(curr <= isq && u64::try_from(prev).unwrap() > isq);
+                assert!(
+                    curr * curr <= m && (m - curr * curr) % d == 0,
+                    "Cornacchia failed to recover the solution for m = {m}, d = {d}, r = {r}"
+                );
+                let y2 = (m - curr * curr) / d;
+                let ys2 = isqrt(y2);
+                assert_eq!(
+                    ys2 * ys2,
+                    y2,
+                    "Cornacchia check not a perfect square for m = {m}, d = {d}, r = {r}"
+                );
+            }
+        }
+    }
+}
+
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }

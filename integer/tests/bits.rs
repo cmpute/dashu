@@ -1,6 +1,6 @@
 use dashu_int::{ops::*, IBig, UBig};
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_ones() {
@@ -360,87 +360,82 @@ fn test_xor_ubig() {
     }
 }
 
-#[test]
-fn test_not_ibig() {
+/// A bounded `i8` grid (`-20..=20`) plus representative boundary pairs covering
+/// `not`/`and`/`or`/`xor` on `IBig` against the primitive results, including all
+/// ownership/assignment operand forms.
+fn check_bit_ops_ibig_grid() {
+    macro_rules! check_pair {
+        ($a_big:ident, $b_big:ident, $a:ident, $b:ident) => {{
+            macro_rules! check_op {
+                ($op:tt, $assign:tt, $prim:tt) => {{
+                    let want = IBig::from($a $prim $b);
+                    assert_eq!(&$a_big $op &$b_big, want, "({}, {}) ref/ref", $a, $b);
+                    assert_eq!(
+                        &$a_big $op $b_big.clone(),
+                        want,
+                        "({}, {}) ref/owned",
+                        $a,
+                        $b
+                    );
+                    assert_eq!(
+                        $a_big.clone() $op &$b_big,
+                        want,
+                        "({}, {}) owned/ref",
+                        $a,
+                        $b
+                    );
+                    assert_eq!(
+                        $a_big.clone() $op $b_big.clone(),
+                        want,
+                        "({}, {}) owned/owned",
+                        $a,
+                        $b
+                    );
+                    let mut x = $a_big.clone();
+                    x $assign &$b_big;
+                    assert_eq!(x, want, "({}, {}) assign ref", $a, $b);
+                    let mut x = $a_big.clone();
+                    x $assign $b_big.clone();
+                    assert_eq!(x, want, "({}, {}) assign owned", $a, $b);
+                }};
+            }
+            check_op!(&, &=, &);
+            check_op!(|, |=, |);
+            check_op!(^, ^=, ^);
+        }};
+    }
+
     for a in -20i8..=20i8 {
         let a_big: IBig = a.into();
-        let res: IBig = (!a).into();
-
-        assert_eq!(!&a_big, res);
-        assert_eq!(!a_big, res);
+        assert_eq!(!&a_big, IBig::from(!a));
+        assert_eq!(!a_big.clone(), IBig::from(!a));
+        for b in -20i8..=20i8 {
+            let b_big: IBig = b.into();
+            check_pair!(a_big, b_big, a, b);
+        }
+    }
+    // Representative boundary pairs, including the i8 extremes.
+    for &(a, b) in &[
+        (i8::MIN, i8::MAX),
+        (i8::MIN, i8::MIN),
+        (-1, 0),
+        (0, 1),
+        (1, -1),
+        (-1, -1),
+        (1, 1),
+        (i8::MAX, -1),
+    ] {
+        let a_big: IBig = a.into();
+        let b_big: IBig = b.into();
+        assert_eq!(!&a_big, IBig::from(!a));
+        assert_eq!(!a_big.clone(), IBig::from(!a));
+        check_pair!(a_big, b_big, a, b);
     }
 }
 
 #[test]
-fn test_and_ibig() {
-    for a in -20i8..=20i8 {
-        for b in -20i8..=20i8 {
-            let a_big: IBig = a.into();
-            let b_big: IBig = b.into();
-            let res: IBig = (a & b).into();
-
-            assert_eq!(&a_big & &b_big, res);
-            assert_eq!(&a_big & b_big.clone(), res);
-            assert_eq!(a_big.clone() & &b_big, res);
-            assert_eq!(a_big.clone() & b_big.clone(), res);
-
-            let mut x = a_big.clone();
-            x &= &b_big;
-            assert_eq!(x, res);
-
-            let mut x = a_big.clone();
-            x &= b_big.clone();
-            assert_eq!(x, res);
-        }
-    }
-}
-
-#[test]
-fn test_or_ibig() {
-    for a in -20i8..=20i8 {
-        for b in -20i8..=20i8 {
-            let a_big: IBig = a.into();
-            let b_big: IBig = b.into();
-            let res: IBig = (a | b).into();
-
-            assert_eq!(&a_big | &b_big, res);
-            assert_eq!(&a_big | b_big.clone(), res);
-            assert_eq!(a_big.clone() | &b_big, res);
-            assert_eq!(a_big.clone() | b_big.clone(), res);
-
-            let mut x = a_big.clone();
-            x |= &b_big;
-            assert_eq!(x, res);
-
-            let mut x = a_big.clone();
-            x |= b_big.clone();
-            assert_eq!(x, res);
-        }
-    }
-}
-
-#[test]
-fn test_xor_ibig() {
-    for a in -20i8..=20i8 {
-        for b in -20i8..=20i8 {
-            let a_big: IBig = a.into();
-            let b_big: IBig = b.into();
-            let res: IBig = (a ^ b).into();
-
-            assert_eq!(&a_big ^ &b_big, res);
-            assert_eq!(&a_big ^ b_big.clone(), res);
-            assert_eq!(a_big.clone() ^ &b_big, res);
-            assert_eq!(a_big.clone() ^ b_big.clone(), res);
-
-            let mut x = a_big.clone();
-            x ^= &b_big;
-            assert_eq!(x, res);
-
-            let mut x = a_big.clone();
-            x ^= b_big.clone();
-            assert_eq!(x, res);
-        }
-    }
+fn test_bit_ops_ibig_grid() {
+    check_bit_ops_ibig_grid();
 }
 
 #[test]

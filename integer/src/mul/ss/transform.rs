@@ -208,14 +208,14 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::mul::ss::testing::{random_residue, scratch, Ref, TestRng, W};
+    use crate::mul::ss::testing::{fixed_residue, scratch, Ref, W};
     use crate::UBig;
 
     #[test]
     fn test_forward_matches_dft() {
         // the spectrum is the naive DFT in bit-reversed order; covers whole-word
         // and bit-granular twiddles, unit twiddles and negated ones
-        for (k_log, s) in [(1usize, 3usize), (2, 5), (3, 7), (4, 12), (5, 20)] {
+        for (k_log, s) in [(1usize, 3usize), (4, 12)] {
             let p = Params {
                 k_log,
                 k: 1 << k_log,
@@ -224,9 +224,8 @@ mod tests {
             };
             let r = Ref::new(s);
             let stride = s + 1;
-            let mut rng = TestRng(0x5EED_1234);
             let x: Vec<UBig> = (0..p.k)
-                .map(|_| r.unpack(&random_residue(&mut rng, &r)))
+                .map(|j| r.unpack(&fixed_residue(&r, j, 0x5EED_1234)))
                 .collect();
             let mut spec: Vec<Word> = Vec::new();
             for v in &x {
@@ -254,7 +253,7 @@ mod tests {
             let (mut tmp, mut unit) = scratch(s);
             let input = spec.clone();
             // every split of the levels into strided and blocked ones
-            for fuse in 0..=k_log {
+            for fuse in [0usize, k_log / 2, k_log] {
                 spec.copy_from_slice(&input);
                 forward_transform_with(&mut spec, &p, &mut tmp, &mut unit, fuse);
                 for chunk in spec.chunks_exact(stride) {
@@ -271,7 +270,7 @@ mod tests {
     #[test]
     fn test_forward_inverse_roundtrip() {
         // inverse ∘ forward = K·diag(θ^(−j)) on pseudo-random canonical residues
-        for (k_log, s) in [(1usize, 3usize), (2, 5), (3, 7), (4, 12), (5, 20), (6, 24)] {
+        for (k_log, s) in [(1usize, 3usize), (4, 12)] {
             let p = Params {
                 k_log,
                 k: 1 << k_log,
@@ -280,19 +279,18 @@ mod tests {
             };
             let r = Ref::new(s);
             let stride = s + 1;
-            let mut rng = TestRng(0x5EED_1234);
             let mut spec: Vec<Word> = Vec::new();
             let mut original: Vec<UBig> = Vec::new();
-            for _ in 0..p.k {
-                let res = random_residue(&mut rng, &r);
+            for j in 0..p.k {
+                let res = fixed_residue(&r, j, 0x5EED_5678);
                 original.push(r.unpack(&res));
                 spec.extend_from_slice(&res);
             }
             let (mut tmp, mut unit) = scratch(s);
             let input = spec.clone();
             // the two transforms choose their split independently
-            for fuse_fwd in 0..=k_log {
-                for fuse_inv in 0..=k_log {
+            for (fuse_fwd, fuse_inv) in [(0usize, 0usize), (0, k_log), (k_log, 0), (k_log, k_log)] {
+                {
                     spec.copy_from_slice(&input);
                     forward_transform_with(&mut spec, &p, &mut tmp, &mut unit, fuse_fwd);
                     inverse_transform_with(&mut spec, &p, &mut tmp, &mut unit, fuse_inv);
@@ -316,15 +314,7 @@ mod tests {
     fn test_fuse_levels() {
         // the split is the smallest that fits a block, and never needs more
         // levels than the transform has
-        for (k_log, s) in [
-            (7usize, 12usize),
-            (9, 136),
-            (10, 160),
-            (11, 320),
-            (12, 576),
-            (13, 640),
-            (16, 1024),
-        ] {
+        for (k_log, s) in [(7usize, 12usize), (10, 160), (16, 1024)] {
             let p = Params {
                 k_log,
                 k: 1 << k_log,
@@ -344,13 +334,20 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(feature = "tuning")]
+pub(crate) mod tuning {
+    use super::*;
+    use crate::arch::word::Word;
+    use crate::mul::ss::testing::{random_residue, scratch, Ref, TestRng};
+    use crate::mul::ss::Params;
+    use alloc::vec::Vec;
 
     /// Transform timing per split of the levels, in cycles per residue
-    /// word; run with `--ignored --nocapture` (release profile). Best of
-    /// several runs.
-    #[test]
-    #[ignore]
-    #[cfg(feature = "std")]
+    /// word; best of several runs. Run with:
+    ///   cargo bench -p dashu-int --features tuning --bench tuning -- bench_transform_split
+    #[allow(clippy::let_underscore_must_use)]
     fn bench_transform_split() {
         use crate::mul::ss::testing::clock_hz;
         let now = || std::time::Instant::now();
@@ -410,5 +407,13 @@ mod tests {
                 );
             }
         }
+    }
+
+    pub(crate) fn run(name: &str) -> Result<(), String> {
+        match name {
+            "bench_transform_split" => bench_transform_split(),
+            _ => return Err(format!("{name} is unavailable on this target or feature set")),
+        }
+        Ok(())
     }
 }

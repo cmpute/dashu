@@ -4,12 +4,14 @@
 //! Third-party (serde / num-traits / rand / …) traits are intentionally *not* mirrored; the only
 //! check for them here is that `.as_fbig()` exposes the inner `FBig` (last test).
 
+mod helpers;
+
 use core::str::FromStr;
 
 use dashu_base::{AbsOrd, EstimatedLog2, Sign};
 use dashu_float::round::mode::{HalfAway, Zero};
 use dashu_float::{CachedFBig, FBig};
-use dashu_int::{IBig, UBig};
+use dashu_int::IBig;
 
 type F = FBig<HalfAway, 10>;
 type C = CachedFBig<HalfAway, 10>;
@@ -90,8 +92,8 @@ fn ordering_parity() {
 
     // AbsOrd: same-base, and vs UBig / IBig (both directions).
     assert_eq!(AbsOrd::abs_cmp(&ca, &cb), AbsOrd::abs_cmp(&a, &b));
-    let u = UBig::from(2u32);
-    let i = IBig::from(-3);
+    let u = ubig!(2);
+    let i = ibig!(-3);
     assert_eq!(AbsOrd::abs_cmp(&ca, &u), AbsOrd::abs_cmp(&a, &u));
     assert_eq!(AbsOrd::abs_cmp(&u, &cb), AbsOrd::abs_cmp(&u, &b));
     assert_eq!(AbsOrd::abs_cmp(&ca, &i), AbsOrd::abs_cmp(&a, &i));
@@ -115,8 +117,8 @@ fn fromstr_and_from_parity() {
     // From<primitive> / From<UBig> / From<IBig>.
     eq(C::from(7u8), &F::from(7u8));
     eq(C::from(-9i32), &F::from(-9i32));
-    eq(C::from(UBig::from(123u32)), &F::from(UBig::from(123u32)));
-    eq(C::from(IBig::from(-456)), &F::from(IBig::from(-456)));
+    eq(C::from(ubig!(123)), &F::from(ubig!(123)));
+    eq(C::from(ibig!(-456)), &F::from(ibig!(-456)));
 
     // TryFrom<f64> (base 2 only).
     type F2 = FBig<HalfAway, 2>;

@@ -353,7 +353,8 @@ impl_log2_bounds_for_float!(f32 f64);
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    #[cfg(not(feature = "std"))]
+    use super::{ceil_log2_fp8, log2_fp8};
 
     #[test]
     #[cfg(not(feature = "std"))]
@@ -370,45 +371,5 @@ mod tests {
         assert_eq!(ceil_log2_fp8(0x101), 2051); // err = 1
         assert_eq!(ceil_log2_fp8(0xff00), 4096); // err = 1
         assert_eq!(ceil_log2_fp8(0xffff), 4096); // err = 0
-    }
-
-    #[test]
-    fn test_log2_bounds() {
-        assert_eq!(0u8.log2_bounds(), (f32::NEG_INFINITY, f32::NEG_INFINITY));
-        assert_eq!(0i8.log2_bounds(), (f32::NEG_INFINITY, f32::NEG_INFINITY));
-        assert_eq!(0f32.log2_bounds(), (f32::NEG_INFINITY, f32::NEG_INFINITY));
-
-        // small tests
-        for i in 1..1000u16 {
-            let (lb, ub) = i.log2_bounds();
-            assert!(2f64.powf(lb as f64) <= i as f64);
-            assert!(2f64.powf(ub as f64) >= i as f64);
-            assert_eq!((-(i as i16)).log2_bounds(), (lb, ub));
-
-            let (lb, ub) = (i as f32).log2_bounds();
-            assert!(2f64.powf(lb as f64) <= i as f64);
-            assert!(2f64.powf(ub as f64) >= i as f64);
-
-            let (lb, ub) = (i as f64).log2_bounds();
-            assert!(2f64.powf(lb as f64) <= i as f64);
-            assert!(2f64.powf(ub as f64) >= i as f64);
-        }
-
-        // large tests
-        for i in (0x4000..0x400000u32).step_by(0x1001) {
-            let (lb, ub) = i.log2_bounds();
-            assert!(2f64.powf(lb as f64) <= i as f64);
-            assert!(2f64.powf(ub as f64) >= i as f64);
-        }
-
-        let (lb, ub) = 1e20f32.log2_bounds();
-        assert!(2f64.powf(lb as f64) <= 1e20);
-        assert!(2f64.powf(ub as f64) >= 1e20);
-        assert_eq!((-1e20f32).log2_bounds(), (lb, ub));
-
-        let (lb, ub) = 1e40f64.log2_bounds();
-        assert!(2f64.powf(lb as f64) <= 1e40);
-        assert!(2f64.powf(ub as f64) >= 1e40);
-        assert_eq!((-1e40f64).log2_bounds(), (lb, ub));
     }
 }

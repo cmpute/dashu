@@ -1,12 +1,15 @@
-// These tests should be disabled by default, only tested when there
-// is a PostgreSQL server in the testing machine.
+// These tests are ignored by default and gated behind the test-only
+// `postgres-tests` feature; they run when a PostgreSQL server is available:
+//   cargo test -p dashu-float --features postgres-tests --test postgres -- --ignored
+// The dedicated CI `test-postgres` job runs them against a postgres:15 service.
+// `POSTGRES_URL` overrides the default "postgres://postgres@localhost".
 //
 // To set up the test, make sure the password is removed from the testing database.
 // Instructions: <https://dba.stackexchange.com/a/126176>
 
 use dashu_float::DBig;
 
-mod helper_macros;
+mod helpers;
 
 /// Gets the URL for connecting to PostgreSQL for testing. Set the POSTGRES_URL
 /// environment variable to change from the default of "postgres://postgres@localhost".

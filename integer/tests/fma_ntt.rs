@@ -67,12 +67,12 @@ fn test_fma_ntt_end_to_end() {
     // forced on. The identities are self-verifying and use only
     // comparisons and shifts besides the operations under test.
     with_env(&forced_on(), || {
-        let x = (UBig::ONE << (WORD_BITS * 1100)) - UBig::from(12345u32);
+        let x = (UBig::ONE << (WORD_BITS * 1100)) - ubig!(12345);
         let s = x.nth_root(2);
         assert!(s.sqr() <= x);
         assert!((s + UBig::ONE).sqr() > x);
 
-        let m = (UBig::ONE << (WORD_BITS * 1030)) - UBig::from(77777u32);
+        let m = (UBig::ONE << (WORD_BITS * 1030)) - ubig!(77777);
         let (a, b) = operands(1105, 940);
         assert_eq!((&a * &b) % &m, (&a % &m) * (&b % &m) % &m);
     });

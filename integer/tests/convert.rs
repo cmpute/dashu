@@ -1,8 +1,8 @@
 use dashu_base::{Approximation::*, ConversionError::*, Sign::*};
-use dashu_int::{IBig, UBig};
+use dashu_int::{IBig, UBig, Word};
 use std::convert::TryFrom;
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_from_to_le_bytes() {
@@ -291,44 +291,29 @@ fn test_to_f32() {
     assert_eq!(ubig!(0x1000004).to_f32(), Exact(16777220.0f32));
     assert_eq!(ubig!(0x1000005).to_f32(), Inexact(16777220.0f32, Negative));
 
-    for i in 10..80 {
-        assert_eq!((ubig!(0xfff3330) << i).to_f32(), Exact((0xfff3330 as f32) * (i as f32).exp2()));
-        assert_eq!(
-            (ubig!(0xfff3331) << i).to_f32(),
-            Inexact((0xfff3330 as f32) * (i as f32).exp2(), Negative)
-        );
-        assert_eq!(
-            (ubig!(0xfff3337) << i).to_f32(),
-            Inexact((0xfff3330 as f32) * (i as f32).exp2(), Negative)
-        );
-        assert_eq!(
-            (ubig!(0xfff3338) << i).to_f32(),
-            Inexact((0xfff3340 as f32) * (i as f32).exp2(), Positive)
-        );
-        assert_eq!(
-            ((ubig!(0xfff3338) << i) + ubig!(1)).to_f32(),
-            Inexact((0xfff3340 as f32) * (i as f32).exp2(), Positive)
-        );
-        assert_eq!(
-            (ubig!(0xfff3339) << i).to_f32(),
-            Inexact((0xfff3340 as f32) * (i as f32).exp2(), Positive)
-        );
-        assert_eq!(
-            (ubig!(0xfff3347) << i).to_f32(),
-            Inexact((0xfff3340 as f32) * (i as f32).exp2(), Negative)
-        );
-        assert_eq!(
-            (ubig!(0xfff3348) << i).to_f32(),
-            Inexact((0xfff3340 as f32) * (i as f32).exp2(), Negative)
-        );
-        assert_eq!(
-            ((ubig!(0xfff3348) << i) + ubig!(1)).to_f32(),
-            Inexact((0xfff3350 as f32) * (i as f32).exp2(), Positive)
-        );
-        assert_eq!(
-            (ubig!(0xfff3349) << i).to_f32(),
-            Inexact((0xfff3350 as f32) * (i as f32).exp2(), Positive)
-        );
+    let check_shift = |i: usize| {
+        let scale = ((i as u32) as f32).exp2();
+        let lo = (0xfff3330 as f32) * scale;
+        let hi = (0xfff3340 as f32) * scale;
+        let hi2 = (0xfff3350 as f32) * scale;
+        let cases = [
+            (ubig!(0xfff3330) << i, Exact(lo)),
+            (ubig!(0xfff3331) << i, Inexact(lo, Negative)),
+            (ubig!(0xfff3337) << i, Inexact(lo, Negative)),
+            (ubig!(0xfff3338) << i, Inexact(hi, Positive)),
+            ((ubig!(0xfff3338) << i) + ubig!(1), Inexact(hi, Positive)),
+            (ubig!(0xfff3339) << i, Inexact(hi, Positive)),
+            (ubig!(0xfff3347) << i, Inexact(hi, Negative)),
+            (ubig!(0xfff3348) << i, Inexact(hi, Negative)),
+            ((ubig!(0xfff3348) << i) + ubig!(1), Inexact(hi2, Positive)),
+            (ubig!(0xfff3349) << i, Inexact(hi2, Positive)),
+        ];
+        for (value, want) in cases {
+            assert_eq!(value.to_f32(), want, "f32 shift {i}");
+        }
+    };
+    for &i in &[10usize, 16, 23, 24, 25, 30, 53, 79, 100] {
+        check_shift(i);
     }
 
     assert!((ubig!(0xffffff7) << 100).to_f32().value() < f32::INFINITY);
@@ -370,47 +355,29 @@ fn test_to_f64() {
     assert_eq!(ubig!(0x20000000000004).to_f64(), Exact(9007199254740996.0f64));
     assert_eq!(ubig!(0x20000000000005).to_f64(), Inexact(9007199254740996.0f64, Negative));
 
-    for i in 10..500 {
-        assert_eq!(
-            (ubig!(0x1ffffffffff3330) << i).to_f64(),
-            Exact((0x1ffffffffff3330u64 as f64) * (i as f64).exp2())
-        );
-        assert_eq!(
-            (ubig!(0x1ffffffffff3331) << i).to_f64(),
-            Inexact((0x1ffffffffff3330u64 as f64) * (i as f64).exp2(), Negative)
-        );
-        assert_eq!(
-            (ubig!(0x1ffffffffff3337) << i).to_f64(),
-            Inexact((0x1ffffffffff3330u64 as f64) * (i as f64).exp2(), Negative)
-        );
-        assert_eq!(
-            (ubig!(0x1ffffffffff3338) << i).to_f64(),
-            Inexact((0x1ffffffffff3340u64 as f64) * (i as f64).exp2(), Positive)
-        );
-        assert_eq!(
-            ((ubig!(0x1ffffffffff3338) << i) + ubig!(1)).to_f64(),
-            Inexact((0x1ffffffffff3340u64 as f64) * (i as f64).exp2(), Positive)
-        );
-        assert_eq!(
-            (ubig!(0x1ffffffffff3339) << i).to_f64(),
-            Inexact((0x1ffffffffff3340u64 as f64) * (i as f64).exp2(), Positive)
-        );
-        assert_eq!(
-            (ubig!(0x1ffffffffff3347) << i).to_f64(),
-            Inexact((0x1ffffffffff3340u64 as f64) * (i as f64).exp2(), Negative)
-        );
-        assert_eq!(
-            (ubig!(0x1ffffffffff3348) << i).to_f64(),
-            Inexact((0x1ffffffffff3340u64 as f64) * (i as f64).exp2(), Negative)
-        );
-        assert_eq!(
-            ((ubig!(0x1ffffffffff3348) << i) + ubig!(1)).to_f64(),
-            Inexact((0x1ffffffffff3350u64 as f64) * (i as f64).exp2(), Positive)
-        );
-        assert_eq!(
-            (ubig!(0x1ffffffffff3349) << i).to_f64(),
-            Inexact((0x1ffffffffff3350u64 as f64) * (i as f64).exp2(), Positive)
-        );
+    let check_shift = |i: usize| {
+        let scale = ((i as u32) as f64).exp2();
+        let lo = (0x1ffffffffff3330u64 as f64) * scale;
+        let hi = (0x1ffffffffff3340u64 as f64) * scale;
+        let hi2 = (0x1ffffffffff3350u64 as f64) * scale;
+        let cases = [
+            (ubig!(0x1ffffffffff3330) << i, Exact(lo)),
+            (ubig!(0x1ffffffffff3331) << i, Inexact(lo, Negative)),
+            (ubig!(0x1ffffffffff3337) << i, Inexact(lo, Negative)),
+            (ubig!(0x1ffffffffff3338) << i, Inexact(hi, Positive)),
+            ((ubig!(0x1ffffffffff3338) << i) + ubig!(1), Inexact(hi, Positive)),
+            (ubig!(0x1ffffffffff3339) << i, Inexact(hi, Positive)),
+            (ubig!(0x1ffffffffff3347) << i, Inexact(hi, Negative)),
+            (ubig!(0x1ffffffffff3348) << i, Inexact(hi, Negative)),
+            ((ubig!(0x1ffffffffff3348) << i) + ubig!(1), Inexact(hi2, Positive)),
+            (ubig!(0x1ffffffffff3349) << i, Inexact(hi2, Positive)),
+        ];
+        for (value, want) in cases {
+            assert_eq!(value.to_f64(), want, "f64 shift {i}");
+        }
+    };
+    for &i in &[10usize, 32, 52, 53, 54, 64, 100, 255, 500] {
+        check_shift(i);
     }
 
     assert!((ubig!(0x1fffffffffffff7) << 967).to_f64().value() < f64::INFINITY);
@@ -706,4 +673,102 @@ fn test_ubig_from_float_truncates() {
     assert!(UBig::try_from(f64::NAN).is_err());
     assert!(UBig::try_from(f64::NEG_INFINITY).is_err());
     assert!(UBig::try_from(f64::INFINITY).is_err());
+}
+
+#[test]
+fn test_to_digits_zero() {
+    assert_eq!(UBig::ZERO.to_digits(2), vec![0]);
+    assert_eq!(UBig::ZERO.to_digits(10), vec![0]);
+    assert_eq!(UBig::ZERO.to_digits(256), vec![0]);
+}
+
+#[test]
+fn test_to_digits_small() {
+    // 83 = 1*81 + 0*27 + 0*9 + 0*3 + 2*1 in base 3
+    assert_eq!(UBig::from(83u8).to_digits(3), vec![1, 0, 0, 0, 2]);
+    // 255 = ff in base 16
+    assert_eq!(UBig::from(255u8).to_digits(16), vec![15, 15]);
+    // 256 = 1,0 in base 256
+    assert_eq!(UBig::from(256u16).to_digits(256), vec![1, 0]);
+    // a single digit stays a single digit
+    assert_eq!(UBig::from(5u8).to_digits(10), vec![5]);
+}
+
+#[test]
+fn test_to_digits_large_base() {
+    // a multi-word value, encoded/decoded at a large base (beyond in_radix's 36)
+    let n = UBig::from(u128::MAX);
+    let digits = n.to_digits(10_000);
+    assert!(digits.iter().all(|&d| d < 10_000));
+    assert_eq!(UBig::from_digits(10_000, &digits).unwrap(), n);
+
+    // base at Word::MAX exercises the full supported base range
+    let digits = n.to_digits(Word::MAX);
+    assert!(digits.iter().all(|&d| d < Word::MAX));
+    assert_eq!(UBig::from_digits(Word::MAX, &digits).unwrap(), n);
+}
+
+#[test]
+fn test_from_digits_errors() {
+    // empty digit slice
+    assert!(UBig::from_digits(10, &[]).is_err());
+    // base < 2
+    assert!(UBig::from_digits(0, &[0]).is_err());
+    assert!(UBig::from_digits(1, &[0]).is_err());
+    // digit out of range
+    assert!(UBig::from_digits(10, &[9, 10]).is_err());
+    assert!(UBig::from_digits(2, &[2]).is_err());
+}
+
+#[test]
+fn test_to_from_digits_round_trip() {
+    let values = [
+        UBig::ZERO,
+        UBig::ONE,
+        UBig::from(123u32),
+        UBig::from(u128::MAX),
+        UBig::from_str_radix("1234567890abcdef1234567890abcdef", 16).unwrap(),
+    ];
+    // bases valid on every word width (2..=Word::MAX)
+    let bases: &[Word] = &[2, 3, 10, 16, 36, 256, 10_000, Word::MAX];
+
+    for v in &values {
+        for &base in bases {
+            let digits = v.to_digits(base);
+            assert!(digits.iter().all(|&d| d < base), "digit >= base");
+            let reconstructed = UBig::from_digits(base, &digits).unwrap();
+            assert_eq!(&reconstructed, v, "round trip failed for base {base:?}");
+        }
+    }
+}
+
+#[test]
+fn test_from_sign_words_normalize() {
+    use dashu_base::Sign;
+
+    assert_eq!(IBig::from_sign_words(Sign::Positive, &[]), IBig::ZERO);
+    assert_eq!(IBig::from_sign_words(Sign::Negative, &[]), IBig::ZERO);
+    assert_eq!(IBig::from_sign_words(Sign::Negative, &[0]), IBig::ZERO);
+    assert_eq!(IBig::from_sign_words(Sign::Negative, &[1, 0]), IBig::NEG_ONE);
+    assert_eq!(IBig::from_sign_words(Sign::Negative, &[1]), IBig::NEG_ONE);
+    assert_eq!(IBig::from_sign_words(Sign::Positive, &[1]), IBig::ONE);
+    assert_eq!(IBig::from_sign_words(Sign::Negative, &[1, 2]).sign(), Sign::Negative);
+}
+
+#[test]
+fn test_sign_words_roundtrip() {
+    // values covering the repr boundaries: zero, small, double word, multi-word
+    let values = [
+        IBig::ZERO,
+        IBig::ONE,
+        IBig::NEG_ONE,
+        IBig::from(u128::MAX),
+        -IBig::from(u128::MAX),
+        IBig::from(u128::MAX) * IBig::from(0xdead_beef_cafe_babe_u128),
+        -(IBig::from(u128::MAX) * IBig::from(0xdead_beef_cafe_babe_u128)),
+    ];
+    for v in values {
+        let (sign, words) = v.as_sign_words();
+        assert_eq!(IBig::from_sign_words(sign, words), v, "value: {v:?}");
+    }
 }

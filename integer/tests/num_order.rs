@@ -1,7 +1,7 @@
 use dashu_int::{IBig, UBig};
 use num_order::{NumHash, NumOrd};
 
-mod helper_macros;
+mod helpers;
 
 #[test]
 fn test_ord_with_float() {

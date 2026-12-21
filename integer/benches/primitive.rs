@@ -272,8 +272,8 @@ fn ubig_div_exact(criterion: &mut Criterion) {
             |bencher, n| {
                 bencher.iter(|| {
                     let mut m = n.clone();
-                    assert!(!m.div_exact_assign(1001u32, &()));
-                    m
+                    let failed = m.div_exact_assign(1001u32, &());
+                    std::hint::black_box((m, failed))
                 })
             },
         );

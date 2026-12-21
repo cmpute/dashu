@@ -11,6 +11,7 @@
 //! Portable across `Word` = u16/u32/u64 (the `force_bits` CI matrix): no widths or
 //! integer literals are hardcoded — everything goes through `Word`/`DoubleWord`.
 
+mod helpers;
 use dashu_int::ops::Gcd;
 use dashu_int::{DoubleWord, UBig, Word};
 use proptest::prelude::*;
@@ -49,8 +50,10 @@ fn small_ubig() -> impl Strategy<Value = UBig> {
     ]
 }
 
+const BASE_CASES: u32 = 4096;
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 128, ..Default::default() })]
+    #![proptest_config(helpers::proptest_config(BASE_CASES))]
 
     /// (a + s) - a == s,  (a + s) - s == a,  and commutativity across the two paths.
     #[test]

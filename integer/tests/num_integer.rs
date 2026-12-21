@@ -1,5 +1,7 @@
 #![cfg(feature = "num-integer")]
 
+mod helpers;
+
 use dashu_int::{IBig, UBig};
 use num_integer_v01::Integer;
 
@@ -38,10 +40,10 @@ fn divisibility_and_signed_parity() {
 #[test]
 fn floored_division_with_zero_quotient() {
     for (n, d) in [
-        (IBig::from(-7), IBig::from(9u8)),
-        (IBig::from(7), IBig::from(-9i8)),
-        (IBig::from(-7), IBig::from(-9i8)),
-        (IBig::from(7), IBig::from(9u8)),
+        (ibig!(-7), ibig!(9)),
+        (ibig!(7), ibig!(-9)),
+        (ibig!(-7), ibig!(-9)),
+        (ibig!(7), ibig!(9)),
         (-IBig::ONE, IBig::ONE << 64),
         (IBig::ONE, -(IBig::ONE << 64)),
         (-IBig::ONE, -(IBig::ONE << 64)),
@@ -74,8 +76,8 @@ fn ibig_lcm_is_non_negative() {
         }
     }
     let big = IBig::ONE << 200;
-    assert_eq!((-&big).lcm(&IBig::from(3)), &big * 3);
-    assert_eq!(big.lcm(&IBig::from(-6)), &big * 3);
+    assert_eq!((-&big).lcm(&ibig!(3)), &big * 3);
+    assert_eq!(big.lcm(&ibig!(-6)), &big * 3);
 }
 
 #[test]
@@ -95,13 +97,13 @@ fn gcd_of_two_zeros_is_zero() {
     assert_eq!((ext.gcd, lcm), (IBig::ZERO, IBig::ZERO));
 
     // a single zero operand
-    assert_eq!(Integer::gcd(&IBig::ZERO, &IBig::from(-5)), IBig::from(5));
-    assert_eq!(Integer::gcd(&UBig::from(5u8), &UBig::ZERO), UBig::from(5u8));
-    assert_eq!(Integer::gcd_lcm(&IBig::ZERO, &IBig::from(5)), (IBig::from(5), IBig::ZERO));
+    assert_eq!(Integer::gcd(&IBig::ZERO, &ibig!(-5)), ibig!(5));
+    assert_eq!(Integer::gcd(&ubig!(5), &UBig::ZERO), ubig!(5));
+    assert_eq!(Integer::gcd_lcm(&IBig::ZERO, &ibig!(5)), (ibig!(5), IBig::ZERO));
     let folded = [0i32, 12, 0, -18]
         .iter()
         .fold(IBig::ZERO, |g, &x| Integer::gcd(&g, &IBig::from(x)));
-    assert_eq!(folded, IBig::from(6));
+    assert_eq!(folded, ibig!(6));
 }
 
 #[test]
@@ -137,7 +139,7 @@ fn ubig_extended_gcd_with_representable_coefficients() {
         assert_eq!(&ext.x * &ua + &ext.y * &ub, ext.gcd, "({}, {})", a, b);
     }
     // the signed type represents every pair of coefficients
-    let ext = Integer::extended_gcd(&IBig::from(3), &IBig::from(5));
+    let ext = Integer::extended_gcd(&ibig!(3), &ibig!(5));
     assert_eq!(ext.gcd, IBig::ONE);
     assert_eq!(ext.x * 3 + ext.y * 5, IBig::ONE);
 }
@@ -147,5 +149,42 @@ fn ubig_extended_gcd_with_representable_coefficients() {
 fn ubig_extended_gcd_with_negative_coefficient() {
     // 1 = x * 3 + y * 5 needs a negative coefficient, which the unsigned
     // coefficient type of this trait can't hold
-    let _ = Integer::extended_gcd(&UBig::from(3u8), &UBig::from(5u8));
+    let _ = Integer::extended_gcd(&ubig!(3), &ubig!(5));
+}
+
+#[test]
+fn ubig_floor_division() {
+    assert_eq!(Integer::div_floor(&ubig!(5), &ubig!(3)), ubig!(1));
+    // mod_floor must be the remainder (2), not a bitwise operation (5 & 3 = 1)
+    assert_eq!(Integer::mod_floor(&ubig!(5), &ubig!(3)), ubig!(2));
+    assert_eq!(Integer::div_mod_floor(&ubig!(9), &ubig!(3)), (ubig!(3), UBig::ZERO));
+}
+
+#[test]
+fn ibig_floor_division() {
+    assert_eq!(Integer::div_floor(&ibig!(-5), &ibig!(3)), ibig!(-2));
+    assert_eq!(Integer::mod_floor(&ibig!(-5), &ibig!(3)), ibig!(1));
+    assert_eq!(Integer::mod_floor(&ibig!(5), &ibig!(-3)), ibig!(-1));
+    assert_eq!(Integer::mod_floor(&ibig!(-5), &ibig!(-3)), ibig!(-2));
+}
+
+#[test]
+fn ibig_floor_division_zero_quotient() {
+    // A zero quotient is never negative, so only the operand signs tell
+    // whether the floor lies below the truncated quotient.
+    assert_eq!(Integer::div_floor(&ibig!(-1), &ibig!(2)), ibig!(-1));
+    assert_eq!(Integer::div_floor(&ibig!(1), &ibig!(-2)), ibig!(-1));
+    assert_eq!(Integer::div_floor(&ibig!(1), &ibig!(2)), IBig::ZERO);
+    assert_eq!(Integer::div_floor(&ibig!(-1), &ibig!(-2)), IBig::ZERO);
+
+    assert_eq!(Integer::div_mod_floor(&ibig!(-1), &ibig!(2)), (ibig!(-1), ibig!(1)));
+    assert_eq!(Integer::div_mod_floor(&ibig!(1), &ibig!(-2)), (ibig!(-1), ibig!(-1)));
+    assert_eq!(Integer::div_mod_floor(&ibig!(1), &ibig!(2)), (IBig::ZERO, ibig!(1)));
+    assert_eq!(Integer::div_mod_floor(&ibig!(-1), &ibig!(-2)), (IBig::ZERO, ibig!(-1)));
+
+    // The default implementation derives the ceiling from div_mod_floor.
+    assert_eq!(Integer::div_ceil(&ibig!(-1), &ibig!(2)), IBig::ZERO);
+    assert_eq!(Integer::div_ceil(&ibig!(1), &ibig!(-2)), IBig::ZERO);
+    assert_eq!(Integer::div_ceil(&ibig!(1), &ibig!(2)), ibig!(1));
+    assert_eq!(Integer::div_ceil(&ibig!(-1), &ibig!(-2)), ibig!(1));
 }

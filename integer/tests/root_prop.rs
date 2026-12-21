@@ -1,0 +1,45 @@
+//! Bounded property tests for `UBig::nth_root` tightness.
+
+use dashu_int::{UBig, Word};
+use proptest::prelude::*;
+
+mod helpers;
+use helpers::check_nth_root;
+
+const BASE_CASES: u32 = 4096;
+
+proptest! {
+    #![proptest_config(helpers::proptest_config(BASE_CASES))]
+
+    /// The root is tight for random numbers and orders: r^n <= x < (r + 1)^n.
+    #[test]
+    fn test_nth_root_prop(
+        (n, words) in (2usize..400).prop_flat_map(|n| (
+            Just(n),
+            prop::collection::vec(any::<Word>(), 0..=48),
+        )),
+    ) {
+        let x = UBig::from_words(&words);
+        check_nth_root(&x, n);
+    }
+
+    /// At and around an exact power, the root is the base or one below it.
+    #[test]
+    fn test_nth_root_power_prop(
+        (n, words) in (2usize..80).prop_flat_map(|n| (
+            Just(n),
+            prop::collection::vec(any::<Word>(), 1..=4),
+        )),
+    ) {
+        let mut words = words;
+        *words.last_mut().unwrap() |= 1; // keep the base nonzero
+        let root = UBig::from_words(&words);
+        let power = root.pow(n);
+        for delta in -1i32..=1 {
+            let offset = UBig::from(delta.unsigned_abs());
+            let x = if delta < 0 { &power - &offset } else { &power + &offset };
+            let expected = if delta < 0 { &root - UBig::ONE } else { root.clone() };
+            prop_assert_eq!(check_nth_root(&x, n), expected);
+        }
+    }
+}

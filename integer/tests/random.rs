@@ -1,7 +1,7 @@
 use dashu_int::{fast_div::ConstDivisor, ops::DivRem, rand::UniformBits, IBig, UBig};
 use rand_v08::{distributions::uniform::Uniform, prelude::*};
 
-mod helper_macros;
+mod helpers;
 
 // Keep routine coverage bounded even when force_bits changes Word but not usize.
 // The 100,000- and 1,000,000-bit campaigns live in fuzz/tests/integer_stress.rs.
@@ -21,11 +21,11 @@ fn test_uniform_bits() {
     let x: UBig = (&mut rng).sample_iter(&distr).take(1000).min().unwrap();
     assert_eq!(x, UBig::ZERO);
     let x: UBig = (&mut rng).sample_iter(&distr).take(1000).max().unwrap();
-    assert_eq!(x, UBig::from(3u8));
+    assert_eq!(x, ubig!(3));
     let x: IBig = (&mut rng).sample_iter(&distr).take(1000).min().unwrap();
-    assert_eq!(x, IBig::from(-3));
+    assert_eq!(x, ibig!(-3));
     let x: IBig = (&mut rng).sample_iter(&distr).take(1000).max().unwrap();
-    assert_eq!(x, IBig::from(3));
+    assert_eq!(x, ibig!(3));
 
     let distr = UniformBits::new(200);
     let x: UBig = (&mut rng).sample_iter(&distr).take(1000).max().unwrap();

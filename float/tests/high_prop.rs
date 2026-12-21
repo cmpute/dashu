@@ -95,8 +95,12 @@ fn check_products_all_modes<const B: Word>(p: usize, a: &Repr<B>, b: &Repr<B>, f
     check_products::<mode::HalfAway, B>(p, a, b, f);
 }
 
+const BASE_CASES_QUOTIENT: u32 = 124;
+const BASE_CASES_PRODUCTS: u32 = 15;
+const BASE_CASES_EQUAL_PRECISION: u32 = 26;
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 16, max_shrink_iters: 512, ..Default::default() })]
+    #![proptest_config(helpers::proptest_config(BASE_CASES_QUOTIENT))]
     #[test]
     fn division_and_reciprocal_rounding(
         a in operand(words_for_precision(500, 10) + 6),
@@ -123,6 +127,12 @@ proptest! {
         check_quotient_shapes::<2>(&[2200, 2400, 2600, 3500], &a, &b, ea, eb);
         check_quotient_shapes::<10>(&[700, 750, 1200], &a, &b, ea, eb);
     }
+}
+
+// The product sweeps are an order of magnitude more expensive per case than
+// the quotient shapes; calibrate them separately.
+proptest! {
+    #![proptest_config(helpers::proptest_config(BASE_CASES_PRODUCTS))]
 
     #[test]
     fn products_match_exact_rounding(
@@ -143,6 +153,10 @@ proptest! {
             }
         }
     }
+}
+
+proptest! {
+    #![proptest_config(helpers::proptest_config(BASE_CASES_EQUAL_PRECISION))]
 
     #[test]
     fn equal_precision_products(

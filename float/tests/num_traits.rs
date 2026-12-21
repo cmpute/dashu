@@ -1,11 +1,13 @@
 //! Tests for the `num-traits` trait implementations.
 
+mod helpers;
+
 use core::str::FromStr;
 use dashu_float::{
     round::mode::{HalfEven, Zero},
     DBig, FBig,
 };
-use num_traits_v02::{FromPrimitive, Signed, ToPrimitive};
+use num_traits_v02::{FromPrimitive, One, Signed, ToPrimitive, Zero as NumZero};
 
 // `Signed::abs_sub` is the *positive difference*: zero when `self <= other`. It used to
 // return `|self - other|`.
@@ -82,7 +84,7 @@ fn test_to_primitive_out_of_range() {
     all_none(&DBig::NEG_INFINITY);
     all_none(&FBig::<Zero, 2>::from_f64(f64::INFINITY).unwrap());
     all_none(&FBig::<Zero, 2>::from_f64(1e300).unwrap());
-    all_none(&DBig::from_str("-1e300").unwrap());
+    all_none(&dbig!(-1e300));
     all_none(&DBig::from_parts(1.into(), isize::MAX / 8));
     all_none(&FBig::<Zero, 2>::from_parts((-1).into(), isize::MAX - 12345));
     // the infinities still convert to the float types
@@ -109,3 +111,19 @@ fn test_to_primitive_out_of_range() {
 // bits) and of the signed zeros here once `with_base` handles them — cross-base conversion
 // of a subnormal is inexact, and at unlimited precision it panics instead of rounding, so
 // the decimal rows of this test fail until the base-conversion kernel is fixed.
+
+// ---- constants / From conversions moved from float/src/third_party/num_traits.rs ----
+
+#[test]
+fn test_zero_one_and_from_primitives() {
+    assert_eq!(dbig!(0), DBig::zero());
+    assert_eq!(dbig!(1), DBig::one());
+
+    assert!(dbig!(0).is_zero());
+    assert!(!dbig!(0).is_one());
+    assert!(!dbig!(1).is_zero());
+    assert!(dbig!(1).is_one());
+
+    assert_eq!(DBig::from_usize(1), Some(DBig::one()));
+    assert_eq!(DBig::from_isize(-1), Some(-DBig::one()));
+}

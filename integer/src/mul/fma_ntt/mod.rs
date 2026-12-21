@@ -35,10 +35,10 @@ use layout::{memory_requirement_chunked_plan, memory_requirement_plan};
 use pack::pack_operand;
 use plan::{coeff_count, ChunkedPlan, Packing, Plan};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "tuning"))]
 pub(crate) use layout::memory_requirement;
 pub(crate) use layout::memory_requirement_envelope;
-#[cfg(test)]
+#[cfg(any(test, feature = "tuning"))]
 pub(crate) use plan::plan;
 pub(super) use select::{candidate, envelope};
 
@@ -225,6 +225,12 @@ fn write_back(residues: &[u64], t: usize, packing: Packing, prod: &mut [Word]) {
         Packing::Eight192 => crt8::crt_write_back_8(residues, t, prod),
     }
 }
+
+#[cfg(feature = "tuning")]
+pub(crate) mod tuning;
+
+#[cfg(feature = "tuning")]
+pub(crate) use ntt::tuning as ntt_tuning;
 
 #[cfg(test)]
 mod tests;

@@ -1,31 +1,21 @@
 //! Arithmetic identity property tests (exact identities for finite operands).
 //!
-//! Tolerance-based correctness (the self-oracle) lives in `rounding_prop.rs`.
+//! Corner-case correctness and rounding of the field operations are owned by the
+//! `fuzz/tests/cmplx_random.rs` MPC differential; this file keeps only the
+//! exact algebraic identities.
 
+mod helpers;
 use dashu_cmplx::{CBig, FBig};
 use dashu_float::round::mode::HalfEven;
+use helpers::cbig_strategy;
 use proptest::prelude::*;
 
-type C = CBig<HalfEven, 2>;
 type F = FBig<HalfEven, 2>;
 
-const P: usize = 53;
-
-fn fbig_strategy() -> impl Strategy<Value = F> {
-    (-(1i64 << 20)..(1i64 << 20), -10isize..10isize).prop_map(|(sig, exp)| {
-        if sig == 0 {
-            F::ZERO.with_precision(P).value()
-        } else {
-            F::from_parts(sig.into(), exp).with_precision(P).value()
-        }
-    })
-}
-
-fn cbig_strategy() -> impl Strategy<Value = C> {
-    (fbig_strategy(), fbig_strategy()).prop_map(|(re, im)| CBig::from_parts(re, im))
-}
+const BASE_CASES: u32 = 4096;
 
 proptest! {
+    #![proptest_config(helpers::proptest_config(BASE_CASES))]
     #[test]
     fn add_commutes((z, w) in (cbig_strategy(), cbig_strategy())) {
         prop_assert!(&z + &w == &w + &z);
