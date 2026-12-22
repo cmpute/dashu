@@ -32,10 +32,13 @@ use alloc::alloc::Layout;
 /// extra primes pay wherever they halve the length); where none admits,
 /// the shape falls to the Toom-4x2 band or the ladder as before — save
 /// for a band shape past the band kernel's edge, which the three- or
-/// four-prime pipeline takes instead ([`band_fill_in`]). The
-/// eight-prime pipeline is the exception to the transform-only pricing:
-/// it takes a shape only where its whole-pipeline time
-/// ([`pipeline_time`]) undercuts the pipeline picked above by a margin.
+/// four-prime pipeline takes instead ([`band_fill_in`], multiplication
+/// only). The eight-prime pipeline is the exception to the
+/// transform-only pricing: it takes a shape only where its
+/// whole-pipeline time ([`pipeline_time`]) undercuts the pipeline picked
+/// above by a margin. All the balanced windows admit squares alongside
+/// products (issue #199), behind square floors of their own where the
+/// measured ladders of the two operations part ways.
 pub(in crate::mul) fn candidate(a: usize, b: usize, op: Op) -> Option<FmaPlan> {
     if op == Op::Mul {
         if let Some(plan) = chunked_candidate(a, b) {
@@ -43,26 +46,23 @@ pub(in crate::mul) fn candidate(a: usize, b: usize, op: Op) -> Option<FmaPlan> {
         }
     }
     let mut best = balanced_candidate(a, b, op);
-    // Multiplication only: the squaring table is not calibrated for it.
-    if op == Op::Mul {
-        if let Some(plan) = eight_prime_window(a, b) {
-            // Against the pipeline picked above, on the whole-pipeline
-            // time; with no such pipeline (`best` is `None`) the ladder
-            // or the band kernel is the alternative, and the window's
-            // floor was measured against those.
-            let takes = best.as_ref().map_or(true, |other| {
-                pipeline_time(&plan) <= EIGHT_PRIME_MARGIN * pipeline_time(other)
-            });
-            if takes {
-                best = Some(plan);
-            }
+    if let Some(plan) = eight_prime_window(a, b, op) {
+        // Against the pipeline picked above, on the whole-pipeline
+        // time; with no such pipeline (`best` is `None`) the ladder
+        // or the band kernel is the alternative, and the window's
+        // floor was measured against those.
+        let takes = best.as_ref().map_or(true, |other| {
+            pipeline_time(&plan) <= EIGHT_PRIME_MARGIN * pipeline_time(other)
+        });
+        if takes {
+            best = Some(plan);
         }
-        // A band shape past the kernel's edge that nothing above admits
-        // faces the ladder alone: the three- and four-prime pipelines
-        // stand in.
-        if best.is_none() {
-            best = band_fill_in(a, b);
-        }
+    }
+    // A band shape past the kernel's edge that nothing above admits
+    // faces the ladder alone: the three- and four-prime pipelines
+    // stand in. (Squares are never in the band.)
+    if best.is_none() && op == Op::Mul {
+        best = band_fill_in(a, b);
     }
     best.map(FmaPlan::Balanced)
 }
@@ -117,14 +117,12 @@ fn band_fill_in(a: usize, b: usize) -> Option<Plan> {
 /// the shape.
 fn balanced_candidate(a: usize, b: usize, op: Op) -> Option<Plan> {
     let mut best = two_prime_window(a, b, op);
-    if op == Op::Mul {
-        for plan in [three_prime_window(a, b), four_prime_window(a, b)]
-            .into_iter()
-            .flatten()
-        {
-            if best.map_or(true, |other| pipeline_cost(&plan) < pipeline_cost(&other)) {
-                best = Some(plan);
-            }
+    for plan in [three_prime_window(a, b, op), four_prime_window(a, b, op)]
+        .into_iter()
+        .flatten()
+    {
+        if best.map_or(true, |other| pipeline_cost(&plan) < pipeline_cost(&other)) {
+            best = Some(plan);
         }
     }
     best
@@ -161,7 +159,9 @@ pub(in crate::mul) fn envelope(total_cap: usize, cap: usize) -> Layout {
         .min(threshold::fma_ntt_three_prime())
         .min(threshold::fma_ntt_four_prime())
         .min(threshold::fma_ntt_eight_prime())
-        .min(crate::sqr::threshold::fma_ntt_sqr());
+        .min(crate::sqr::threshold::fma_ntt_sqr())
+        .min(crate::sqr::threshold::fma_ntt_three_prime_sqr())
+        .min(crate::sqr::threshold::fma_ntt_eight_prime_sqr());
     let mut best = memory::zero_layout();
     if cap >= fma_min {
         best = memory_requirement_envelope(total_cap);
@@ -282,8 +282,10 @@ fn chunked_candidate(a: usize, b: usize) -> Option<ChunkedPlan> {
 }
 
 /// Admission window of the eight-prime 192-bit pipeline, `a >= b`
-/// words: multiplication only (the squaring table is not calibrated),
-/// not chunked, from `THRESHOLD_FMA_NTT_EIGHT_PRIME_DEFAULT` up.
+/// words: not chunked, from its floor up — the multiplication floors
+/// (`THRESHOLD_FMA_NTT_EIGHT_PRIME_DEFAULT`, and the band floor in the
+/// Toom-4x2 band) for products, `crate::sqr::threshold::
+/// fma_ntt_eight_prime_sqr()` for squares.
 ///
 /// Digits are whole 192-bit slices (`plan_eight_prime`), a
 /// third of the three-prime pipeline's coefficient count, so the
@@ -309,49 +311,74 @@ fn chunked_candidate(a: usize, b: usize) -> Option<ChunkedPlan> {
 /// words 19-45% (`THRESHOLD_FMA_NTT_EIGHT_PRIME_BAND_DEFAULT`; a
 /// 600-word square against the ladder is a tie). Below the band floor
 /// the band stays on its kernel; past the kernel's upper edge the
-/// ladder stands in and the general floor applies.
-fn eight_prime_window(a: usize, b: usize) -> Option<Plan> {
-    let band = b <= threshold::toom42_max() && toom_4_2::in_band(a, b);
-    let floor = if band {
-        threshold::fma_ntt_eight_prime_band()
-    } else {
-        threshold::fma_ntt_eight_prime()
+/// ladder stands in and the general floor applies. For squares the
+/// pipeline clears the ladder by 13-17% at its 500-word floor and by
+/// 7-39% at every calibrated size from 1100 words up, and the
+/// product-calibrated cost model ranked it first — or within its 5%
+/// margin of the measured first — at every calibrated square size up
+/// to 22627 words (issue #199).
+fn eight_prime_window(a: usize, b: usize, op: Op) -> Option<Plan> {
+    let band = op == Op::Mul && b <= threshold::toom42_max() && toom_4_2::in_band(a, b);
+    let floor = match op {
+        Op::Mul => {
+            if band {
+                threshold::fma_ntt_eight_prime_band()
+            } else {
+                threshold::fma_ntt_eight_prime()
+            }
+        }
+        Op::Sqr => crate::sqr::threshold::fma_ntt_eight_prime_sqr(),
     };
     if is_chunked(a, b) || b < floor {
         return None;
     }
-    plan_eight_prime(a, b, Op::Mul)
+    plan_eight_prime(a, b, op)
 }
 
 /// Admission window of the three-prime whole-word pipeline, `a >= b`
-/// words.
+/// words, for products and squares alike.
 ///
 /// The three-prime engine runs the convolution over `P0*P1*P2 ~ 2^150`
 /// with one whole 64-bit word per digit (`plan_three_prime`),
 /// so its coefficient count is far below the two-prime planner's — but
 /// the third pipeline costs 50% more transforms, and its lengths are
-/// pure powers of two. Admission stays a plain rule: products from the
-/// `THRESHOLD_FMA_NTT_THREE_PRIME_DEFAULT` floor up whose transform
-/// fills at least 5/8. Whether the pipeline actually takes the shape is
+/// pure powers of two. For products admission stays a plain rule:
+/// from the `THRESHOLD_FMA_NTT_THREE_PRIME_DEFAULT` floor up, where the
+/// two-prime planner's capacity is exhausted and the alternative is the
+/// ladder. Whether the pipeline actually takes a co-admitted shape is
 /// the cost model's decision (see [`candidate`]) — where the two-prime
 /// window claims the shape the balance is the machine's (the
 /// three-prime engine measured up to 43% slower right after a length
 /// doubling and up to 27% faster at the perfectly filled lengths), and
 /// the model prices exactly that trade by transform length.
 ///
+/// A square packs one operand and runs one forward transform fewer per
+/// prime, so the whole-word digits pay off far earlier than for a
+/// product: from `crate::sqr::threshold::fma_ntt_three_prime_sqr()` up
+/// the three-prime square beat the ladder by 23-40% (AMD Ryzen 5 7535U,
+/// AVX2, native codegen) and outranks the two-prime square pipeline
+/// wherever it wins — at 1536 words 26%, at 11300-16384 28-29%. The
+/// same 5/8 fill floor applies (it is not binding: the whole-word
+/// lengths come from `plan_len`, which never fills a transform below
+/// 2/3).
+///
 /// Chunked shapes stay on the chunked pipeline: outside two shapes
 /// (-70% at 13000x52000, -15% at 16384x49152) the plain three-prime
 /// convolution measured 6-17% slower there, and two points are not an
 /// interval. The Toom-4x2 band is the band kernel's; a band shape past
 /// the kernel's edge that no window admits is [`band_fill_in`]'s.
-fn three_prime_window(a: usize, b: usize) -> Option<Plan> {
+fn three_prime_window(a: usize, b: usize, op: Op) -> Option<Plan> {
     if is_chunked(a, b) || toom_4_2::in_band(a, b) {
         return None;
     }
-    if b < threshold::fma_ntt_three_prime() {
+    let floor = match op {
+        Op::Mul => threshold::fma_ntt_three_prime(),
+        Op::Sqr => crate::sqr::threshold::fma_ntt_three_prime_sqr(),
+    };
+    if b < floor {
         return None;
     }
-    let plan = plan_three_prime(a, b, Op::Mul)?;
+    let plan = plan_three_prime(a, b, op)?;
     // Uniform 5/8 fill floor for both length families: the pipeline
     // fires only where the two-prime window declines (its capacity is
     // exhausted) and the alternative is the Toom-4 ladder — 2.2-4x
@@ -366,23 +393,26 @@ fn three_prime_window(a: usize, b: usize) -> Option<Plan> {
 }
 
 /// Admission window of the four-prime whole-slice pipeline, `a >= b`
-/// words: multiplication only (the squaring table is not calibrated),
-/// not chunked, not in the Toom-4x2 band, from
-/// `THRESHOLD_FMA_NTT_FOUR_PRIME_DEFAULT` up, with the same 5/8
-/// power-of-two fill floor as the three-prime window. Whether the
-/// pipeline takes the shape is the cost model's decision: its widths
-/// (92-bit digits, `t ~ 1.39 * b` coefficients) halve the transform
-/// length against both other pipelines exactly past their
-/// power-of-two length doublings. A band shape past the band kernel's
-/// edge that no window admits is [`band_fill_in`]'s.
-fn four_prime_window(a: usize, b: usize) -> Option<Plan> {
+/// words: not chunked, not in the Toom-4x2 band, from
+/// `THRESHOLD_FMA_NTT_FOUR_PRIME_DEFAULT` up for both operations, with
+/// the same 5/8 power-of-two fill floor as the three-prime window.
+/// Whether the pipeline takes the shape is the cost model's decision:
+/// its widths (92-bit digits, `t ~ 1.39 * b` coefficients) halve the
+/// transform length against both other pipelines exactly past their
+/// power-of-two length doublings. For squares it stayed a ranked
+/// runner-up through 22627 words on the calibration machine (the
+/// eight-prime and three-prime pipelines covered the measured wins
+/// first), so the window keeps the multiplication floor. A band shape
+/// past the band kernel's edge that no window admits is
+/// [`band_fill_in`]'s.
+fn four_prime_window(a: usize, b: usize, op: Op) -> Option<Plan> {
     if is_chunked(a, b) || toom_4_2::in_band(a, b) {
         return None;
     }
     if b < threshold::fma_ntt_four_prime() {
         return None;
     }
-    let plan = plan_four_prime(a, b, Op::Mul)?;
+    let plan = plan_four_prime(a, b, op)?;
     // The 92-bit width keeps the uniform 5/8 fill floor (its
     // competitor includes the two-prime pipeline, which the cost
     // model prices separately anyway). The whole-word fallback width

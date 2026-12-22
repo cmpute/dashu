@@ -51,10 +51,12 @@ fn test_fma_ntt_end_to_end() {
             assert_eq!(&a * &b, product(p, q), "{p} x {q} words");
             assert_eq!(&b * &a, product(p, q), "{q} x {p} words");
         }
-        // Squares: 1000 words sits below the clamp (1340) and 1448 (69%
-        // of its mixed len 6144) stays below the 7/10 utilization floor,
-        // both on the ladder; 1400 (99%-full pure len 4096) and 2800
-        // (99%-full pure len 8192) route to the backend.
+        // Squares: with the squaring threshold clamped to 1340, 1000 words
+        // sits below it and 1448 (69% of its mixed len 6144) under the 7/10
+        // utilization floor — the two-prime squaring window declines both,
+        // and each takes a multi-prime square pipeline instead (issue
+        // #199); 1400 (99%-full pure len 4096) and 2800 (99%-full pure len
+        // 8192) keep the two-prime square pipeline the window admits.
         for &p in &[1000usize, 1400, 1448, 2800] {
             let (a, _) = operands(p, 1);
             assert_eq!(a.sqr(), square(p), "{p} words squared");
@@ -87,5 +89,18 @@ fn test_fma_ntt_end_to_end() {
     for &p in &[1000usize, 1400, 2800] {
         let (a, _) = operands(p, 1);
         assert_eq!(a.sqr(), square(p), "default route {p} words squared");
+    }
+    // The bands of issue #199 at the default thresholds: the two-prime
+    // squaring window declines each of these squares (1024 under the
+    // 1340 threshold; 2827 and 5590/5700 with their two-prime square
+    // plans at 67% of the mixed len 12288/24576, under the 7/10 floor;
+    // 11_008 and 11_243 at 68-70% of the pure len 49152) and a
+    // multi-prime square pipeline takes the shape — before the
+    // multi-prime squaring windows these squares took the Toom-4 ladder
+    // at 1.4-3.8x the product's time. The oracle is exact.
+    for &p in &[1024usize, 2827, 5590, 5700, 11_008, 11_243, 11_300, 12_000] {
+        let (a, _) = operands(p, 1);
+        assert_eq!(a.sqr(), square(p), "band square {p} words");
+        assert_eq!(&a * &a, square(p), "band square {p} words via mul");
     }
 }

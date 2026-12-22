@@ -88,6 +88,7 @@ pub(crate) fn run(name: &str) -> Result<(), String> {
         "crossover_fma_ntt" => benches::crossover_fma_ntt(),
         "crossover_fma_ntt_window" => benches::crossover_fma_ntt_window(),
         "crossover_fma_ntt_three_prime" => benches::crossover_fma_ntt_three_prime(),
+        "crossover_fma_ntt_sqr_pipelines" => benches::crossover_fma_ntt_sqr_pipelines(),
         "bench_eight_prime_kernels" => bench_kernels::bench_eight_prime_kernels(),
         "bench_transform_kernels" => bench_kernels::bench_transform_kernels(),
         "probe_chunked_3_schoolbook" => probes::probe_chunked_3_schoolbook(),

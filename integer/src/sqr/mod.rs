@@ -82,6 +82,45 @@ const_assert!(THRESHOLD_TOOM4_SQR_DEFAULT > THRESHOLD_KARATSUBA_SQR_DEFAULT);
 #[allow(dead_code)]
 const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 1_340;
 
+/// Smaller operand length at or above which a square may take the
+/// three-prime whole-word pipeline. The multiplication window's floor
+/// (11 000) marks where the third pipeline starts beating the *product*
+/// two-prime tier; a square packs one operand and runs one forward
+/// transform fewer, so the whole-word digits pay off much earlier: at
+/// the 500-word floor the three-prime square measured 23-25% faster
+/// than the Toom-3 ladder that runs otherwise, and from 1536 words up
+/// the cost model ranks it (or the eight-prime pipeline) ahead of the
+/// admitted two-prime square pipeline wherever it wins — 35% at 1536
+/// words, 29-38% at 11300-16400 (`crossover_fma_ntt_sqr_pipelines`;
+/// AMD Ryzen 5 7535U, AVX2, native codegen). At 400 words and below
+/// the win over the ladder stays under 11% and the ladder keeps the
+/// shape; the 600-1000-word stretch measures level and admits the
+/// pipelines without loss.
+// Defined on every target: the threshold is a plain constant, and it is
+// unused where the FMA-NTT backend is compiled out (no fused fma), which
+// the threshold itself never minds.
+#[allow(dead_code)]
+const THRESHOLD_FMA_NTT_THREE_PRIME_SQR_DEFAULT: usize = 500;
+
+/// Smaller operand length at or above which a square may take the
+/// eight-prime 192-bit pipeline. Measured below the multiplication
+/// window's floor (800): at the 500-word floor the eight-prime square
+/// is 13-17% faster than the Toom-3 ladder, and from 1100 words up it
+/// clears the ladder (or the admitted two-prime square pipeline, which
+/// it beats by 7-39%) at every calibrated size
+/// (`crossover_fma_ntt_sqr_pipelines`, AMD Ryzen 5 7535U, AVX2, native
+/// codegen). At 400 words and below the margin thins under 11% and the
+/// ladder keeps the shape; the 600-1000-word stretch measures level.
+/// Whether the pipeline takes a shape another window admits is the cost
+/// model's decision; with the product-calibrated constants its
+/// whole-pipeline margin picked the measured winner at every calibrated
+/// square size (within its 5% margin at the rest).
+// Defined on every target: the threshold is a plain constant, and it is
+// unused where the FMA-NTT backend is compiled out (no fused fma), which
+// the threshold itself never minds.
+#[allow(dead_code)]
+const THRESHOLD_FMA_NTT_EIGHT_PRIME_SQR_DEFAULT: usize = 500;
+
 /// Environment-variable overrides for squaring thresholds.
 ///
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_SQR`,
@@ -150,6 +189,40 @@ pub(crate) mod threshold {
             }
         }
         super::THRESHOLD_FMA_NTT_SQR_DEFAULT.max(floor)
+    }
+    /// Floor of the three-prime window for squares; the multiplication
+    /// window keeps `crate::mul::threshold::fma_ntt_three_prime`.
+    // unused where the FMA-NTT backend is compiled out (no fused fma)
+    #[allow(dead_code)]
+    #[inline]
+    pub fn fma_ntt_three_prime_sqr() -> usize {
+        let floor = super::THRESHOLD_FMA_NTT_THREE_PRIME_SQR_DEFAULT;
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_THREE_PRIME_SQR") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v.max(floor);
+                }
+            }
+        }
+        super::THRESHOLD_FMA_NTT_THREE_PRIME_SQR_DEFAULT.max(floor)
+    }
+    /// Floor of the eight-prime window for squares; the multiplication
+    /// window keeps `crate::mul::threshold::fma_ntt_eight_prime`.
+    // unused where the FMA-NTT backend is compiled out (no fused fma)
+    #[allow(dead_code)]
+    #[inline]
+    pub fn fma_ntt_eight_prime_sqr() -> usize {
+        let floor = super::THRESHOLD_FMA_NTT_EIGHT_PRIME_SQR_DEFAULT;
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_EIGHT_PRIME_SQR") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v.max(floor);
+                }
+            }
+        }
+        super::THRESHOLD_FMA_NTT_EIGHT_PRIME_SQR_DEFAULT.max(floor)
     }
 }
 
@@ -247,6 +320,9 @@ pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
         // the FMA windows reject shapes of any size back to the Toom-4
         // ladder; its budget (monotone in the length) must be bounded too
         best = memory::max_layout(best, toom_4::memory_requirement_up_to(max_len));
+        // the engine's envelope over every shape with the operand's total
+        // (a square of at most `max_len` words) bounds every square the
+        // windows claim, whichever pipeline runs it
         best = memory::max_layout(
             best,
             crate::mul::fma_ntt::memory_requirement_envelope(max_len.saturating_mul(2)),
@@ -373,19 +449,26 @@ mod tests {
 
     /// The range bound must dominate the exact budget everywhere below it and
     /// grow monotonically: the root and power recursions square at decreasing
-    /// sizes under a single reservation computed from the top size.
+    /// sizes under a single reservation computed from the top size. The fixed
+    /// sizes past the dense sweep (they must exceed its 2000-word top to
+    /// keep the loop's maxima increasing) are the tops of the bands where
+    /// the FMA engine's squaring window declines a square its product
+    /// windows claim (issue #199) — the route with the newest budgets.
     #[test]
     fn test_memory_requirement_envelope_is_monotone() {
         let mut prev = 0usize;
-        for max_len in (4..=2000).step_by(7) {
+        let band_tops = [2_827, 5_590, 5_701, 11_008, 11_243, 12_000];
+        for max_len in (4..=2000).step_by(7).chain(band_tops) {
             let bound = memory_requirement_envelope(max_len).size();
             assert!(bound >= prev, "range bound regressed at max_len={max_len}: {bound} < {prev}");
             assert!(bound >= memory_requirement_exact(max_len).size());
             prev = bound;
         }
-        // domination over a dense sweep at the largest bound
-        let bound = memory_requirement_envelope(2000).size();
-        for len in 4..=2000 {
+        // domination over a dense sweep at the largest bound, with a coarse
+        // stride above the inline sweep of old (the band shapes themselves
+        // are covered by the fixed points in the loop above)
+        let bound = memory_requirement_envelope(12_000).size();
+        for len in (4..=2000).chain((2000..=12_000).step_by(11)) {
             assert!(
                 bound >= memory_requirement_exact(len).size(),
                 "exact budget at len={len} exceeds the range bound"
@@ -423,13 +506,22 @@ mod tests {
                 assert_ne!(square_route(ss - 1, true), SquareRoute::Transform);
                 assert_eq!(square_route(ss, true), SquareRoute::Transform);
             }
-            for len in [1024usize, 1400, 1900, 2800, 6000] {
-                let expected = transform::candidate(len, len, transform::Op::Sqr).is_some();
-                assert_eq!(
-                    square_route(len, true) == SquareRoute::Transform,
-                    expected,
-                    "square route for len={len}"
-                );
+            // The route must follow the tier's windows: the transform
+            // tier exactly where its windows claim the square, the
+            // ladder where none does. On the FMA-NTT's targets the list
+            // spans both outcomes: 400 sits under every FMA window's
+            // floor while 1024, 2827, 5590 and 11_100 sit in the bands
+            // of issue #199 (the two-prime squaring window declines
+            // each — under its threshold, or a plan under the 7/10
+            // floor — and a multi-prime pipeline claims the shape), and
+            // the rest take the transform tier as before.
+            for len in [
+                400usize, 600, 908, 1024, 1400, 1900, 2800, 2827, 5590, 6000, 9000, 11_100, 12_000,
+                12_300,
+            ] {
+                let sqr_plan = transform::candidate(len, len, transform::Op::Sqr).is_some();
+                let route = square_route(len, true);
+                assert_eq!(route == SquareRoute::Transform, sqr_plan, "square route for len={len}");
             }
         }
 
@@ -443,6 +535,12 @@ mod tests {
         };
         check(simple + 1);
         check(karatsuba + 1);
+        // A band shape of issue #199: where the FMA-NTT backend is the
+        // tier's engine this routes through a multi-prime square pipeline
+        // (see the engagement loop above), under the exact budget
+        // `memory_requirement_exact` reserves for that plan; elsewhere it
+        // is just another ladder square.
+        check(1024);
     }
 }
 

@@ -44,6 +44,32 @@
   kernel test trees were split into submodules under the inline size cap, retaining
   fixed boundary/layout/routing coverage, fixed oracle vectors, and the residue/high-window
   boundary scans (no random loops; duplicate fixed-vector tests removed).
+- The three-prime, four-prime and eight-prime pipelines take squares as well as
+  products: the windows thread the operation through to their floors (new square
+  floors `THRESHOLD_FMA_NTT_THREE_PRIME_SQR_DEFAULT` and
+  `THRESHOLD_FMA_NTT_EIGHT_PRIME_SQR_DEFAULT`, both 500 words; the four-prime
+  window keeps the multiplication floor), and the existing cost model ranks the
+  admitted pipelines per shape. A square packs one operand and runs one forward
+  transform fewer per prime, so the multi-prime pipelines pay off far earlier for
+  squares than for products: on the calibration machine (AMD Ryzen 5 7535U, AVX2,
+  native codegen) the two-prime squaring window's declined shapes — the bands
+  where the square cost up to 3.8x the product of the same size on x86-64/AVX-512
+  (issue #199) — run 20-25% faster through the eight-prime square pipeline than
+  through the product pipeline, and the shapes its window admits re-rank onto a
+  multi-prime pipeline wherever that wins (1536 words: -35%, 11300-16400:
+  -28-38%). Every calibrated square now costs 0.74-0.81x the product of the same
+  size end to end. The calibration table is runnable via the new
+  `crossover_fma_ntt_sqr_pipelines` tuning entry.
+- Fix the eight-prime squaring path: `square_into_zeroed` exported unscaled
+  residues where the direct CRT consumes `r * C_i mod p_i` — it was gated to
+  multiplication only ("the squaring table is not calibrated"), which the wrong
+  answers had been waiting behind since the eight-prime pipeline landed. The
+  export now folds the CRT constant in as the product path does, and the
+  pipeline is covered by forced schoolbook tests and the large-shape stress
+  identities.
+  ([#199])
+
+[#199]: https://github.com/cmpute/dashu/issues/199
 
 ## 0.6.4
 

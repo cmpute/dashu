@@ -174,6 +174,7 @@ pub mod tuning_bench {
             "crossover_ss",
             "crossover_toom4_sqr",
             "crossover_fma_ntt_sqr",
+            "crossover_fma_ntt_sqr_pipelines",
             "crossover_ss_sqr",
             "crossover_mulhigh",
             "crossover_mul_low",
@@ -200,6 +201,7 @@ pub mod tuning_bench {
         matches!(
             name,
             "crossover_fma_ntt_sqr"
+                | "crossover_fma_ntt_sqr_pipelines"
                 | "bench_stage_kernels"
                 | "radix3_butterfly_ab"
                 | "crossover_fma_ntt_8x192"
