@@ -300,10 +300,9 @@ pub(super) const EIGHT_PRIME_COEFF_BOUND: u64 = 65_166;
 /// Digits are whole 192-bit slices (three 64-bit words): each packs
 /// through four exact 48-bit halves ([`super::pack::pack192`]), and the 400-bit
 /// coefficient bound (`t < 2^17` digits) is far below `MAX_LEN_POINTS`.
-/// Multiplication only (the squaring table is not calibrated); lengths
-/// come from [`plan_len`], both families available on every prime.
+/// Lengths come from [`plan_len`], both families available on every prime.
 pub(super) fn plan_eight_prime(la_words: usize, lb_words: usize, op: Op) -> Option<Plan> {
-    if la_words == 0 || lb_words == 0 || op != Op::Mul {
+    if la_words == 0 || lb_words == 0 {
         return None;
     }
     let bits = u64::from(Word::BITS);

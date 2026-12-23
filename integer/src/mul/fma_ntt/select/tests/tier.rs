@@ -31,11 +31,12 @@ fn test_tier_routing() {
         tier_candidate(6000, 6000, Op::Mul),
         Some(TransformPlan::Fma(FmaPlan::Balanced(plan))) if plan.packing.primes() == 8
     ));
-    // Squares route through the same two balanced arms: the FMA
-    // engine inside its measured window (1400 words, 99%-full pure
-    // len-4096 transform; 6000 words fills 73% of the mixed
-    // len 24576 and the sqr crossover measured it ahead of its
-    // ladder replacement).
+    // Squares route through the same balanced arms, plus the multi-prime
+    // windows from their square floors (issue #199): the FMA engine
+    // inside its measured window (1400 words, 99%-full pure len-4096
+    // two-prime transform — the cost model may still re-rank the shape
+    // onto a multi-prime pipeline), and 6000/2048/1900 the two-prime
+    // squaring window admits directly.
     assert!(matches!(
         tier_candidate(1400, 1400, Op::Sqr),
         Some(TransformPlan::Fma(FmaPlan::Balanced(_)))

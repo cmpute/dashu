@@ -90,7 +90,8 @@ fn test_plan_eight_prime_shapes() {
     assert_eq!((p.t, p.len), (667, 768));
     let p = plan_eight_prime(100_000, 100_000, Op::Mul).unwrap();
     assert_eq!((p.m, p.n, p.t, p.len), (33_334, 33_334, 66_667, 98_304));
-    assert!(plan_eight_prime(100, 100, Op::Sqr).is_none());
+    let p = plan_eight_prime(100, 100, Op::Sqr).unwrap();
+    assert_eq!((p.packing.bits(), p.packing.primes(), p.m, p.n, p.t), (192, 8, 34, 34, 67));
     let words_max = (EIGHT_PRIME_COEFF_BOUND * 192 / 64) as usize;
     assert_eq!(words_max, 195_498);
     assert!(plan_eight_prime(words_max, words_max, Op::Mul).is_some());
@@ -172,4 +173,34 @@ fn test_eight_prime_coeff_bound() {
     }
     assert_eq!(c[6], EIGHT_PRIME_COEFF_BOUND);
     assert_eq!(c[6] * 192 / 64, 195_498);
+}
+
+fn run_sqr_8p(a: &[Word]) -> Vec<Word> {
+    let plan = plan_eight_prime(a.len(), a.len(), Op::Sqr).expect("8-prime plan feasible");
+    let layout = memory_requirement_plan(&plan, 2 * a.len());
+    let mut alloc = MemoryAllocation::new(layout);
+    let mut memory = alloc.memory();
+    let mut out = vec![0 as Word; 2 * a.len()];
+    let carry = square_into_zeroed(&mut out, a, &plan, &mut memory);
+    assert_eq!(carry, 0);
+    out
+}
+
+/// Forced eight-prime squaring against schoolbook: small shapes at the
+/// 192-bit digit and CRT-lane boundaries, the all-ones carry chains,
+/// and the square's single packed operand (issue #199 opened this path
+/// to the squaring dispatch; it runs in the bands from the 600-word
+/// floor up).
+#[test]
+fn test_eight_prime_sqr_matches_schoolbook() {
+    for (i, &n) in [1usize, 2, 3, 8, 16, 17, 24, 100, 257, 600]
+        .iter()
+        .enumerate()
+    {
+        let a = pattern_words(n, 0x9abc_def0_1234_5678u64.wrapping_add(i as u64 * 2));
+        let got = run_sqr_8p(&a);
+        assert_eq!(got, words_from_digits(&schoolbook_sqr(&a)), "8p sqr {n}");
+    }
+    let ones = vec![Word::MAX; 100];
+    assert_eq!(run_sqr_8p(&ones), words_from_digits(&schoolbook_sqr(&ones)));
 }

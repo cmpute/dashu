@@ -502,3 +502,151 @@ pub(super) fn crossover_fma_ntt_three_prime() {
         );
     }
 }
+
+/// Time the square of an n-word operand through every pipeline the
+/// backend's planners can describe, next to the dispatch's current route
+/// and the cost model's pick — the calibration tool for the squaring
+/// windows of the three-, four- and eight-prime pipelines (issue #199):
+/// the two-prime squaring window (7/10 floor, `THRESHOLD_FMA_NTT_SQR`)
+/// declines stretches of every transform-length doubling, and the multi-
+/// prime windows can take the declined shapes where the ladder ran
+/// before. The pack/export/reconstruction constants of [`pipeline_time`]
+/// are calibrated on products; for squares the model's eight-prime
+/// margin decision therefore errs conservative (the square packs one
+/// operand, the model prices two).
+///
+/// # Verdict (AMD Ryzen 5 7535U, AVX2, native codegen)
+///
+/// The two-prime squaring window's declined shapes (the issue-#199
+/// bands) run through the eight-prime square pipeline 20-25% faster
+/// than the ladder; the shapes the window admits re-rank onto a
+/// multi-prime pipeline wherever that wins (1536^2: 8-prime -35%
+/// against the admitted two-prime square; 11300-16400^2: -28-38%). The
+/// model's pick matched the measured fastest pipeline at every
+/// calibrated size, within the 5% margin at the near-ties (1900-8000
+/// and 12300-16384, where the three-prime and eight-prime columns sit
+/// within 5% of each other). The calibrated floors: the three-prime and
+/// eight-prime square windows take shapes from 500 words up (the
+/// three-prime square -23-25% and the eight-prime -13-17% against the
+/// Toom-3 ladder there; below 400 the win thins under 11% and the
+/// ladder keeps the shape; the 600-1000-word stretch measures level).
+///
+/// Run on the target machine with native codegen:
+/// ```sh
+/// RUSTFLAGS="-C target-cpu=native" cargo bench -p dashu-int \
+///   --features fma-ntt,tuning --bench tuning -- crossover_fma_ntt_sqr_pipelines
+/// ```
+#[allow(clippy::let_underscore_must_use)]
+pub(super) fn crossover_fma_ntt_sqr_pipelines() {
+    use crate::mul::fma_ntt::cost::{pipeline_cost, pipeline_time};
+    use std::time::Instant;
+
+    fn best_time_ms(mut f: impl FnMut()) -> f64 {
+        f(); // warmup
+        let mut best = f64::MAX;
+        for _ in 0..5 {
+            let start = Instant::now();
+            f();
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            if ms < best {
+                best = ms;
+            }
+        }
+        best
+    }
+
+    let mut state = 0x5EED_F00D_D00D_5678u64;
+    let mut words = |n: usize| -> Vec<Word> {
+        (0..n)
+            .map(|i| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(42);
+                (state >> 11) ^ (i as u64).wrapping_mul(0xC6A4_A793_5BD1_E995)
+            })
+            .collect()
+    };
+
+    // The bands of issue #199, the window boundaries around them, and
+    // the small sizes that calibrated the square floors (600).
+    let sizes: &[usize] = &[300, 400, 500, 600, 640, 700, 768, 850, 908, 1000];
+
+    println!("=== squaring pipelines, balanced (n x n) ===");
+    println!(
+        "{:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}  {:>8} {:>6}",
+        "words", "default", "2-prime", "3-prime", "4-prime", "8-prime", "best", "model", "agree"
+    );
+    println!("{}", "-".repeat(88));
+    for &n in sizes {
+        let a = words(n);
+        let plans = [
+            ("2", plan(n, n, Op::Sqr)),
+            ("3", plan_three_prime(n, n, Op::Sqr)),
+            ("4", plan_four_prime(n, n, Op::Sqr)),
+            ("8", plan_eight_prime(n, n, Op::Sqr)),
+        ];
+        // One scratch block covering the default dispatch and every pipeline.
+        let layout =
+            plans
+                .iter()
+                .fold(crate::sqr::memory_requirement_envelope(n), |acc, (_, plan)| {
+                    plan.map_or(acc, |p| {
+                        crate::memory::max_layout(acc, memory_requirement_plan(&p, 2 * n))
+                    })
+                });
+
+        let t_default = best_time_ms(|| {
+            let mut alloc = MemoryAllocation::new(layout);
+            let mut mem = alloc.memory();
+            let mut b = vec![0 as Word; 2 * n];
+            crate::sqr::sqr(&mut b, &a, &mut mem);
+        });
+        let mut times = [f64::MAX; 4];
+        for (i, (_, plan)) in plans.iter().enumerate() {
+            if let Some(plan) = plan {
+                times[i] = best_time_ms(|| {
+                    let mut alloc = MemoryAllocation::new(layout);
+                    let mut mem = alloc.memory();
+                    let mut b = vec![0 as Word; 2 * n];
+                    let _ = square_into_zeroed(&mut b, &a, plan, &mut mem);
+                });
+            }
+        }
+        // The cost model's pick: cheapest balanced candidate by the
+        // transform-only cost, then the eight-prime margin challenge.
+        let balanced = [&plans[0], &plans[1], &plans[2]];
+        let model = balanced
+            .iter()
+            .filter_map(|(_, plan)| plan.as_ref())
+            .min_by(|x, y| pipeline_cost(x).total_cmp(&pipeline_cost(y)));
+        let model = match (model, plans[3].1.as_ref()) {
+            (None, Some(eight)) => Some(eight),
+            (Some(other), Some(eight)) if pipeline_time(eight) <= 0.95 * pipeline_time(other) => {
+                Some(eight)
+            }
+            (model, _) => model,
+        };
+        let (fastest, t_best) = (0..4)
+            .filter(|&i| times[i].is_finite())
+            .map(|i| (i, times[i]))
+            .min_by(|(_, x), (_, y)| x.total_cmp(y))
+            .map(|(i, t)| (plans[i].0, t))
+            .unwrap_or(("none", f64::MAX));
+        let model_k = model.map_or("ladder".to_string(), |p| format!("{}p", p.packing.primes()));
+        println!(
+            "{:>7} {:>9.3} {:>9.3} {:>9.3} {:>9.3} {:>9.3} {:>6} {:>4.3} {:>8} {:>6}",
+            n,
+            t_default,
+            times[0],
+            times[1],
+            times[2],
+            times[3],
+            format!("{fastest}p"),
+            t_best / t_default,
+            model_k,
+            if model_k == format!("{fastest}p") {
+                "y"
+            } else {
+                "n"
+            },
+        );
+    }
+}
