@@ -347,6 +347,66 @@ unsafe fn add_mul_dword_same_len_in_place_bmi2(
     add_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
 }
 
+/// `words += rhs * (q0 + q1*B + q2*B^2 + q3*B^3)`, where `n == rhs.len()`.
+///
+/// Four-word-multiplier sibling of [`add_mul_dword_same_len_in_place`]: the four
+/// product rows fold through one carry chain per column (`c0..=c3`), so one pass
+/// over `words` consumes four multiplier words — the shape the fused REDC's
+/// four-word-quotient passes run on. Returns the four-word carry, which the
+/// caller adds to `words[n..]` (its propagation may take a further carry word).
+#[inline]
+pub fn add_mul_qword_same_len_in_place(
+    words: &mut [Word],
+    rhs: &[Word],
+    mult0: Word,
+    mult1: Word,
+    mult2: Word,
+    mult3: Word,
+) -> [Word; 4] {
+    debug_assert!(words.len() == rhs.len());
+    let mut c = [0 as Word; 4];
+    if words.len() < UNROLL_ADD_MIN_LEN {
+        for (x, &y) in words.iter_mut().zip(rhs.iter()) {
+            add_mul_qword_step(x, y, mult0, mult1, mult2, mult3, &mut c);
+        }
+        return c;
+    }
+    let mut w_chunks = words.chunks_exact_mut(8);
+    let mut r_chunks = rhs.chunks_exact(8);
+    for (wc, rc) in (&mut w_chunks).zip(&mut r_chunks) {
+        for j in 0..8 {
+            add_mul_qword_step(&mut wc[j], rc[j], mult0, mult1, mult2, mult3, &mut c);
+        }
+    }
+    for (x, &y) in w_chunks
+        .into_remainder()
+        .iter_mut()
+        .zip(r_chunks.remainder().iter())
+    {
+        add_mul_qword_step(x, y, mult0, mult1, mult2, mult3, &mut c);
+    }
+    c
+}
+
+/// One word of the sweep `words[k] += rhs[k] * (q0 + q1*B + q2*B^2 + q3*B^3)`;
+/// the four carry words shift one column per row of the product, exactly like
+/// two chained [`add_mul_dword_step`]s.
+#[inline(always)]
+fn add_mul_qword_step(
+    x: &mut Word,
+    y: Word,
+    q0: Word,
+    q1: Word,
+    q2: Word,
+    q3: Word,
+    c: &mut [Word; 4],
+) {
+    (*x, c[0]) = math::mul_add_2carry(y, q0, *x, c[0]);
+    (c[0], c[1]) = math::mul_add_2carry(y, q1, c[0], c[1]);
+    (c[1], c[2]) = math::mul_add_2carry(y, q2, c[1], c[2]);
+    (c[2], c[3]) = math::mul_add_2carry(y, q3, c[2], c[3]);
+}
+
 /// c += a * b
 /// Simple method: O(a.len() * b.len()).
 ///

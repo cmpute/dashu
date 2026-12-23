@@ -71,6 +71,24 @@
 
 [#199]: https://github.com/cmpute/dashu/issues/199
 
+- The fused REDC of the Montgomery machinery processes four quotient words per pass:
+  the ring carries a four-word negated inverse `n0_qword` (the low four words of
+  its full-width `neg_mod_inv`), and each pass computes its quotient
+  as the low window of `t * n0_qword` before the four product rows fold through a
+  single carry chain per column (a new `add_mul_qword_same_len_in_place` sweep
+  kernel; narrower-word targets fold their tails through the double-word and
+  single-word passes as before). With a pass's quotient words known upfront, the
+  sweep rides four independent product chains — on the calibration machine (AMD
+  Ryzen 5 7535U, AVX2) the reduction runs 1.2x faster, and Fermat-shaped modular
+  exponentiations at 8k-32k bits (the prover hot path, issue #201) run 9-12%
+  faster: 16384 bits 2.16x -> 1.93x GMP's modular exponentiation, 32768 bits
+  2.86x -> 2.53x.
+  The fused/mul_low route boundary moves 640 -> 704 words accordingly
+  (`crossover_redc_mul_low` now also prints the single-word quotient route and the
+  fused/mul_low and fused/single ratios for reference). ([#201])
+
+[#201]: https://github.com/cmpute/dashu/issues/201
+
 ## 0.6.4
 
 ### Add

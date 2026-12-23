@@ -7,7 +7,7 @@ use crate::{
     error::panic_different_rings,
     math::inv_mod_pow2,
     mul::{self, ss},
-    primitive::{double_word, shrink_dword, split_dword, DWORD_BITS, WORD_BITS_USIZE},
+    primitive::{double_word, extend_word, shrink_dword, split_dword, DWORD_BITS, WORD_BITS_USIZE},
     repr::TypedReprRef,
     ubig::UBig,
 };
@@ -61,6 +61,10 @@ pub(crate) struct MontgomeryLargeRepr {
     /// constant is just its low word (see [`MontgomeryLargeRepr::n0_word`]); the fused REDC
     /// clears two words per iteration via the fused multiply-subtract kernel.
     pub(crate) n0_dword: DoubleWord,
+    /// Negated inverse of the modulus mod B^4 (four words), for the fused
+    /// REDC's four-word-quotient passes. Moduli shorter than four words are
+    /// padded with zeros; their fused REDC never reads this value.
+    pub(crate) n0_qword: [Word; 4],
     /// `-m^{-1} mod 2^(WORD_BITS * s)` as `s` words, the full-width Montgomery constant. The
     /// mul_low-based REDC path (`monty::mul::redc_mul_low_in_place`) uses it to cancel the low
     /// half of the product with one low-window multiplication instead of the per-limb loop.
@@ -183,6 +187,27 @@ fn montgomery_repr_data(m: UBig, with_spectra: bool) -> MontgomeryReprData {
     }
 }
 
+/// Low four words (a qword) of a four-by-four word product, comba. The column
+/// sums run in `DoubleWord` (products of words never overflow it; the low and
+/// high halves accumulate separately), so the shape is word-width agnostic.
+#[inline]
+pub(crate) fn mul_low_qword(a: &[Word; 4], b: &[Word; 4]) -> [Word; 4] {
+    let mut out = [0 as Word; 4];
+    let (mut lo_sum, mut hi_sum) = (0 as DoubleWord, 0 as DoubleWord);
+    for c in 0..4usize {
+        for i in 0..=c {
+            let (lo, hi) = split_dword(extend_word(a[i]) * extend_word(b[c - i]));
+            lo_sum += extend_word(lo);
+            hi_sum += extend_word(hi);
+        }
+        let (word, carry) = split_dword(lo_sum);
+        out[c] = word;
+        lo_sum = hi_sum + extend_word(carry);
+        hi_sum = 0;
+    }
+    out
+}
+
 impl MontgomeryLargeRepr {
     fn new(m: UBig, with_spectra: bool) -> Self {
         let words = m.as_words();
@@ -198,12 +223,17 @@ impl MontgomeryLargeRepr {
             0,
             "n0_dword is not the negated modular inverse of the modulus's low double word"
         );
-
         // R^2 mod m, computed once via UBig arithmetic.
         let r = UBig::ONE << (s * WORD_BITS_USIZE);
         let r2_mod_m = r.sqr() % &m;
 
         let neg_mod_inv = neg_inv_mod_pow2(&m);
+        // Negated inverse mod B^4 for the fused REDC's four-word quotient passes:
+        // the low four words of the full-width inverse. A modulus shorter than four
+        // words never enters that loop, so its unused tail stays zero.
+        let mut n0_qword = [0 as Word; 4];
+        let qword_len = neg_mod_inv.len().min(4);
+        n0_qword[..qword_len].copy_from_slice(&neg_mod_inv[..qword_len]);
         // On request, pack the spectra of the mul_low REDC's two fixed multipliers —
         // only where that REDC runs at all (the same predicate the reduction budget
         // and dispatch apply) and its products reach the SS engine.
@@ -220,6 +250,7 @@ impl MontgomeryLargeRepr {
         Self {
             modulus,
             n0_dword,
+            n0_qword,
             neg_mod_inv,
             prepared_neg_mod_inv,
             prepared_modulus,
@@ -432,3 +463,27 @@ impl PartialEq for Montgomery<'_> {
 }
 
 impl Eq for Montgomery<'_> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::schoolbook_mul;
+
+    #[test]
+    fn mul_low_qword_matches_schoolbook_fixed() {
+        let max = Word::MAX;
+        let patterns: [[Word; 4]; 5] = [
+            [max; 4],
+            [max, 0 as Word, max, 0 as Word],
+            [0 as Word, max, 0 as Word, max],
+            [(max / 3) << 1, max / 3, (max / 3) << 1, max / 3],
+            [1 as Word, 2, 3, 4],
+        ];
+        for a in &patterns {
+            for b in &patterns {
+                let product = schoolbook_mul(a, b);
+                assert_eq!(mul_low_qword(a, b)[..], product[..4]);
+            }
+        }
+    }
+}
