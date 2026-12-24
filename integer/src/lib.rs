@@ -179,6 +179,7 @@ pub mod tuning_bench {
             "crossover_mulhigh",
             "crossover_mul_low",
             "crossover_redc_mul_low",
+            "crossover_adx_sweeps",
             "bench_planner_sweep",
             "bench_stage_breakdown",
             "bench_transform_split",
@@ -309,6 +310,19 @@ pub mod tuning_bench {
                     unavailable(name)
                 }
             }
+            "crossover_adx_sweeps" => {
+                #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+                {
+                    Ok(())
+                }
+                #[cfg(not(all(
+                    target_arch = "x86_64",
+                    not(any(force_bits = "16", force_bits = "32"))
+                )))]
+                {
+                    unavailable(name)
+                }
+            }
             _ => Ok(()),
         }
     }
@@ -317,9 +331,11 @@ pub mod tuning_bench {
     pub fn run(name: &str) -> Result<(), String> {
         validate(name)?;
         match name {
-            "crossover_karatsuba" | "crossover_toom4" | "crossover_ss_chunked" | "crossover_ss" => {
-                crate::mul::tuning::run(name)
-            }
+            "crossover_karatsuba"
+            | "crossover_toom4"
+            | "crossover_ss_chunked"
+            | "crossover_ss"
+            | "crossover_adx_sweeps" => crate::mul::tuning::run(name),
             "crossover_toom4_sqr" | "crossover_fma_ntt_sqr" | "crossover_ss_sqr" => {
                 crate::sqr::tuning::run(name)
             }

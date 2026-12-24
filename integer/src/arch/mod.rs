@@ -6,6 +6,14 @@ pub(crate) use arch_impl::add;
 pub(crate) use arch_impl::digits;
 pub(crate) use arch_impl::word;
 
+/// x86-64 BMI2/ADX assembly kernels. Mounted here rather than under the
+/// `arch_impl` word-type selection so `force_bits = "64"` (which selects
+/// `generic_64_bit`) still compiles them; the module itself asserts 64-bit
+/// words.
+#[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+#[path = "x86_64/adx/mod.rs"]
+pub(crate) mod adx;
+
 // Only the FMA-NTT uses the bit-offset helpers. The architecture layer
 // also builds them on 32-bit words and on targets without fused operations.
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]

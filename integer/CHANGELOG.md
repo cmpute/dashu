@@ -86,6 +86,38 @@
   The fused/mul_low route boundary moves 640 -> 704 words accordingly
   (`crossover_redc_mul_low` now also prints the single-word quotient route and the
   fused/mul_low and fused/single ratios for reference). ([#201])
+- The x86-64 multiply-accumulate sweeps run in inline assembly on CPUs with BMI2 and
+  ADX (`mulx`, `adcx`, `adox`): the single-word add and sub sweeps (sixteen columns per
+  pass, then four, then one), the two-word ones (two row sweeps plus the composition of
+  their carries) and the four-word one (a column kernel that folds its four product rows
+  through two carry chains per column and touches the accumulator word once). A column
+  is two one-cycle lines, so a sweep runs at the multiplier's throughput instead of the
+  serialized multiply-add-carry. The features are probed once at runtime, so a baseline
+  binary takes the assembly on modern CPUs and the portable loops elsewhere; a build
+  that enables `adx` and `bmi2` at compile time needs no `std` for them. On the
+  calibration machine (AMD Ryzen 5 7535U, Zen 3) the single-word add sweep runs
+  1.3-2.2x faster than the portable one from 4 words on (2.2x at 256 words), the sub
+  sweep 1.3-1.7x, the two-word add sweep 1.1-1.6x from 8 words, the two-word sub sweep
+  1.1-1.3x from 16 words and the four-word sweep 1.2-1.3x from 10 words (see the new
+  `crossover_adx_sweeps` tuning entry). Every caller of the sweeps benefits: Toom-Cook
+  interpolation, division, high and low products, and REDC.
+- With the assembly in place one quotient word per pass is the faster quadratic REDC
+  from 48 words of modulus on (the sweep costs the same per multiply either way, so the
+  four-word pass keeps only its extra quotient product and carry handling): the
+  reduction takes that route there, while the fused four-word pass stays the choice
+  below 48 words and on the portable kernels. On the assembly kernels the
+  quadratic/mul_low boundary moves 704 -> 544 words: measured end to end on two builds
+  that differ only in the constant, the routes are even at 544 words and the
+  mul_low-based one is 1.05-1.19x faster at 576-768 words, the same with and without
+  the `fma-ntt` feature; the portable kernels keep the 704-word boundary of the fused
+  pass. The `crossover_redc_mul_low` entry now warms the core first and takes the best
+  of nine batches; its small rows still carry the per-dispatch environment lookups of
+  the `tuning` build, so confirm small-size decisions end to end. Fermat-shaped modular
+  exponentiations (issue #201) on the same machine, with the `fma-ntt` feature and
+  native codegen (a default-codegen build with runtime detection measures the same):
+  2048 bits 2.41 ms -> 2.11 ms, 4096 bits 16.8 ms -> 14.0 ms, 8192 bits 122 ms -> 95 ms,
+  16384 bits 869 ms -> 655 ms, 32768 bits 6248 ms -> 4520 ms (-12% to -28%), which is
+  1.4x, 1.3x, 1.5x, 1.7x and 2.1x GMP's modular exponentiation. ([#201])
 
 [#201]: https://github.com/cmpute/dashu/issues/201
 

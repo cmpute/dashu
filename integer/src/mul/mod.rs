@@ -1750,9 +1750,100 @@ pub(crate) mod tuning {
         }
     }
 
+    /// Time the portable sweeps against the x86-64 assembly sweeps (BMI2 + ADX) at
+    /// various word counts, to set the `THRESHOLD_ADX_*` lengths in `simple`. Run with:
+    ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_adx_sweeps
+    #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+    fn crossover_adx_sweeps() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        if !crate::arch::adx::available() {
+            println!("BMI2 and ADX are not available on this CPU");
+            return;
+        }
+
+        let sizes: &[usize] = &[
+            2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64, 96, 128, 256,
+        ];
+        println!(
+            "{:>6} {:>24} {:>24} {:>24} {:>24} {:>24}",
+            "words", "add word", "sub word", "add dword", "sub dword", "add qword"
+        );
+        println!("{}   (each cell: portable ns / assembly ns, speedup)", "-".repeat(6 + 24 * 5));
+
+        for &n in sizes {
+            let words: Vec<Word> = (0..n)
+                .map(|i| (i as Word + 1).wrapping_mul(0x9E3779B97F4A7C15u64 as Word))
+                .collect();
+            let rhs: Vec<Word> = (0..n)
+                .map(|i| (i as Word + 7).wrapping_mul(0xD1B54A32D192ED03u64 as Word))
+                .collect();
+            let m: [Word; 4] = [
+                0xB504F333F9DE6484u64,
+                0x9E3779B97F4A7C15,
+                0x123456789ABCDEF0,
+                0xDEADBEEFCAFEBABE,
+            ]
+            .map(|v| v as Word);
+
+            // Times one sweep with the assembly path forced off and on.
+            let time = |sweep: &dyn Fn(&mut [Word]) -> Word| -> (f64, f64) {
+                let iters = (20_000 / n).max(200);
+                let run = |assembly: bool| {
+                    // SAFETY: the CPU has the features (checked above).
+                    unsafe { crate::arch::adx::force_available(assembly) };
+                    let mut acc = 0 as Word;
+                    let mut best = f64::MAX;
+                    for _ in 0..9 {
+                        let start = Instant::now();
+                        let mut w = words.clone();
+                        for _ in 0..iters {
+                            w.copy_from_slice(&words);
+                            acc = acc.wrapping_add(sweep(&mut w));
+                        }
+                        black_box(acc);
+                        best = best.min(start.elapsed().as_secs_f64() / iters as f64);
+                    }
+                    best * 1e9
+                };
+                (run(false), run(true))
+            };
+            let cell = |portable: f64, assembly: f64| {
+                format!("{portable:>10.1} / {assembly:>7.1} ({:>4.2}x)", portable / assembly)
+            };
+
+            let add_word = time(&|w| simple::add_mul_word_same_len_in_place(w, m[0], &rhs));
+            let sub_word = time(&|w| simple::sub_mul_word_same_len_in_place(w, m[0], &rhs));
+            let add_dword = time(&|w| {
+                let (lo, hi) = simple::add_mul_dword_same_len_in_place(w, &rhs, m[0], m[1]);
+                lo ^ hi
+            });
+            let sub_dword = time(&|w| {
+                let (lo, hi) = simple::sub_mul_dword_same_len_in_place(w, &rhs, m[0], m[1]);
+                lo ^ hi
+            });
+            let add_qword = time(&|w| {
+                let c = simple::add_mul_qword_same_len_in_place(w, &rhs, m[0], m[1], m[2], m[3]);
+                c[0] ^ c[3]
+            });
+
+            println!(
+                "{n:>6} {} {} {} {} {}",
+                cell(add_word.0, add_word.1),
+                cell(sub_word.0, sub_word.1),
+                cell(add_dword.0, add_dword.1),
+                cell(sub_dword.0, sub_dword.1),
+                cell(add_qword.0, add_qword.1)
+            );
+        }
+    }
+
     pub(crate) fn run(name: &str) -> Result<(), String> {
         match name {
             "crossover_karatsuba" => crossover_karatsuba(),
+            #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+            "crossover_adx_sweeps" => crossover_adx_sweeps(),
             "crossover_toom4" => crossover_toom4(),
             #[cfg(all(
                 feature = "std",
