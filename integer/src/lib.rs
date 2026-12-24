@@ -180,6 +180,7 @@ pub mod tuning_bench {
             "crossover_mul_low",
             "crossover_redc_mul_low",
             "crossover_adx_sweeps",
+            "crossover_adx_sqr",
             "bench_planner_sweep",
             "bench_stage_breakdown",
             "bench_transform_split",
@@ -310,7 +311,7 @@ pub mod tuning_bench {
                     unavailable(name)
                 }
             }
-            "crossover_adx_sweeps" => {
+            "crossover_adx_sweeps" | "crossover_adx_sqr" => {
                 #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
                 {
                     Ok(())
@@ -339,6 +340,8 @@ pub mod tuning_bench {
             "crossover_toom4_sqr" | "crossover_fma_ntt_sqr" | "crossover_ss_sqr" => {
                 crate::sqr::tuning::run(name)
             }
+            #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+            "crossover_adx_sqr" => crate::sqr::tuning::run(name),
             "crossover_mulhigh" => crate::high::mul_tuning::run(name),
             "crossover_mul_low" => crate::high::mul_low_tuning::run(name),
             "crossover_redc_mul_low" => crate::monty::mul_tuning::run(name),

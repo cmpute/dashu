@@ -1,7 +1,8 @@
 //! x86-64 kernels for BMI2 and ADX, written in inline assembly.
 //!
-//! The kernels accelerate the multiply-accumulate sweeps of `mul::simple`.
-//! Each `try_*` entry checks that the CPU supports BMI2 and ADX (probed once and cached; a build that enables both at
+//! The kernels accelerate the multiply-accumulate sweeps of `mul::simple` and the
+//! basecase squaring of `sqr::simple`. Each `try_*` entry checks that the CPU
+//! supports BMI2 and ADX (probed once and cached; a build that enables both at
 //! compile time needs no runtime probe and works without `std`) and then calls a
 //! private `#[target_feature]` kernel. The length thresholds that decide when to
 //! try the assembly live in the calling operation modules, not here.
@@ -136,6 +137,8 @@ macro_rules! qword_column {
 }
 
 mod mul;
+#[cfg(target_feature = "sse2")]
+mod sqr;
 
 /// Adds `mult * rhs` to `words` with the assembly sweep when BMI2 and ADX are
 /// available; returns the carry into position `words.len()`.
@@ -229,4 +232,31 @@ pub(crate) fn try_add_mul_qword(
     // SAFETY: the CPU supports BMI2 and ADX (just checked); the lengths match and
     // `words` is non-empty.
     Some(unsafe { mul::add_mul_qword(words, rhs, q) })
+}
+
+/// Squares `a` into the pre-zeroed `b` (twice `a`'s length, at least two words)
+/// with the assembly kernel; returns whether the kernel ran.
+///
+/// The kernel uses XMM registers for two loop bounds, so it is compiled only when
+/// the target has SSE2; other targets return `false` and stay on the portable path.
+#[inline]
+pub(crate) fn try_square(b: &mut [Word], a: &[Word]) -> bool {
+    #[cfg(target_feature = "sse2")]
+    {
+        if !available() {
+            return false;
+        }
+        assert_eq!(b.len(), 2 * a.len());
+        assert!(a.len() >= 2);
+        // SAFETY: the CPU supports BMI2 and ADX (just checked); `b` is twice `a`'s
+        // length, at least four words, and zero on entry (the contract of
+        // `simple::square`).
+        unsafe { sqr::square(b, a) };
+        true
+    }
+    #[cfg(not(target_feature = "sse2"))]
+    {
+        let _ = (b, a);
+        false
+    }
 }
