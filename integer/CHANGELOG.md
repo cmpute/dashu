@@ -27,6 +27,13 @@
 [#151]: https://github.com/cmpute/dashu/issues/151
 
 ### Change
+- The FMA-NTT squaring-pipelines tuning entry covers the larger sizes its
+  calibration verdict cites (1536, 1900-8000, 11314-16384, 22627 words), and its
+  model column asks the dispatcher's selector instead of ranking raw pipeline
+  plans, so the admission windows' thresholds and floors are applied. The two
+  multi-prime squaring threshold environment variables are listed in the
+  squaring threshold documentation and in the tuning contract test's variable
+  list.
 - Reorganize the test suite by validation layer: public-API cases moved from inline
   `src` test modules to integration files (`convert`, `remove`, `sqrt`, `num_integer`,
   `modular_symbols`, `div_exact`, `const_div`, `mul`, `reducer`, `rkyv`, and the new split

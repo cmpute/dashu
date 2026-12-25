@@ -124,9 +124,10 @@ const THRESHOLD_FMA_NTT_EIGHT_PRIME_SQR_DEFAULT: usize = 500;
 /// Environment-variable overrides for squaring thresholds.
 ///
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_SQR`,
-/// `DASHU_THRESHOLD_KARATSUBA_SQR`, `DASHU_THRESHOLD_TOOM4_SQR` or
-/// `DASHU_THRESHOLD_FMA_NTT_SQR` (the last with the `fma-ntt` feature on a
-/// fused-`mul_add` target) to override the compile-time defaults. As for the
+/// `DASHU_THRESHOLD_KARATSUBA_SQR`, `DASHU_THRESHOLD_TOOM4_SQR`,
+/// `DASHU_THRESHOLD_FMA_NTT_SQR`, `DASHU_THRESHOLD_FMA_NTT_THREE_PRIME_SQR` or
+/// `DASHU_THRESHOLD_FMA_NTT_EIGHT_PRIME_SQR` (the last three with the `fma-ntt`
+/// feature on a fused-`mul_add` target) to override the compile-time defaults. As for the
 /// multiplication thresholds, each value is clamped so that no kernel is
 /// entered below its minimum length. Where the SS FFT is the transform
 /// tier's engine, squares have no threshold of their own: it takes them
