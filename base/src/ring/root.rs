@@ -1,4 +1,4 @@
-use super::{CubicRootRem, SquareRootRem};
+use super::{CubicRootRem, NthRootRem, SquareRootRem};
 use crate::DivRem;
 
 pub(crate) trait NormalizedRootRem: Sized {
@@ -413,3 +413,76 @@ impl_rootrem_using_normalized!(u16, u8);
 impl_rootrem_using_normalized!(u32, u16);
 impl_rootrem_using_normalized!(u64, u32);
 impl_rootrem_using_normalized!(u128, u64);
+
+macro_rules! impl_nth_root_rem_for_primitive {
+    ($t:ty) => {
+        impl NthRootRem for $t {
+            type Output = $t;
+
+            #[allow(clippy::unnecessary_cast)]
+            fn nth_root_rem(&self, n: usize) -> ($t, $t) {
+                if n == 0 {
+                    panic!("finding 0th root is not allowed!");
+                }
+                if n == 1 {
+                    return (*self, 0);
+                }
+                if *self == 0 {
+                    return (0, 0);
+                }
+                if *self == 1 {
+                    return (1, 0);
+                }
+
+                let bits = <$t>::BITS as usize - self.leading_zeros() as usize;
+                if n >= bits {
+                    return (1, self - 1);
+                }
+                if n == 2 {
+                    let (root, rem) = self.sqrt_rem();
+                    return (root as $t, rem);
+                }
+                if n == 3 {
+                    let (root, rem) = self.cbrt_rem();
+                    return (root as $t, rem);
+                }
+
+                fn pow_checked(base: $t, mut exp: usize) -> Option<$t> {
+                    let mut result: $t = 1;
+                    let mut base = base;
+                    while exp > 0 {
+                        if exp & 1 != 0 {
+                            result = result.checked_mul(base)?;
+                        }
+                        exp >>= 1;
+                        if exp > 0 {
+                            base = base.checked_mul(base)?;
+                        }
+                    }
+                    Some(result)
+                }
+
+                // The root has at most `root_bits` bits; search the floor root in
+                // `[1, 2^root_bits)` with an exclusive upper bound.
+                let root_bits = (bits + n - 1) / n;
+                let mut lo: $t = 1;
+                let mut hi: $t = 1 << root_bits;
+                while lo + 1 < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if pow_checked(mid, n).map_or(false, |p| p <= *self) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let power = pow_checked(lo, n).unwrap_or(*self);
+                (lo, *self - power)
+            }
+        }
+    };
+}
+impl_nth_root_rem_for_primitive!(u8);
+impl_nth_root_rem_for_primitive!(u16);
+impl_nth_root_rem_for_primitive!(u32);
+impl_nth_root_rem_for_primitive!(u64);
+impl_nth_root_rem_for_primitive!(u128);

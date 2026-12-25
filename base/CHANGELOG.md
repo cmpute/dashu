@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Add
+- `NthRoot` (math) and `NthRootRem` (ring) traits, mirroring `SquareRoot` and
+  `SquareRootRem`/`CubicRootRem`: `fn nth_root(&self, n: usize) -> Self::Output`
+  and `fn nth_root_rem(&self, n: usize) -> (Self::Output, Self)`. Implemented for
+  the primitive unsigned integers `u8`–`u128` with floor semantics and
+  `root^n + rem == self`, `0 <= rem < (root + 1)^n - root^n`.
 - `nth_root_approx(mantissa, exponent, n)`: a table-assisted (512 bytes),
   `no_std` fixed-width binary-float estimator for `(mantissa · 2^exponent)^(1/n)`
   with about 8 bits of relative accuracy, used as an initial root seed by

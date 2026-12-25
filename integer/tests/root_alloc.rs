@@ -2,7 +2,7 @@
 //!
 //! This test installs a global allocator, so it lives in its own test binary.
 
-use dashu_base::BitTest;
+use dashu_base::{BitTest, NthRoot, NthRootRem};
 use dashu_int::{UBig, Word};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -32,7 +32,7 @@ static GLOBAL: Counter = Counter;
 /// nothing is allocated for it.
 fn check_root_alloc(x: &UBig, n: usize) {
     COUNT.store(0, SeqCst);
-    let root = x.nth_root(n);
+    let root = NthRoot::nth_root(x, n);
     let count = COUNT.load(SeqCst);
     assert!(root.pow(n) <= *x, "root too large: n = {n}, x = {x:?}");
     assert!((&root + UBig::ONE).pow(n) > *x, "root too small: n = {n}, x = {x:?}");
@@ -43,7 +43,7 @@ fn check_root_alloc(x: &UBig, n: usize) {
 /// inline number must both be computed without allocating.
 fn check_root_rem_alloc(x: &UBig, n: usize) {
     COUNT.store(0, SeqCst);
-    let (root, rem) = x.nth_root_rem(n);
+    let (root, rem) = NthRootRem::nth_root_rem(x, n);
     let count = COUNT.load(SeqCst);
     assert_eq!(&root.pow(n) + &rem, *x, "remainder mismatch: n = {n}, x = {x:?}");
     assert!(rem < (&root + UBig::ONE).pow(n) - root.pow(n));
@@ -107,10 +107,10 @@ fn test_nth_root_of_inline_number_does_not_allocate() {
         for x in &numbers {
             let negative = -x;
             COUNT.store(0, SeqCst);
-            let root = negative.nth_root(n);
+            let root = NthRoot::nth_root(&negative, n);
             let count = COUNT.load(SeqCst);
             assert_eq!(count, 0, "allocations for n = {n}, x = {negative:?}");
-            assert_eq!(root, -x.nth_root(n));
+            assert_eq!(root, -NthRoot::nth_root(x, n));
         }
     }
 }

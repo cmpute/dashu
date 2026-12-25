@@ -108,17 +108,17 @@ fn test_sqrt_rem_perfect_square_trailing_zeros() {
 #[test]
 fn test_nth_root() {
     // the nth root of 0 is 0 (regression: it used to return 1 via the `bits <= n` shortcut)
-    assert_eq!(ubig!(0).nth_root(1), ubig!(0));
-    assert_eq!(ubig!(0).nth_root(3), ubig!(0));
-    assert_eq!(ubig!(0).nth_root(5), ubig!(0));
-    assert_eq!(ibig!(0).nth_root(3), ibig!(0));
-    assert_eq!(ubig!(2).nth_root(1), ubig!(2));
-    assert_eq!(ubig!(2).nth_root(2), ubig!(1));
-    assert_eq!(ubig!(2).nth_root(3), ubig!(1));
-    assert_eq!(ibig!(-2).nth_root(1), ibig!(-2));
-    assert_eq!(ibig!(2).nth_root(2), ibig!(1));
-    assert_eq!(ibig!(-2).nth_root(3), ibig!(-1));
-    assert_eq!(ibig!(-32).nth_root(5), ibig!(-2));
+    assert_eq!(NthRoot::nth_root(&ubig!(0), 1), ubig!(0));
+    assert_eq!(NthRoot::nth_root(&ubig!(0), 3), ubig!(0));
+    assert_eq!(NthRoot::nth_root(&ubig!(0), 5), ubig!(0));
+    assert_eq!(NthRoot::nth_root(&ibig!(0), 3), ibig!(0));
+    assert_eq!(NthRoot::nth_root(&ubig!(2), 1), ubig!(2));
+    assert_eq!(NthRoot::nth_root(&ubig!(2), 2), ubig!(1));
+    assert_eq!(NthRoot::nth_root(&ubig!(2), 3), ubig!(1));
+    assert_eq!(NthRoot::nth_root(&ibig!(-2), 1), ibig!(-2));
+    assert_eq!(NthRoot::nth_root(&ibig!(2), 2), ibig!(1));
+    assert_eq!(NthRoot::nth_root(&ibig!(-2), 3), ibig!(-1));
+    assert_eq!(NthRoot::nth_root(&ibig!(-32), 5), ibig!(-2));
 
     let test_cases = [
         (
@@ -149,28 +149,28 @@ fn test_nth_root() {
 
     for (n, roots) in test_cases {
         for (i, root) in roots.into_iter().enumerate() {
-            assert_eq!(n.nth_root(i + 2), root);
+            assert_eq!(NthRoot::nth_root(&n, i + 2), root);
         }
     }
 
     // large order roots
-    assert_eq!(ubig!(123456789).nth_root(26), ubig!(2));
-    assert_eq!(ubig!(123456789).nth_root(27), ubig!(1));
+    assert_eq!(NthRoot::nth_root(&ubig!(123456789), 26), ubig!(2));
+    assert_eq!(NthRoot::nth_root(&ubig!(123456789), 27), ubig!(1));
     let n128 = (ubig!(1) << 128) + ubig!(1);
-    assert_eq!(n128.nth_root(128), ubig!(2));
-    assert_eq!(n128.nth_root(129), ubig!(1));
+    assert_eq!(NthRoot::nth_root(&n128, 128), ubig!(2));
+    assert_eq!(NthRoot::nth_root(&n128, 129), ubig!(1));
 }
 
 #[test]
 #[should_panic]
 fn test_zeroth_root_panic() {
-    let _ = ubig!(2).nth_root(0);
+    let _ = NthRoot::nth_root(&ubig!(2), 0);
 }
 
 #[test]
 #[should_panic]
 fn test_even_root_negative_panic() {
-    let _ = ibig!(-1).nth_root(4);
+    let _ = NthRoot::nth_root(&ibig!(-1), 4);
 }
 
 #[test]
@@ -184,7 +184,7 @@ fn test_cbrt_ibig() {
     assert_eq!(ibig!(-9).cbrt(), ibig!(-2));
     for v in [-1000i64, -999, -27, -26, -2, 0, 2, 27, 1000] {
         let x = IBig::from(v);
-        assert_eq!(x.cbrt(), x.nth_root(3));
+        assert_eq!(x.cbrt(), NthRoot::nth_root(&x, 3));
         assert_eq!((-&x).cbrt(), -x.cbrt());
     }
     let big = -(ibig!(3).pow(300));
@@ -212,8 +212,8 @@ fn test_nth_root_large_order() {
         assert_eq!(check_nth_root(&(ubig!(1) << (6 * n)), 6 * n), ubig!(2));
         assert_eq!(check_nth_root(&((ubig!(1) << (6 * n)) - ubig!(1)), 6 * n), ubig!(1));
     }
-    assert_eq!(ibig!(-1).nth_root(1009), ibig!(-1));
-    assert_eq!((-(ibig!(1) << 2016)).nth_root(1009), ibig!(-3));
+    assert_eq!(NthRoot::nth_root(&ibig!(-1), 1009), ibig!(-1));
+    assert_eq!(NthRoot::nth_root(&(-(ibig!(1) << 2016)), 1009), ibig!(-3));
 }
 
 #[test]
@@ -350,16 +350,16 @@ fn test_nth_root_inline_estimate() {
 fn test_nth_root_rem() {
     use helpers::check_nth_root_rem;
 
-    assert_eq!(ubig!(0).nth_root_rem(1), (ubig!(0), ubig!(0)));
-    assert_eq!(ubig!(0).nth_root_rem(5), (ubig!(0), ubig!(0)));
-    assert_eq!(ubig!(1).nth_root_rem(5), (ubig!(1), ubig!(0)));
-    assert_eq!(ubig!(2).nth_root_rem(5), (ubig!(1), ubig!(1)));
-    assert_eq!(ubig!(31).nth_root_rem(5), (ubig!(1), ubig!(30)));
-    assert_eq!(ubig!(32).nth_root_rem(5), (ubig!(2), ubig!(0)));
-    assert_eq!(ubig!(1024).nth_root_rem(5), (ubig!(4), ubig!(0)));
-    assert_eq!(ubig!(1025).nth_root_rem(5), (ubig!(4), ubig!(1)));
-    assert_eq!(ubig!(100).nth_root_rem(1), (ubig!(100), ubig!(0)));
-    assert_eq!(ubig!(100).nth_root_rem(2), ubig!(100).sqrt_rem());
+    assert_eq!(NthRootRem::nth_root_rem(&ubig!(0), 1), (ubig!(0), ubig!(0)));
+    assert_eq!(NthRootRem::nth_root_rem(&ubig!(0), 5), (ubig!(0), ubig!(0)));
+    assert_eq!(NthRootRem::nth_root_rem(&ubig!(1), 5), (ubig!(1), ubig!(0)));
+    assert_eq!(NthRootRem::nth_root_rem(&ubig!(2), 5), (ubig!(1), ubig!(1)));
+    assert_eq!(NthRootRem::nth_root_rem(&ubig!(31), 5), (ubig!(1), ubig!(30)));
+    assert_eq!(NthRootRem::nth_root_rem(&ubig!(32), 5), (ubig!(2), ubig!(0)));
+    assert_eq!(NthRootRem::nth_root_rem(&ubig!(1024), 5), (ubig!(4), ubig!(0)));
+    assert_eq!(NthRootRem::nth_root_rem(&ubig!(1025), 5), (ubig!(4), ubig!(1)));
+    assert_eq!(NthRootRem::nth_root_rem(&ubig!(100), 1), (ubig!(100), ubig!(0)));
+    assert_eq!(NthRootRem::nth_root_rem(&ubig!(100), 2), ubig!(100).sqrt_rem());
 
     // Largest remainder for a small root: (r+1)^n - 1 - r^n.
     let r = ubig!(3);
@@ -397,7 +397,7 @@ fn test_nth_root_rem() {
 #[test]
 #[should_panic]
 fn test_zeroth_root_rem_panic() {
-    let _ = ubig!(2).nth_root_rem(0);
+    let _ = NthRootRem::nth_root_rem(&ubig!(2), 0);
 }
 
 #[test]

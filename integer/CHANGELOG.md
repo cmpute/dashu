@@ -3,13 +3,16 @@
 ## Unreleased
 
 ### Add
+- Implement `NthRoot` for `UBig` and `IBig`, and `NthRootRem` for `UBig`
+  (`dashu_base` traits). The `UBig::nth_root` / `IBig::nth_root` inherent methods
+  are deprecated in favour of `NthRoot::nth_root`.
 - `UBig::nth_root_with_exact(&self, n) -> (UBig, bool)`: the floor nth root together
   with whether it is exact (`root^n == self`). For composite orders the exactness flag
   is accumulated across the factor chain, so callers that only need the exactness
   (such as `dashu-float`'s correctly rounded root rounding) avoid an extra `root^n`
   power.
-- `UBig::nth_root_rem(&self, n) -> (UBig, UBig)`: the floor nth root together with
-  the remainder, satisfying `root^n + rem = self` with
+- `NthRootRem for UBig`: `nth_root_rem(&self, n) -> (UBig, UBig)` returns the floor
+  nth root together with the remainder, satisfying `root^n + rem = self` with
   `0 <= rem < (root + 1)^n - root^n`. Orders without a small prime factor take the
   remainder from the root kernel's final stage directly; composite orders keep the
   small-factor chain and compute the remainder with one power.

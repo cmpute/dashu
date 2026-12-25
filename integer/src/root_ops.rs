@@ -1,10 +1,29 @@
-use dashu_base::{CubicRoot, CubicRootRem, Sign, SquareRoot, SquareRootRem};
+use dashu_base::{CubicRoot, CubicRootRem, NthRoot, NthRootRem, Sign, SquareRoot, SquareRootRem};
 
 use crate::{
     error::{panic_root_negative, panic_root_zeroth},
     ibig::IBig,
     ubig::UBig,
 };
+
+impl NthRoot for UBig {
+    type Output = UBig;
+
+    #[inline]
+    fn nth_root(&self, n: usize) -> Self::Output {
+        UBig(self.repr().nth_root(n))
+    }
+}
+
+impl NthRootRem for UBig {
+    type Output = UBig;
+
+    #[inline]
+    fn nth_root_rem(&self, n: usize) -> (Self::Output, Self) {
+        let (root, rem) = self.repr().nth_root_rem(n);
+        (UBig(root), UBig(rem))
+    }
+}
 
 impl UBig {
     /// Calculate the nth-root of the integer rounding towards zero.
@@ -14,59 +33,29 @@ impl UBig {
     /// # Examples
     ///
     /// ```
+    /// # use dashu_base::NthRoot;
     /// # use dashu_int::UBig;
-    /// assert_eq!(UBig::from(4u8).nth_root(2), UBig::from(2u8));
-    /// assert_eq!(UBig::from(4u8).nth_root(3), UBig::from(1u8));
-    /// assert_eq!(UBig::from(1024u16).nth_root(5), UBig::from(4u8));
+    /// assert_eq!(NthRoot::nth_root(&UBig::from(4u8), 2), UBig::from(2u8));
+    /// assert_eq!(NthRoot::nth_root(&UBig::from(4u8), 3), UBig::from(1u8));
+    /// assert_eq!(NthRoot::nth_root(&UBig::from(1024u16), 5), UBig::from(4u8));
     /// ```
     ///
     /// # Panics
     ///
     /// If `n` is zero
+    #[deprecated(note = "use the `NthRoot` trait from `dashu_base` instead")]
     #[inline]
     pub fn nth_root(&self, n: usize) -> UBig {
-        UBig(self.repr().nth_root(n))
-    }
-
-    /// Calculate the nth-root and the remaining part of the integer.
-    ///
-    /// Returns `(r, rem)` such that `r`<sup>`n`</sup> + `rem` = `self` and
-    /// `0 ≤ rem < (r + 1)`<sup>`n`</sup> − `r`<sup>`n`</sup>.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use dashu_int::UBig;
-    /// assert_eq!(
-    ///     UBig::from(1024u16).nth_root_rem(5),
-    ///     (UBig::from(4u8), UBig::from(0u8))
-    /// );
-    /// assert_eq!(
-    ///     UBig::from(1000u16).nth_root_rem(3),
-    ///     (UBig::from(10u8), UBig::from(0u8))
-    /// );
-    /// assert_eq!(
-    ///     UBig::from(1001u16).nth_root_rem(3),
-    ///     (UBig::from(10u8), UBig::from(1u8))
-    /// );
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// If `n` is zero
-    #[inline]
-    pub fn nth_root_rem(&self, n: usize) -> (UBig, UBig) {
-        let (root, rem) = self.repr().nth_root_rem(n);
-        (UBig(root), UBig(rem))
+        <Self as NthRoot>::nth_root(self, n)
     }
 
     /// Calculate the nth-root together with whether it is exact.
     ///
     /// Returns `(r, exact)` where `r` is the floor nth root, and `exact` is
     /// `true` exactly when `r`<sup>`n`</sup> = `self`. Unlike
-    /// [`nth_root_rem`](Self::nth_root_rem), this does not materialize the
-    /// remainder for composite orders, so it avoids an extra power when the
-    /// caller only needs the exactness flag.
+    /// [`NthRootRem::nth_root_rem`], this does not materialize the remainder for
+    /// composite orders, so it avoids an extra power when the caller only needs
+    /// the exactness flag.
     ///
     /// # Examples
     ///
@@ -113,7 +102,7 @@ impl CubicRoot for UBig {
     type Output = UBig;
     #[inline]
     fn cbrt(&self) -> Self::Output {
-        self.nth_root(3)
+        NthRoot::nth_root(self, 3)
     }
 }
 
@@ -121,29 +110,17 @@ impl CubicRootRem for UBig {
     type Output = UBig;
     #[inline]
     fn cbrt_rem(&self) -> (Self::Output, Self) {
-        let c = self.nth_root(3);
+        let c = NthRoot::nth_root(self, 3);
         let r = self - c.cubic();
         (c, r)
     }
 }
 
-impl IBig {
-    /// Calculate the nth-root of the integer rounding towards zero
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use dashu_int::IBig;
-    /// assert_eq!(IBig::from(4).nth_root(2), IBig::from(2));
-    /// assert_eq!(IBig::from(-4).nth_root(3), IBig::from(-1));
-    /// assert_eq!(IBig::from(-1024).nth_root(5), IBig::from(-4));
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// If `n` is zero, or if `n` is even when the integer is negative.
+impl NthRoot for IBig {
+    type Output = IBig;
+
     #[inline]
-    pub fn nth_root(&self, n: usize) -> IBig {
+    fn nth_root(&self, n: usize) -> Self::Output {
         if n == 0 {
             panic_root_zeroth()
         }
@@ -154,6 +131,29 @@ impl IBig {
         }
 
         IBig(mag.nth_root(n).with_sign(sign))
+    }
+}
+
+impl IBig {
+    /// Calculate the nth-root of the integer rounding towards zero
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_base::NthRoot;
+    /// # use dashu_int::IBig;
+    /// assert_eq!(NthRoot::nth_root(&IBig::from(4), 2), IBig::from(2));
+    /// assert_eq!(NthRoot::nth_root(&IBig::from(-4), 3), IBig::from(-1));
+    /// assert_eq!(NthRoot::nth_root(&IBig::from(-1024), 5), IBig::from(-4));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If `n` is zero, or if `n` is even when the integer is negative.
+    #[deprecated(note = "use the `NthRoot` trait from `dashu_base` instead")]
+    #[inline]
+    pub fn nth_root(&self, n: usize) -> IBig {
+        <Self as NthRoot>::nth_root(self, n)
     }
 }
 
@@ -174,7 +174,7 @@ impl CubicRoot for IBig {
     #[inline]
     fn cbrt(&self) -> IBig {
         // an odd root of a negative number is real
-        self.nth_root(3)
+        NthRoot::nth_root(self, 3)
     }
 }
 

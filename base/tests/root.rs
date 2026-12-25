@@ -88,3 +88,50 @@ fn test_nth_root_approx_exact_powers() {
     // 2^300 = 2^63 * 2^237, cube root = 2^100.
     assert_eq!(nth_root_approx(1 << 63, 237, 3), (1 << 63, 37));
 }
+
+#[test]
+fn test_nth_root() {
+    use dashu_base::{CubicRoot, NthRoot, NthRootRem, SquareRoot};
+
+    assert_eq!(0u32.nth_root(1), 0);
+    assert_eq!(0u32.nth_root(5), 0);
+    assert_eq!(1u32.nth_root(5), 1);
+    assert_eq!(2u32.nth_root(5), 1);
+    assert_eq!(31u32.nth_root(5), 1);
+    assert_eq!(32u32.nth_root(5), 2);
+    assert_eq!(1024u32.nth_root(5), 4);
+    assert_eq!(1025u32.nth_root(5), 4);
+    assert_eq!(u32::MAX.nth_root(2), u32::from(u32::MAX.sqrt()));
+    assert_eq!(u64::MAX.nth_root(3), u64::from(u64::MAX.cbrt()));
+    assert_eq!(u128::MAX.nth_root(2), u128::from(u128::MAX.sqrt()));
+    assert_eq!(u128::MAX.nth_root(4), u128::from(u128::MAX.sqrt().sqrt()));
+    assert_eq!(u128::MAX.nth_root(7), 319557);
+
+    assert_eq!(100u32.nth_root_rem(3), (4, 36));
+    assert_eq!(1024u32.nth_root_rem(5), (4, 0));
+    assert_eq!(1025u32.nth_root_rem(5), (4, 1));
+    assert_eq!(2u8.nth_root_rem(2), (1, 1));
+    assert_eq!(8u8.nth_root_rem(3), (2, 0));
+    let r4 = u128::from(u32::MAX);
+    assert_eq!(u128::MAX.nth_root_rem(4), (r4, u128::MAX - r4.pow(4)));
+    for n in 2usize..=20 {
+        let (root, rem) = u64::MAX.nth_root_rem(n);
+        assert_eq!(root, u64::MAX.nth_root(n), "n={n}");
+        assert_eq!(root.pow(n as u32) + rem, u64::MAX, "n={n}");
+        assert_eq!(root.pow(n as u32), root.checked_pow(n as u32).unwrap());
+    }
+}
+
+#[test]
+#[should_panic]
+fn test_zeroth_root_panic() {
+    use dashu_base::NthRoot;
+    let _ = 2u32.nth_root(0);
+}
+
+#[test]
+#[should_panic]
+fn test_zeroth_root_rem_panic() {
+    use dashu_base::NthRootRem;
+    let _ = 2u32.nth_root_rem(0);
+}
