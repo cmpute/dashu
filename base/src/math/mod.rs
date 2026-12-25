@@ -98,6 +98,9 @@ pub trait CubicRoot {
     fn cbrt(&self) -> Self::Output;
 }
 
+mod float_root;
 mod inv;
 pub(crate) mod log;
 mod root;
+
+pub use float_root::nth_root_approx;

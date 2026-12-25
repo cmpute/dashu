@@ -39,6 +39,26 @@ fn check_root_alloc(x: &UBig, n: usize) {
     assert_eq!(count, 0, "allocations for n = {n}, x = {x:?}");
 }
 
+/// Like `check_root_alloc`, for `nth_root_rem`: the root and remainder of an
+/// inline number must both be computed without allocating.
+fn check_root_rem_alloc(x: &UBig, n: usize) {
+    COUNT.store(0, SeqCst);
+    let (root, rem) = x.nth_root_rem(n);
+    let count = COUNT.load(SeqCst);
+    assert_eq!(&root.pow(n) + &rem, *x, "remainder mismatch: n = {n}, x = {x:?}");
+    assert!(rem < (&root + UBig::ONE).pow(n) - root.pow(n));
+    assert_eq!(count, 0, "allocations for nth_root_rem({n}) of {x:?}");
+}
+
+/// The exactness-only variant must not allocate for inline numbers either.
+fn check_root_exact_alloc(x: &UBig, n: usize) {
+    COUNT.store(0, SeqCst);
+    let (root, exact) = x.nth_root_with_exact(n);
+    let count = COUNT.load(SeqCst);
+    assert_eq!(root.pow(n) == *x, exact);
+    assert_eq!(count, 0, "allocations for nth_root_with_exact({n}) of {x:?}");
+}
+
 // a single test in this binary, so that no other thread allocates concurrently
 #[test]
 fn test_nth_root_of_inline_number_does_not_allocate() {
@@ -78,6 +98,8 @@ fn test_nth_root_of_inline_number_does_not_allocate() {
     for n in (1..=24).chain([32, 63, 64, 101, 210, 211, 1009]) {
         for x in &numbers {
             check_root_alloc(x, n);
+            check_root_rem_alloc(x, n);
+            check_root_exact_alloc(x, n);
         }
     }
     // an odd root of a negative number takes the same path

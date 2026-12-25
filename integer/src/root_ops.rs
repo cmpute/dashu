@@ -27,6 +27,69 @@ impl UBig {
     pub fn nth_root(&self, n: usize) -> UBig {
         UBig(self.repr().nth_root(n))
     }
+
+    /// Calculate the nth-root and the remaining part of the integer.
+    ///
+    /// Returns `(r, rem)` such that `r`<sup>`n`</sup> + `rem` = `self` and
+    /// `0 ≤ rem < (r + 1)`<sup>`n`</sup> − `r`<sup>`n`</sup>.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_int::UBig;
+    /// assert_eq!(
+    ///     UBig::from(1024u16).nth_root_rem(5),
+    ///     (UBig::from(4u8), UBig::from(0u8))
+    /// );
+    /// assert_eq!(
+    ///     UBig::from(1000u16).nth_root_rem(3),
+    ///     (UBig::from(10u8), UBig::from(0u8))
+    /// );
+    /// assert_eq!(
+    ///     UBig::from(1001u16).nth_root_rem(3),
+    ///     (UBig::from(10u8), UBig::from(1u8))
+    /// );
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If `n` is zero
+    #[inline]
+    pub fn nth_root_rem(&self, n: usize) -> (UBig, UBig) {
+        let (root, rem) = self.repr().nth_root_rem(n);
+        (UBig(root), UBig(rem))
+    }
+
+    /// Calculate the nth-root together with whether it is exact.
+    ///
+    /// Returns `(r, exact)` where `r` is the floor nth root, and `exact` is
+    /// `true` exactly when `r`<sup>`n`</sup> = `self`. Unlike
+    /// [`nth_root_rem`](Self::nth_root_rem), this does not materialize the
+    /// remainder for composite orders, so it avoids an extra power when the
+    /// caller only needs the exactness flag.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_int::UBig;
+    /// assert_eq!(
+    ///     UBig::from(1024u16).nth_root_with_exact(5),
+    ///     (UBig::from(4u8), true)
+    /// );
+    /// assert_eq!(
+    ///     UBig::from(1001u16).nth_root_with_exact(3),
+    ///     (UBig::from(10u8), false)
+    /// );
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If `n` is zero
+    #[inline]
+    pub fn nth_root_with_exact(&self, n: usize) -> (UBig, bool) {
+        let (root, exact) = self.repr().nth_root_with_exact(n);
+        (UBig(root), exact)
+    }
 }
 
 impl SquareRoot for UBig {
@@ -216,6 +279,97 @@ mod repr {
     }
 
     impl<'a> TypedReprRef<'a> {
+        pub fn nth_root_with_exact(self, n: usize) -> (Repr, bool) {
+            match n {
+                0 => panic_root_zeroth(),
+                1 => return (Repr::from_ref(self), true),
+                2 => {
+                    let (root, rem) = self.sqrt_rem();
+                    return (root, rem.is_zero());
+                }
+                _ => {}
+            }
+
+            let bits = self.bit_len();
+            if bits == 0 {
+                return (Repr::zero(), true);
+            }
+            if bits <= n {
+                // `bits` is the bit length: with `bits <= n`, a positive integer
+                // is only an exact nth power when it is 1.
+                return (Repr::one(), bits == 1);
+            }
+
+            if let RefSmall(_) = self {
+                let result =
+                    root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::ExactOnly);
+                return (result.root, result.exact);
+            }
+
+            let has_small_factor = n.trailing_zeros() > 0 || n % 3 == 0 || n % 5 == 0 || n % 7 == 0;
+            if !has_small_factor {
+                let result =
+                    root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::ExactOnly);
+                return (result.root, result.exact);
+            }
+
+            let (repr, remaining, exact) = reduce_by_small_factors_exact(self, n);
+            match remaining {
+                1 => (repr, exact),
+                2 => {
+                    let (root, rem) = repr.as_typed().sqrt_rem();
+                    (root, exact && rem.is_zero())
+                }
+                _ => {
+                    let result = root::nth_root_newton_with_rem(
+                        repr.as_typed(),
+                        remaining,
+                        root::NthRootRemMode::ExactOnly,
+                    );
+                    (result.root, exact && result.exact)
+                }
+            }
+        }
+
+        pub fn nth_root_rem(self, n: usize) -> (Repr, Repr) {
+            match n {
+                0 => panic_root_zeroth(),
+                1 => return (Repr::from_ref(self), Repr::zero()),
+                2 => return self.sqrt_rem(),
+                _ => {}
+            }
+
+            let bits = self.bit_len();
+            if bits == 0 {
+                return (Repr::zero(), Repr::zero());
+            }
+            if bits <= n {
+                return (Repr::one(), self.sub_one());
+            }
+
+            // Inline numbers take the allocation-free double-word kernel for every
+            // order; it returns the remainder directly.
+            if let RefSmall(_) = self {
+                let result = root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::FullRem);
+                return (result.root, result.rem.unwrap());
+            }
+
+            // Only roots without a small prime factor use the kernel directly
+            // (its final stage already forms `root^n`, so the remainder is free).
+            // Reduced composite orders keep the faster factor chain and pay one
+            // multiplication for the remainder.
+            let has_small_factor = n.trailing_zeros() > 0 || n % 3 == 0 || n % 5 == 0 || n % 7 == 0;
+            if !has_small_factor {
+                let result = root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::FullRem);
+                return (result.root, result.rem.unwrap());
+            }
+
+            let root = self.nth_root(n);
+            let power = root.as_typed().pow(n);
+            let rem = self - power.into_typed();
+            (root, rem)
+        }
+
         pub fn nth_root(self, n: usize) -> Repr {
             match n {
                 0 => panic_root_zeroth(),
@@ -281,5 +435,42 @@ mod repr {
         }
 
         (repr, n)
+    }
+
+    /// Like [`reduce_by_small_factors`], while tracking whether every step was
+    /// an exact root (`exact`). Exactness of the chain is equivalent to
+    /// exactness of the full order: once any stage truncates, the final root's
+    /// power is strictly below the original value.
+    fn reduce_by_small_factors_exact(num: TypedReprRef<'_>, mut n: usize) -> (Repr, usize, bool) {
+        let mut exact = true;
+        let twos = n.trailing_zeros() as usize;
+        n >>= twos;
+        let mut repr = if twos == 0 {
+            Repr::from_ref(num)
+        } else {
+            let (mut r, rem) = num.sqrt_rem();
+            exact &= rem.is_zero();
+            for _ in 1..twos {
+                let (next, rem) = r.as_typed().sqrt_rem();
+                exact &= rem.is_zero();
+                r = next;
+            }
+            r
+        };
+
+        for factor in [3usize, 5, 7] {
+            while n % factor == 0 {
+                let result = root::nth_root_newton_with_rem(
+                    repr.as_typed(),
+                    factor,
+                    root::NthRootRemMode::ExactOnly,
+                );
+                exact &= result.exact;
+                repr = result.root;
+                n /= factor;
+            }
+        }
+
+        (repr, n, exact)
     }
 }

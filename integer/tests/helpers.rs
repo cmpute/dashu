@@ -164,6 +164,19 @@ pub fn check_nth_root(x: &UBig, n: usize) -> UBig {
     r
 }
 
+/// Check the nth-root-remainder contract:
+/// `r^n + rem == x` and `0 <= rem < (r + 1)^n - r^n`.
+pub fn check_nth_root_rem(x: &UBig, n: usize) -> (UBig, UBig) {
+    let (r, rem) = x.nth_root_rem(n);
+    let rn = r.pow(n);
+    assert_eq!(&rn + &rem, *x, "remainder mismatch: n = {n}, x = {x:?}");
+    assert!(
+        rem < (&r + crate::ubig!(1)).pow(n) - rn,
+        "remainder too large: n = {n}, x = {x:?}"
+    );
+    (r, rem)
+}
+
 /// Check the public short-division contract with an exact integer comparison:
 /// `|q·denom·2^down − numer·2^up| <= E·denom·2^down` is precisely the documented
 /// band `|q − (numer/denom)·2^sigma| <= E` scaled to integers.

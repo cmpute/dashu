@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Add
+- `UBig::nth_root_with_exact(&self, n) -> (UBig, bool)`: the floor nth root together
+  with whether it is exact (`root^n == self`). For composite orders the exactness flag
+  is accumulated across the factor chain, so callers that only need the exactness
+  (such as `dashu-float`'s correctly rounded root rounding) avoid an extra `root^n`
+  power.
+- `UBig::nth_root_rem(&self, n) -> (UBig, UBig)`: the floor nth root together with
+  the remainder, satisfying `root^n + rem = self` with
+  `0 <= rem < (root + 1)^n - root^n`. Orders without a small prime factor take the
+  remainder from the root kernel's final stage directly; composite orders keep the
+  small-factor chain and compute the remainder with one power.
 - Implement `PartialEuclid::partial_euclid` for `UBig` and `IBig` (owned and borrowed
   operands, plus the mixed unsigned/signed combinations): the Euclidean algorithm with an
   early stop, returning the adjacent remainder pair `(prev, curr)` at the first position of
@@ -27,6 +37,13 @@
 [#151]: https://github.com/cmpute/dashu/issues/151
 
 ### Change
+- `nth_root` on large integers now lifts the root precision in a single doubling loop
+  seeded by a table-assisted binary-float estimate (`dashu_base::nth_root_approx`),
+  instead of recursing over Newton iterations that rebuild the `(n-1)`th power and do a
+  full-width division at every level. Progress per stage uses the residual of the previous
+  approximation and divides only by the already-computed `n·S^(n-1)`. On a 2.15M-bit
+  input with order 70 the root drops from ~41 ms to ~27 ms on this machine; odd-composite
+  orders improve similarly while powers of two keep their square-root chain.
 - Reorganize the test suite by validation layer: public-API cases moved from inline
   `src` test modules to integration files (`convert`, `remove`, `sqrt`, `num_integer`,
   `modular_symbols`, `div_exact`, `const_div`, `mul`, `reducer`, `rkyv`, and the new split

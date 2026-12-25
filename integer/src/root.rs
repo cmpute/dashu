@@ -3,14 +3,12 @@ use crate::{
     arch::word::{DoubleWord, Word},
     buffer::Buffer,
     cmp, div,
-    error::panic_overflow,
-    helper_macros::debug_assert_zero,
-    math::{bit_len, ceil_div_usize, FastDivideNormalized2},
-    memory::{self, Memory, MemoryAllocation},
-    mul::{self, add_mul_word_in_place},
+    math::{bit_len, FastDivideNormalized2},
+    memory::{self, Memory},
+    mul::add_mul_word_in_place,
     primitive::{
-        double_word, extend_word, highest_dword, locate_top_word_plus_one, shrink_dword,
-        split_dword, WORD_BITS, WORD_BITS_USIZE,
+        double_word, extend_word, highest_dword, locate_top_word_plus_one, split_dword, WORD_BITS,
+        WORD_BITS_USIZE,
     },
     repr::{
         Repr,
@@ -20,8 +18,7 @@ use crate::{
     shift_ops, sqr,
 };
 use alloc::alloc::Layout;
-use core::mem;
-use dashu_base::{DivRem, SquareRootRem};
+use dashu_base::{nth_root_approx, DivRem, SquareRootRem};
 
 // n is the size of the output, or half the size of the input
 pub fn memory_requirement_sqrt_rem(n: usize) -> Layout {
@@ -188,111 +185,98 @@ fn sqrt_rem_42(b: &mut [Word], a: &mut [Word]) -> bool {
     c > 0
 }
 
-// The capacities in words of the buffers that one step of the nth root works in. They are
-// sized once for every estimate of the iteration, which stays below 2^(root_bits + 1).
-struct NthRootCapacities {
-    // an estimate
-    cap: usize,
-    // the (n - 1)th power of an estimate
-    pow_cap: usize,
-    // either buffer that the power is built in
-    buf_cap: usize,
-    // the dividend, which holds the quotient afterwards
-    lhs_cap: usize,
-    // the sum of an estimate and its quotient
-    sum_cap: usize,
+/// Number of significant bits produced by the binary-float seed estimator.
+///
+/// The base table estimator is good to about 8 bits of relative accuracy; the
+/// extra bit leaves an integer-significand seed in `[2^8, 2^9)` that the first
+/// lifting stage corrects to the exact floor root of a small input prefix.
+const NTH_ROOT_SEED_BITS: usize = 9;
+
+/// Size of the stage schedule kept on the stack. The ascending lift count is
+/// bounded by one halving pass (`usize::BITS`) plus one pass of adding a single
+/// bit when the current size is at most `logk` (`<= usize::BITS + 1`).
+const MAX_NTH_ROOT_STAGES: usize = 2 * usize::BITS as usize + 2;
+
+/// How much of the root computation's remainder work the caller needs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NthRootRemMode {
+    /// Only the floor root is needed; skip exactness and the remainder.
+    RootOnly,
+    /// Report whether the root is exact, without materializing the remainder.
+    ExactOnly,
+    /// Return the remainder `num - root^n` as well.
+    FullRem,
 }
 
-impl NthRootCapacities {
-    fn new(bits: usize, root_bits: usize, n: usize) -> Self {
-        let cap = ceil_div_usize(root_bits + 1, WORD_BITS_USIZE);
-        let pow_cap = ceil_div_usize(
-            (n - 1)
-                .checked_mul(root_bits + 1)
-                .unwrap_or_else(|| panic_overflow()),
-            WORD_BITS_USIZE,
-        );
-        // a product always occupies the sum of its factors' lengths, so the buffers of the
-        // power get one more word per factor
-        let buf_cap = pow_cap + cap + 1;
-        // the dividend covers the number or the upper bound of the power, plus one word for
-        // the carry of the quotient
-        let lhs_cap = ceil_div_usize(bits, WORD_BITS_USIZE).max(pow_cap) + 1;
-        // the sum is below n * 2^(root_bits + 1)
-        let sum_cap = cap + ceil_div_usize(bit_len(n) as usize, WORD_BITS_USIZE);
-        NthRootCapacities {
-            cap,
-            pow_cap,
-            buf_cap,
-            lhs_cap,
-            sum_cap,
+/// Result of an nth-root computation with optional exactness/remainder.
+pub(crate) struct NthRootResult {
+    pub root: Repr,
+    pub exact: bool,
+    pub rem: Option<Repr>,
+}
+
+impl NthRootResult {
+    fn root_only(root: Repr) -> Self {
+        NthRootResult {
+            root,
+            exact: false,
+            rem: None,
         }
     }
 }
 
-// The memory of the nth root of a number of `bits` bits with a root of `root_bits` bits: the
-// buffers of a step, in the order the step carves them, followed by the scratch of its
-// squaring, products and division. One reservation serves the whole iteration, every step
-// taking its memory anew.
-pub fn memory_requirement_nth_root(bits: usize, root_bits: usize, n: usize) -> Layout {
-    let capacities = NthRootCapacities::new(bits, root_bits, n);
-    memory::add_layout(
-        memory::array_layout::<Word>(
-            2 * capacities.buf_cap + capacities.cap + capacities.lhs_cap + capacities.sum_cap,
-        ),
-        mul::max_layout3(
-            // the largest squaring — as a range bound: the Newton iteration's
-            // squares run over smaller sizes too, and the exact budget is
-            // piecewise-monotone under tuned thresholds
-            sqr::memory_requirement_envelope(capacities.pow_cap / 2 + 1),
-            // the products by the odd part of the estimate
-            mul::memory_chain_budget_envelope(capacities.buf_cap, capacities.cap),
-            // the division, whatever the length of the power turns out to be
-            mul::memory_chain_budget_envelope(capacities.pow_cap, capacities.pow_cap / 2),
-        ),
-    )
+// The integer nth root (n > 2) of a positive number with more than n bits, by
+// Newton's method with precision doubling.
+//
+// The root of the leading part of the number (dropping a multiple of n low bits)
+// is computed recursively and, scaled back, gives a starting point just above
+// the root. From an overestimate the Newton iteration decreases monotonically
+// until it reaches the floor of the root, and it converges quadratically once
+// the relative error of the estimate is below about 1/n. The recursion therefore
+// always keeps more than log2(n) bits of the root, and a root this short is found
+// bit by bit instead.
+//
+// A number that fits in a double word is handled on machine words, without
+// allocating.
+pub fn nth_root_newton(num: TypedReprRef<'_>, n: usize) -> Repr {
+    nth_root_newton_with_rem(num, n, NthRootRemMode::RootOnly).root
 }
 
-// The integer nth root (n > 2) of a positive number with more than n bits, by Newton's
-// method with precision doubling.
-//
-// The root of the leading part of the number (dropping a multiple of n low bits) is
-// computed recursively and, scaled back, gives a starting point just above the root. From an
-// overestimate the Newton iteration decreases monotonically until it reaches the floor of
-// the root, and it converges quadratically once the relative error of the estimate is below
-// about 1/n. The recursion therefore always keeps more than log2(n) bits of the root, and a
-// root this short is found bit by bit instead (a far estimate would only improve by a
-// factor 1 - 1/n per iteration).
-//
-// A number that fits in a double word is handled on machine words, without allocating.
-pub fn nth_root_newton(num: TypedReprRef<'_>, n: usize) -> Repr {
+/// Compute the floor nth root, optionally with exactness and the full remainder.
+///
+/// Requires `n > 2` and `num.bit_len() > n` (the small and trivial cases are
+/// handled by the caller in `root_ops.rs`).
+pub(crate) fn nth_root_newton_with_rem(
+    num: TypedReprRef<'_>,
+    n: usize,
+    mode: NthRootRemMode,
+) -> NthRootResult {
     let bits = num.bit_len();
     debug_assert!(n > 2 && bits > n);
-
     match num {
-        RefSmall(dword) => Repr::from_dword(nth_root_dword(dword, bits, n)),
-        RefLarge(words) => nth_root_large(words, bits, n),
+        RefSmall(dword) => nth_root_dword_full(dword, bits, n, mode),
+        RefLarge(words) => nth_root_large(words, bits, n, mode),
+    }
+}
+
+// base^exp, or None when it does not fit in a double word
+fn pow_checked_dword(mut base: DoubleWord, mut exp: usize) -> Option<DoubleWord> {
+    let mut power: DoubleWord = 1;
+    loop {
+        if exp & 1 != 0 {
+            power = power.checked_mul(base)?;
+        }
+        exp >>= 1;
+        if exp == 0 {
+            return Some(power);
+        }
+        base = base.checked_mul(base)?;
     }
 }
 
 // The integer nth root (n > 2) of a positive number of bits > n bits that fits in a double
 // word, found by `nth_root_newton` on machine words only, so that nothing is allocated.
 fn nth_root_dword(num: DoubleWord, bits: usize, n: usize) -> DoubleWord {
-    // base^exp, or None when it does not fit in a double word
-    fn pow_checked(mut base: DoubleWord, mut exp: usize) -> Option<DoubleWord> {
-        let mut power: DoubleWord = 1;
-        loop {
-            if exp & 1 != 0 {
-                power = power.checked_mul(base)?;
-            }
-            exp >>= 1;
-            if exp == 0 {
-                return Some(power);
-            }
-            base = base.checked_mul(base)?;
-        }
-    }
-
     // 2^(root_bits - 1) <= root < 2^root_bits
     let root_bits = (bits - 1) / n + 1;
     // an estimate with this many correct bits has a relative error of at most 1 / (2n)
@@ -307,7 +291,7 @@ fn nth_root_dword(num: DoubleWord, bits: usize, n: usize) -> DoubleWord {
             // A power that does not fit in a double word is larger than the number.
             let candidate = root | 1 << bit;
             let odd = candidate >> bit;
-            if pow_checked(odd, n).map_or(false, |power| power <= num >> (bit * n)) {
+            if pow_checked_dword(odd, n).map_or(false, |power| power <= num >> (bit * n)) {
                 root = candidate;
             }
         }
@@ -321,7 +305,7 @@ fn nth_root_dword(num: DoubleWord, bits: usize, n: usize) -> DoubleWord {
     loop {
         // next = (guess * (n - 1) + num / guess^(n - 1)) / n, the quotient being 0 once
         // the power does not fit in a double word
-        let quotient = pow_checked(guess, n - 1).map_or(0, |power| num / power);
+        let quotient = pow_checked_dword(guess, n - 1).map_or(0, |power| num / power);
         let next = (guess * (n as DoubleWord - 1) + quotient) / n as DoubleWord;
         if next >= guess {
             return guess;
@@ -330,9 +314,33 @@ fn nth_root_dword(num: DoubleWord, bits: usize, n: usize) -> DoubleWord {
     }
 }
 
+fn nth_root_dword_full(
+    num: DoubleWord,
+    bits: usize,
+    n: usize,
+    mode: NthRootRemMode,
+) -> NthRootResult {
+    let root = nth_root_dword(num, bits, n);
+    if mode == NthRootRemMode::RootOnly {
+        return NthRootResult::root_only(Repr::from_dword(root));
+    }
+    // The floor root's power is at most `num`, so it fits in the double word.
+    let power = pow_checked_dword(root, n).unwrap_or(num);
+    let rem = num - power;
+    NthRootResult {
+        root: Repr::from_dword(root),
+        exact: rem == 0,
+        rem: if mode == NthRootRemMode::FullRem {
+            Some(Repr::from_dword(rem))
+        } else {
+            None
+        },
+    }
+}
+
 // The integer nth root (n > 2) of a positive number of bits > n bits that does not fit in
-// a double word, found by `nth_root_newton`.
-fn nth_root_large(num: &[Word], bits: usize, n: usize) -> Repr {
+// a double word.
+fn nth_root_large(num: &[Word], bits: usize, n: usize, mode: NthRootRemMode) -> NthRootResult {
     // The order is a usize, so the root of the bit-by-bit search below fits in a double
     // word, and the Newton step can take the order as machine words.
     debug_assert!(bit_len(n) as usize + 2 <= 2 * WORD_BITS_USIZE);
@@ -341,162 +349,248 @@ fn nth_root_large(num: &[Word], bits: usize, n: usize) -> Repr {
     let root_bits = (bits - 1) / n + 1;
     // an estimate with this many correct bits has a relative error of at most 1 / (2n)
     let min_bits = bit_len(n) as usize + 2;
+    let seed_bits = min_bits.max(NTH_ROOT_SEED_BITS);
 
-    if root_bits <= min_bits {
-        // bit by bit, from the top. The root has at most log2(n) + 3 bits, so it fits in
-        // a double word together with every candidate; only the power of a candidate's
-        // odd part can be larger.
-        let mut root: DoubleWord = 1 << (root_bits - 1);
-        // the number with its low bits removed, built when a comparison needs its words
-        let mut shifted: Option<Buffer> = None;
-        for bit in (0..root_bits - 1).rev() {
-            // the candidate is (its odd part) * 2^bit: only the odd part is powered, and
-            // the power is compared against the number with its low bit * n bits removed.
-            // A shorter power is the smaller one and a longer one the larger; only equal
-            // lengths need the words of the shifted number, built in a buffer.
-            let candidate = root | 1 << bit;
-            let power = RefSmall(candidate >> bit).pow(n);
-            let power_bits = power.as_typed().bit_len();
-            if power_bits < bits - bit * n {
-                root = candidate;
-            } else if power_bits == bits - bit * n {
-                let shifted = shifted.get_or_insert_with(|| Buffer::from(num));
-                shift::shr_words_into(shifted, num, bit * n);
-                let len = locate_top_word_plus_one(shifted);
-                if cmp::cmp_in_place(power.as_slice(), &shifted[..len]).is_le() {
-                    root = candidate;
-                }
-            }
-        }
-        return Repr::from_dword(root);
+    if root_bits <= seed_bits {
+        let root = nth_root_large_bit_by_bit(num, bits, n, root_bits);
+        return finish_small_large_root(num, n, root, mode);
     }
 
-    // floor(root / 2^low_bits) is the root of floor(num / 2^(low_bits * n))
-    let low_bits = root_bits - min_bits.max(root_bits - root_bits / 2);
-    let high = nth_root_newton(shift_ops::repr::shr_large_ref(num, low_bits * n).as_typed(), n);
-
-    // One reservation serves the whole iteration. Every step carves its buffers from it
-    // anew: the two buffers of the power, the odd part of the estimate, the dividend and
-    // the sum, then the scratch of all of them.
-    let capacities = NthRootCapacities::new(bits, root_bits, n);
-    let mut allocation = MemoryAllocation::new(memory_requirement_nth_root(bits, root_bits, n));
-
-    // floor(num / base^exp), the quotient taken by one Newton step. The power is built by
-    // squaring between the first two buffers, with the odd part of the base in the third,
-    // and the division reuses the same scratch. The last buffer is the dividend and holds
-    // the quotient afterwards; it is returned normalized.
-    fn div_by_pow<'q>(
-        num: &[Word],
-        bits: usize,
-        base: &Repr,
-        exp: usize,
-        regions: (&mut [Word], &mut [Word], &mut [Word], &'q mut [Word]),
-        memory: &mut Memory,
-    ) -> &'q mut [Word] {
-        debug_assert!(exp >= 2 && !base.is_zero() && bits > 0);
-        let (mut a, mut b, odd, lhs) = regions;
-
-        // The factor of two of the base is not powered. With base = odd * 2^trailing,
-        // num / base^exp = (num >> trailing * exp) / odd^exp, so the number is truncated
-        // instead, and the quotient is 0 when nothing is left of it.
-        let base_bits = base.as_typed().bit_len();
-        let trailing = base.as_typed().trailing_zeros().unwrap();
-        let dropped = trailing * exp;
-        let base_len = ceil_div_usize(base_bits - trailing, WORD_BITS_USIZE);
-        // the words of the truncated number
-        let num_len = ceil_div_usize(bits.saturating_sub(dropped), WORD_BITS_USIZE);
-
-        // a = odd^exp, squared left to right into the other buffer; both stay normalized
-        shift::shr_words_into(odd, base.as_slice(), trailing);
-        a[..base_len].copy_from_slice(&odd[..base_len]);
-        let mut len = base_len;
-        for bit in (0..bit_len(exp) - 1).rev() {
-            // b = a^2
-            b[..2 * len].fill(0);
-            if len == 1 {
-                let (lo, hi) = split_dword(extend_word(a[0]) * extend_word(a[0]));
-                b[..2].copy_from_slice(&[lo, hi]);
-            } else {
-                sqr::sqr(&mut b[..2 * len], &a[..len], memory);
-            }
-            len = locate_top_word_plus_one(&b[..2 * len]);
-            if exp & (1 << bit) != 0 {
-                // a = b * odd
-                a[..len + base_len].fill(0);
-                mul::multiply(&mut a[..len + base_len], &b[..len], &odd[..base_len], memory);
-                len = locate_top_word_plus_one(&a[..len + base_len]);
-            } else {
-                mem::swap(&mut a, &mut b);
-            }
-        }
-
-        // The truncated number is the dividend, padded with the zero words above it up to
-        // the divisor, so that the quotient is 0 when odd^exp exceeds it. The division
-        // only sees the words up to there: the buffer is sized for the upper bound of
-        // odd^exp, and zero words above the divisor would pass for a longer quotient.
-        shift::shr_words_into(lhs, num, dropped);
-        let quotient = if num_len == 0 {
-            // nothing is left of the number
-            &mut lhs[..0]
-        } else if len == 1 {
-            // the divisor fits in a word
-            let _rem = div::div_by_word_in_place(&mut lhs[..num_len], a[0]);
-            &mut lhs[..num_len]
+    // Build the stage sizes from `root_bits` down to the seed size. Sizes grow in
+    // reverse order (from the last array entry towards the first); each next size is
+    // at most `2 * cur - ceil_log2(n) - 1`, which keeps the Newton lift's overshoot
+    // to at most one unit.
+    let logk = bit_len(n - 1) as usize + 1;
+    let mut sizes = [0usize; MAX_NTH_ROOT_STAGES];
+    let mut count = 0;
+    let mut cur = root_bits;
+    sizes[count] = cur;
+    count += 1;
+    while cur > NTH_ROOT_SEED_BITS {
+        if cur > logk {
+            cur = (cur + logk) / 2;
         } else {
-            let top = num_len.max(len);
-            // the quotient ends up in the words above the remainder, with its carry one
-            // word further up
-            let (shift, fast_div_top) = div::normalize(&mut a[..len]);
-            let carry = div::div_rem_unshifted_in_place(
-                &mut lhs[..top],
-                &a[..len],
-                shift,
-                fast_div_top,
-                memory,
-            );
-            lhs[top] = carry;
-            &mut lhs[len..=top]
-        };
-        // the carry word of the quotient can be zero
-        let len = locate_top_word_plus_one(quotient);
-        &mut quotient[..len]
+            cur -= 1;
+        }
+        debug_assert!(count < MAX_NTH_ROOT_STAGES);
+        sizes[count] = cur;
+        count += 1;
     }
+    let base_bits = cur;
+    debug_assert!((1..=NTH_ROOT_SEED_BITS).contains(&base_bits));
 
-    let (n_minus_1, divisor) = ((n - 1) as DoubleWord, n as DoubleWord);
-    let mut guess = high.into_typed().add_one().into_typed() << low_bits; // above the root
+    // Table-based seed: the top `base_bits` bits of the estimated root significand.
+    let root_mantissa = estimate_root_mantissa(num, bits, n);
+    let top_seed = root_mantissa >> (64 - base_bits);
+    let mut s = Repr::from_word(top_seed as Word);
+    debug_assert!(!s.is_zero());
+
+    // Correct the seed to the exact floor root of the top prefix at `base_bits`.
+    let m_seed = root_prefix(num, n, root_bits, base_bits);
+    let mut s_pow = s.as_typed().pow(n);
+    while s_pow.magnitude_cmp(&m_seed).is_gt() {
+        s = s.into_typed().sub_one();
+        s_pow = s.as_typed().pow(n);
+    }
     loop {
-        let mut memory = allocation.memory();
-        let (mut a, mut memory) = memory.allocate_slice_fill::<Word>(capacities.buf_cap, 0);
-        let (mut b, mut memory) = memory.allocate_slice_fill::<Word>(capacities.buf_cap, 0);
-        let (odd, mut memory) = memory.allocate_slice_fill::<Word>(capacities.cap, 0);
-        let (lhs, mut memory) = memory.allocate_slice_fill::<Word>(capacities.lhs_cap, 0);
-        let (sum, mut memory) = memory.allocate_slice_fill::<Word>(capacities.sum_cap, 0);
-
-        let quotient =
-            div_by_pow(num, bits, &guess, n - 1, (&mut a, &mut b, odd, lhs), &mut memory);
-
-        // next = (guess * (n - 1) + quotient) / n, the sum being built in one buffer
-        let x = guess.as_slice();
-        sum[..x.len()].copy_from_slice(x);
-        let carry = match shrink_dword(n_minus_1) {
-            Some(word) => extend_word(mul::mul_word_in_place(&mut sum[..x.len()], word)),
-            None => mul::mul_dword_in_place(&mut sum[..x.len()], n_minus_1),
-        };
-        let (lo, hi) = split_dword(carry);
-        sum[x.len()] = lo;
-        if hi != 0 {
-            sum[x.len() + 1] = hi;
-        }
-        debug_assert_zero!(add_in_place(sum, quotient));
-        if let Some(word) = shrink_dword(divisor) {
-            let _rem = div::div_by_word_in_place(sum, word);
+        let next_s = s.as_typed().add_one();
+        let next_pow = next_s.as_typed().pow(n);
+        if next_pow.magnitude_cmp(&m_seed).is_le() {
+            s = next_s;
+            s_pow = next_pow;
         } else {
-            let _rem = div::div_by_dword_in_place(sum, divisor);
+            break;
         }
-        let len = locate_top_word_plus_one(sum);
-        if cmp::cmp_in_place(&sum[..len], x).is_ge() {
-            return guess;
+    }
+    drop(s_pow);
+
+    let mut m_cur = m_seed;
+    cur = base_bits;
+    for idx in (0..count - 1).rev() {
+        let next = sizes[idx];
+        let delta = next - cur;
+        debug_assert!(delta > 0);
+
+        // W = S^(n-1), S^n = W·S at the current precision.
+        let mut w = s.as_typed().pow(n - 1);
+        let mut sn = w.as_typed() * s.as_typed();
+        // Correct S if the previous lift overshot the floor root by one.
+        while sn.magnitude_cmp(&m_cur).is_gt() {
+            s = s.into_typed().sub_one();
+            w = s.as_typed().pow(n - 1);
+            sn = w.as_typed() * s.as_typed();
         }
-        guess = Repr::from_buffer(Buffer::from(&sum[..len]));
+
+        // Next prefix exceeds (S << delta)^n. Compute the residual after scaling
+        // `S^n` by 2^(n*delta) and divide by n * S^(n-1) (the 2^((n-1)*delta)
+        // factor is removed by shifting the residual right).
+        let m_next = root_prefix(num, n, root_bits, next);
+        let sn_shifted = sn.into_typed() << (n * delta);
+        let residual = m_next.as_typed() - sn_shifted.into_typed();
+        let scaled_residual = residual.into_typed() >> ((n - 1) * delta);
+        let denominator = w.into_typed() * Repr::from_dword(n as DoubleWord).into_typed();
+        let (mut q, _) = scaled_residual
+            .into_typed()
+            .div_rem(denominator.into_typed());
+
+        // Clamp q to `2^delta - 1`; the true quotient fits, but a rounding edge can
+        // push the Newton step to `2^delta`.
+        let limit = (Repr::from_word(1).into_typed() << delta)
+            .into_typed()
+            .sub_one();
+        if q.magnitude_cmp(&limit).is_gt() {
+            q = limit;
+        }
+
+        s = (s.into_typed() << delta).into_typed() + q.into_typed();
+        m_cur = m_next;
+        cur = next;
+    }
+    debug_assert_eq!(cur, root_bits);
+
+    // Final correction and exactness/remainder at full input precision.
+    let w = s.as_typed().pow(n - 1);
+    let mut sn = w.as_typed() * s.as_typed();
+    while sn.magnitude_cmp(&m_cur).is_gt() {
+        s = s.into_typed().sub_one();
+        let w = s.as_typed().pow(n - 1);
+        sn = w.as_typed() * s.as_typed();
+    }
+    let exact = sn.magnitude_cmp(&m_cur).is_eq();
+    let rem = if mode == NthRootRemMode::FullRem {
+        Some(m_cur.into_typed() - sn.into_typed())
+    } else {
+        None
+    };
+    NthRootResult {
+        root: s,
+        exact,
+        rem,
+    }
+}
+
+// Bit-by-bit search for a root of at most `log2(n) + 2` bits.
+fn nth_root_large_bit_by_bit(num: &[Word], bits: usize, n: usize, root_bits: usize) -> Repr {
+    let mut root: DoubleWord = 1 << (root_bits - 1);
+    // the number with its low bits removed, built when a comparison needs its words
+    let mut shifted: Option<Buffer> = None;
+    for bit in (0..root_bits - 1).rev() {
+        // the candidate is (its odd part) * 2^bit: only the odd part is powered, and
+        // the power is compared against the number with its low bit * n bits removed.
+        // A shorter power is the smaller one and a longer one the larger; only equal
+        // lengths need the words of the shifted number, built in a buffer.
+        let candidate = root | 1 << bit;
+        let power = RefSmall(candidate >> bit).pow(n);
+        let power_bits = power.as_typed().bit_len();
+        if power_bits < bits - bit * n {
+            root = candidate;
+        } else if power_bits == bits - bit * n {
+            let shifted = shifted.get_or_insert_with(|| Buffer::from(num));
+            shift::shr_words_into(shifted, num, bit * n);
+            let len = locate_top_word_plus_one(shifted);
+            if cmp::cmp_in_place(power.as_slice(), &shifted[..len]).is_le() {
+                root = candidate;
+            }
+        }
+    }
+    Repr::from_dword(root)
+}
+
+fn finish_small_large_root(
+    num: &[Word],
+    n: usize,
+    root: Repr,
+    mode: NthRootRemMode,
+) -> NthRootResult {
+    if mode == NthRootRemMode::RootOnly {
+        return NthRootResult::root_only(root);
+    }
+    let power = root.as_typed().pow(n);
+    let exact = cmp::cmp_in_place(power.as_slice(), num).is_eq();
+    let rem = if mode == NthRootRemMode::FullRem {
+        let full = Repr::from_ref(RefLarge(num));
+        Some(full.into_typed() - power.into_typed())
+    } else {
+        None
+    };
+    NthRootResult { root, exact, rem }
+}
+
+#[inline]
+#[allow(clippy::useless_conversion)]
+fn word_to_u64(word: Word) -> u64 {
+    u64::from(word)
+}
+
+// Extract the leading bits of a word slice as a normalized 64-bit binary float
+// significand (`2^63 <= mantissa < 2^64`) and the exponent `exp` such that the
+// represented value is `mantissa * 2^exp`.
+fn top_u64_normalized(words: &[Word], bits: usize) -> (u64, i128) {
+    debug_assert!(!words.is_empty() && bits > 0);
+    let take = bits.min(64);
+    let start_window = bits - take;
+    let mut acc: u64 = 0;
+    let mut pos = bits;
+    while pos > start_window {
+        // Read up to 32 bits ending at `pos` (`[pos - chunk, pos)`), then shift
+        // them below the bits already collected from higher positions.
+        let chunk = (pos - start_window).min(32);
+        let start = pos - chunk;
+        let mut word_idx = start / WORD_BITS_USIZE;
+        let mut bit_off = (start % WORD_BITS_USIZE) as u32;
+        let mut value: u64 = 0;
+        let mut need = chunk;
+        let mut placed = 0u32;
+        while need > 0 {
+            let word = word_to_u64(words.get(word_idx).copied().unwrap_or(0));
+            let take_w = need.min(WORD_BITS_USIZE - bit_off as usize);
+            let mask = (1u64 << take_w) - 1;
+            value |= ((word >> bit_off) & mask) << placed;
+            placed += take_w as u32;
+            need -= take_w;
+            word_idx += 1;
+            bit_off = 0;
+        }
+        acc = (acc << chunk) | value;
+        pos = start;
+    }
+    let mantissa = acc << (64 - take);
+    (mantissa, bits as i128 - 64)
+}
+
+fn estimate_root_mantissa(num: &[Word], bits: usize, n: usize) -> u64 {
+    let (mantissa, exponent) = top_u64_normalized(num, bits);
+    nth_root_approx(mantissa, exponent, n).0
+}
+
+// `floor(num / 2^(n * (root_bits - root_size)))`, the prefix of the input whose
+// nth root has `root_size` bits.
+fn root_prefix(num: &[Word], n: usize, root_bits: usize, root_size: usize) -> Repr {
+    let shift = n * (root_bits - root_size);
+    if shift == 0 {
+        Repr::from_ref(RefLarge(num))
+    } else {
+        shift_ops::repr::shr_large_ref(num, shift)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ubig::UBig;
+
+    #[test]
+    fn test_top_u64_normalized_all_ones() {
+        for bits in [40usize, 63, 64, 65, 100, 193, 421] {
+            let x = (UBig::from(1u8) << bits) - UBig::from(1u8);
+            let (mantissa, exponent) = top_u64_normalized(x.0.as_slice(), bits);
+            let expected = if bits >= 64 {
+                u64::MAX
+            } else {
+                ((1u64 << bits) - 1) << (64 - bits)
+            };
+            assert_eq!(mantissa, expected, "bits={bits}");
+            assert_eq!(exponent, bits as i128 - 64, "bits={bits}");
+        }
     }
 }

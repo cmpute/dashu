@@ -345,3 +345,100 @@ fn test_nth_root_inline_estimate() {
         }
     }
 }
+
+#[test]
+fn test_nth_root_rem() {
+    use helpers::check_nth_root_rem;
+
+    assert_eq!(ubig!(0).nth_root_rem(1), (ubig!(0), ubig!(0)));
+    assert_eq!(ubig!(0).nth_root_rem(5), (ubig!(0), ubig!(0)));
+    assert_eq!(ubig!(1).nth_root_rem(5), (ubig!(1), ubig!(0)));
+    assert_eq!(ubig!(2).nth_root_rem(5), (ubig!(1), ubig!(1)));
+    assert_eq!(ubig!(31).nth_root_rem(5), (ubig!(1), ubig!(30)));
+    assert_eq!(ubig!(32).nth_root_rem(5), (ubig!(2), ubig!(0)));
+    assert_eq!(ubig!(1024).nth_root_rem(5), (ubig!(4), ubig!(0)));
+    assert_eq!(ubig!(1025).nth_root_rem(5), (ubig!(4), ubig!(1)));
+    assert_eq!(ubig!(100).nth_root_rem(1), (ubig!(100), ubig!(0)));
+    assert_eq!(ubig!(100).nth_root_rem(2), ubig!(100).sqrt_rem());
+
+    // Largest remainder for a small root: (r+1)^n - 1 - r^n.
+    let r = ubig!(3);
+    let x = (&r + ubig!(1)).pow(7) - ubig!(1);
+    let max_rem = (&r + ubig!(1)).pow(7) - r.pow(7) - ubig!(1);
+    assert_eq!(x.nth_root_rem(7), (r.clone(), max_rem));
+
+    // Prime orders above the small-factor threshold use the direct kernel;
+    // composite orders (including 70 = 2 * 5 * 7) use the factor chain.
+    for &n in &[11usize, 13, 49, 70, 100, 128, 1009] {
+        for x in [
+            &(ubig!(1) << 300) - ubig!(1),
+            &(ubig!(1) << 300) + ubig!(123),
+            ubig!(3).pow(50) - ubig!(1),
+            ubig!(3).pow(50),
+        ] {
+            let (root, rem) = check_nth_root_rem(&x, n);
+            assert_eq!(root, check_nth_root(&x, n));
+            if rem.is_zero() {
+                assert_eq!(root.pow(n), x);
+            }
+        }
+    }
+
+    // Multi-limb exact powers for direct and composite orders.
+    let base = (ubig!(1) << 200) + ubig!(12345);
+    for &n in &[7usize, 11, 70] {
+        let power = base.pow(n);
+        assert_eq!(power.nth_root_rem(n), (base.clone(), ubig!(0)));
+        let next = (&power + ubig!(1)).nth_root_rem(n);
+        assert_eq!(next, (base.clone(), ubig!(1)));
+    }
+}
+
+#[test]
+#[should_panic]
+fn test_zeroth_root_rem_panic() {
+    let _ = ubig!(2).nth_root_rem(0);
+}
+
+#[test]
+fn test_nth_root_with_exact() {
+    use helpers::check_nth_root;
+
+    let cases = [
+        (ubig!(0), 5usize),
+        (ubig!(1), 5),
+        (ubig!(2), 5),
+        (ubig!(31), 5),
+        (ubig!(32), 5),
+        (ubig!(1024), 5),
+        (ubig!(1025), 5),
+        (ubig!(100), 1),
+        (ubig!(100), 2),
+        (ubig!(3).pow(50), 50),
+        (&ubig!(3).pow(50) - ubig!(1), 50),
+        (ubig!(3).pow(70), 70),
+        (&ubig!(3).pow(70) + ubig!(1), 70),
+    ];
+    for (x, n) in cases {
+        let (root, exact) = x.nth_root_with_exact(n);
+        assert_eq!(root, check_nth_root(&x, n));
+        assert_eq!(exact, root.pow(n) == x, "x={x:?} n={n}");
+        let (root_rem, rem) = x.nth_root_rem(n);
+        assert_eq!(root_rem, root);
+        assert_eq!(exact, rem.is_zero());
+    }
+
+    // Prime and composite orders on multi-limb inputs.
+    let base = (ubig!(1) << 200) + ubig!(12345);
+    for &n in &[11usize, 49, 70] {
+        let power = base.pow(n);
+        assert_eq!(power.nth_root_with_exact(n), (base.clone(), true));
+        assert_eq!((&power + ubig!(1)).nth_root_with_exact(n), (base.clone(), false));
+    }
+}
+
+#[test]
+#[should_panic]
+fn test_zeroth_root_with_exact_panic() {
+    let _ = ubig!(2).nth_root_with_exact(0);
+}
