@@ -12,7 +12,7 @@
 //! multiplies overlap the column's carry chains.
 //!
 //! The kernels are reached through the safe `try_*` entries in the parent module (see
-//! [`super::available`]), so a baseline build stays portable. A build that enables
+//! [`crate::arch::features::has_bmi2_adx`]), so a baseline build stays portable. A build that enables
 //! `adx` and `bmi2` at compile time needs no runtime support and also works without
 //! `std`.
 
@@ -168,7 +168,7 @@ macro_rules! sub_columns_4 {
 /// the columns left over by each loop cost as little as the unrolled passes.
 ///
 /// # Safety
-/// The CPU must support BMI2 and ADX (see [`super::available`]), and `words` must not be empty.
+/// The CPU must support BMI2 and ADX (see [`crate::arch::features::has_bmi2_adx`]), and `words` must not be empty.
 #[target_feature(enable = "bmi2,adx")]
 #[inline]
 pub(super) unsafe fn add_mul_word(words: &mut [Word], mult: Word, rhs: &[Word]) -> Word {
@@ -221,7 +221,7 @@ pub(super) unsafe fn add_mul_word(words: &mut [Word], mult: Word, rhs: &[Word]) 
 /// `words - mult * rhs = words' - borrow * B^n` for the updated `words'` and `B = 2^64`.
 ///
 /// # Safety
-/// The CPU must support BMI2 and ADX (see [`super::available`]), and `words` must not be empty.
+/// The CPU must support BMI2 and ADX (see [`crate::arch::features::has_bmi2_adx`]), and `words` must not be empty.
 #[target_feature(enable = "bmi2,adx")]
 #[inline]
 pub(super) unsafe fn sub_mul_word(words: &mut [Word], mult: Word, rhs: &[Word]) -> Word {
@@ -278,7 +278,7 @@ pub(super) unsafe fn sub_mul_word(words: &mut [Word], mult: Word, rhs: &[Word]) 
 /// last product of the second sweep lands as well.
 ///
 /// # Safety
-/// The CPU must support BMI2 and ADX (see [`super::available`]), and `words` must not be empty.
+/// The CPU must support BMI2 and ADX (see [`crate::arch::features::has_bmi2_adx`]), and `words` must not be empty.
 #[target_feature(enable = "bmi2,adx")]
 #[inline]
 pub(super) unsafe fn add_mul_dword(
@@ -311,7 +311,7 @@ pub(super) unsafe fn add_mul_dword(
 /// the sweep, to be subtracted from `words[n..]`.
 ///
 /// # Safety
-/// The CPU must support BMI2 and ADX (see [`super::available`]), and `words` must not be empty.
+/// The CPU must support BMI2 and ADX (see [`crate::arch::features::has_bmi2_adx`]), and `words` must not be empty.
 #[target_feature(enable = "bmi2,adx")]
 #[inline]
 pub(super) unsafe fn sub_mul_dword(
@@ -347,7 +347,7 @@ pub(super) unsafe fn sub_mul_dword(
 /// registers and are back in place after a pass.
 ///
 /// # Safety
-/// The CPU must support BMI2 and ADX (see [`super::available`]), and `words` must not be empty.
+/// The CPU must support BMI2 and ADX (see [`crate::arch::features::has_bmi2_adx`]), and `words` must not be empty.
 #[target_feature(enable = "bmi2,adx")]
 #[inline]
 pub(super) unsafe fn add_mul_qword(words: &mut [Word], rhs: &[Word], q: [Word; 4]) -> [Word; 4] {
@@ -440,8 +440,8 @@ pub(super) unsafe fn add_mul_qword(words: &mut [Word], rhs: &[Word], q: [Word; 4
 
 #[cfg(test)]
 mod tests {
-    use super::super::available;
     use super::*;
+    use crate::arch::features::has_bmi2_adx;
     use crate::{
         arch::word::DoubleWord,
         primitive::{extend_word, split_dword, DWORD_BITS},
@@ -542,7 +542,7 @@ mod tests {
 
     #[test]
     fn add_sweeps_match_reference() {
-        if !available() {
+        if !has_bmi2_adx() {
             return;
         }
         for &n in LENGTHS {
@@ -588,7 +588,7 @@ mod tests {
 
     #[test]
     fn sub_sweeps_match_reference() {
-        if !available() {
+        if !has_bmi2_adx() {
             return;
         }
         for &n in LENGTHS {

@@ -340,7 +340,7 @@ pub fn add_mul_dword_same_len_in_place(
     #[cfg(not(target_feature = "bmi2"))]
     {
         #[cfg(all(target_arch = "x86_64", feature = "std"))]
-        if std::is_x86_feature_detected!("bmi2") {
+        if crate::arch::features::has_bmi2() {
             // SAFETY: `bmi2` support was just confirmed at runtime.
             return unsafe { add_mul_dword_same_len_in_place_bmi2(words, rhs, mult0, mult1) };
         }
@@ -550,7 +550,7 @@ pub fn sub_mul_dword_same_len_in_place(
     #[cfg(not(target_feature = "bmi2"))]
     {
         #[cfg(all(target_arch = "x86_64", feature = "std"))]
-        if std::is_x86_feature_detected!("bmi2") {
+        if crate::arch::features::has_bmi2() {
             // SAFETY: `bmi2` support was just confirmed at runtime.
             return unsafe { sub_mul_dword_same_len_in_place_bmi2(words, rhs, mult0, mult1) };
         }
@@ -735,7 +735,7 @@ mod tests {
 
                 #[cfg(all(target_arch = "x86_64", feature = "std"))]
                 {
-                    if std::is_x86_feature_detected!("bmi2") {
+                    if crate::arch::features::has_bmi2() {
                         let mut w2 = words;
                         // SAFETY: bmi2 was just confirmed at runtime.
                         let (cl2, ch2) =
@@ -786,7 +786,7 @@ mod tests {
 
                 #[cfg(all(target_arch = "x86_64", feature = "std"))]
                 {
-                    if std::is_x86_feature_detected!("bmi2") {
+                    if crate::arch::features::has_bmi2() {
                         let mut w_b = words;
                         // SAFETY: bmi2 was just confirmed at runtime.
                         let (cl_b, ch_b) =

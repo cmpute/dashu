@@ -2,12 +2,9 @@
 //!
 //! The kernels accelerate the multiply-accumulate sweeps of `mul::simple` and the
 //! basecase squaring of `sqr::simple`. Each `try_*` entry checks that the CPU
-//! supports BMI2 and ADX (probed once and cached; a build that enables both at
-//! compile time needs no runtime probe and works without `std`) and then calls a
+//! supports BMI2 and ADX through [`crate::arch::features`] and then calls a
 //! private `#[target_feature]` kernel. The length thresholds that decide when to
 //! try the assembly live in the calling operation modules, not here.
-
-use core::sync::atomic::{AtomicU8, Ordering};
 
 use static_assertions::const_assert_eq;
 
@@ -15,57 +12,6 @@ use crate::arch::word::Word;
 
 // The assembly moves 64-bit words.
 const_assert_eq!(core::mem::size_of::<Word>(), core::mem::size_of::<u64>());
-
-/// Result of the CPU feature probe: 0 = not probed, 1 = unavailable, 2 = available.
-static FEATURES: AtomicU8 = AtomicU8::new(0);
-
-/// Whether the current CPU has BMI2 and ADX.
-///
-/// A build that enabled both features at compile time needs no runtime probe, so this
-/// also works without `std`; otherwise the probe needs `std`.
-#[inline]
-fn detect() -> bool {
-    #[cfg(all(target_feature = "adx", target_feature = "bmi2"))]
-    {
-        true
-    }
-    #[cfg(not(all(target_feature = "adx", target_feature = "bmi2")))]
-    {
-        #[cfg(feature = "std")]
-        {
-            std::is_x86_feature_detected!("adx") && std::is_x86_feature_detected!("bmi2")
-        }
-        #[cfg(not(feature = "std"))]
-        {
-            false
-        }
-    }
-}
-
-/// Whether the kernels in this module run on the current CPU (BMI2 and ADX present).
-///
-/// The CPU is probed once and the answer cached.
-#[inline]
-pub(crate) fn available() -> bool {
-    let probed = FEATURES.load(Ordering::Relaxed);
-    if probed == 0 {
-        let detected = detect();
-        FEATURES.store(if detected { 2 } else { 1 }, Ordering::Relaxed);
-        return detected;
-    }
-    probed == 2
-}
-
-/// Overrides [`available`] from now on, so that one binary can be timed on both paths.
-/// Only for the tuning harness.
-///
-/// # Safety
-/// `enabled` must not be `true` on a CPU without BMI2 and ADX: the kernels would then
-/// run without the instructions they execute.
-#[cfg(feature = "tuning")]
-pub(crate) unsafe fn force_available(enabled: bool) {
-    FEATURES.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
-}
 
 /// One column of the four-word sweep.
 ///
@@ -146,7 +92,7 @@ mod sqr;
 /// Returns `None` if the CPU lacks the features.
 #[inline]
 pub(crate) fn try_add_mul_word(words: &mut [Word], mult: Word, rhs: &[Word]) -> Option<Word> {
-    if !available() {
+    if !crate::arch::features::has_bmi2_adx() {
         return None;
     }
     assert_eq!(words.len(), rhs.len());
@@ -162,7 +108,7 @@ pub(crate) fn try_add_mul_word(words: &mut [Word], mult: Word, rhs: &[Word]) -> 
 /// Returns `None` if the CPU lacks the features.
 #[inline]
 pub(crate) fn try_sub_mul_word(words: &mut [Word], mult: Word, rhs: &[Word]) -> Option<Word> {
-    if !available() {
+    if !crate::arch::features::has_bmi2_adx() {
         return None;
     }
     assert_eq!(words.len(), rhs.len());
@@ -183,7 +129,7 @@ pub(crate) fn try_add_mul_dword(
     mult0: Word,
     mult1: Word,
 ) -> Option<(Word, Word)> {
-    if !available() {
+    if !crate::arch::features::has_bmi2_adx() {
         return None;
     }
     assert_eq!(words.len(), rhs.len());
@@ -204,7 +150,7 @@ pub(crate) fn try_sub_mul_dword(
     mult0: Word,
     mult1: Word,
 ) -> Option<(Word, Word)> {
-    if !available() {
+    if !crate::arch::features::has_bmi2_adx() {
         return None;
     }
     assert_eq!(words.len(), rhs.len());
@@ -224,7 +170,7 @@ pub(crate) fn try_add_mul_qword(
     rhs: &[Word],
     q: [Word; 4],
 ) -> Option<[Word; 4]> {
-    if !available() {
+    if !crate::arch::features::has_bmi2_adx() {
         return None;
     }
     assert_eq!(words.len(), rhs.len());
@@ -243,7 +189,7 @@ pub(crate) fn try_add_mul_qword(
 pub(crate) fn try_square(b: &mut [Word], a: &[Word]) -> bool {
     #[cfg(target_feature = "sse2")]
     {
-        if !available() {
+        if !crate::arch::features::has_bmi2_adx() {
             return false;
         }
         assert_eq!(b.len(), 2 * a.len());

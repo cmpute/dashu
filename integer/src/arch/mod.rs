@@ -6,6 +6,17 @@ pub(crate) use arch_impl::add;
 pub(crate) use arch_impl::digits;
 pub(crate) use arch_impl::word;
 
+/// x86-64 runtime CPU feature detection, shared by the BMI2 fallback and the ADX
+/// assembly kernels. Mounted here rather than under the `arch_impl` word-type
+/// selection so `force_bits = "64"` (which selects `generic_64_bit`) keeps it
+/// available; the probes themselves are independent of the word width.
+#[cfg(all(
+    target_arch = "x86_64",
+    any(feature = "std", not(any(force_bits = "16", force_bits = "32")))
+))]
+#[path = "x86_64/features.rs"]
+pub(crate) mod features;
+
 /// x86-64 BMI2/ADX assembly kernels. Mounted here rather than under the
 /// `arch_impl` word-type selection so `force_bits = "64"` (which selects
 /// `generic_64_bit`) still compiles them; the module itself asserts 64-bit

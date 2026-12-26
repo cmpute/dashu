@@ -157,7 +157,7 @@ pub(crate) mod threshold {
             }
         }
         #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
-        if crate::arch::adx::available() {
+        if crate::arch::features::has_bmi2_adx() {
             return super::THRESHOLD_SIMPLE_SQR_ADX;
         }
         super::THRESHOLD_SIMPLE_SQR_DEFAULT
@@ -832,7 +832,7 @@ pub(crate) mod tuning {
         use std::hint::black_box;
         use std::time::Instant;
 
-        if !crate::arch::adx::available() {
+        if !crate::arch::features::has_bmi2_adx() {
             println!("BMI2 and ADX are not available on this CPU");
             return;
         }
@@ -865,14 +865,14 @@ pub(crate) mod tuning {
 
             // The portable result is the reference the assembly path is checked against.
             // SAFETY: the CPU has the features (checked above).
-            unsafe { crate::arch::adx::force_available(false) };
+            unsafe { crate::arch::features::force_bmi2_adx(false) };
             simple::square(&mut b, &a);
             let portable_result = b.clone();
 
             // Times one square with the assembly path forced off or on.
             let mut time = |assembly: bool| -> f64 {
                 // SAFETY: the CPU has the features (checked above).
-                unsafe { crate::arch::adx::force_available(assembly) };
+                unsafe { crate::arch::features::force_bmi2_adx(assembly) };
                 b.fill(0);
                 simple::square(&mut b, &a);
                 let iters = (40_000 / (n * n)).max(200);
@@ -902,7 +902,7 @@ pub(crate) mod tuning {
             println!("{n:>6} {portable:>14.1} {assembly:>14.1} {speedup:>7.2}x");
         }
         // SAFETY: as above.
-        unsafe { crate::arch::adx::force_available(true) };
+        unsafe { crate::arch::features::force_bmi2_adx(true) };
     }
 
     pub(crate) fn run(name: &str) -> Result<(), String> {

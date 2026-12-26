@@ -1758,7 +1758,7 @@ pub(crate) mod tuning {
         use std::hint::black_box;
         use std::time::Instant;
 
-        if !crate::arch::adx::available() {
+        if !crate::arch::features::has_bmi2_adx() {
             println!("BMI2 and ADX are not available on this CPU");
             return;
         }
@@ -1792,7 +1792,7 @@ pub(crate) mod tuning {
                 let iters = (20_000 / n).max(200);
                 let run = |assembly: bool| {
                     // SAFETY: the CPU has the features (checked above).
-                    unsafe { crate::arch::adx::force_available(assembly) };
+                    unsafe { crate::arch::features::force_bmi2_adx(assembly) };
                     let mut acc = 0 as Word;
                     let mut best = f64::MAX;
                     for _ in 0..9 {

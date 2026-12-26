@@ -63,7 +63,7 @@ const THRESHOLD_REDC_SINGLE_MIN_LEN: usize = 48;
 fn redc_single_is_faster(s: usize) -> bool {
     #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
     {
-        s >= THRESHOLD_REDC_SINGLE_MIN_LEN && crate::arch::adx::available()
+        s >= THRESHOLD_REDC_SINGLE_MIN_LEN && crate::arch::features::has_bmi2_adx()
     }
     #[cfg(not(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32")))))]
     {
@@ -89,7 +89,7 @@ pub(super) mod threshold {
             }
         }
         #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
-        if crate::arch::adx::available() {
+        if crate::arch::features::has_bmi2_adx() {
             return super::THRESHOLD_REDC_MUL_LOW_ADX;
         }
         super::THRESHOLD_REDC_MUL_LOW_DEFAULT

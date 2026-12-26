@@ -35,7 +35,7 @@ use super::mul::add_mul_word;
 /// which must be zero: the sweep stores them instead of adding them.
 ///
 /// # Safety
-/// The CPU must support BMI2 and ADX (see [`super::available`]), `rhs`
+/// The CPU must support BMI2 and ADX (see [`crate::arch::features::has_bmi2_adx`]), `rhs`
 /// must have at least three words, and the last four words of `words` must be
 /// zero.
 #[target_feature(enable = "bmi2,adx")]
@@ -178,7 +178,7 @@ unsafe fn add_rows_above(words: &mut [Word], rhs: &[Word], rows: [Word; 4]) {
 /// word count handled by one word in front.
 ///
 /// # Safety
-/// The CPU must support BMI2 and ADX (see [`super::available`]).
+/// The CPU must support BMI2 and ADX (see [`crate::arch::features::has_bmi2_adx`]).
 #[target_feature(enable = "bmi2,adx")]
 #[inline]
 unsafe fn double_add_squares(words: &mut [Word], squares: &[Word]) -> Word {
@@ -261,7 +261,7 @@ unsafe fn double_add_squares(words: &mut [Word], squares: &[Word]) -> Word {
 /// sweep.
 ///
 /// # Safety
-/// The CPU must support BMI2 and ADX (see [`super::available`]), `b`
+/// The CPU must support BMI2 and ADX (see [`crate::arch::features::has_bmi2_adx`]), `b`
 /// must be twice the length of `a` and zero on entry, and `a` must not be
 /// shorter than two words.
 #[target_feature(enable = "bmi2,adx")]
@@ -294,8 +294,8 @@ pub(super) unsafe fn square(b: &mut [Word], a: &[Word]) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::available;
     use super::*;
+    use crate::arch::features::has_bmi2_adx;
     use crate::test_utils::schoolbook_mul;
     use alloc::vec;
     use alloc::vec::Vec;
@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn square_matches_schoolbook() {
-        if !available() {
+        if !has_bmi2_adx() {
             return;
         }
         for &n in LENGTHS {
