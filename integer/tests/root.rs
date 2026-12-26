@@ -348,8 +348,6 @@ fn test_nth_root_inline_estimate() {
 
 #[test]
 fn test_nth_root_rem() {
-    use helpers::check_nth_root_rem;
-
     assert_eq!(NthRootRem::nth_root_rem(&ubig!(0), 1), (ubig!(0), ubig!(0)));
     assert_eq!(NthRootRem::nth_root_rem(&ubig!(0), 5), (ubig!(0), ubig!(0)));
     assert_eq!(NthRootRem::nth_root_rem(&ubig!(1), 5), (ubig!(1), ubig!(0)));
@@ -377,11 +375,11 @@ fn test_nth_root_rem() {
             ubig!(3).pow(50) - ubig!(1),
             ubig!(3).pow(50),
         ] {
-            let (root, rem) = check_nth_root_rem(&x, n);
+            let (root, rem) = NthRootRem::nth_root_rem(&x, n);
+            let rn = root.pow(n);
+            assert_eq!(&rn + &rem, x, "remainder mismatch: n = {n}, x = {x:?}");
+            assert!(rem < (&root + ubig!(1)).pow(n) - rn, "remainder too large: n = {n}");
             assert_eq!(root, check_nth_root(&x, n));
-            if rem.is_zero() {
-                assert_eq!(root.pow(n), x);
-            }
         }
     }
 

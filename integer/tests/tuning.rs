@@ -8,6 +8,7 @@
 
 mod helpers;
 
+use dashu_base::NthRootRem;
 use dashu_int::{
     fast_div::ConstDivisor,
     high::{mul_high, mul_low, sqr_high},
@@ -347,10 +348,14 @@ fn test_threshold_overrides_never_fail() {
                 let x = (UBig::ONE << 300) - UBig::ONE;
                 for n in [35usize, 70, 105] {
                     let root = helpers::check_nth_root(&x, n);
-                    helpers::check_nth_root_rem(&x, n);
+                    let (r, rem) = NthRootRem::nth_root_rem(&x, n);
+                    let rn = r.pow(n);
+                    assert_eq!(r, root);
+                    assert_eq!(&rn + &rem, x);
+                    assert!(rem < (&r + UBig::ONE).pow(n) - rn.clone());
                     let (exact_root, exact) = x.nth_root_with_exact(n);
                     assert_eq!(exact_root, root);
-                    assert_eq!(exact, root.pow(n) == x);
+                    assert_eq!(exact, rn == x);
                 }
             },
         );

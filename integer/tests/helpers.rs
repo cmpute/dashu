@@ -4,7 +4,7 @@
 // uses only part of it, so unused items are expected in every target.
 #![allow(dead_code)]
 
-use dashu_base::{Abs, BitTest, NthRoot, NthRootRem};
+use dashu_base::{Abs, BitTest, NthRoot};
 use dashu_int::fast_div::ConstDivisor;
 use dashu_int::monty::{Montgomery, MontgomeryRepr};
 use dashu_int::ops::PartialEuclid;
@@ -162,19 +162,6 @@ pub fn check_nth_root(x: &UBig, n: usize) -> UBig {
     assert!(r.pow(n) <= *x, "root too large: n = {n}, x = {x:?}");
     assert!((&r + crate::ubig!(1)).pow(n) > *x, "root too small: n = {n}, x = {x:?}");
     r
-}
-
-/// Check the nth-root-remainder contract:
-/// `r^n + rem == x` and `0 <= rem < (r + 1)^n - r^n`.
-pub fn check_nth_root_rem(x: &UBig, n: usize) -> (UBig, UBig) {
-    let (r, rem) = NthRootRem::nth_root_rem(x, n);
-    let rn = r.pow(n);
-    assert_eq!(&rn + &rem, *x, "remainder mismatch: n = {n}, x = {x:?}");
-    assert!(
-        rem < (&r + crate::ubig!(1)).pow(n) - rn,
-        "remainder too large: n = {n}, x = {x:?}"
-    );
-    (r, rem)
 }
 
 /// Check the public short-division contract with an exact integer comparison:
