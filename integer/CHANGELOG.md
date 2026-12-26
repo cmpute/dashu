@@ -103,7 +103,9 @@
   interpolation, division, high and low products, and REDC. The portable sweep
   bodies and basecase square live in `arch::generic::{mul,sqr}`, the generic
   counterparts of the ADX kernels; the x86-64 BMI2 and ADX feature probes are
-  shared in `arch::features` and cached in one atomic bit mask.
+  shared in `arch::features` and cached in one atomic bit mask. Queries whose
+  features are all enabled at compile time fold to a constant without touching the
+  cache.
 - The basecase square takes the same assembly on those CPUs: the off-diagonal half is
   accumulated by strips of four rows against the words above them, each strip running the
   four-word column kernel (its first three columns, which have one to three rows, through

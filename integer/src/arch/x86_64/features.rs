@@ -2,9 +2,13 @@
 //! kernels.
 //!
 //! The features are probed once and cached in an atomic byte, so dispatch paths
-//! only pay one relaxed load. Features enabled at compile time need no runtime
-//! probe, so a build that enables them works without `std`; otherwise `std`
-//! supplies the runtime detection.
+//! only pay one relaxed load. A query whose features are all enabled at compile
+//! time folds to `true` without touching the cache; the remaining features are
+//! probed at runtime under `std`, or the build works without `std` when the
+//! needed features are enabled at compile time.
+
+// The compile-time fast paths below never touch the cache.
+#![cfg_attr(all(target_feature = "bmi2", target_feature = "adx"), allow(dead_code))]
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -68,7 +72,14 @@ fn features() -> u8 {
 #[cfg_attr(target_feature = "bmi2", allow(dead_code))]
 #[inline]
 pub(crate) fn has_bmi2() -> bool {
-    features() & BMI2 != 0
+    #[cfg(target_feature = "bmi2")]
+    {
+        true
+    }
+    #[cfg(not(target_feature = "bmi2"))]
+    {
+        features() & BMI2 != 0
+    }
 }
 
 /// Whether the current CPU has both BMI2 and ADX, required by the inline assembly
@@ -82,6 +93,13 @@ pub(crate) fn has_bmi2() -> bool {
 ))]
 #[inline]
 pub(crate) fn has_bmi2_adx() -> bool {
-    let bits = features();
-    (bits & (BMI2 | ADX)) == (BMI2 | ADX)
+    #[cfg(all(target_feature = "bmi2", target_feature = "adx"))]
+    {
+        true
+    }
+    #[cfg(not(all(target_feature = "bmi2", target_feature = "adx")))]
+    {
+        let bits = features();
+        (bits & (BMI2 | ADX)) == (BMI2 | ADX)
+    }
 }
