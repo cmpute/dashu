@@ -538,7 +538,6 @@ pub(super) fn crossover_fma_ntt_three_prime() {
 /// ```
 #[allow(clippy::let_underscore_must_use)]
 pub(super) fn crossover_fma_ntt_sqr_pipelines() {
-    use crate::mul::fma_ntt::cost::{pipeline_cost, pipeline_time};
     use std::time::Instant;
 
     fn best_time_ms(mut f: impl FnMut()) -> f64 {
@@ -565,9 +564,14 @@ pub(super) fn crossover_fma_ntt_sqr_pipelines() {
             .collect()
     };
 
-    // The bands of issue #199, the window boundaries around them, and
-    // the small sizes that calibrated the square floors (600).
-    let sizes: &[usize] = &[300, 400, 500, 600, 640, 700, 768, 850, 908, 1000];
+    // The bands of issue #199 (1024, 2827, 5590, 11_100), the window
+    // boundaries around them, the small sizes that calibrated the square
+    // floors (600), and the larger sizes whose per-pipeline ranking the
+    // verdict cites (1536, 1900-8000, 11314-16384, 22627).
+    let sizes: &[usize] = &[
+        300, 400, 500, 600, 640, 700, 768, 850, 908, 1000, 1024, 1400, 1536, 1900, 2827, 5590,
+        6000, 8000, 11_100, 11_250, 11_314, 12_300, 16_000, 16_384, 22_627,
+    ];
 
     println!("=== squaring pipelines, balanced (n x n) ===");
     println!(
@@ -610,27 +614,23 @@ pub(super) fn crossover_fma_ntt_sqr_pipelines() {
                 });
             }
         }
-        // The cost model's pick: cheapest balanced candidate by the
-        // transform-only cost, then the eight-prime margin challenge.
-        let balanced = [&plans[0], &plans[1], &plans[2]];
-        let model = balanced
-            .iter()
-            .filter_map(|(_, plan)| plan.as_ref())
-            .min_by(|x, y| pipeline_cost(x).total_cmp(&pipeline_cost(y)));
-        let model = match (model, plans[3].1.as_ref()) {
-            (None, Some(eight)) => Some(eight),
-            (Some(other), Some(eight)) if pipeline_time(eight) <= 0.95 * pipeline_time(other) => {
-                Some(eight)
-            }
-            (model, _) => model,
-        };
+        // The dispatcher's pick: `candidate` applies the same admission windows
+        // (thresholds, utilization and fill floors) as the runtime dispatch.
+        let model = crate::mul::fma_ntt::candidate(n, n, Op::Sqr);
         let (fastest, t_best) = (0..4)
             .filter(|&i| times[i].is_finite())
             .map(|i| (i, times[i]))
             .min_by(|(_, x), (_, y)| x.total_cmp(y))
             .map(|(i, t)| (plans[i].0, t))
             .unwrap_or(("none", f64::MAX));
-        let model_k = model.map_or("ladder".to_string(), |p| format!("{}p", p.packing.primes()));
+        let model_k = model
+            .as_ref()
+            .map_or("ladder".to_string(), |plan| match plan {
+                FmaPlan::Balanced(plan) => format!("{}p", plan.packing.primes()),
+                FmaPlan::Chunked(_) => {
+                    unreachable!("squares are never routed to the chunked pipeline")
+                }
+            });
         println!(
             "{:>7} {:>9.3} {:>9.3} {:>9.3} {:>9.3} {:>9.3} {:>6} {:>4.3} {:>8} {:>6}",
             n,

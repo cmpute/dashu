@@ -1,5 +1,6 @@
 use super::*;
-use crate::mul::ss::testing::{fixed_residue, pattern_words, scratch, Ref, W};
+use crate::mul::ss::testing::{fixed_residue, scratch, Ref, W};
+use crate::test_utils::pattern_words;
 use crate::UBig;
 use alloc::vec;
 use alloc::vec::Vec;

@@ -6,6 +6,38 @@ pub(crate) use arch_impl::add;
 pub(crate) use arch_impl::digits;
 pub(crate) use arch_impl::word;
 
+/// Portable kernels shared by every target.
+pub(crate) mod generic;
+
+/// x86-64 runtime CPU feature detection, shared by the BMI2 fallback and the ADX
+/// assembly kernels. Mounted here rather than under the `arch_impl` word-type
+/// selection so `force_bits = "64"` (which selects `generic_64_bit`) keeps it
+/// available; the probes themselves are independent of the word width.
+#[cfg(all(
+    target_arch = "x86_64",
+    any(
+        feature = "std",
+        all(
+            target_pointer_width = "64",
+            not(any(force_bits = "16", force_bits = "32"))
+        )
+    )
+))]
+#[path = "x86_64/features.rs"]
+pub(crate) mod features;
+
+/// x86-64 BMI2/ADX assembly kernels. Mounted here rather than under the
+/// `arch_impl` word-type selection so `force_bits = "64"` (which selects
+/// `generic_64_bit`) still compiles them; the module itself asserts 64-bit
+/// words and pointers (the x32 ABI stays on the portable kernels).
+#[cfg(all(
+    target_arch = "x86_64",
+    target_pointer_width = "64",
+    not(any(force_bits = "16", force_bits = "32"))
+))]
+#[path = "x86_64/adx/mod.rs"]
+pub(crate) mod adx;
+
 // Only the FMA-NTT uses the bit-offset helpers. The architecture layer
 // also builds them on 32-bit words and on targets without fused operations.
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]

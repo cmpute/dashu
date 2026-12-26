@@ -10,7 +10,7 @@ use crate::{
     helper_macros::{forward_modular_binop_to_assign, impl_modular_commutative_op_for_ref},
     high::{mul_low_into, mul_low_memory_exact_prepared},
     memory::{self, Memory, MemoryAllocation},
-    mul,
+    mul::{self, add_mul_qword_same_len_in_place},
     primitive::{double_word, extend_word, locate_top_word_plus_one, split_dword},
     sqr,
     Sign::Positive,
@@ -20,20 +20,67 @@ use core::ops::{Mul, MulAssign};
 use num_modular::Reducer;
 use static_assertions::const_assert;
 
-use super::repr::{Montgomery, MontgomeryInner, MontgomeryLargeRepr, MontgomeryLargeVal};
+use super::repr::{
+    mul_low_qword, Montgomery, MontgomeryInner, MontgomeryLargeRepr, MontgomeryLargeVal,
+};
 
-/// Below this modulus size (in words) the fused per-limb REDC loop wins: it is a
-/// tight in-cache sweep whose quadratic work is still cheaper than the two
-/// full-size products the mul_low-based reduction pays for. At and above it, the
-/// products dispatch to Karatsuba/Toom (and eventually the transform kernels)
-/// and the quadratic loop loses: the reduction-only measurements put the
-/// break-even at ~576 words and a 1.08× win at 640, growing to ~12× at 16 384
-/// words (see the `tuning_bench` entry `crossover_redc_mul_low`).
-const THRESHOLD_REDC_MUL_LOW_DEFAULT: usize = 640;
+/// Below this modulus size (in words) a quadratic per-limb REDC loop wins: it is a
+/// tight in-cache sweep whose quadratic work is still cheaper than the two products
+/// the mul_low-based reduction pays for. At and above it, the products dispatch to
+/// Karatsuba/Toom (and eventually the transform kernels) and the quadratic loop
+/// loses. On the portable kernels the fused four-word pass wins 1.02x at 640 words
+/// and loses 1.07x at 704 (see the `tuning_bench` entry `crossover_redc_mul_low`),
+/// so the portable boundary sits at 704 words.
+const THRESHOLD_REDC_MUL_LOW_DEFAULT: usize = 704;
+
+/// The mul_low-REDC threshold where the x86-64 assembly sweeps run (the fused route
+/// uses the four-word sweep, so this needs the XMM kernels: SSE2 as well as BMI2
+/// and ADX). On Zen 3 the two
+/// routes come out even at 544 words of modulus and the mul_low-based reduction is
+/// 1.05x / 1.07x / 1.14x / 1.19x faster at 576 / 640 / 704 / 768 words, measured end
+/// to end on modular exponentiation with two builds that differ only in this constant,
+/// the same with and without the `fma-ntt` feature (see the `tuning_bench` entry
+/// `crossover_redc_mul_low` for the reduction alone).
+#[allow(dead_code)]
+const THRESHOLD_REDC_MUL_LOW_ADX: usize = 544;
 
 /// Smallest usable value of the mul_low-REDC threshold (used to clamp tuning).
 const MIN_THRESHOLD_REDC_MUL_LOW: usize = 3;
 const_assert!(THRESHOLD_REDC_MUL_LOW_DEFAULT >= MIN_THRESHOLD_REDC_MUL_LOW);
+
+/// Smallest modulus length (in words) at which the reduction takes one quotient word
+/// per pass when the x86-64 assembly sweep is available. That sweep costs the same per
+/// multiply whether a pass adds four quotient words or one, so the fused four-word pass
+/// keeps only its extra quotient product and carry handling: on Zen 3 the single-word
+/// loop reduces 1.1x faster from 48 words on (`tuning_bench` entry
+/// `crossover_redc_mul_low`), which is 0.6% / 1.3% / 2.7% of a whole modular
+/// exponentiation at 48 / 64 / 96 words, and the two are even at 32 words and below.
+/// On the portable kernels the fused pass wins at every size up to the mul_low
+/// threshold, so it stays the default there.
+#[allow(dead_code)]
+const THRESHOLD_REDC_SINGLE_MIN_LEN: usize = 48;
+
+/// Whether the single-word reduction is the faster one below the mul_low threshold.
+#[inline]
+fn redc_single_is_faster(s: usize) -> bool {
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    ))]
+    {
+        s >= THRESHOLD_REDC_SINGLE_MIN_LEN && crate::arch::features::has_bmi2_adx()
+    }
+    #[cfg(not(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    )))]
+    {
+        let _ = s;
+        false
+    }
+}
 
 /// Environment-variable override for the mul_low-REDC threshold.
 ///
@@ -50,6 +97,14 @@ pub(super) mod threshold {
                     return v.max(super::MIN_THRESHOLD_REDC_MUL_LOW);
                 }
             }
+        }
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_pointer_width = "64",
+            not(any(force_bits = "16", force_bits = "32"))
+        ))]
+        if crate::arch::adx::has_xmm_kernels() {
+            return super::THRESHOLD_REDC_MUL_LOW_ADX;
         }
         super::THRESHOLD_REDC_MUL_LOW_DEFAULT
     }
@@ -218,11 +273,16 @@ pub(crate) fn mul_memory_requirement_any_route(ring: &MontgomeryLargeRepr) -> La
 }
 
 /// Montgomery reduction (REDC) of a `(2s+1)`-word buffer `t` in place, choosing
-/// the variant by the modulus size: below [`threshold::redc_mul_low`] the fused
-/// per-limb loop, at and above it the mul_low-based reduction.
+/// the variant by the modulus size: at and above [`threshold::redc_mul_low`] the
+/// mul_low-based reduction, below it the quadratic per-limb loop — the fused
+/// four-word pass, or the single-word one where that is faster (see
+/// [`redc_single_is_faster`]).
 pub(crate) fn redc_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr, memory: &mut Memory) {
-    if ring.modulus.len() >= threshold::redc_mul_low() {
+    let s = ring.modulus.len();
+    if s >= threshold::redc_mul_low() {
         redc_mul_low_in_place(t, ring, memory);
+    } else if redc_single_is_faster(s) {
+        redc_single_in_place(t, ring);
     } else {
         redc_fused_in_place(t, ring);
     }
@@ -230,24 +290,53 @@ pub(crate) fn redc_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr, memory: 
 
 /// Montgomery reduction (REDC) of a `(2s+1)`-word buffer `t` in place.
 ///
-/// Uses the double-word constant `n0_dword = -m^{-1} mod 2^(2*WORD_BITS)`: each iteration takes the
-/// low double word `t[i..i+2]`, forms `q = t[i..i+2] * n0_dword mod 2^(2*WORD_BITS)`, and adds
-/// `q * modulus` at position `i` via the fused multiply-subtract kernel — which clears two words at once. After
-/// `s` words are cleared, `t[0..s]` is zero and the result — lying in `[0, 2m)` — occupies
-/// `t[s..2s+1]`. (When `s` is odd the final lone word is handled with the single-word path.)
+/// Clears the low half in passes. While at least four words remain, each pass
+/// takes the low qword `t[i..i+4]`, forms `q = t[i..i+4] * n0_qword mod B^4`
+/// (the four quotient words are the low window of one qword product), and adds
+/// `q * modulus` at position `i` with [`add_mul_qword_same_len_in_place`],
+/// which clears four words of `t` at once; the four-word carry is propagated
+/// from `t[i + s]`. While at least two words remain, the next pass is the
+/// two-word version with `n0_dword` and the fused multiply-subtract kernel,
+/// which clears two words at once. A final lone word (when `s` is odd) goes
+/// through the single-word path. After `s` words are cleared, `t[0..s]` is zero
+/// and the result — lying in `[0, 2m)` — occupies `t[s..2s+1]`.
 ///
-/// This variant is fastest on dense inputs below the mul_low-REDC threshold (see
-/// [`threshold::redc_mul_low`]); its word work is quadratic in the modulus size.
+/// On the portable kernels this variant is the fastest on dense inputs below the
+/// mul_low-REDC threshold (see [`threshold::redc_mul_low`]); its word work is quadratic
+/// in the modulus size.
 pub(crate) fn redc_fused_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr) {
     let s = ring.modulus.len();
+    let n0_qword = ring.n0_qword;
     let n0_dword = ring.n0_dword;
     let n0 = ring.n0_word();
     let modulus = &ring.modulus;
     debug_assert_eq!(t.len(), 2 * s + 1);
 
     let mut i = 0;
+    // Four words per iteration: the quotient is the low window of
+    // `t * n0_qword` mod B^4, and all four product rows are added by one sweep
+    // of the four-word kernel `add_mul_qword_same_len_in_place`. Halving (vs
+    // two-word quotients) the number of loop-carried quotient computations is
+    // worth ~1.2x on the reduction (see the `crossover_redc_mul_low` calibration
+    // table).
+    while i + 4 <= s {
+        let t4 = [t[i], t[i + 1], t[i + 2], t[i + 3]];
+        let q = mul_low_qword(&t4, &n0_qword);
+        let carry =
+            add_mul_qword_same_len_in_place(&mut t[i..i + s], modulus, q[0], q[1], q[2], q[3]);
+        // The four-word carry lands in `t[i + s..i + s + 4]`; its propagation
+        // may run a further word.
+        if add::add_same_len_in_place(&mut t[i + s..i + s + 4], &carry) {
+            debug_assert_zero!(add::add_one_in_place(&mut t[i + s + 4..]));
+        }
+        debug_assert_eq!(t[i], 0);
+        debug_assert_eq!(t[i + 1], 0);
+        debug_assert_eq!(t[i + 2], 0);
+        debug_assert_eq!(t[i + 3], 0);
+        i += 4;
+    }
     // Two words per iteration via the fused multiply-subtract kernel (clears words i and i+1).
-    while i + 1 < s {
+    while i + 2 <= s {
         let ti = double_word(t[i], t[i + 1]);
         let q = ti.wrapping_mul(n0_dword);
         let (q0, q1) = split_dword(q);
@@ -343,9 +432,11 @@ pub(crate) fn redc_mul_low_in_place(
     // output half already holds it.
 }
 
-/// Single-word Montgomery reduction (one word per iteration). Used for the exit path
-/// ([`residue_normalized_large`]), where the input buffer is sparse (`[a, 0, …, 0]`) and this
-/// variant measures noticeably faster than the double-word [`redc_in_place`].
+/// Single-word Montgomery reduction (one word per iteration).
+///
+/// Used for the exit path ([`residue_normalized_large`]), where the input buffer is
+/// sparse (`[a, 0, …, 0]`) and this variant measures noticeably faster than the fused
+/// pass; and by [`redc_in_place`] wherever [`redc_single_is_faster`] holds.
 pub(crate) fn redc_single_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr) {
     let s = ring.modulus.len();
     let n0 = ring.n0_word();
@@ -691,6 +782,31 @@ mod tests {
         assert_eq!(canonicalize(&mut fused, &r), canonicalize(&mut mul_low, &r));
     }
 
+    /// REDC lengths that exercise every remainder of the four-word quotient loop:
+    /// `s % 4` in 1..3 falls through to the two-word and single-word passes.
+    #[test]
+    fn test_redc_fused_matches_mul_low_lengths_fixed() {
+        for words in [3usize, 4, 5, 6, 7, 8, 9, 11, 13] {
+            let m = odd_modulus(words);
+            let r = large_ring(&m);
+            let a = to_exact_words(&(&m - UBig::ONE), words);
+            let b = to_exact_words(&(&m - UBig::ONE), words);
+            let mut allocation = MemoryAllocation::new(mul_memory_requirement_any_route(&r));
+            let mut memory = allocation.memory();
+            let mut fused = vec![0 as Word; 2 * words + 1];
+            assert!(fill_mul_product(&mut fused, &a, &b, &mut memory));
+            let mut mul_low = fused.clone();
+            redc_fused_in_place(&mut fused, &r);
+            redc_mul_low_in_place(&mut mul_low, &r, &mut memory);
+            assert_eq!(&fused[words..], &mul_low[words..], "words={words}");
+            assert_eq!(
+                canonicalize(&mut fused, &r),
+                canonicalize(&mut mul_low, &r),
+                "words={words}"
+            );
+        }
+    }
+
     #[test]
     #[cfg(all(
         not(any(force_bits = "16", target_pointer_width = "16")),
@@ -800,7 +916,7 @@ mod tests {
 pub(crate) mod tuning {
     use super::{
         fill_mul_product, mul_memory_requirement_any_route, redc_fused_in_place,
-        redc_mul_low_in_place,
+        redc_mul_low_in_place, redc_single_in_place,
     };
     use crate::{
         arch::word::Word,
@@ -812,18 +928,46 @@ pub(crate) mod tuning {
     use alloc::vec;
     use std::time::Instant;
 
-    /// Compare the fused per-limb REDC loop against the mul_low-based reduction at various
-    /// modulus sizes to find `THRESHOLD_REDC_MUL_LOW_DEFAULT`. Run with:
+    /// Compare the two quadratic REDC loops against the mul_low-based reduction at
+    /// various modulus sizes, to find the mul_low-REDC threshold (portable and
+    /// assembly defaults) and `THRESHOLD_REDC_SINGLE_MIN_LEN`. Run with:
     ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_redc_mul_low
+    ///
+    /// Two things make this table less reliable than it looks. This build has the
+    /// `tuning` feature, so every dispatch — and every node of the Toom/Karatsuba
+    /// recursion — reads its threshold from the environment: a cost per call that
+    /// dominates below ~64 words and adds about 50 µs to the mul_low route around
+    /// 512-768 words. And a core that was idle runs below its sustained clock for its
+    /// first second or so, so the table starts after a warm-up spin. Confirm a decision
+    /// from this table with an end-to-end A/B of two builds that differ only in the
+    /// constant.
     #[allow(clippy::let_underscore_must_use)]
     fn crossover_redc_mul_low() {
+        // Warm the core to its sustained clock: a core that was idle runs its first
+        // second or so well below it, which would skew the small rows.
+        {
+            let start = Instant::now();
+            let mut acc = 0 as Word;
+            while start.elapsed().as_secs_f64() < 2.0 {
+                for k in 0..1000 as Word {
+                    acc = acc
+                        .wrapping_mul(6364136223846793005u64 as Word)
+                        .wrapping_add(k);
+                }
+            }
+            std::hint::black_box(acc);
+        }
+
         let sizes: &[usize] = &[
-            96, 128, 192, 256, 384, 512, 576, 640, 704, 768, 1024, 1536, 2048, 3072, 4096, 6144,
-            8192, 16384,
+            8, 16, 24, 32, 40, 48, 64, 80, 96, 128, 192, 256, 384, 512, 576, 640, 704, 768, 832,
+            896, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 16384,
         ];
 
-        println!("{:>8} {:>14} {:>14} {:>10}", "words", "fused(µs)", "mul_low(µs)", "ratio");
-        println!("{}", "-".repeat(50));
+        println!(
+            "{:>8} {:>14} {:>14} {:>10} {:>14} {:>12}",
+            "words", "fused(µs)", "mul_low(µs)", "single(µs)", "fused/mul_low", "fused/single"
+        );
+        println!("{}", "-".repeat(77));
         for &words in sizes {
             let m = (UBig::ONE << (words * WORD_BITS_USIZE)) - UBig::from(9u8);
             let ring = MontgomeryRepr::new(m.clone());
@@ -840,29 +984,47 @@ pub(crate) mod tuning {
             let mut fused = vec![0 as Word; 2 * words + 1];
             assert!(fill_mul_product(&mut fused, &a, &b, &mut memory));
 
-            const ITERS: usize = 5;
+            // Best of nine batches of a few tens of microseconds each.
+            let iters = (4096 / words).max(5);
+            let time = |op: &mut dyn FnMut()| -> f64 {
+                let mut best = f64::MAX;
+                for _ in 0..9 {
+                    let start = Instant::now();
+                    for _ in 0..iters {
+                        op();
+                    }
+                    best = best.min(start.elapsed().as_secs_f64() / iters as f64);
+                }
+                best
+            };
             let mut mul_low = fused.clone();
-            let start = Instant::now();
-            for _ in 0..ITERS {
+            let t_mul_low = time(&mut || {
                 mul_low.copy_from_slice(&fused);
                 redc_mul_low_in_place(&mut mul_low, &r, &mut memory);
-            }
-            let t_mul_low = start.elapsed().as_secs_f64() / ITERS as f64;
+            });
 
             let mut work = fused.clone();
-            let start = Instant::now();
-            for _ in 0..ITERS {
+            let t_fused = time(&mut || {
                 work.copy_from_slice(&fused);
                 redc_fused_in_place(&mut work, &r);
-            }
-            let t_fused = start.elapsed().as_secs_f64() / ITERS as f64;
+            });
 
             assert_eq!(&work[words..], &mul_low[words..], "paths disagree at {words} words");
+
+            let mut single = fused.clone();
+            let t_single = time(&mut || {
+                single.copy_from_slice(&fused);
+                redc_single_in_place(&mut single, &r);
+            });
+            assert_eq!(&work[words..], &single[words..], "single disagrees at {words} words");
+
             println!(
-                "{words:>8} {:>14.1} {:>14.1} {:>10.2}",
+                "{words:>8} {:>14.1} {:>14.1} {:>10.2} {:>14.2} {:>12.2}",
                 t_fused * 1e6,
                 t_mul_low * 1e6,
+                t_single * 1e6,
                 t_fused / t_mul_low,
+                t_fused / t_single,
             );
         }
     }

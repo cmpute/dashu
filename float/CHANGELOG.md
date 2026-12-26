@@ -16,6 +16,8 @@
   comparison (the half-way point of an odd-base grid is not an integer digit). On
   p=30720, n=70, binary `nth_root(1.37)` drops from ~45 ms to ~26 ms; p=30720, n=7
   drops from ~2.7 ms to ~1.4 ms, and p=3840, n=70 from ~2.65 ms to ~1.4 ms.
+- The integration-test dense operand builder moved to `tests/helpers.rs` and is
+  shared by `tests/high.rs` instead of being defined locally.
 - Added the test-only `postgres-tests` feature: the optional `postgres` client dependency and the
   external PostgreSQL integration tests in `tests/postgres.rs` are no longer compiled in default
   test builds. They are gated behind `postgres-tests` and run by a dedicated `test-postgres` CI
