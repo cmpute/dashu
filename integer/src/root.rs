@@ -3,6 +3,7 @@ use crate::{
     arch::word::{DoubleWord, Word},
     buffer::Buffer,
     cmp, div,
+    error::panic_root_zeroth,
     math::{bit_len, FastDivideNormalized2},
     memory::{self, Memory},
     mul::add_mul_word_in_place,
@@ -575,10 +576,310 @@ fn root_prefix(num: &[Word], n: usize, root_bits: usize, root_size: usize) -> Re
     }
 }
 
+/// Which small-prime stages to apply after the specialized 2/3 reductions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DecompMode {
+    /// Pick 5/7 by the size and power-profile heuristic.
+    Auto,
+    /// Stop after the 2 and 3 stages (tuning only).
+    #[cfg(feature = "tuning")]
+    Only23,
+    /// Always peel 2, 3, 5 and 7 (tests and tuning only).
+    #[cfg(any(test, feature = "tuning"))]
+    Full,
+}
+
+/// Below this reduced input size (after the 2 and 3 stages), only powers of
+/// 2 and 3 are peeled off. Calibrated with the `crossover_nth_root_decomp`
+/// tuning entry: for n=70 the remaining 35th root is cheaper with `only23`
+/// up to `3 << 19` reduced bits and the `full` chain wins at `1 << 21`.
+const THRESHOLD_NTH_ROOT_DECOMPOSE_5_7_DEFAULT: u64 = 1 << 21;
+
+/// A multiply-by-S step whose resulting exponent exceeds this fraction of
+/// the order makes the direct binary powering profile expensive.
+const THRESHOLD_NTH_ROOT_PROFILE_NUM_DEFAULT: u128 = 9;
+const THRESHOLD_NTH_ROOT_PROFILE_DEN_DEFAULT: u128 = 20;
+
+/// Environment-variable overrides for the nth-root decomposition heuristics.
+///
+/// With the `tuning` feature, `DASHU_THRESHOLD_NTH_ROOT_DECOMPOSE_5_7`
+/// (reduced input bits), `DASHU_THRESHOLD_NTH_ROOT_PROFILE_NUM` and
+/// `DASHU_THRESHOLD_NTH_ROOT_PROFILE_DEN` override the compile-time
+/// defaults. Values only select between decomposition plans; they never
+/// affect correctness.
+mod threshold {
+    #[inline]
+    pub(super) fn decompose_5_7() -> u64 {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_NTH_ROOT_DECOMPOSE_5_7") {
+                if let Ok(v) = s.parse::<u64>() {
+                    return v;
+                }
+            }
+        }
+        super::THRESHOLD_NTH_ROOT_DECOMPOSE_5_7_DEFAULT
+    }
+
+    #[inline]
+    pub(super) fn profile_num() -> u128 {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_NTH_ROOT_PROFILE_NUM") {
+                if let Ok(v) = s.parse::<u128>() {
+                    return v;
+                }
+            }
+        }
+        super::THRESHOLD_NTH_ROOT_PROFILE_NUM_DEFAULT
+    }
+
+    #[inline]
+    pub(super) fn profile_den() -> u128 {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_NTH_ROOT_PROFILE_DEN") {
+                if let Ok(v) = s.parse::<u128>() {
+                    if v != 0 {
+                        return v;
+                    }
+                }
+            }
+        }
+        super::THRESHOLD_NTH_ROOT_PROFILE_DEN_DEFAULT
+    }
+}
+
+/// Whether the left-to-right binary exponentiation of `order - 1` has a
+/// multiply-an-accumulator-by-S step at a large fraction of the final size.
+/// Such a large asymmetric multiplication makes the direct kernel expensive,
+/// so peeling 5/7 can pay off; squaring-heavy profiles stay direct.
+fn has_large_multiply_step_with(order: usize, num: u128, den: u128) -> bool {
+    debug_assert!(order >= 2);
+    let exp = order - 1;
+    let bit_len = usize::BITS - exp.leading_zeros();
+    let mut k: usize = 1;
+    for shift in (0..bit_len - 1).rev() {
+        k *= 2;
+        if (exp >> shift) & 1 != 0 {
+            k += 1;
+            let lhs = (k as u128).saturating_mul(den);
+            let rhs = (order as u128).saturating_mul(num);
+            if lhs >= rhs {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Decide whether the remaining 5/7 stages should be peeled off after the
+/// 2/3 stages. `remaining` is the odd order left after removing 2s and 3s,
+/// and `cur_bits` is the input bit length at that point.
+fn should_reduce_5_7(orig_n: usize, remaining: usize, cur_bits: u64) -> bool {
+    should_reduce_5_7_with(
+        orig_n,
+        remaining,
+        cur_bits,
+        threshold::decompose_5_7(),
+        threshold::profile_num(),
+        threshold::profile_den(),
+    )
+}
+
+fn should_reduce_5_7_with(
+    orig_n: usize,
+    remaining: usize,
+    cur_bits: u64,
+    min_bits: u64,
+    profile_num: u128,
+    profile_den: u128,
+) -> bool {
+    if cur_bits < min_bits {
+        return false;
+    }
+    if remaining % 5 != 0 && remaining % 7 != 0 {
+        return false;
+    }
+    // Repeating 5/7 (25 | n or 49 | n) keeps the direct kernel cheaper.
+    if remaining % 25 == 0 || remaining % 49 == 0 {
+        return false;
+    }
+    // Even orders only keep the 5/7 stages after exactly one sqrt; after
+    // multiple sqrts the reduced direct kernel is cheaper.
+    if orig_n.trailing_zeros() > 0 && orig_n.trailing_zeros() != 1 {
+        return false;
+    }
+    has_large_multiply_step_with(remaining, profile_num, profile_den)
+}
+
+pub(crate) fn nth_root_with_policy(num: TypedReprRef<'_>, n: usize, mode: DecompMode) -> Repr {
+    match n {
+        0 => panic_root_zeroth(),
+        1 => return Repr::from_ref(num),
+        2 => return num.sqrt(),
+        _ => {}
+    }
+
+    let bits = num.bit_len();
+    if bits == 0 {
+        return Repr::zero(); // the nth root of 0 is 0, not 1
+    }
+    if bits <= n {
+        return Repr::one();
+    }
+
+    let (repr, remaining) = reduce_by_small_factors(num, n, mode);
+    finish_reduced_root(repr, remaining)
+}
+
+pub(crate) fn finish_reduced_root(repr: Repr, remaining: usize) -> Repr {
+    if remaining == 1 {
+        return repr;
+    }
+    let typed = repr.as_typed();
+    if remaining == 2 {
+        return typed.sqrt();
+    }
+    nth_root_newton(typed, remaining)
+}
+
+/// Strip powers of 2 and 3 from `n`, and (according to `mode`) powers of 5
+/// and 7, applying the corresponding root operation at each step. Returns
+/// `(intermediate_root, remaining_n)`.
+pub(crate) fn reduce_by_small_factors(
+    num: TypedReprRef<'_>,
+    mut n: usize,
+    mode: DecompMode,
+) -> (Repr, usize) {
+    let orig_n = n;
+    let mut cur_bits = num.bit_len() as u64;
+
+    // Factor 2 (specialized sqrt)
+    let twos = n.trailing_zeros() as usize;
+    n >>= twos;
+    let mut repr = if twos == 0 {
+        Repr::from_ref(num)
+    } else {
+        let mut r = num.sqrt();
+        cur_bits = (cur_bits + 1) / 2;
+        for _ in 1..twos {
+            r = r.as_typed().sqrt();
+            cur_bits = (cur_bits + 1) / 2;
+        }
+        r
+    };
+
+    // Factor 3
+    while n % 3 == 0 {
+        repr = nth_root_newton(repr.as_typed(), 3);
+        cur_bits = (cur_bits + 2) / 3;
+        n /= 3;
+    }
+
+    let split_5_7 = should_split_5_7(orig_n, n, cur_bits, mode);
+    if split_5_7 {
+        // Factor 5
+        while n % 5 == 0 {
+            repr = nth_root_newton(repr.as_typed(), 5);
+            n /= 5;
+        }
+        // Factor 7
+        while n % 7 == 0 {
+            repr = nth_root_newton(repr.as_typed(), 7);
+            n /= 7;
+        }
+    }
+
+    (repr, n)
+}
+
+fn should_split_5_7(orig_n: usize, remaining: usize, cur_bits: u64, mode: DecompMode) -> bool {
+    match mode {
+        #[cfg(feature = "tuning")]
+        DecompMode::Only23 => false,
+        #[cfg(any(test, feature = "tuning"))]
+        DecompMode::Full => true,
+        DecompMode::Auto => should_reduce_5_7(orig_n, remaining, cur_bits),
+    }
+}
+
+/// Like [`reduce_by_small_factors`], while tracking whether every step was
+/// an exact root (`exact`). Exactness of the chain is equivalent to
+/// exactness of the full order: once any stage truncates, the final root's
+/// power is strictly below the original value.
+pub(crate) fn reduce_by_small_factors_exact(
+    num: TypedReprRef<'_>,
+    mut n: usize,
+    mode: DecompMode,
+) -> (Repr, usize, bool) {
+    let orig_n = n;
+    let mut cur_bits = num.bit_len() as u64;
+    let mut exact = true;
+
+    // Factor 2 (specialized sqrt)
+    let twos = n.trailing_zeros() as usize;
+    n >>= twos;
+    let mut repr = if twos == 0 {
+        Repr::from_ref(num)
+    } else {
+        let (mut r, rem) = num.sqrt_rem();
+        exact &= rem.is_zero();
+        cur_bits = (cur_bits + 1) / 2;
+        for _ in 1..twos {
+            let (next, rem) = r.as_typed().sqrt_rem();
+            exact &= rem.is_zero();
+            cur_bits = (cur_bits + 1) / 2;
+            r = next;
+        }
+        r
+    };
+
+    // Factor 3
+    while n % 3 == 0 {
+        let result = nth_root_newton_with_rem(repr.as_typed(), 3, NthRootRemMode::ExactOnly);
+        exact &= result.exact;
+        repr = result.root;
+        cur_bits = (cur_bits + 2) / 3;
+        n /= 3;
+    }
+
+    if should_split_5_7(orig_n, n, cur_bits, mode) {
+        // Factor 5
+        while n % 5 == 0 {
+            let result = nth_root_newton_with_rem(repr.as_typed(), 5, NthRootRemMode::ExactOnly);
+            exact &= result.exact;
+            repr = result.root;
+            n /= 5;
+        }
+        // Factor 7
+        while n % 7 == 0 {
+            let result = nth_root_newton_with_rem(repr.as_typed(), 7, NthRootRemMode::ExactOnly);
+            exact &= result.exact;
+            repr = result.root;
+            n /= 7;
+        }
+    }
+
+    (repr, n, exact)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ubig::UBig;
+
+    const MIN_BITS: u64 = THRESHOLD_NTH_ROOT_DECOMPOSE_5_7_DEFAULT;
+    const PROFILE_NUM: u128 = THRESHOLD_NTH_ROOT_PROFILE_NUM_DEFAULT;
+    const PROFILE_DEN: u128 = THRESHOLD_NTH_ROOT_PROFILE_DEN_DEFAULT;
+
+    fn has_large_multiply_step(n: usize) -> bool {
+        has_large_multiply_step_with(n, PROFILE_NUM, PROFILE_DEN)
+    }
+
+    fn should_reduce_5_7(orig_n: usize, remaining: usize, cur_bits: u64) -> bool {
+        should_reduce_5_7_with(orig_n, remaining, cur_bits, MIN_BITS, PROFILE_NUM, PROFILE_DEN)
+    }
 
     #[test]
     fn test_top_u64_normalized_all_ones() {
@@ -593,5 +894,67 @@ mod tests {
             assert_eq!(mantissa, expected, "bits={bits}");
             assert_eq!(exponent, bits as i128 - 64, "bits={bits}");
         }
+    }
+
+    #[test]
+    fn test_has_large_multiply_step() {
+        for n in [35, 55, 70, 94, 150, 175] {
+            assert!(has_large_multiply_step(n), "n={n}");
+        }
+        for n in [25, 49, 65, 77, 125, 245] {
+            assert!(!has_large_multiply_step(n), "n={n}");
+        }
+    }
+
+    #[test]
+    fn test_should_reduce_5_7() {
+        // Small inputs keep only 2/3 decomposition.
+        assert!(!should_reduce_5_7(70, 35, MIN_BITS - 1));
+        assert!(!should_reduce_5_7(50, 25, MIN_BITS - 1));
+        // Even orders with one factor 2 keep the 5/7 stages at large size
+        // when the remaining direct profile is expensive; the 25 profile is
+        // cheap and stays direct.
+        assert!(should_reduce_5_7(70, 35, MIN_BITS));
+        assert!(!should_reduce_5_7(50, 25, MIN_BITS));
+        // More than one sqrt: the reduced direct kernel is cheaper.
+        assert!(!should_reduce_5_7(100, 25, MIN_BITS));
+        assert!(!should_reduce_5_7(140, 35, MIN_BITS));
+        // Odd orders: repeated 5/7 stay direct; large multiply profiles split.
+        assert!(!should_reduce_5_7(49, 49, MIN_BITS));
+        assert!(!should_reduce_5_7(125, 125, MIN_BITS));
+        assert!(!should_reduce_5_7(175, 175, MIN_BITS));
+        assert!(!should_reduce_5_7(245, 245, MIN_BITS));
+        assert!(!should_reduce_5_7(65, 65, MIN_BITS));
+        assert!(!should_reduce_5_7(77, 77, MIN_BITS));
+        assert!(should_reduce_5_7(55, 55, MIN_BITS));
+        assert!(should_reduce_5_7(35, 35, MIN_BITS));
+        // Odd multiples of 3 split the remaining 5/7 factors at large sizes.
+        assert!(should_reduce_5_7(105, 35, MIN_BITS));
+        assert!(!should_reduce_5_7(105, 35, MIN_BITS - 1));
+        // No factor 5/7 left.
+        assert!(!should_reduce_5_7(21, 7, MIN_BITS));
+        assert!(!should_reduce_5_7(27, 1, MIN_BITS));
+    }
+
+    #[test]
+    fn test_full_decomposition_matches_direct() {
+        // Exercise the actual 5/7 chain (the branch `should_reduce_5_7`
+        // selects for large inputs) on a small fixed input.
+        let x = (UBig::from(1u8) << 2048) - UBig::from(1u8);
+        let typed = x.0.as_typed();
+        for n in [35usize, 70, 105] {
+            let direct = nth_root_newton(typed, n);
+            let split = nth_root_with_policy(typed, n, DecompMode::Full);
+            assert!(
+                direct.magnitude_cmp(&split).is_eq(),
+                "forced 5/7 decomposition changed the root for n={n}"
+            );
+        }
+
+        // An exact power through the split chain.
+        let base = UBig::from(3u8).pow(105);
+        let typed = base.0.as_typed();
+        let root = nth_root_with_policy(typed, 105, DecompMode::Full);
+        assert!(root.magnitude_cmp(&Repr::from_word(3)).is_eq());
     }
 }
