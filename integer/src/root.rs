@@ -526,7 +526,7 @@ fn word_to_u64(word: Word) -> u64 {
 // Extract the leading bits of a word slice as a normalized 64-bit binary float
 // significand (`2^63 <= mantissa < 2^64`) and the exponent `exp` such that the
 // represented value is `mantissa * 2^exp`.
-fn top_u64_normalized(words: &[Word], bits: usize) -> (u64, i128) {
+fn top_u64_normalized(words: &[Word], bits: usize) -> (u64, i64) {
     debug_assert!(!words.is_empty() && bits > 0);
     let take = bits.min(64);
     let start_window = bits - take;
@@ -556,7 +556,8 @@ fn top_u64_normalized(words: &[Word], bits: usize) -> (u64, i128) {
         pos = start;
     }
     let mantissa = acc << (64 - take);
-    (mantissa, bits as i128 - 64)
+    let exponent = i64::try_from(bits).expect("bit length fits in i64") - 64;
+    (mantissa, exponent)
 }
 
 fn estimate_root_mantissa(num: &[Word], bits: usize, n: usize) -> u64 {
@@ -891,7 +892,7 @@ mod tests {
                 ((1u64 << bits) - 1) << (64 - bits)
             };
             assert_eq!(mantissa, expected, "bits={bits}");
-            assert_eq!(exponent, bits as i128 - 64, "bits={bits}");
+            assert_eq!(exponent, bits as i64 - 64, "bits={bits}");
         }
     }
 

@@ -471,7 +471,7 @@ macro_rules! impl_nth_root_rem_for_primitive {
                 } else {
                     (*self >> (bits - 64)) as u64
                 };
-                let (root_mantissa, root_exp) = nth_root_approx(mantissa, bits as i128 - 64, n);
+                let (root_mantissa, root_exp) = nth_root_approx(mantissa, bits as i64 - 64, n);
                 debug_assert!((-63..0).contains(&root_exp));
                 let approx = (root_mantissa >> ((-root_exp) as u32)) as $t;
                 debug_assert!(approx != 0);

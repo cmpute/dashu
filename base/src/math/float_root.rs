@@ -75,7 +75,7 @@ const EXP2_FRAC_TAB: [u8; 256] = [
 /// assert_eq!(exponent, -62); // 2^63 * 2^-62 = 2
 /// ```
 #[inline]
-pub fn nth_root_approx(mantissa: u64, exponent: i128, n: usize) -> (u64, i128) {
+pub fn nth_root_approx(mantissa: u64, exponent: i64, n: usize) -> (u64, i64) {
     assert!(mantissa >= 1 << 63, "mantissa must be normalized");
     assert!(n > 0, "root order must be nonzero");
 
@@ -83,17 +83,16 @@ pub fn nth_root_approx(mantissa: u64, exponent: i128, n: usize) -> (u64, i128) {
     // Q8 fixed point of log2(mantissa / 2^63) in [0, 1).
     let log2_q8 = LOG2_FRAC_TAB[idx] as i128;
     // Q8 fixed point of log2(value) = (exponent + 63) + log2(mantissa / 2^63).
-    let total_q8 = exponent
-        .saturating_add(63)
-        .saturating_mul(256)
-        .saturating_add(log2_q8);
+    let total_q8 = (exponent as i128 + 63) * 256 + log2_q8;
     let l_q8 = total_q8.div_euclid(n as i128);
     let q = l_q8.div_euclid(256);
     let frac_idx = l_q8.rem_euclid(256) as usize;
 
     let root_mantissa = (1u64 << 63) | ((EXP2_FRAC_TAB[frac_idx] as u64) << 55);
     // root ≈ (root_mantissa / 2^63) * 2^q = root_mantissa * 2^(q - 63).
-    (root_mantissa, q.saturating_sub(63))
+    let root_exp = q - 63;
+    debug_assert!((i64::MIN as i128..=i64::MAX as i128).contains(&root_exp));
+    (root_mantissa, root_exp as i64)
 }
 
 #[cfg(test)]
@@ -110,6 +109,10 @@ mod tests {
         }
         // 2^300 = (1 << 63) * 2^237; the cube root is 2^100.
         assert_eq!(nth_root_approx(1 << 63, 237, 3), (1 << 63, 37));
+        // The identity order preserves the exponent across the i64 range.
+        for exponent in [i64::MIN, i64::MIN + 63, -63, 0, i64::MAX - 63, i64::MAX] {
+            assert_eq!(nth_root_approx(1 << 63, exponent, 1), (1 << 63, exponent));
+        }
     }
 
     #[test]

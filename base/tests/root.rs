@@ -105,7 +105,7 @@ fn test_nth_root_approx_accuracy() {
             let x = (m as f64) / ((1u64 << 63) as f64);
             let log2_m = x.log2();
             for &n in &[1usize, 2, 3, 5, 7, 16, 70, 128, 1009, 1_000_000] {
-                for &e in &[-100_000i128, -100, -1, 0, 1, 62, 30_656, 1_000_000] {
+                for &e in &[-100_000i64, -100, -1, 0, 1, 62, 30_656, 1_000_000] {
                     let (rm, re) = nth_root_approx(m, e, n);
                     assert!(rm >> 63 == 1, "result mantissa must be normalized");
                     let approx_log =
