@@ -309,7 +309,7 @@ mod repr {
             // exponent.  Computing x^{n-1} in Newton is prohibitively
             // expensive for large n, but reducing the exponent step-wise
             // keeps the intermediate values small.
-            let (repr, remaining) = reduce_by_small_factors(self, n);
+            let (repr, remaining) = reduce_by_small_factors(self, n, true);
             if remaining == 1 {
                 return repr;
             }
@@ -321,9 +321,14 @@ mod repr {
         }
     }
 
-    /// Strip powers of 2, 3, 5, and 7 from `n`, applying the corresponding
-    /// root operation at each step.  Returns `(intermediate_root, remaining_n)`.
-    fn reduce_by_small_factors(num: TypedReprRef<'_>, mut n: usize) -> (Repr, usize) {
+    /// Strip powers of 2, 3, and (when `allow_5_7` is set) 5 and 7 from `n`,
+    /// applying the corresponding root operation at each step. Returns
+    /// `(intermediate_root, remaining_n)`.
+    fn reduce_by_small_factors(
+        num: TypedReprRef<'_>,
+        mut n: usize,
+        allow_5_7: bool,
+    ) -> (Repr, usize) {
         // Factor 2 (specialized sqrt)
         let twos = n.trailing_zeros() as usize;
         n >>= twos;
@@ -342,17 +347,148 @@ mod repr {
             repr = root::nth_root_newton(repr.as_typed(), 3);
             n /= 3;
         }
-        // Factor 5
-        while n % 5 == 0 {
-            repr = root::nth_root_newton(repr.as_typed(), 5);
-            n /= 5;
-        }
-        // Factor 7
-        while n % 7 == 0 {
-            repr = root::nth_root_newton(repr.as_typed(), 7);
-            n /= 7;
+        if allow_5_7 {
+            // Factor 5
+            while n % 5 == 0 {
+                repr = root::nth_root_newton(repr.as_typed(), 5);
+                n /= 5;
+            }
+            // Factor 7
+            while n % 7 == 0 {
+                repr = root::nth_root_newton(repr.as_typed(), 7);
+                n /= 7;
+            }
         }
 
         (repr, n)
     }
+
+    /// Crossover calibration for the small-factor decomposition strategy.
+    #[cfg(feature = "tuning")]
+    pub(crate) mod tuning {
+        use super::*;
+        use crate::ubig::UBig;
+        use std::time::{Duration, Instant};
+
+        #[derive(Clone, Copy)]
+        enum Plan {
+            Direct,
+            Only23,
+            Full,
+        }
+
+        impl Plan {
+            fn name(self) -> &'static str {
+                match self {
+                    Plan::Direct => "direct",
+                    Plan::Only23 => "only23",
+                    Plan::Full => "full",
+                }
+            }
+        }
+
+        fn root_with_plan(num: TypedReprRef<'_>, n: usize, plan: Plan) -> Repr {
+            match plan {
+                Plan::Direct => {
+                    if n <= 2 {
+                        // Not used by the sweep orders, but keep the helper total.
+                        return match n {
+                            1 => Repr::from_ref(num),
+                            2 => num.sqrt(),
+                            _ => panic_root_zeroth(),
+                        };
+                    }
+                    root::nth_root_newton(num, n)
+                }
+                Plan::Only23 | Plan::Full => {
+                    let (repr, remaining) =
+                        reduce_by_small_factors(num, n, matches!(plan, Plan::Full));
+                    match remaining {
+                        1 => repr,
+                        2 => repr.as_typed().sqrt(),
+                        _ => root::nth_root_newton(repr.as_typed(), remaining),
+                    }
+                }
+            }
+        }
+
+        fn time_plan(num: TypedReprRef<'_>, n: usize, plan: Plan, reps: usize) -> (Duration, Repr) {
+            let mut best = Duration::MAX;
+            let mut out = Repr::zero();
+            for _ in 0..reps {
+                let t0 = Instant::now();
+                out = root_with_plan(num, n, plan);
+                best = best.min(t0.elapsed());
+            }
+            (best, out)
+        }
+
+        pub(crate) fn run(name: &str) -> Result<(), String> {
+            match name {
+                "crossover_nth_root_decomp" => run_sweep(),
+                _ => Err(format!("{name} is unavailable on this target or feature set")),
+            }
+        }
+
+        fn run_sweep() -> Result<(), String> {
+            // Representative composite orders for the 2/3-only vs 5/7 split
+            // crossover. Sizes span the small-input regime through the large
+            // one where the 5th/7th-root stages first pay off.
+            const SIZES: &[usize] = &[1 << 15, 1 << 17, 1 << 19, 1 << 20, 1 << 21, 1 << 22];
+            const ORDERS: &[usize] = &[25, 35, 49, 55, 70, 100, 125, 175, 245];
+            let plans = [Plan::Direct, Plan::Only23, Plan::Full];
+
+            println!(
+                "{:>10} {:>5} {:>12} {:>12} {:>12}  winner",
+                "bits", "n", "direct", "only23", "full"
+            );
+            for &bits in SIZES {
+                let x = (UBig::from(1u8) << bits) - UBig::from(1u8);
+                let typed = x.0.as_typed();
+                let reps = if bits >= 1 << 21 { 2 } else { 5 };
+                for &n in ORDERS {
+                    if bits <= 2 * n {
+                        continue;
+                    }
+                    let mut winners: Vec<Plan> = Vec::new();
+                    let mut times = [Duration::ZERO; 3];
+                    let mut expected: Option<Repr> = None;
+                    for (i, &plan) in plans.iter().enumerate() {
+                        let (t, root) = time_plan(typed, n, plan, reps);
+                        if let Some(ref e) = expected {
+                            if e.magnitude_cmp(&root).is_ne() {
+                                return Err(format!(
+                                    "plan {} produced a different root for n={n}, bits={bits}",
+                                    plan.name()
+                                ));
+                            }
+                        } else {
+                            expected = Some(root);
+                        }
+                        times[i] = t;
+                    }
+                    let best = times.iter().copied().min().unwrap();
+                    for (i, &plan) in plans.iter().enumerate() {
+                        if times[i] == best {
+                            winners.push(plan);
+                        }
+                    }
+                    let winner_names: Vec<&str> = winners.iter().map(|p| p.name()).collect();
+                    println!(
+                        "{:>10} {:>5} {:>10.3}ms {:>10.3}ms {:>10.3}ms  {}",
+                        bits,
+                        n,
+                        times[0].as_secs_f64() * 1e3,
+                        times[1].as_secs_f64() * 1e3,
+                        times[2].as_secs_f64() * 1e3,
+                        winner_names.join("/")
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
 }
+
+#[cfg(feature = "tuning")]
+pub(crate) use repr::tuning;
