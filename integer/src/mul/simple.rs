@@ -575,3 +575,208 @@ mod tests {
         }
     }
 }
+
+#[cfg(feature = "tuning")]
+pub(crate) mod tuning {
+    use super::{
+        add, add_mul_dword_same_len_in_place, add_mul_qword_same_len_in_place,
+        add_mul_word_same_len_in_place, double_word,
+    };
+    use crate::{arch::word::Word, test_utils::pattern_words};
+    use std::time::Instant;
+
+    /// The chunk loop consuming the multiplier four words at a time: one fused
+    /// four-word sweep folds the four product rows per column, and the
+    /// four-word carry lands at `c[i + n..]`, to be propagated by the caller.
+    fn quad_loop(c: &mut [Word], a: &[Word], b: &[Word]) -> bool {
+        let n = a.len();
+        let mut overflow = false;
+        let mut i = 0;
+        let mut quads = b.chunks_exact(4);
+        for quad in &mut quads {
+            let carry = add_mul_qword_same_len_in_place(
+                &mut c[i..i + n],
+                a,
+                quad[0],
+                quad[1],
+                quad[2],
+                quad[3],
+            );
+            if add::add_same_len_in_place(&mut c[i + n..i + n + 4], &carry) {
+                overflow |= add::add_one_in_place(&mut c[i + n + 4..]);
+            }
+            i += 4;
+        }
+        let mut pairs = quads.remainder().chunks_exact(2);
+        for pair in &mut pairs {
+            let (carry_lo, carry_hi) =
+                add_mul_dword_same_len_in_place(&mut c[i..i + n], a, pair[0], pair[1]);
+            overflow |= add::add_dword_in_place(&mut c[i + n..], double_word(carry_lo, carry_hi));
+            i += 2;
+        }
+        if let &[m] = pairs.remainder() {
+            let carry = add_mul_word_same_len_in_place(&mut c[i..i + n], m, a);
+            overflow |= add::add_word_in_place(&mut c[i + n..], carry);
+        }
+        overflow
+    }
+
+    /// The chunk loop consuming the multiplier two words at a time (the shape
+    /// the basecase had before the four-word kernel).
+    fn pair_loop(c: &mut [Word], a: &[Word], b: &[Word]) -> bool {
+        let n = a.len();
+        let mut overflow = false;
+        let mut i = 0;
+        let mut pairs = b.chunks_exact(2);
+        for pair in &mut pairs {
+            let (carry_lo, carry_hi) =
+                add_mul_dword_same_len_in_place(&mut c[i..i + n], a, pair[0], pair[1]);
+            overflow |= add::add_dword_in_place(&mut c[i + n..], double_word(carry_lo, carry_hi));
+            i += 2;
+        }
+        if let &[m] = pairs.remainder() {
+            let carry = add_mul_word_same_len_in_place(&mut c[i..i + n], m, a);
+            overflow |= add::add_word_in_place(&mut c[i + n..], carry);
+        }
+        overflow
+    }
+
+    /// Compare the two multiplier-consumption widths of the schoolbook chunk
+    /// loop at the shapes the multiplication ladder's leaves take: balanced
+    /// leaves at the basecase threshold, and the unbalanced chunk shapes of the
+    /// long-operand loops. Run with:
+    ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_add_mul_chunk_width
+    ///
+    /// The leaf-level columns decide the chunk width only together with an
+    /// end-to-end check (a whole product pays these loops through Karatsuba and
+    /// Toom recursion, whose leaves are what the first four shapes model); the
+    /// criterion `modular_pow` and `modular_mul` benches are the end-to-end
+    /// cross-check. The portable-kernel columns at the end inform a feature
+    /// gate for the four-word path on targets without the assembly sweeps.
+    #[allow(clippy::let_underscore_must_use)]
+    fn crossover_add_mul_chunk_width() {
+        type ChunkLoop = fn(&mut [Word], &[Word], &[Word]) -> bool;
+        // Warm the core to its sustained clock (see crossover_redc_mul_low).
+        {
+            let start = Instant::now();
+            let mut acc = 0 as Word;
+            while start.elapsed().as_secs_f64() < 2.0 {
+                for k in 0..1000 as Word {
+                    acc = acc
+                        .wrapping_mul(6364136223846793005u64 as Word)
+                        .wrapping_add(k);
+                }
+            }
+            std::hint::black_box(acc);
+        }
+
+        let shapes: &[(usize, usize)] = &[
+            (12, 12),
+            (16, 16),
+            (20, 20),
+            (24, 24),
+            (48, 24),
+            (128, 16),
+            (256, 24),
+            (1024, 16),
+        ];
+        println!(
+            "{:>8} {:>6} {:>12} {:>12} {:>10}",
+            "n", "bw", "quad(µs)", "pair(µs)", "quad/pair"
+        );
+        println!("{}", "-".repeat(52));
+        for &(n, bw) in shapes {
+            let a = pattern_words(n, 0x0123_4567_89ab_cdef);
+            let b = pattern_words(bw, 0xfedc_ba98_7654_3211);
+            let pristine = pattern_words(n + bw, 0x5555_5555_5555_5559);
+            let iters = (2_000_000 / (n * bw)).max(50);
+            let time = |run: ChunkLoop| -> f64 {
+                let mut best = f64::MAX;
+                for _ in 0..9 {
+                    let mut c = pristine.clone();
+                    let start = Instant::now();
+                    for _ in 0..iters {
+                        c.copy_from_slice(&pristine);
+                        std::hint::black_box(run(&mut c, &a, &b));
+                    }
+                    best = best.min(start.elapsed().as_secs_f64() / iters as f64);
+                }
+                best
+            };
+            {
+                let mut cq = pristine.clone();
+                let overflow_quad = quad_loop(&mut cq, &a, &b);
+                let mut cp = pristine.clone();
+                let overflow_pair = pair_loop(&mut cp, &a, &b);
+                assert_eq!(cq, cp, "quad != pair at n={n} bw={bw}");
+                assert_eq!(overflow_quad, overflow_pair, "overflow flags differ at n={n} bw={bw}");
+            }
+            let t_quad = time(quad_loop);
+            let t_pair = time(pair_loop);
+            println!(
+                "{n:>8} {bw:>6} {:>12.2} {:>12.2} {:>10.2}",
+                t_quad * 1e6,
+                t_pair * 1e6,
+                t_quad / t_pair
+            );
+        }
+
+        // The portable backends, kernels direct (the dispatcher takes these
+        // below the assembly's sweep thresholds and on targets without the
+        // assembly): one four-word sweep against the two double-word sweeps
+        // that consume the same four multiplier words. The tail adds are the
+        // same shape both ways and stay out of the micro.
+        println!();
+        println!("{:>8} {:>14} {:>14} {:>10}", "n", "qword(µs)", "2*dword(µs)", "qword/pair");
+        println!("{}", "-".repeat(50));
+        for &n in &[4usize, 8, 12, 16, 24, 48, 96, 192] {
+            let a = pattern_words(n, 0x0123_4567_89ab_cdef);
+            let pristine = pattern_words(n + 4, 0x5555_5555_5555_5559);
+            let (m0, m1, m2, m3) = (
+                0x9e37_79b9_7f4a_7c15u64 as Word,
+                0xdead_beef_cafe_babeu64 as Word,
+                0x1234_5678_9abc_def0u64 as Word,
+                0x0f0f_0f0f_0f0f_0f01u64 as Word,
+            );
+            let iters = (2_000_000 / (4 * n)).max(50);
+            let time = |run: &dyn Fn(&mut [Word]) -> Word| -> f64 {
+                let mut best = f64::MAX;
+                for _ in 0..9 {
+                    let mut c = pristine.clone();
+                    let start = Instant::now();
+                    for _ in 0..iters {
+                        c.copy_from_slice(&pristine);
+                        std::hint::black_box(run(&mut c));
+                    }
+                    best = best.min(start.elapsed().as_secs_f64() / iters as f64);
+                }
+                best
+            };
+            let t_qword = time(&|c: &mut [Word]| {
+                let carry =
+                    crate::arch::generic::mul::add_mul_qword(&mut c[..n], &a, [m0, m1, m2, m3]);
+                carry[0] ^ carry[3]
+            });
+            let t_dword = time(&|c: &mut [Word]| {
+                let (cl, ch) = crate::arch::generic::mul::add_mul_dword(&mut c[..n], &a, m0, m1);
+                let (cl2, ch2) =
+                    crate::arch::generic::mul::add_mul_dword(&mut c[2..2 + n], &a, m2, m3);
+                cl ^ ch ^ cl2 ^ ch2
+            });
+            println!(
+                "{n:>8} {:>14.2} {:>14.2} {:>10.2}",
+                t_qword * 1e6,
+                t_dword * 1e6,
+                t_qword / t_dword
+            );
+        }
+    }
+
+    pub(crate) fn run(name: &str) -> Result<(), String> {
+        match name {
+            "crossover_add_mul_chunk_width" => crossover_add_mul_chunk_width(),
+            _ => return Err(format!("{name} is unavailable on this target or feature set")),
+        }
+        Ok(())
+    }
+}

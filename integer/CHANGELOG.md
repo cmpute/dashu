@@ -95,6 +95,16 @@
   approximation and divides only by the already-computed `n·S^(n-1)`. On a 2.15M-bit
   input with order 70 the root drops from ~41 ms to ~27 ms on this machine; odd-composite
   orders improve similarly while powers of two keep their square-root chain.
+- The criterion `modular_pow` bench covers 32768 bits (issue #201's prover hot
+  path, where the reduction route and the product ladder meet at 512 words on a
+  64-bit target), and the hidden tuning harness gains two entries:
+  `modpow_breakdown` prints the bare product, square and dispatched REDC of one
+  Montgomery step next to an end-to-end Fermat-shaped `3^(m-1) mod m` at the
+  word sizes around the reduction route boundary, and
+  `crossover_add_mul_chunk_width` times the schoolbook chunk loop's two
+  multiplier-consumption widths side by side at the ladder's leaf shapes (with
+  the portable backends' kernels direct for the targets without the assembly
+  sweeps).
 - Centralize the dense `pattern_words` operand builder in `test_utils::pattern_words`
   (now compiled for `test` and `tuning`): the duplicate copies in the
   high-product, Toom, SS and FMA-NTT test and tuning modules import the shared

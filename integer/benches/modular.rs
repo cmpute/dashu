@@ -16,8 +16,10 @@ const SEED: u64 = 1;
 /// Bit sizes of the moduli benchmarked. On a 64-bit target these span 4, 8, 16, 32, 64,
 /// 128 and 256 words — covering the schoolbook, Karatsuba, Toom-3 and NTT regimes.
 const BITS: &[usize] = &[256, 512, 1024, 2048, 4096, 8192, 16384];
-/// A shorter list for the (expensive) pow benchmark.
-const POW_BITS: &[usize] = &[256, 1024, 4096];
+/// A shorter list for the (expensive) pow benchmark. The 32768-bit point is the
+/// prover hot path of issue #201, where the reduction route and the product
+/// ladder meet at 512 words on a 64-bit target.
+const POW_BITS: &[usize] = &[256, 1024, 4096, 32768];
 /// The sizes of the prime moduli in the square-root benchmark.
 const SQRT_BITS: &[usize] = &[1024, 4096];
 

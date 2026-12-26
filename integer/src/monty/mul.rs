@@ -915,7 +915,7 @@ mod tests {
 #[cfg(feature = "tuning")]
 pub(crate) mod tuning {
     use super::{
-        fill_mul_product, mul_memory_requirement_any_route, redc_fused_in_place,
+        fill_mul_product, mul_memory_requirement_any_route, redc_fused_in_place, redc_in_place,
         redc_mul_low_in_place, redc_single_in_place,
     };
     use crate::{
@@ -1029,9 +1029,121 @@ pub(crate) mod tuning {
         }
     }
 
+    /// Per-step cost and end-to-end time of Fermat-shaped modular exponentiations
+    /// at the sizes where the reduction route meets the product ladder (issue
+    /// #201): the bare operand product and square one Montgomery step pays, the
+    /// reduction the ring's size dispatches, and `3^(m-1) mod m` over an
+    /// all-ones-shaped exponent (the primality-prover hot path: a multiply at
+    /// nearly every step, where a random prime's exponent has about half as
+    /// many). Run with:
+    ///   cargo bench -p dashu-int --features tuning --bench tuning -- modpow_breakdown
+    ///
+    /// Shares the `tuning` build's caveats with `crossover_redc_mul_low`: every
+    /// dispatch reads its threshold from the environment, so absolute numbers
+    /// are skewed (the end-to-end column least). Confirm decisions with the
+    /// criterion `modular_pow` bench on release builds.
+    #[allow(clippy::let_underscore_must_use)]
+    fn modpow_breakdown() {
+        // Warm the core to its sustained clock (see crossover_redc_mul_low).
+        {
+            let start = Instant::now();
+            let mut acc = 0 as Word;
+            while start.elapsed().as_secs_f64() < 2.0 {
+                for k in 0..1000 as Word {
+                    acc = acc
+                        .wrapping_mul(6364136223846793005u64 as Word)
+                        .wrapping_add(k);
+                }
+            }
+            std::hint::black_box(acc);
+        }
+
+        let sizes: &[usize] = &[256, 384, 512, 544, 640, 768];
+
+        println!(
+            "{:>8} {:>12} {:>12} {:>12} {:>12} {:>12} {:>10}",
+            "words", "mul(µs)", "sqr(µs)", "redc(µs)", "step(µs)", "powm(ms)", "powm/step"
+        );
+        println!("{}", "-".repeat(80));
+        for &words in sizes {
+            let m = (UBig::ONE << (words * WORD_BITS_USIZE)) - UBig::from(9u8);
+            let ring = MontgomeryRepr::new(m.clone());
+            let r = match ring.data() {
+                MontgomeryReprData::Large(r) => r.clone(),
+                _ => unreachable!(),
+            };
+            // Dense near-modulus operands: a = m − 1, b = m − 2.
+            let a = to_exact_words(&(&m - UBig::ONE), words);
+            let b = to_exact_words(&(&m - UBig::from(2u8)), words);
+
+            let mut allocation = MemoryAllocation::new(mul_memory_requirement_any_route(&r));
+            let mut memory = allocation.memory();
+
+            // Best of nine batches of a few tens of microseconds each.
+            let iters = (4096 / words).max(5);
+            let time = |op: &mut dyn FnMut()| -> f64 {
+                let mut best = f64::MAX;
+                for _ in 0..9 {
+                    let start = Instant::now();
+                    for _ in 0..iters {
+                        op();
+                    }
+                    best = best.min(start.elapsed().as_secs_f64() / iters as f64);
+                }
+                best
+            };
+
+            let mut prod = vec![0 as Word; 2 * words];
+            let t_mul = time(&mut || {
+                prod.fill(0);
+                crate::mul::multiply(&mut prod, &a, &b, &mut memory);
+            });
+            let t_sqr = time(&mut || {
+                prod.fill(0);
+                crate::sqr::sqr(&mut prod, &a, &mut memory);
+            });
+
+            // A dense near-modulus product for the dispatched reduction route.
+            let mut fused = vec![0 as Word; 2 * words + 1];
+            assert!(fill_mul_product(&mut fused, &a, &b, &mut memory));
+            let mut work = fused.clone();
+            let t_redc = time(&mut || {
+                work.copy_from_slice(&fused);
+                redc_in_place(&mut work, &r, &mut memory);
+            });
+
+            // 3^(m-1) mod m. The exponent m − 1 of m = B^words − 9 is all ones
+            // above its low four bits, so left-to-right square-and-multiply runs
+            // a multiply at nearly every step.
+            let exp = &m - UBig::ONE;
+            let base = ring.reduce(UBig::from(3u8));
+            let mut t_powm = f64::MAX;
+            for _ in 0..3 {
+                let start = Instant::now();
+                std::hint::black_box(base.pow(&exp));
+                t_powm = t_powm.min(start.elapsed().as_secs_f64());
+            }
+
+            // One squaring per exponent bit above the top, one multiply per set
+            // bit below it: popcount(B^words − 10) = words·bits − 2.
+            let bits = words * WORD_BITS_USIZE;
+            let steps = (bits - 1) + (bits - 3);
+            println!(
+                "{words:>8} {:>12.1} {:>12.1} {:>12.1} {:>12.1} {:>12.1} {:>10.2}",
+                t_mul * 1e6,
+                t_sqr * 1e6,
+                t_redc * 1e6,
+                (t_mul + t_sqr + t_redc) * 1e6,
+                t_powm * 1e3,
+                t_powm * 1e6 / steps as f64,
+            );
+        }
+    }
+
     pub(crate) fn run(name: &str) -> Result<(), String> {
         match name {
             "crossover_redc_mul_low" => crossover_redc_mul_low(),
+            "modpow_breakdown" => modpow_breakdown(),
             _ => return Err(format!("{name} is unavailable on this target or feature set")),
         }
         Ok(())

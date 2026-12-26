@@ -595,6 +595,9 @@ pub(crate) mod fma_ntt;
 mod helpers;
 mod karatsuba;
 mod simple;
+
+#[cfg(feature = "tuning")]
+pub(crate) use simple::tuning as simple_tuning;
 /// Schönhage–Strassen integer-FFT backend: the transform butterflies are
 /// shift/add/sub only (no multiplications), and its pointwise products run on
 /// the kernels below it. The transform tier's engine on targets without the
