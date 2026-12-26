@@ -271,33 +271,25 @@ mod repr {
                 return (result.root, result.rem.unwrap());
             }
 
-            // A direct kernel call returns the remainder for free (its final
-            // stage already forms `root^n`). For odd orders that cannot benefit
-            // from the small-factor chain, use it directly; odd multiples of 3
-            // keep the cube-root reduction (without 5/7 splitting) and even
-            // orders keep the square-root-first plan. Chained plans pay one
-            // power for the remainder.
-            let direct = n % 2 != 0 && (n % 3 != 0 || n == 3 || n == 9);
-            if direct {
+            // The kernel's final stage already forms `root^n`, so its remainder is
+            // free. Prime orders (including the small primes whose factor-reduced
+            // chain would only save nothing) use it directly; reduced composite
+            // orders keep the faster factor chain and pay one power for the
+            // remainder.
+            let has_small_factor = n.trailing_zeros() > 0 || n % 3 == 0 || n % 5 == 0 || n % 7 == 0;
+            let is_small_prime = matches!(n, 3 | 5 | 7);
+            if !has_small_factor || is_small_prime {
                 let result = root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::FullRem);
                 return (result.root, result.rem.unwrap());
             }
 
-            let root = if n % 2 == 0 {
-                self.nth_root(n)
-            } else {
-                self.nth_root_with_policy(n, false)
-            };
+            let root = self.nth_root(n);
             let power = root.as_typed().pow(n);
             let rem = self - power.into_typed();
             (root, rem)
         }
 
         pub fn nth_root(self, n: usize) -> Repr {
-            self.nth_root_with_policy(n, true)
-        }
-
-        fn nth_root_with_policy(self, n: usize, allow_5_7: bool) -> Repr {
             match n {
                 0 => panic_root_zeroth(),
                 1 => return Repr::from_ref(self),
@@ -313,7 +305,11 @@ mod repr {
                 return Repr::one();
             }
 
-            let (repr, remaining) = reduce_by_small_factors(self, n, allow_5_7);
+            // Peel off powers of small primes (2, 3, 5, 7) to shrink the
+            // exponent.  Computing x^{n-1} in Newton is prohibitively
+            // expensive for large n, but reducing the exponent step-wise
+            // keeps the intermediate values small.
+            let (repr, remaining) = reduce_by_small_factors(self, n);
             if remaining == 1 {
                 return repr;
             }
@@ -325,71 +321,9 @@ mod repr {
         }
     }
 
-    /// Below this input size, only powers of 2 and 3 are peeled off; the 5/7
-    /// stages cost more than the direct kernel at small sizes.
-    const NTH_ROOT_LARGE_BITS: usize = 1 << 20;
-
-    /// A multiply-by-S step whose resulting exponent exceeds this fraction of
-    /// the order makes the direct binary powering profile expensive.
-    const NTH_ROOT_PROFILE_NUM: u128 = 9;
-    const NTH_ROOT_PROFILE_DEN: u128 = 20;
-
-    /// Whether the left-to-right binary exponentiation of `order - 1` has a
-    /// multiply-an-accumulator-by-S step at a large fraction of the final size.
-    /// Such a large asymmetric multiplication makes the direct kernel expensive,
-    /// so peeling 5/7 can pay off; squaring-heavy profiles stay direct.
-    fn has_large_multiply_step(order: usize) -> bool {
-        debug_assert!(order >= 2);
-        let exp = order - 1;
-        let bit_len = usize::BITS - exp.leading_zeros();
-        let mut k: usize = 1;
-        for shift in (0..bit_len - 1).rev() {
-            k *= 2;
-            if (exp >> shift) & 1 != 0 {
-                k += 1;
-                if k as u128 * NTH_ROOT_PROFILE_DEN >= order as u128 * NTH_ROOT_PROFILE_NUM {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    /// Decide whether the remaining 5/7 stages should be peeled off after the
-    /// 2/3 stages. `remaining` is the odd order left after removing 2s and 3s,
-    /// and `cur_bits` is the input bit length at that point.
-    fn should_reduce_5_7(orig_n: usize, remaining: usize, cur_bits: usize) -> bool {
-        if cur_bits < NTH_ROOT_LARGE_BITS {
-            return false;
-        }
-        if remaining % 5 != 0 && remaining % 7 != 0 {
-            return false;
-        }
-        if orig_n.trailing_zeros() > 0 {
-            // Even order: after exactly one sqrt the remaining 5/7 stages pay
-            // off; after two or more sqrts the reduced direct kernel is cheaper.
-            return orig_n.trailing_zeros() == 1;
-        }
-        // Odd order: repeating 5/7 (25 | n or 49 | n) keeps the direct kernel
-        // cheaper, otherwise only split when the direct powering profile has a
-        // large multiply-by-S step.
-        if remaining % 25 == 0 || remaining % 49 == 0 {
-            return false;
-        }
-        has_large_multiply_step(remaining)
-    }
-
-    /// Strip powers of 2 and 3 from `n`, and (when `allow_5_7` and the size /
-    /// order heuristic says so) powers of 5 and 7, applying the corresponding
-    /// root operation at each step. Returns `(intermediate_root, remaining_n)`.
-    fn reduce_by_small_factors(
-        num: TypedReprRef<'_>,
-        mut n: usize,
-        allow_5_7: bool,
-    ) -> (Repr, usize) {
-        let orig_n = n;
-        let mut cur_bits = num.bit_len();
-
+    /// Strip powers of 2, 3, 5, and 7 from `n`, applying the corresponding
+    /// root operation at each step.  Returns `(intermediate_root, remaining_n)`.
+    fn reduce_by_small_factors(num: TypedReprRef<'_>, mut n: usize) -> (Repr, usize) {
         // Factor 2 (specialized sqrt)
         let twos = n.trailing_zeros() as usize;
         n >>= twos;
@@ -397,10 +331,8 @@ mod repr {
             Repr::from_ref(num)
         } else {
             let mut r = num.sqrt();
-            cur_bits = (cur_bits + 1) / 2;
             for _ in 1..twos {
                 r = r.as_typed().sqrt();
-                cur_bits = (cur_bits + 1) / 2;
             }
             r
         };
@@ -408,63 +340,19 @@ mod repr {
         // Factor 3
         while n % 3 == 0 {
             repr = root::nth_root_newton(repr.as_typed(), 3);
-            cur_bits = (cur_bits + 2) / 3;
             n /= 3;
         }
-
-        if allow_5_7 && should_reduce_5_7(orig_n, n, cur_bits) {
-            // Factor 5
-            while n % 5 == 0 {
-                repr = root::nth_root_newton(repr.as_typed(), 5);
-                n /= 5;
-            }
-            // Factor 7
-            while n % 7 == 0 {
-                repr = root::nth_root_newton(repr.as_typed(), 7);
-                n /= 7;
-            }
+        // Factor 5
+        while n % 5 == 0 {
+            repr = root::nth_root_newton(repr.as_typed(), 5);
+            n /= 5;
+        }
+        // Factor 7
+        while n % 7 == 0 {
+            repr = root::nth_root_newton(repr.as_typed(), 7);
+            n /= 7;
         }
 
         (repr, n)
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::{has_large_multiply_step, should_reduce_5_7, NTH_ROOT_LARGE_BITS};
-
-        #[test]
-        fn test_has_large_multiply_step() {
-            for n in [35, 55, 70, 94, 150, 175] {
-                assert!(has_large_multiply_step(n), "n={n}");
-            }
-            for n in [25, 49, 65, 77, 125, 245] {
-                assert!(!has_large_multiply_step(n), "n={n}");
-            }
-        }
-
-        #[test]
-        fn test_should_reduce_5_7() {
-            // Small inputs keep only 2/3 decomposition.
-            assert!(!should_reduce_5_7(70, 35, NTH_ROOT_LARGE_BITS - 1));
-            assert!(!should_reduce_5_7(50, 25, NTH_ROOT_LARGE_BITS - 1));
-            // Even orders with one factor 2 keep the 5/7 stages at large size.
-            assert!(should_reduce_5_7(70, 35, NTH_ROOT_LARGE_BITS));
-            assert!(should_reduce_5_7(50, 25, NTH_ROOT_LARGE_BITS));
-            // More than one sqrt: the reduced direct kernel is cheaper.
-            assert!(!should_reduce_5_7(100, 25, NTH_ROOT_LARGE_BITS));
-            assert!(!should_reduce_5_7(140, 35, NTH_ROOT_LARGE_BITS));
-            // Odd orders: repeated 5/7 stay direct; large multiply profiles split.
-            assert!(!should_reduce_5_7(49, 49, NTH_ROOT_LARGE_BITS));
-            assert!(!should_reduce_5_7(125, 125, NTH_ROOT_LARGE_BITS));
-            assert!(!should_reduce_5_7(175, 175, NTH_ROOT_LARGE_BITS));
-            assert!(!should_reduce_5_7(245, 245, NTH_ROOT_LARGE_BITS));
-            assert!(!should_reduce_5_7(65, 65, NTH_ROOT_LARGE_BITS));
-            assert!(!should_reduce_5_7(77, 77, NTH_ROOT_LARGE_BITS));
-            assert!(should_reduce_5_7(55, 55, NTH_ROOT_LARGE_BITS));
-            assert!(should_reduce_5_7(35, 35, NTH_ROOT_LARGE_BITS));
-            // No factor 5/7 left.
-            assert!(!should_reduce_5_7(21, 7, NTH_ROOT_LARGE_BITS));
-            assert!(!should_reduce_5_7(27, 1, NTH_ROOT_LARGE_BITS));
-        }
     }
 }

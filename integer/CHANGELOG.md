@@ -42,12 +42,6 @@
   approximation and divides only by the already-computed `n·S^(n-1)`. On a 2.15M-bit
   input with order 70 the root drops from ~41 ms to ~27 ms on this machine; odd-composite
   orders improve similarly while powers of two keep their square-root chain.
-- Small-factor decomposition is now size- and order-aware: below `2^20` input bits only
-  powers of 2 and 3 are peeled off; at larger sizes 5/7 are split only for even orders
-  with exactly one factor 2, or odd orders whose direct binary exponentiation profile
-  contains a large multiply-by-S step (repeated 5/7 factors stay direct). `nth_root_rem`
-  takes the remainder directly from the kernel for odd orders that do not benefit from
-  the chain, avoiding the extra `root^n` power there.
 - Reorganize the test suite by validation layer: public-API cases moved from inline
   `src` test modules to integration files (`convert`, `remove`, `sqrt`, `num_integer`,
   `modular_symbols`, `div_exact`, `const_div`, `mul`, `reducer`, `rkyv`, and the new split
