@@ -6,3 +6,4 @@
 //! architecture-specific kernels.
 
 pub(crate) mod mul;
+pub(crate) mod sqr;
