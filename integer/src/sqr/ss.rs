@@ -2,7 +2,7 @@
 //!
 //! Delegates to the SS infrastructure in [`crate::mul::ss`]: one forward
 //! transform instead of two, and the pointwise products square through the
-//! squaring dispatcher ([`sqr_below_fft`])
+//! squaring dispatcher ([`crate::sqr::sqr_below_fft`])
 //! instead of multiplying.
 
 use crate::{

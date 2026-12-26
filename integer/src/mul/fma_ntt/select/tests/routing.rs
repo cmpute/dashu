@@ -9,10 +9,11 @@ use super::super::*;
 /// measured level.
 #[test]
 fn test_eight_prime_routing() {
-    // Admission: multiplication only, not chunked, from the floor
-    // up, with no fill floor of its own (`plan_len` never fills a
-    // transform below 2/3, and the minimum-fill lengths measured
-    // winning: 1537^2, 31% ahead of the ladder).
+    // Admission: both operations (squares take the window behind their
+    // own floor), not chunked, from the floor up, with no fill floor of
+    // its own (`plan_len` never fills a transform below 2/3, and the
+    // minimum-fill lengths measured winning: 1537^2, 31% ahead of the
+    // ladder).
     let p = eight_prime_window(800, 800, Op::Mul).unwrap();
     assert_eq!(
         (p.packing.primes(), p.packing.bits(), p.m, p.n, p.t, p.len),

@@ -150,7 +150,7 @@ pub(in crate::mul) fn envelope(total_cap: usize, cap: usize) -> Layout {
     // re-dispatched by the other wrappers. Its budget bound is
     // monotone in the total cap, so it dominates every such outcome;
     // below the lowest threshold no window can claim a shape, so the
-    // gate takes the minimum across the seven (the three-, four- and
+    // gate takes the minimum across the nine (the three-, four- and
     // eight-prime windows share the same envelope). Raising one floor must
     // not strand a routed shape without budget.
     let fma_min = threshold::fma_ntt_mul()

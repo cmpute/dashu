@@ -22,7 +22,7 @@
 //! # Parameter constraints
 //!
 //! The transform needs `K | N` (so the root `θ = 2^(N/K)` has an integral
-//! bit exponent). See [`Params::select`](ss::Params::select).
+//! bit exponent). See [`Params::select`].
 
 mod residue;
 #[cfg(any(test, feature = "tuning"))]
