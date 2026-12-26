@@ -1,12 +1,20 @@
 //! Low-part multiplication kernel — the exact low words of a product.
 //!
-//! Below the base-case threshold the kernel sweeps the product's triangle
-//! (every term reaching the window), at about half the cost of a full
-//! schoolbook multiplication; above it the sweeping quadratic falls behind the
-//! subquadratic full multiplication dispatch, and the kernel computes the
-//! full product of the window-trimmed operands and keeps the low words
-//! instead. (The transform band could reach half price through truncated
-//! transforms; that remains future work — see issue #157.)
+//! Three tiers, by window length:
+//!
+//! * the windowed column sweep, every term that reaches the window in one
+//!   quadratic pass, at about half the cost of a full schoolbook
+//!   multiplication;
+//! * a divide-and-conquer split that computes one full product of the low
+//!   parts plus two small recursive low products — a modeled 0.8-0.9 of the
+//!   full product's cost while the multiplication ladder's engines stay
+//!   superlinear (see [`mul_low_divide_conquer`]; on the transform tier's
+//!   targets no window pays for it and the dispatch never selects it);
+//! * the full product of the window-trimmed operands, low words kept, once the
+//!   dispatch reaches the transform tier (whose near-linear exponent makes no
+//!   split pay). (True half price in that band would take truncated
+//!   transforms; the windowed kernels stop short of that, and nothing tracks
+//!   the idea.)
 
 use crate::Sign::Positive;
 use crate::{
@@ -29,21 +37,93 @@ use alloc::alloc::Layout;
 use static_assertions::const_assert;
 
 /// If the window length is at or below this, the windowed column sweep is used
-/// directly; above it, the full product of the trimmed operands wins (its
-/// dispatch is subquadratic in the window, while the sweep costs a fixed
-/// quarter of the trimmed square).
-const THRESHOLD_SIMPLE_DEFAULT: usize = 256;
+/// directly; above it, the divide-and-conquer split takes over. The sweep's
+/// assembly rows are strong on x86-64 — the split only outruns them once the
+/// full product itself does (measured even at 920 words, 0.98x at 960 and
+/// 0.88x at 1000 on Zen 3, see the `crossover_mul_low` tuning entry).
+const THRESHOLD_DIVIDE_CONQUER_DEFAULT: usize = 960;
+const_assert!(THRESHOLD_DIVIDE_CONQUER_DEFAULT >= MIN_THRESHOLD_DIVIDE_CONQUER);
+
+/// Smallest usable value of the divide-and-conquer threshold (used to clamp
+/// tuning).
+const MIN_THRESHOLD_DIVIDE_CONQUER: usize = 4;
+
+/// If the window length is at or above this, the full product of the trimmed
+/// operands wins: the split's modeled advantage thins out over the Toom-4
+/// band (measured 0.90x at 2200 words against 1.06x at 2400 on Zen 3, see the
+/// `crossover_mul_low` tuning entry), and past the transform tier's threshold
+/// the near-linear exponent leaves it nothing to feed on. On the FMA-NTT's
+/// targets the transform tier takes balanced shapes from 800 words on (the
+/// eight-prime window's floor), which leaves the split no band at all — the
+/// full product is the faster tier everywhere the sweep loses.
+#[cfg(all(
+    feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+))]
+const THRESHOLD_SIMPLE_DEFAULT: usize = 800;
+#[cfg(not(all(
+    feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+)))]
+const THRESHOLD_SIMPLE_DEFAULT: usize = 2300;
 const_assert!(THRESHOLD_SIMPLE_DEFAULT >= MIN_THRESHOLD_SIMPLE);
+#[cfg(not(all(
+    feature = "fma-ntt",
+    any(
+        target_feature = "fma",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ),
+    not(any(
+        force_bits = "16",
+        force_bits = "32",
+        target_pointer_width = "16",
+        target_pointer_width = "32"
+    ))
+)))]
+const_assert!(THRESHOLD_SIMPLE_DEFAULT > THRESHOLD_DIVIDE_CONQUER_DEFAULT);
 
 /// Smallest usable value of the base-case threshold (used to clamp tuning).
 const MIN_THRESHOLD_SIMPLE: usize = 4;
 
-/// Environment-variable override for the base-case threshold.
+/// Environment-variable overrides for the low-product thresholds.
 ///
 /// When the `tuning` feature is active the user may set
-/// `DASHU_THRESHOLD_MUL_LOW_SIMPLE` to override the compile-time default.
-/// Values below [`MIN_THRESHOLD_SIMPLE`] are clamped to that constant.
+/// `DASHU_THRESHOLD_MUL_LOW_DIVIDE_CONQUER` (the sweep/divide-and-conquer
+/// boundary) or `DASHU_THRESHOLD_MUL_LOW_SIMPLE` (the divide-and-conquer/full
+/// product boundary) to override the compile-time defaults. Values below
+/// [`MIN_THRESHOLD_DIVIDE_CONQUER`] and [`MIN_THRESHOLD_SIMPLE`] are clamped to
+/// those constants.
 mod threshold {
+    #[inline]
+    pub fn divide_conquer() -> usize {
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_MUL_LOW_DIVIDE_CONQUER") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v.max(super::MIN_THRESHOLD_DIVIDE_CONQUER);
+                }
+            }
+        }
+        super::THRESHOLD_DIVIDE_CONQUER_DEFAULT
+    }
     #[inline]
     pub fn simple() -> usize {
         #[cfg(feature = "tuning")]
@@ -75,20 +155,58 @@ pub(crate) fn memory_requirement_exact_prepared(na: usize, nb: usize, window: us
 
 fn memory_requirement(na: usize, nb: usize, window: usize, prepared: bool) -> Layout {
     debug_assert!(na >= 1 && nb >= 1 && window >= 1 && window <= na + nb);
-    if window >= na + nb || window > threshold::simple() {
-        // Full product of the (window-trimmed) operands, low words kept:
-        // the dispatcher's route, or the SS pipeline directly against the
-        // prepared operand — which exists only where `ss::packs` admits
-        // one, so its budget is covered only there.
-        let (a, b) = (na.min(window), nb.min(window));
-        let mut scratch = mul::memory_requirement_exact(a + b, a.min(b));
-        if prepared && mul::ss::packs(b) {
-            scratch = memory::max_layout(scratch, mul::ss::memory_requirement_prepared(a, b));
+    // The budget mirrors [`route`] tier for tier: the executed path and the
+    // priced budget must stay in lockstep.
+    let (a, b) = (na.min(window), nb.min(window));
+    match route(window, na, nb, prepared) {
+        LowRoute::Full => {
+            // Full product of the (window-trimmed) operands, low words kept:
+            // the dispatcher's route, or the SS pipeline directly against the
+            // prepared operand — which exists only where `ss::packs` admits
+            // one, so its budget is covered only there.
+            let mut scratch = mul::memory_requirement_exact(a + b, a.min(b));
+            if prepared && mul::ss::packs(b) {
+                scratch = memory::max_layout(scratch, mul::ss::memory_requirement_prepared(a, b));
+            }
+            memory::add_layout(memory::array_layout::<Word>(a + b), scratch)
         }
-        memory::add_layout(memory::array_layout::<Word>(a + b), scratch)
-    } else {
-        // The sweep needs no scratch.
-        memory::zero_layout()
+        LowRoute::DivideConquer => {
+            // One full product of the low parts (its buffer is fully consumed
+            // before the cross terms reuse the region), then the two cross
+            // low products over one shared output buffer — the phases sum,
+            // the cross products take the max of their live sets.
+            let n1 = split_len(window);
+            let n2 = window - n1;
+            let (x0, y0) = (a.min(n2), b.min(n2));
+            let (x1, y1) = (a - x0, b - y0);
+            let own = memory::add_layout(
+                memory::array_layout::<Word>(x0 + y0),
+                mul::memory_requirement_exact(x0 + y0, x0.min(y0)),
+            );
+            // The cross windows trim to their operands; an empty high side
+            // leaves no cross product at all.
+            let cross1 = if x1 == 0 {
+                memory::zero_layout()
+            } else {
+                memory_requirement_exact(x1, y0.min(n1), n1.min(x1 + y0.min(n1)))
+            };
+            let cross2 = if y1 == 0 {
+                memory::zero_layout()
+            } else {
+                memory_requirement_exact(x0.min(n1), y1, n1.min(x0.min(n1) + y1))
+            };
+            memory::max_layout(
+                own,
+                memory::add_layout(
+                    memory::array_layout::<Word>(n1),
+                    memory::max_layout(cross1, cross2),
+                ),
+            )
+        }
+        LowRoute::Sweep => {
+            // The sweep needs no scratch.
+            memory::zero_layout()
+        }
     }
 }
 
@@ -146,6 +264,167 @@ fn mul_low_basecase(t: &mut [Word], ap: &[Word], bp: &[Word]) -> bool {
     sticky
 }
 
+/// Length of the small high part the divide-and-conquer split cuts off a
+/// `window`-word low product. The split fraction follows the product engine
+/// the low part (of `(1 − a)·window` words) dispatches to: the modeled cost
+/// ratio of the split against a plain full product is
+/// `k(a) = (1−a)^e / (1 − 2·a^e)` over that engine's exponent `e`, minimized
+/// near `a ≈ 0.31` for the Karatsuba band and `a ≈ 0.22` for the Toom bands
+/// (the lower the exponent, the closer `k` creeps to 1 — past the transform
+/// tier no split pays at all).
+fn split_len(window: usize) -> usize {
+    if window <= mul::threshold::karatsuba() * 36 / 25 {
+        // The low part stays in the Karatsuba band.
+        window * 11 / 36
+    } else {
+        // The low part dispatches to the Toom-3/Toom-4 ladder.
+        window * 9 / 40
+    }
+}
+
+/// Divide-and-conquer low product for windows above the sweep's band: split
+/// both operands into a big low part of `n2 = window − n1` words and a small
+/// high part of `n1` words (`n1 ≤ window/2`, see [`split_len`]). With
+/// `x = x1·B^n2 + x0` and `y = y1·B^n2 + y0`:
+///
+/// * `x1·y1` starts at column `2·n2 ≥ window` — entirely above the window,
+///   dropped for the price of a sticky check;
+/// * `x0·y0` covers the window's low `n2` words outright and its words
+///   `[n2, window)` feed the window's top segment;
+/// * the cross terms `x1·y0` and `x0·y1` are `(n1, n2)`-shaped, but only their
+///   low `n1` words reach the window's columns `n2..window` — and those words
+///   involve only the other operand's low `n1` words, so each cross term is a
+///   recursive `n1`-window low product (everything the truncated sides add
+///   lands above the window and only feeds the sticky flag).
+///
+/// Every dropped region nests below the window's top, so the returned flag is
+/// exact like the sweep's. The shape pays while the full product's engine is
+/// superlinear (the model above); the caller dispatches by window length.
+///
+/// `t` must be filled with zeros on entry; `ap`/`bp` must be trimmed to at
+/// most `t.len()` words.
+fn mul_low_divide_conquer(t: &mut [Word], ap: &[Word], bp: &[Word], memory: &mut Memory) -> bool {
+    let window = t.len();
+    let n1 = split_len(window);
+    let n2 = window - n1;
+    debug_assert!(n1 >= 1 && n2 >= n1);
+    debug_assert!(ap.len() <= window && bp.len() <= window);
+    debug_assert!(t.iter().all(|&w| w == 0));
+
+    let (xa, yb) = (ap.len(), bp.len());
+    let x1 = &ap[xa.min(n2)..];
+    let y1 = &bp[yb.min(n2)..];
+    let x0 = &ap[..xa.min(n2)];
+    let y0 = &bp[..yb.min(n2)];
+
+    // One full product of the low parts: its low n2 words are the window's
+    // low n2 words, its words [n2, window) (when the operands reach that far)
+    // are the window's top segment, and its words beyond the window are
+    // sticky-only. All of it is consumed before the cross terms reuse the
+    // region.
+    let (c, mut sub) = memory.allocate_slice_fill::<Word>(x0.len() + y0.len(), 0);
+    mul::multiply(c, x0, y0, &mut sub);
+    let low = n2.min(c.len());
+    t[..low].copy_from_slice(&c[..low]);
+    let segment = n2..window.min(c.len());
+    if !segment.is_empty() {
+        t[segment.clone()].copy_from_slice(&c[segment]);
+    }
+    let mut sticky = if c.len() > window {
+        c[window..].iter().any(|&w| w != 0)
+    } else {
+        false
+    };
+
+    // The cross products share one n1-word output buffer (the first is fully
+    // consumed, zeroed, and handed to the second). Each window trims to its
+    // operands — a window covering the whole cross product costs no recursion
+    // at all.
+    let (u, mut sub2) = sub.allocate_slice_fill::<Word>(n1, 0);
+    if !x1.is_empty() {
+        let yc = &bp[..yb.min(n1)];
+        let w1 = n1.min(x1.len() + yc.len());
+        sticky |= mul_low_into(&mut u[..w1], x1, yc, None, &mut sub2);
+        // The truncated side's words at or beyond n1 reach only above the
+        // window (any product term with the other side's word index summing
+        // past n1 lands there).
+        if yb > n1 && x1.iter().any(|&w| w != 0) && bp[n1..yb.min(n2)].iter().any(|&w| w != 0) {
+            sticky = true;
+        }
+        sticky |= add::add_in_place(&mut t[n2..], u);
+    }
+    if !y1.is_empty() {
+        u.fill(0);
+        let xc = &ap[..xa.min(n1)];
+        let w2 = n1.min(xc.len() + y1.len());
+        sticky |= mul_low_into(&mut u[..w2], xc, y1, None, &mut sub2);
+        if xa > n1 && y1.iter().any(|&w| w != 0) && ap[n1..xa.min(n2)].iter().any(|&w| w != 0) {
+            sticky = true;
+        }
+        sticky |= add::add_in_place(&mut t[n2..], u);
+    }
+    sticky
+}
+
+/// The kernel selected for a low product of `na`/`nb` words returning
+/// `window` words (after the caller handled windows covering the entire
+/// product).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LowRoute {
+    /// The windowed column sweep (no scratch).
+    Sweep,
+    /// The divide-and-conquer split: only while both operands reach above the
+    /// split point (otherwise it drops nothing and only adds overhead), and
+    /// never for a prepared operand (no split may re-slice a pre-transformed
+    /// side).
+    DivideConquer,
+    /// The full product of the trimmed operands, low words kept.
+    Full,
+}
+
+#[inline]
+fn route(window: usize, na: usize, nb: usize, prepared: bool) -> LowRoute {
+    if window >= na + nb || window > threshold::simple() {
+        return LowRoute::Full;
+    }
+    if window <= threshold::divide_conquer() {
+        return LowRoute::Sweep;
+    }
+    let n2 = window - split_len(window);
+    if !prepared && na.min(nb) > n2 {
+        LowRoute::DivideConquer
+    } else {
+        LowRoute::Full
+    }
+}
+
+/// Full product of the window-trimmed operands, low words kept — the tier
+/// above the divide-and-conquer band, where the dispatch reaches the transform
+/// tier and no split pays. A pre-transformed operand (a fixed multiplier of a
+/// block reduction) replaces the per-call transform of its side.
+fn mul_low_full_product(
+    t: &mut [Word],
+    ap: &[Word],
+    bp: &[Word],
+    prepared: Option<&PreparedOperand<'_>>,
+    memory: &mut Memory,
+) -> bool {
+    debug_assert!(t.len() <= ap.len() + bp.len());
+    debug_assert!(ap.len() <= t.len() && bp.len() <= t.len());
+    debug_assert!(t.iter().all(|&w| w == 0));
+    let (na, nb) = (ap.len(), bp.len());
+    let (c, mut sub) = memory.allocate_slice_fill::<Word>(na + nb, 0);
+    match prepared {
+        Some(p) if p.b_len() == nb && p.a_len() == na => {
+            debug_assert!(t.iter().all(|&w| w == 0));
+            debug_assert_zero!(mul::ss::add_signed_mul_with_prepared(c, Positive, ap, p, &mut sub));
+        }
+        _ => mul::multiply(c, ap, bp, &mut sub),
+    }
+    t.copy_from_slice(&c[..t.len()]);
+    c[t.len()..].iter().any(|&w| w != 0)
+}
+
 /// Accumulate the exact low `t.len()` words of `ap * bp` into `t`, returning
 /// whether any product content lies at or above the window (i.e. whether
 /// `ap * bp >= 2^(WORD_BITS * t.len())`).
@@ -186,27 +465,12 @@ pub(crate) fn mul_low_into(
     }
     let ap = &ap[..na.min(window)];
     let bp = &bp[..nb.min(window)];
-    let (na, nb) = (ap.len(), bp.len());
 
-    if window <= threshold::simple() {
-        return sticky | mul_low_basecase(t, ap, bp);
+    match route(window, ap.len(), bp.len(), prepared.is_some()) {
+        LowRoute::Sweep => sticky | mul_low_basecase(t, ap, bp),
+        LowRoute::DivideConquer => sticky | mul_low_divide_conquer(t, ap, bp, memory),
+        LowRoute::Full => sticky | mul_low_full_product(t, ap, bp, prepared, memory),
     }
-
-    // Above the sweep's band the subquadratic full multiplication of the
-    // trimmed operands beats both the quadratic sweep and any recursion over
-    // it; compute it and keep the low words. A pre-transformed operand (a
-    // fixed multiplier of a block reduction) replaces the per-call transform
-    // of its side.
-    let (c, mut sub) = memory.allocate_slice_fill::<Word>(na + nb, 0);
-    match prepared {
-        Some(p) if p.b_len() == nb && p.a_len() == na => {
-            debug_assert!(t.iter().all(|&w| w == 0));
-            debug_assert_zero!(mul::ss::add_signed_mul_with_prepared(c, Positive, ap, p, &mut sub));
-        }
-        _ => mul::multiply(c, ap, bp, &mut sub),
-    }
-    t.copy_from_slice(&c[..window]);
-    sticky | c[window..].iter().any(|&w| w != 0)
 }
 
 /// Small×small fast path: both operands fit in a double word, so the exact
@@ -319,7 +583,11 @@ pub fn mul_low(a: &UBig, b: &UBig, out_words: usize) -> (UBig, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{memory::MemoryAllocation, primitive::WORD_BITS_USIZE, test_utils::pattern_words};
+    use crate::{
+        memory::{self, MemoryAllocation},
+        primitive::WORD_BITS_USIZE,
+        test_utils::pattern_words,
+    };
     use alloc::vec;
 
     /// Two fixed operand-shape pairs (mirroring the high kernel's cases).
@@ -341,8 +609,10 @@ mod tests {
     }
 
     #[test]
-    fn test_mul_low_basecase_range() {
-        for n in 1..=THRESHOLD_SIMPLE_DEFAULT {
+    fn test_mul_low_sweep_range() {
+        // The schoolbook oracle is quadratic, so the upper half of the sweep's
+        // (wide) band is sampled.
+        for n in 1..=64usize {
             for &(ta, tb) in &CASES {
                 let a = pattern_words(n, ta);
                 let b = pattern_words(n, tb);
@@ -350,6 +620,114 @@ mod tests {
                 check_case(&a, &b, n / 2 + 1);
             }
         }
+        // The sweep's upper edge is the smaller of the two thresholds (on the
+        // transform tier's targets the full product takes over first).
+        let top = THRESHOLD_DIVIDE_CONQUER_DEFAULT.min(THRESHOLD_SIMPLE_DEFAULT);
+        let mut sampled = alloc::vec::Vec::new();
+        sampled.extend([
+            80usize, 96, 128, 192, 256, 320, 384, 512, 640, 768, 840, 880, 920, 960,
+        ]);
+        sampled.retain(|&n| n <= top);
+        sampled.push(top);
+        for &n in &sampled {
+            for &(ta, tb) in &CASES {
+                let a = pattern_words(n, ta);
+                let b = pattern_words(n, tb);
+                check_case(&a, &b, n);
+                check_case(&a, &b, n / 2 + 1);
+            }
+        }
+    }
+
+    /// Check the divide-and-conquer kernel directly against a schoolbook full
+    /// product. The kernel runs whatever the dispatch's routing does — on the
+    /// transform tier's targets its band is empty, but the kernel must stay
+    /// correct for the thresholds' environment overrides.
+    fn check_dc_case(a: &[Word], b: &[Word], n: usize) {
+        let n = n.min(a.len() + b.len());
+        // The kernel receives window-trimmed operands (the dispatch trims).
+        let a = &a[..a.len().min(n)];
+        let b = &b[..b.len().min(n)];
+        let (a_u, b_u) = (UBig::from_words(a), UBig::from_words(b));
+        let full = &a_u * &b_u;
+        let mask = (UBig::ONE << (WORD_BITS_USIZE * n)) - 1u32;
+
+        let mut buffer = Buffer::allocate(n);
+        buffer.push_zeros(n);
+        let mut allocation = MemoryAllocation::new(memory::add_layout(
+            memory::array_layout::<Word>(4 * n),
+            mul::memory_requirement_up_to_operand_len(n),
+        ));
+        let sticky = mul_low_divide_conquer(&mut buffer, a, b, &mut allocation.memory());
+        assert_eq!(UBig(Repr::from_buffer(buffer)), &full & &mask, "dc window value at n={n}");
+        assert_eq!(sticky, full > mask, "dc sticky mismatch at n={n}");
+    }
+
+    #[test]
+    fn test_mul_low_divide_conquer_range() {
+        // The split kernel directly, across its modeled band and past it (the
+        // schoolbook oracle is quadratic, so the upper half is sampled).
+        for &n in &[
+            100usize, 128, 160, 192, 256, 320, 384, 512, 640, 768, 1024, 1500, 2300,
+        ] {
+            for &(ta, tb) in &CASES {
+                let a = pattern_words(n, ta);
+                let b = pattern_words(n, tb);
+                check_dc_case(&a, &b, n);
+                check_dc_case(&a, &b, n / 2 + 1);
+            }
+        }
+        // The band's edges through the public API, where the dispatch routes
+        // them (threshold-relative, so the sampling follows the constants).
+        let dc = THRESHOLD_DIVIDE_CONQUER_DEFAULT;
+        let simple = THRESHOLD_SIMPLE_DEFAULT;
+        for &n in &[dc.saturating_add(1), simple] {
+            if n > simple {
+                // An empty band (the transform tier's targets): the public
+                // windows are covered by the other range tests.
+                continue;
+            }
+            for &(ta, tb) in &CASES {
+                let a = pattern_words(n, ta);
+                let b = pattern_words(n, tb);
+                check_case(&a, &b, n);
+                check_case(&a, &b, n / 2 + 1);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(not(all(
+        feature = "fma-ntt",
+        any(
+            target_feature = "fma",
+            all(target_arch = "aarch64", target_feature = "neon")
+        ),
+        not(any(
+            force_bits = "16",
+            force_bits = "32",
+            target_pointer_width = "16",
+            target_pointer_width = "32"
+        ))
+    )))]
+    fn test_mul_low_route_selection() {
+        let dc = THRESHOLD_DIVIDE_CONQUER_DEFAULT;
+        let simple = THRESHOLD_SIMPLE_DEFAULT;
+        // Below the split threshold: the sweep, whatever the shape.
+        assert_eq!(route(dc, dc, dc, false), LowRoute::Sweep);
+        assert_eq!(route(1, 1, 1, false), LowRoute::Sweep);
+        assert_eq!(route(dc - 1, dc / 2, dc / 2, false), LowRoute::Sweep);
+        // From the threshold up, balanced shapes split — but a prepared
+        // operand keeps the full product (no split may re-slice it).
+        assert_eq!(route(dc + 1, dc + 1, dc + 1, false), LowRoute::DivideConquer);
+        assert_eq!(route(simple, simple, simple, false), LowRoute::DivideConquer);
+        assert_eq!(route(dc + 1, dc + 1, dc + 1, true), LowRoute::Full);
+        // An unbalanced shape drops nothing to the split: full product.
+        assert_eq!(route(simple - 1, simple - 1, dc / 2, false), LowRoute::Full);
+        // Above the band, and for windows covering the entire product: the
+        // full product.
+        assert_eq!(route(simple + 1, simple + 1, simple + 1, false), LowRoute::Full);
+        assert_eq!(route(dc, dc / 2, dc / 2, false), LowRoute::Full);
     }
 
     #[test]
@@ -372,8 +750,11 @@ mod tests {
 
     #[test]
     fn test_mul_low_full_fallback_range() {
-        // Windows above the sweep's band take the full-product fallback.
-        for &n in &[97usize, 100, 120, 160, 200, 260, 300, 385, 400] {
+        // Windows above the split's band take the full-product fallback; the
+        // narrower window shapes of the same operands re-enter the split's
+        // band through the trimmed dispatch.
+        let simple = THRESHOLD_SIMPLE_DEFAULT;
+        for &n in &[simple + 1, simple + 2, simple * 3 / 2, simple * 2] {
             for &(ta, tb) in &CASES {
                 let a = pattern_words(n, ta);
                 let b = pattern_words(n, tb);
@@ -461,12 +842,23 @@ mod tests {
 
     #[test]
     fn test_mul_low_memory_layout_sound() {
-        // Every allocation the kernels make must fit the advertised layout.
-        for &(na, nb) in &[(97usize, 97), (100, 40), (200, 200), (400, 130), (600, 3)] {
+        // Every allocation the kernels make must fit the advertised layout:
+        // the split's band (nested recursions included), the unbalanced gate
+        // and the full-product fallback.
+        for &(na, nb) in &[
+            (97usize, 97),
+            (100, 40),
+            (200, 200),
+            (400, 130),
+            (600, 3),
+            (600, 600),
+            (700, 700),
+        ] {
             let a = pattern_words(na, 0x0f0f_0f0f_0f0f_0f0f);
             let b = pattern_words(nb, 0xf0f0_f0f0_f0f0_f0f1);
             for &window in &[na / 2, na, na + nb - 1] {
                 let window = window.clamp(1, na + nb);
+                eprintln!("layout shape ({na},{nb}) window {window}");
                 let mut buffer = Buffer::allocate(window);
                 buffer.push_zeros(window);
                 let mut allocation =
@@ -480,58 +872,93 @@ mod tests {
 #[cfg(feature = "tuning")]
 pub(crate) mod tuning {
     use super::*;
-    use crate::{arch::word::Word, memory::MemoryAllocation, test_utils::pattern_words};
+    use crate::{arch::word::Word, memory, memory::MemoryAllocation, test_utils::pattern_words};
 
-    /// Compare the windowed sweep against the full-product fallback to find
-    /// `THRESHOLD_SIMPLE_DEFAULT`. Run with:
+    /// Compare the three low-product kernels — the windowed sweep, the
+    /// divide-and-conquer split and the full product — to find
+    /// `THRESHOLD_DIVIDE_CONQUER_DEFAULT` (sweep → split) and
+    /// `THRESHOLD_SIMPLE_DEFAULT` (split → full product). Run with:
     ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_mul_low
+    ///
+    /// The table times the kernels directly on window-sized dense operands
+    /// (the split's band is the balanced shapes; unbalanced ones route to the
+    /// full product through the dispatch's gate) and checks that all three
+    /// agree. The usual `tuning`-build caveat applies: every dispatch reads
+    /// its thresholds from the environment, so confirm a decision end to end.
     #[cfg(feature = "std")]
     #[allow(clippy::let_underscore_must_use)]
     fn crossover_mul_low() {
         use std::time::Instant;
 
-        let sizes: &[usize] = &[64, 96, 128, 192, 256, 384, 512, 768, 1024];
-        println!("{:>8} {:>14} {:>14} {:>10}", "words", "sweep(µs)", "full(µs)", "ratio");
-        println!("{}", "-".repeat(52));
+        let sizes: &[usize] = &[
+            64, 96, 128, 192, 256, 320, 384, 512, 640, 768, 840, 880, 920, 960, 1000, 1100, 1200,
+            1500, 1800, 2200, 2400, 2600, 3200,
+        ];
+        println!(
+            "{:>8} {:>12} {:>12} {:>12} {:>9} {:>9}",
+            "words", "sweep(µs)", "dc(µs)", "full(µs)", "dc/sweep", "dc/full"
+        );
+        println!("{}", "-".repeat(74));
 
         for &n in sizes {
             let a = pattern_words(n, 0x51ed_51ed_51ed_51ed);
             let b = pattern_words(n, 0x270d_270d_270d_270f);
-            let warmup = 5;
-            let iters = 200;
+            // The kernels run directly, outside their dispatch bands: a
+            // generous region covers every tier's allocations.
+            let mut allocation = MemoryAllocation::new(memory::add_layout(
+                memory::array_layout::<Word>(4 * n),
+                mul::memory_requirement_up_to_operand_len(n),
+            ));
 
-            let time = |sweep: bool| {
+            let time = |run: &mut dyn FnMut(&mut [Word])| -> f64 {
+                // Best of three batches (a core that just picked up work runs
+                // below its sustained clock; see crossover_redc_mul_low).
+                let iters = (100_000 / n).max(4);
                 let mut best = f64::MAX;
-                let mut allocation = MemoryAllocation::new(memory_requirement_exact(n, n, n));
-                for _ in 0..warmup {
+                for _ in 0..3 {
                     let mut t = vec![0 as Word; n];
-                    if sweep {
-                        let _ = mul_low_basecase(&mut t, &a, &b);
-                    } else {
-                        let _ = mul_low_into(&mut t, &a, &b, None, &mut allocation.memory());
-                    }
-                }
-                for _ in 0..iters {
-                    let mut t = vec![0 as Word; n];
+                    run(&mut t);
                     let start = Instant::now();
-                    if sweep {
-                        let _ = mul_low_basecase(&mut t, &a, &b);
-                    } else {
-                        let _ = mul_low_into(&mut t, &a, &b, None, &mut allocation.memory());
+                    for _ in 0..iters {
+                        let mut t = vec![0 as Word; n];
+                        run(&mut t);
                     }
-                    best = best.min(start.elapsed().as_secs_f64() * 1e6);
+                    best = best.min(start.elapsed().as_secs_f64() / iters as f64 * 1e6);
                 }
                 best
             };
 
-            let t_sweep = time(true);
-            let t_fallback = time(false);
+            // All three must agree on the value and the flag.
+            {
+                let mut t_sweep = vec![0 as Word; n];
+                let sticky_sweep = mul_low_basecase(&mut t_sweep, &a, &b);
+                let mut t_dc = vec![0 as Word; n];
+                let sticky_dc = mul_low_divide_conquer(&mut t_dc, &a, &b, &mut allocation.memory());
+                let mut t_full = vec![0 as Word; n];
+                let sticky_full =
+                    mul_low_full_product(&mut t_full, &a, &b, None, &mut allocation.memory());
+                assert_eq!(t_sweep, t_dc, "sweep != dc at {n} words");
+                assert_eq!(t_sweep, t_full, "sweep != full at {n} words");
+                assert_eq!(sticky_sweep, sticky_dc, "sweep != dc sticky at {n} words");
+                assert_eq!(sticky_sweep, sticky_full, "sweep != full sticky at {n} words");
+            }
+
+            let t_sweep = time(&mut |t: &mut [Word]| {
+                let _ = mul_low_basecase(t, &a, &b);
+            });
+            let t_dc = time(&mut |t: &mut [Word]| {
+                let _ = mul_low_divide_conquer(t, &a, &b, &mut allocation.memory());
+            });
+            let t_full = time(&mut |t: &mut [Word]| {
+                let _ = mul_low_full_product(t, &a, &b, None, &mut allocation.memory());
+            });
             println!(
-                "{:>8} {:>14.2} {:>14.2} {:>9.2}x",
-                n,
+                "{n:>8} {:>12.2} {:>12.2} {:>12.2} {:>9.2} {:>9.2}",
                 t_sweep,
-                t_fallback,
-                t_fallback / t_sweep
+                t_dc,
+                t_full,
+                t_dc / t_sweep,
+                t_dc / t_full
             );
         }
     }

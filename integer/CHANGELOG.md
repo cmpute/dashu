@@ -100,6 +100,28 @@
   high-product, Toom, SS and FMA-NTT test and tuning modules import the shared
   helper (the sweep tests' kind-based helper delegates its dense case to it),
   and the integration-test copies consolidate in `tests/helpers.rs`.
+- The low-product kernel (`high::mul_low`, the constant-divisor block kernels'
+  residual products and the mul_low-based REDC's quotient window) gains a
+  divide-and-conquer tier between the windowed sweep and the full-product
+  fallback: both operands split into a big low part and a small high part (the
+  fraction keyed to the product engine the low part dispatches to — 11/36 in
+  the Karatsuba band, 9/40 in the Toom bands), the high-high product drops out
+  of the window entirely, the cross terms shrink to two recursive low products
+  of the split size, and the window rides one full product of the low parts —
+  a modeled 0.81-0.93 of the full product's cost while the ladder's engines
+  stay superlinear. The low-product thresholds recalibrate accordingly: the
+  sweep keeps windows up to 960 words (the split only outruns the sweep's
+  assembly rows once the full product itself does: measured even at 920 words,
+  0.98x at 960 and 0.54-0.90x from 1000 words on, Zen 3), and the full product
+  takes over at 2300 words (the split's advantage thins out over the Toom-4
+  band, and the transform tier's near-linear exponent leaves it nothing to
+  feed on; on the FMA-NTT's targets the eight-prime window takes balanced
+  shapes from 800 words on, which leaves the split no band at all and the
+  dispatch routes straight from the sweep to the full product). Montgomery
+  products and squares at 65536 bits measure 3.9-4.1% faster end to end on the
+  calibration machine. The scratch budget mirrors the route tier for tier, and
+  the `crossover_mul_low` tuning entry times all three kernels side by side.
+  New threshold override `DASHU_THRESHOLD_MUL_LOW_DIVIDE_CONQUER`.
 - The FMA-NTT squaring-pipelines tuning entry covers the larger sizes its
   calibration verdict cites (1536, 1900-8000, 11314-16384, 22627 words), and its
   model column asks the dispatcher's selector instead of ranking raw pipeline
