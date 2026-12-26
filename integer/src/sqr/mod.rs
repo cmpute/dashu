@@ -60,11 +60,7 @@ const THRESHOLD_SIMPLE_SQR_DEFAULT: usize = 30;
 /// words 0.56 / 0.51 / 0.52, at 96 words 1.81 / 1.69 / 1.71, at 128 words
 /// 3.20 / 3.06 / 3.11; at 64 words the larger value loses (0.86 / 0.86 /
 /// 0.90) and below 48 words all three are level.
-#[cfg(all(
-    target_arch = "x86_64",
-    target_pointer_width = "64",
-    not(any(force_bits = "16", force_bits = "32"))
-))]
+#[allow(dead_code)]
 const THRESHOLD_SIMPLE_SQR_ADX: usize = 48;
 const_assert!(THRESHOLD_SIMPLE_SQR_DEFAULT >= MIN_THRESHOLD_SIMPLE_SQR);
 

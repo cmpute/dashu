@@ -19,38 +19,22 @@ pub const MAX_SMALLER_LEN: usize = CHUNK_LEN;
 /// [`crate::arch::adx`]). Below it the two break even: the saving of about two cycles per column (on
 /// Zen 3) is eaten by the feature probe, the call and the sweep's own setup; from 4
 /// words on the sweep wins, 1.3x at first and 2.2x at 256 words.
-#[cfg(all(
-    target_arch = "x86_64",
-    target_pointer_width = "64",
-    not(any(force_bits = "16", force_bits = "32"))
-))]
+#[allow(dead_code)]
 const THRESHOLD_ADX_WORD_MIN_LEN: usize = 4;
 
 /// Min length for the two-word add kernel to take the x86-64 assembly path: two row
 /// sweeps plus the carry composition, so the break-even sits higher than for one word.
-#[cfg(all(
-    target_arch = "x86_64",
-    target_pointer_width = "64",
-    not(any(force_bits = "16", force_bits = "32"))
-))]
+#[allow(dead_code)]
 const THRESHOLD_ADX_DWORD_ADD_MIN_LEN: usize = 8;
 
 /// Min length for the two-word sub kernel to take the x86-64 assembly path. Its
 /// assembly sweep is slower than the add sweep (one more instruction per column), so
 /// it breaks even later.
-#[cfg(all(
-    target_arch = "x86_64",
-    target_pointer_width = "64",
-    not(any(force_bits = "16", force_bits = "32"))
-))]
+#[allow(dead_code)]
 const THRESHOLD_ADX_DWORD_SUB_MIN_LEN: usize = 16;
 
 /// Min length for the four-word kernel to take the x86-64 assembly sweep.
-#[cfg(all(
-    target_arch = "x86_64",
-    target_pointer_width = "64",
-    not(any(force_bits = "16", force_bits = "32"))
-))]
+#[allow(dead_code)]
 const THRESHOLD_ADX_QWORD_MIN_LEN: usize = 10;
 
 /// words += mult * rhs

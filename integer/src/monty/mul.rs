@@ -41,11 +41,7 @@ const THRESHOLD_REDC_MUL_LOW_DEFAULT: usize = 704;
 /// to end on modular exponentiation with two builds that differ only in this constant,
 /// the same with and without the `fma-ntt` feature (see the `tuning_bench` entry
 /// `crossover_redc_mul_low` for the reduction alone).
-#[cfg(all(
-    target_arch = "x86_64",
-    target_pointer_width = "64",
-    not(any(force_bits = "16", force_bits = "32"))
-))]
+#[allow(dead_code)]
 const THRESHOLD_REDC_MUL_LOW_ADX: usize = 544;
 
 /// Smallest usable value of the mul_low-REDC threshold (used to clamp tuning).
@@ -61,11 +57,7 @@ const_assert!(THRESHOLD_REDC_MUL_LOW_DEFAULT >= MIN_THRESHOLD_REDC_MUL_LOW);
 /// exponentiation at 48 / 64 / 96 words, and the two are even at 32 words and below.
 /// On the portable kernels the fused pass wins at every size up to the mul_low
 /// threshold, so it stays the default there.
-#[cfg(all(
-    target_arch = "x86_64",
-    target_pointer_width = "64",
-    not(any(force_bits = "16", force_bits = "32"))
-))]
+#[allow(dead_code)]
 const THRESHOLD_REDC_SINGLE_MIN_LEN: usize = 48;
 
 /// Whether the single-word reduction is the faster one below the mul_low threshold.

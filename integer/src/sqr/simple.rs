@@ -10,11 +10,7 @@ use crate::arch::word::Word;
 /// 36.5 / 29.5, 16 words
 /// 110.3 / 77.7, 32 words 403.8 / 249.2, 96 words 3289.3 / 1924.3 (measured
 /// with `crossover_adx_sqr`).
-#[cfg(all(
-    target_arch = "x86_64",
-    target_pointer_width = "64",
-    not(any(force_bits = "16", force_bits = "32"))
-))]
+#[allow(dead_code)]
 const THRESHOLD_ADX_SQR_MIN_LEN: usize = 5;
 
 pub fn square(b: &mut [Word], a: &[Word]) {

@@ -124,9 +124,10 @@
   gates the thresholds tuned for them), while the single- and two-word sweeps use only
   general registers. The two ADX crossover tuning entries call the portable and
   assembly backends directly, so both columns are timed at every length and the table
-  covers both sides of each threshold. The inline kernel tests report the failing
-  length or operands in their assertions, and the subtraction reference helper spells
-  out its borrow propagation.
+  covers both sides of each threshold. The ADX threshold constants are defined on
+  every target and allowed unused where the kernels are compiled out. The inline kernel
+  tests report the failing length or operands in their assertions, and the subtraction
+  reference helper spells out its borrow propagation.
 - With the assembly in place one quotient word per pass is the faster quadratic REDC
   from 48 words of modulus on (the sweep costs the same per multiply either way, so the
   four-word pass keeps only its extra quotient product and carry handling): the
