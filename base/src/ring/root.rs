@@ -1,5 +1,5 @@
-use super::{CubicRootRem, SquareRootRem};
-use crate::DivRem;
+use super::{CubicRootRem, NthRootRem, SquareRootRem};
+use crate::{math::float_root::nth_root_approx, DivRem};
 
 pub(crate) trait NormalizedRootRem: Sized {
     type OutputRoot;
@@ -413,3 +413,90 @@ impl_rootrem_using_normalized!(u16, u8);
 impl_rootrem_using_normalized!(u32, u16);
 impl_rootrem_using_normalized!(u64, u32);
 impl_rootrem_using_normalized!(u128, u64);
+
+macro_rules! impl_nth_root_rem_for_primitive {
+    ($t:ty) => {
+        impl NthRootRem for $t {
+            type Output = $t;
+
+            #[allow(clippy::unnecessary_cast)]
+            fn nth_root_rem(&self, n: usize) -> ($t, $t) {
+                if n == 0 {
+                    panic!("finding 0th root is not allowed!");
+                }
+                if n == 1 {
+                    return (*self, 0);
+                }
+                if *self == 0 {
+                    return (0, 0);
+                }
+                if *self == 1 {
+                    return (1, 0);
+                }
+
+                let bits = <$t>::BITS as usize - self.leading_zeros() as usize;
+                if n >= bits {
+                    return (1, self - 1);
+                }
+                if n == 2 {
+                    let (root, rem) = self.sqrt_rem();
+                    return (root as $t, rem);
+                }
+                if n == 3 {
+                    let (root, rem) = self.cbrt_rem();
+                    return (root as $t, rem);
+                }
+
+                fn pow_checked(base: $t, mut exp: usize) -> Option<$t> {
+                    let mut result: $t = 1;
+                    let mut base = base;
+                    while exp > 0 {
+                        if exp & 1 != 0 {
+                            result = result.checked_mul(base)?;
+                        }
+                        exp >>= 1;
+                        if exp > 0 {
+                            base = base.checked_mul(base)?;
+                        }
+                    }
+                    Some(result)
+                }
+
+                // Seed the integer Newton iteration from the table-assisted binary-float
+                // estimate. The estimate is accurate to about 7 bits; the margin turns it
+                // into a strict upper bound for the decreasing Newton sequence.
+                let root_bits = (bits + n - 1) / n;
+                let mantissa = if bits <= 64 {
+                    (*self as u64) << (64 - bits)
+                } else {
+                    (*self >> (bits - 64)) as u64
+                };
+                let (root_mantissa, root_exp) = nth_root_approx(mantissa, bits as i64 - 64, n);
+                debug_assert!((-63..0).contains(&root_exp));
+                let approx = (root_mantissa >> ((-root_exp) as u32)) as $t;
+                debug_assert!(approx != 0);
+                let mut g = approx + (approx >> 5) + 2;
+                if pow_checked(g, n).map_or(false, |p| p <= *self) {
+                    // Fallback if the estimate bound is ever violated.
+                    g = 1 << root_bits;
+                }
+                debug_assert!(pow_checked(g, n).map_or(true, |p| p > *self));
+                loop {
+                    let quotient = pow_checked(g, n - 1).map_or(0, |power| *self / power);
+                    let next = ((n as $t - 1) * g + quotient) / n as $t;
+                    if next >= g {
+                        break;
+                    }
+                    g = next;
+                }
+                let power = pow_checked(g, n).unwrap_or(*self);
+                (g, *self - power)
+            }
+        }
+    };
+}
+impl_nth_root_rem_for_primitive!(u8);
+impl_nth_root_rem_for_primitive!(u16);
+impl_nth_root_rem_for_primitive!(u32);
+impl_nth_root_rem_for_primitive!(u64);
+impl_nth_root_rem_for_primitive!(u128);

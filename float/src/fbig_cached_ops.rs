@@ -7,7 +7,9 @@ use core::ops::{
     ShrAssign, Sub, SubAssign,
 };
 
-use dashu_base::{Abs, CubicRoot, DivEuclid, DivRemEuclid, Inverse, RemEuclid, Sign, SquareRoot};
+use dashu_base::{
+    Abs, CubicRoot, DivEuclid, DivRemEuclid, Inverse, NthRoot, RemEuclid, Sign, SquareRoot,
+};
 
 use crate::fbig::FBig;
 use crate::fbig_cached::CachedFBig;
@@ -427,6 +429,14 @@ impl<R: Round, const B: Word> CubicRoot for CachedFBig<R, B> {
     #[inline]
     fn cbrt(&self) -> Self::Output {
         CachedFBig::from_fbig(CubicRoot::cbrt(&self.fbig), &self.cache)
+    }
+}
+
+impl<R: Round, const B: Word> NthRoot for CachedFBig<R, B> {
+    type Output = Self;
+    #[inline]
+    fn nth_root(&self, n: usize) -> Self::Output {
+        CachedFBig::from_fbig(NthRoot::nth_root(&self.fbig, n), &self.cache)
     }
 }
 

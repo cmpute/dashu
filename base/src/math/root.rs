@@ -1,5 +1,5 @@
-use super::{CubicRoot, SquareRoot};
-use crate::{CubicRootRem, NormalizedRootRem, SquareRootRem};
+use super::{CubicRoot, NthRoot, SquareRoot};
+use crate::{CubicRootRem, NormalizedRootRem, NthRootRem, SquareRootRem};
 
 impl SquareRoot for u8 {
     type Output = u8;
@@ -152,3 +152,21 @@ impl_cbrt_using_cbrtrem!(u16, u8);
 impl_cbrt_using_cbrtrem!(u32, u16);
 impl_cbrt_using_cbrtrem!(u64, u32);
 impl_cbrt_using_cbrtrem!(u128, u64);
+
+macro_rules! impl_nth_root_using_rootrem {
+    ($t:ty) => {
+        impl NthRoot for $t {
+            type Output = $t;
+
+            #[inline]
+            fn nth_root(&self, n: usize) -> $t {
+                self.nth_root_rem(n).0
+            }
+        }
+    };
+}
+impl_nth_root_using_rootrem!(u8);
+impl_nth_root_using_rootrem!(u16);
+impl_nth_root_using_rootrem!(u32);
+impl_nth_root_using_rootrem!(u64);
+impl_nth_root_using_rootrem!(u128);

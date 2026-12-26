@@ -2,7 +2,20 @@
 
 ## Unreleased
 
+### Add
+- `NthRoot` is implemented for `FBig`/`DBig` and `CachedFBig` and re-exported from
+  `dashu_float::ops`, matching the `SquareRoot`/`CubicRoot` trait surface.
+
 ### Change
+- `Context::nth_root` / `FBig::nth_root` no longer compute extra powers to decide
+  rounding. `UBig::nth_root_with_exact` replaces the `mag - root^n` remainder check
+  without materializing the remainder for composite orders, and for even bases
+  (binary, decimal, hex, ...) the root is aligned to one extra base-`B` digit so the
+  dropped digit and the exactness flag decide rounding directly, removing the
+  `(2·root + 1)^n` midpoint power as well. Odd bases keep the exact midpoint
+  comparison (the half-way point of an odd-base grid is not an integer digit). On
+  p=30720, n=70, binary `nth_root(1.37)` drops from ~45 ms to ~26 ms; p=30720, n=7
+  drops from ~2.7 ms to ~1.4 ms, and p=3840, n=70 from ~2.65 ms to ~1.4 ms.
 - The integration-test dense operand builder moved to `tests/helpers.rs` and is
   shared by `tests/high.rs` instead of being defined locally.
 - Added the test-only `postgres-tests` feature: the optional `postgres` client dependency and the

@@ -2,20 +2,22 @@
 
 ## Integer powers and roots
 
-The integer types provide the full power/root family (the root methods come from the `SquareRoot` / `SquareRootRem` / `CubicRoot` / `CubicRootRem` traits in `dashu-base`):
+The integer types provide the full power/root family (the root methods come from the `SquareRoot` / `SquareRootRem` / `CubicRoot` / `CubicRootRem` / `NthRoot` / `NthRootRem` traits in `dashu-base`):
 
 - `pow(exp)` — exponentiation (`exp` is a `usize`).
 - `sqr()` / `cubic()` — square / cube, cheaper than the explicit `x * x` / `x * x * x` forms.
 - `sqrt()` / `sqrt_rem()`, `cbrt()` / `cbrt_rem()` — square / cube root, with the remainder variant
   returning `(root, remainder)` in one pass (for `sqrt_rem`, `root² ≤ self < (root+1)²`).
-- `nth_root(n)` — n-th root, truncated toward zero.
+- `nth_root(n)` / `nth_root_rem(n)` — n-th root, truncated toward zero; the remainder variant
+  returns `(root, remainder)` in one pass (`root^n ≤ self < (root+1)^n` for nonnegative inputs).
 - `ilog(&base)` — the truncated base-`base` logarithm.
 
 `IBig::sqrt` returns a `UBig` and panics on a negative value; an even `nth_root` of a negative
-`IBig` also panics. `ilog` panics on zero or a base of 0 or 1.
+`IBig` also panics. `NthRoot` is implemented for both `UBig` and `IBig`; `NthRootRem` for `UBig`
+and the primitive unsigned integers. `ilog` panics on zero or a base of 0 or 1.
 
 ```rust
-use dashu::base::{CubicRoot, SquareRoot, SquareRootRem};
+use dashu::base::{CubicRoot, NthRoot, NthRootRem, SquareRoot, SquareRootRem};
 use dashu::integer::UBig;
 
 let n = UBig::from(10u32);
@@ -24,6 +26,11 @@ assert_eq!(n.sqr(), UBig::from(100u32));
 assert_eq!(n.cubic(), UBig::from(1000u32));
 assert_eq!(UBig::from(1000u32).sqrt_rem(), (UBig::from(31u8), UBig::from(39u8)));
 assert_eq!(UBig::from(27u8).cbrt(), UBig::from(3u8));
+assert_eq!(NthRoot::nth_root(&UBig::from(1024u16), 5), UBig::from(4u8));
+assert_eq!(
+    NthRootRem::nth_root_rem(&UBig::from(1024u16), 5),
+    (UBig::from(4u8), UBig::from(0u8))
+);
 ```
 
 ## Real functions

@@ -5,7 +5,7 @@
 
 mod helpers;
 
-use dashu_base::{CubicRoot, CubicRootRem, SquareRoot, SquareRootRem};
+use dashu_base::{CubicRoot, CubicRootRem, NthRoot, NthRootRem, SquareRoot, SquareRootRem};
 use proptest::prelude::*;
 
 // Calibrated per-block case count (the 4096 cap for cheap blocks).
@@ -63,5 +63,39 @@ proptest! {
         check_cbrt!(u32, n32);
         check_cbrt!(u64, n64);
         check_cbrt!(u128, n128);
+    }
+}
+
+proptest! {
+    #![proptest_config(helpers::proptest_config(BASE_CASES))]
+
+    #[test]
+    fn nth_root_rem_identities(
+        n8 in any::<u8>(),
+        n16 in any::<u16>(),
+        n32 in any::<u32>(),
+        n64 in any::<u64>(),
+        n128 in any::<u128>(),
+        order in 1usize..=17,
+    ) {
+        macro_rules! check {
+            ($T:ty, $v:expr) => {{
+                let v: $T = $v;
+                let (root, rem) = v.nth_root_rem(order);
+                prop_assert_eq!(root, v.nth_root(order));
+                let power = root.checked_pow(order as u32).expect("root power fits");
+                prop_assert_eq!(power.checked_add(rem), Some(v));
+                if let Some(next_root) = root.checked_add(1) {
+                    if let Some(next_power) = next_root.checked_pow(order as u32) {
+                        prop_assert!(rem < next_power - power, "remainder too large");
+                    }
+                }
+            }};
+        }
+        check!(u8, n8);
+        check!(u16, n16);
+        check!(u32, n32);
+        check!(u64, n64);
+        check!(u128, n128);
     }
 }

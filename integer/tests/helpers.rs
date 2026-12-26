@@ -4,7 +4,7 @@
 // uses only part of it, so unused items are expected in every target.
 #![allow(dead_code)]
 
-use dashu_base::{Abs, BitTest};
+use dashu_base::{Abs, BitTest, NthRoot};
 use dashu_int::fast_div::ConstDivisor;
 use dashu_int::monty::{Montgomery, MontgomeryRepr};
 use dashu_int::ops::PartialEuclid;
@@ -176,7 +176,7 @@ macro_rules! ibig {
 
 /// Check the nth-root contract: `r^n <= x < (r + 1)^n`.
 pub fn check_nth_root(x: &UBig, n: usize) -> UBig {
-    let r = x.nth_root(n);
+    let r = NthRoot::nth_root(x, n);
     assert!(r.pow(n) <= *x, "root too large: n = {n}, x = {x:?}");
     assert!((&r + crate::ubig!(1)).pow(n) > *x, "root too small: n = {n}, x = {x:?}");
     r

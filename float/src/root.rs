@@ -1,6 +1,6 @@
 use dashu_base::{
-    ring::DivRem, Approximation, CubicRoot, EstimatedLog2, Sign, SquareRoot, SquareRootRem,
-    UnsignedAbs,
+    ring::DivRem, Approximation, CubicRoot, EstimatedLog2, NthRoot, Sign, SquareRoot,
+    SquareRootRem, UnsignedAbs,
 };
 use dashu_int::{IBig, UBig};
 
@@ -30,14 +30,23 @@ impl<R: Round, const B: Word> CubicRoot for FBig<R, B> {
     }
 }
 
+impl<R: Round, const B: Word> NthRoot for FBig<R, B> {
+    type Output = Self;
+    #[inline]
+    fn nth_root(&self, n: usize) -> Self::Output {
+        self.context
+            .unwrap_fp(self.context.nth_root(n, self.repr()))
+    }
+}
+
 impl<R: Round, const B: Word> FBig<R, B> {
     /// Calculate the nth root of the floating point number.
     ///
     /// When `n` is large the computation can be expensive — the significand is
-    /// aligned to up to `n · precision` digits before the integer root is taken, and
-    /// the integer Newton iteration works with numbers of that size. For large
-    /// `n` consider [`powf`][`FBig::powf`] with a rational exponent `1 / n`
-    /// as a faster approximate alternative.
+    /// aligned to up to `n · (precision + 1)` digits and the integer nth root is
+    /// computed on an integer of that size. For large `n` consider
+    /// [`powf`][`FBig::powf`] with a rational exponent `1 / n` as a faster
+    /// approximate alternative.
     ///
     /// # Examples
     ///
@@ -123,7 +132,6 @@ impl<R: Round> Context<R> {
             return self.finish_rounded(self.repr_round_ref(x));
         }
         if x.significand.is_zero() {
-            // UBig::ZERO.nth_root(n) erroneously returns ONE, so short-circuit here.
             // An even root of -0 already errored above, so reaching here the sign is
             // preserved: odd root of ±0 is ±0.
             return Ok(Approximation::Exact(FBig::new(x.clone(), *self)));
@@ -133,19 +141,31 @@ impl<R: Round> Context<R> {
         // the original sign is re-applied to the result at the end.
         let xmag: IBig = x.significand.clone() * sign;
 
-        // Adjust the significand so that the exponent is divisible by n and the root of the
-        // aligned significand carries exactly `precision` digits. The alignment allows two
-        // shifts that differ by n digits: `+r` (padding the significand up) or `r − n`
-        // (truncating it, with the dropped part kept as the sticky `low`). When r > 0 the
-        // padding choice yields n·precision + r aligned digits whose root carries
-        // `precision + 1` digits, which would then have to be rounded to the precision in a
-        // second step — and the two roundings disagree exactly at midpoints of the coarse
-        // grid (round-to-integer-then-re-round is a double rounding). The truncating choice
-        // keeps the root at exactly `precision` digits, so a single rounding decides.
+        // Adjust the significand so that the exponent is divisible by n and the root has
+        // `work_precision` digits. The alignment allows two shifts that differ by n digits:
+        // `+r` (padding the significand up) or `r − n` (truncating it, with the dropped
+        // part kept as the sticky `low`). For an odd base `work_precision` is `precision`
+        // and the padding choice (when r > 0) would produce a `precision + 1`-digit root
+        // that has to be rounded in a second step — double rounding disagrees at coarse
+        // midpoints. The truncating choice keeps the root at `precision` digits, so a
+        // single rounding decides. An even base asks for `precision + 1` digits and drops
+        // one digit in the single rounding step below instead.
         let digits = x.digits() as isize;
         let r = (x.exponent + digits).rem_euclid(n as isize);
+
+        // An even base can round in one step from a root with one extra base-B
+        // digit: the dropped digit and the exactness flag decide the rounding
+        // against the half-digit midpoint without constructing a midpoint power.
+        // For an odd base the half-way point is not an integer base-B digit, so
+        // fall back to the exact midpoint comparison below.
+        let use_extra_digit = B % 2 == 0;
+        let work_precision = if use_extra_digit {
+            self.precision + 1
+        } else {
+            self.precision
+        };
         let shift =
-            n as isize * self.precision as isize - digits + r - n as isize * (r > 0) as isize;
+            n as isize * work_precision as isize - digits + r - n as isize * (r > 0) as isize;
         let (signif, low, low_digits) = if shift > 0 {
             (shl_digits::<B>(&xmag, shift as usize), IBig::ZERO, 0)
         } else {
@@ -155,14 +175,46 @@ impl<R: Round> Context<R> {
         };
 
         let mag: UBig = signif.unsigned_abs();
-        let root: UBig = mag.nth_root(n);
-        let rem: UBig = &mag - root.clone().pow(n);
+        let (root, exact_mag) = mag.nth_root_with_exact(n);
         let exp = (x.exponent - shift) / n as isize;
 
-        let signed_root: IBig = sign * root.clone();
-        debug_assert!(digit_len::<B>(root.as_ibig()) <= self.precision);
+        if use_extra_digit {
+            debug_assert!(digit_len::<B>(root.as_ibig()) <= work_precision);
+            let (top, digit) = root.div_rem(B);
+            debug_assert!(digit_len::<B>(top.as_ibig()) <= self.precision);
+            let signed_top: IBig = sign * top;
+            let exact_root = exact_mag && low.is_zero();
 
-        let res = if rem.is_zero() && low.is_zero() {
+            if exact_root && digit == 0 {
+                let repr = Repr::new(signed_top, exp + 1);
+                return Ok(Approximation::Exact(FBig::new(repr, *self)));
+            }
+
+            let adjust = R::round_low_part(&signed_top, sign, || {
+                let cmp = (u128::from(digit) * 2).cmp(&u128::from(B));
+                if exact_root {
+                    cmp
+                } else {
+                    // A positive fractional remainder past the dropped digit makes
+                    // an equal digit strictly greater than the midpoint.
+                    match cmp {
+                        Ordering::Equal => Ordering::Greater,
+                        other => other,
+                    }
+                }
+            });
+            let res = Approximation::Inexact(signed_top + adjust, adjust)
+                .map(|signif| Repr::new(signif, exp + 1))
+                .map(|v| FBig::new(v, *self));
+            return Ok(res);
+        }
+
+        // Odd-base path: root has exactly `precision` digits; compare the true
+        // value against the half-ulp midpoint with an exact power comparison.
+        debug_assert!(digit_len::<B>(root.as_ibig()) <= self.precision);
+        let signed_root: IBig = sign * root.clone();
+        let exact = exact_mag && low.is_zero();
+        let res = if exact {
             Approximation::Exact(signed_root)
         } else {
             // The true value is (root + frac)·BASE^exp with frac ∈ (0, 1), where root =
@@ -178,7 +230,7 @@ impl<R: Round> Context<R> {
                 let rhs = ((root.clone() << 1) + UBig::from_word(1)).pow(n) * base_pow;
                 lhs.cmp(&rhs)
             });
-            Approximation::Inexact(signed_root.clone() + adjust, adjust)
+            Approximation::Inexact(signed_root + adjust, adjust)
         };
         Ok(res
             .map(|signif| Repr::new(signif, exp))
