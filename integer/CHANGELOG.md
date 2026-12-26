@@ -128,6 +128,9 @@
   every target and allowed unused where the kernels are compiled out. The inline kernel
   tests report the failing length or operands in their assertions, and the subtraction
   reference helper spells out its borrow propagation.
+- Fix the doc links flagged by current rustdoc (the SS parameter/entry links and the
+  high-module re-export) and split the radix ASCII const assertion into two assertions
+  to keep current Clippy clean.
 - With the assembly in place one quotient word per pass is the faster quadratic REDC
   from 48 words of modulus on (the sweep costs the same per multiply either way, so the
   four-word pass keeps only its extra quotient product and carry handling): the
