@@ -95,6 +95,16 @@
   approximation and divides only by the already-computed `n·S^(n-1)`. On a 2.15M-bit
   input with order 70 the root drops from ~41 ms to ~27 ms on this machine; odd-composite
   orders improve similarly while powers of two keep their square-root chain.
+- The mul_low-based REDC accumulates its quotient product straight into the
+  reduction buffer (`t[..2s] += q·m`, through the accumulate entries of the
+  multiplication ladder and of the prepared-spectrum pipeline) instead of
+  materializing `q·m` in scratch and merging its high half back: the temporary
+  product buffer, its zero-fill and the merge pass disappear, the reduction's
+  scratch budget drops by `2s` words (s = modulus words), and the low half of
+  the buffer is zeroed by the cancellation on return. Measured neutral to ~1-2%
+  faster on the mul_low route at 544-2048 words of modulus on the calibration
+  machine (Ryzen 5 7535U; `modpow_breakdown` / `crossover_redc_mul_low`).
+  ([#201])
 - The criterion `modular_pow` bench covers 32768 bits (issue #201's prover hot
   path, where the reduction route and the product ladder meet at 512 words on a
   64-bit target), and the hidden tuning harness gains two entries:

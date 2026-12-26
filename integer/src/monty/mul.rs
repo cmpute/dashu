@@ -212,12 +212,11 @@ fn product_fill_budget(s: usize) -> Layout {
 
 /// Scratch budget of the mul_low-based REDC itself. The two products run in
 /// separate phases over one scratch region: `allocate_slice_fill` hands out a
-/// new handle without advancing the caller's, so phase 2's `p` lands right
-/// after `q`, overlapping phase 1's dead scratch — the phases take the max of
-/// their live sets, not the sum. Phase 1 holds the low-window multiplier `q`
-/// (s words) alongside the low window's own budget; phase 2 holds `q` plus the
-/// full `q·m` product `p` (2s words) plus that product's multiplication
-/// scratch.
+/// new handle without advancing the caller's, so phase 2's scratch overlaps
+/// phase 1's dead scratch — the phases take the max of their live sets, not
+/// the sum. Phase 1 holds the low-window multiplier `q` (s words) alongside
+/// the low window's own budget; phase 2 holds `q` plus the accumulate's
+/// multiplication scratch (the `q·m` product lands in the caller's buffer).
 fn redc_mul_low_budget(s: usize) -> Layout {
     // Phase 2's `q·m` product runs the SS pipeline directly when the
     // modulus's spectrum is pre-transformed (bypassing the transform tier),
@@ -234,7 +233,7 @@ fn redc_mul_low_budget(s: usize) -> Layout {
     // prepared spectrum.
     memory::max_layout(
         memory::add_layout(memory::array_layout::<Word>(s), mul_low_memory_exact_prepared(s, s, s)),
-        memory::add_layout(memory::array_layout::<Word>(3 * s), product_scratch),
+        memory::add_layout(memory::array_layout::<Word>(s), product_scratch),
     )
 }
 
@@ -371,13 +370,19 @@ pub(crate) fn redc_fused_in_place(t: &mut [Word], ring: &MontgomeryLargeRepr) {
 /// `[0, 2m)` exactly as in the fused variant (`T + q·m < m² + m·B^s < 2m·B^s`).
 ///
 /// The low window is an exact `mul_low` (dropped terms never influence the kept
-/// columns) and the second product is a plain full multiplication, so both ride
-/// the subquadratic multiplication dispatches — this variant wins where the
-/// fused loop's quadratic word work dominates, i.e. for large moduli (see
-/// [`threshold::redc_mul_low`]). In the transform band a ring built with
+/// columns) and the second product is accumulated straight into `t`
+/// (`t[..2s] += q·m`): the cancellation zeroes the low half and propagates `j`
+/// through the top half on its own, so a compute-then-merge product buffer and
+/// its merge pass disappear. Both products ride the subquadratic multiplication
+/// dispatches — this variant wins where the fused loop's quadratic word work
+/// dominates, i.e. for large moduli (see [`threshold::redc_mul_low`]). In the
+/// transform band a ring built with
 /// [`new_with_spectra`](crate::monty::MontgomeryRepr::new_with_spectra) carries its
 /// fixed multipliers' spectra (the `prepared_*` fields), which replace their
 /// per-call transforms.
+///
+/// On return the low half `t[..s]` is zero and the reduced value occupies
+/// `t[s..2s+1]` (as everywhere else, the result lies in `[0, 2m)`).
 pub(crate) fn redc_mul_low_in_place(
     t: &mut [Word],
     ring: &MontgomeryLargeRepr,
@@ -387,8 +392,8 @@ pub(crate) fn redc_mul_low_in_place(
     let modulus = &ring.modulus;
     debug_assert_eq!(t.len(), 2 * s + 1);
 
-    // The carry of `T_lo + low_s(q·m) = j·B^s`: it is 1 exactly when `T_lo` is
-    // nonzero (read before the buffer's low half stops being needed).
+    // The carry of `T_lo + low_s(q·m) = j·B^s` is 1 exactly when `T_lo` is
+    // nonzero; in the accumulate below it emerges as the carry into word `s`.
     let t_lo_nonzero = t[..s].iter().any(|&w| w != 0);
 
     // q = T_lo · c mod B^s — the exact low window of a full-width product.
@@ -403,29 +408,30 @@ pub(crate) fn redc_mul_low_in_place(
 
     let nq = locate_top_word_plus_one(q);
     if nq > 0 {
-        // P = q·m in full, at the padded width the cached spectra are prepared
-        // for; its high s words are high_s(P).
-        let (p, mut sub) = sub.allocate_slice_fill::<Word>(2 * s, 0);
-        match ring
+        // T += q·m in place, at the padded width the cached spectra are
+        // prepared for: the low half cancels to zero (carrying `j` into the
+        // top half) and `t[s..2s+1]` is left holding `(T + q·m) / B^s`.
+        let carry = match ring
             .prepared_modulus
             .as_ref()
             .map(|packed| packed.prepared())
         {
             Some(prepared) => {
                 debug_assert_eq!(q.len(), prepared.a_len());
-                debug_assert_zero!(mul::ss::add_signed_mul_with_prepared(
-                    p, Positive, q, &prepared, &mut sub
-                ));
+                mul::ss::add_signed_mul_with_prepared(
+                    &mut t[..2 * s],
+                    Positive,
+                    q,
+                    &prepared,
+                    &mut sub,
+                )
             }
-            None => mul::multiply(p, q, modulus, &mut sub),
-        }
-
-        // u = T_hi + high_s(P) + j, assembled in the output half of `t`. The
-        // `j` is part of the value, not a carry into the top word: it enters at
-        // the bottom of the (s-word) sum and propagates like any other carry.
-        let overflow = add::add_in_place(&mut t[s..2 * s], &p[s..2 * s]);
-        let carry = add::add_word_in_place(&mut t[s..2 * s], t_lo_nonzero as Word);
-        t[2 * s] += overflow as Word + carry as Word;
+            None => mul::add_signed_mul(&mut t[..2 * s], Positive, q, modulus, &mut sub),
+        };
+        // The word above the accumulate: T + q·m < m² + m·B^s < 2·B^(2s).
+        debug_assert!(carry == 0 || carry == 1);
+        debug_assert_zero!(add::add_signed_word_in_place(&mut t[2 * s..], carry));
+        debug_assert!(t[..s].iter().all(|&w| w == 0));
         debug_assert!(t[2 * s] <= 1, "the reduced value must stay below 2·B^s");
     }
     // q == 0 happens exactly when T_lo == 0; then u = T_hi + 0 + 0 and the
