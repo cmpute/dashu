@@ -6,9 +6,6 @@
 - Implement `NthRoot` for `UBig` and `IBig`, and `NthRootRem` for `UBig`
   (`dashu_base` traits). The `UBig::nth_root` / `IBig::nth_root` inherent methods
   are deprecated in favour of `NthRoot::nth_root`.
-- Implement `SquareRootExact`, `CubicRootExact` and `NthRootExact` for
-  `UBig`/`IBig`. `NthRootExact::nth_root_exact` is marked deprecated pending the
-  planned rename to `nth_root` (unified exact-returning root interface).
 - `NthRootRem for UBig`: `nth_root_rem(&self, n) -> (UBig, UBig)` returns the floor
   nth root together with the remainder, satisfying `root^n + rem = self` with
   `0 <= rem < (root + 1)^n - root^n`. Orders without a small prime factor take the

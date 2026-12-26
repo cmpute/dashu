@@ -1,7 +1,4 @@
-use dashu_base::{
-    CubicRoot, CubicRootExact, CubicRootRem, NthRoot, NthRootExact, NthRootRem, Sign, SquareRoot,
-    SquareRootExact, SquareRootRem,
-};
+use dashu_base::{CubicRoot, CubicRootRem, NthRoot, NthRootRem, Sign, SquareRoot, SquareRootRem};
 
 use crate::{
     error::{panic_root_negative, panic_root_zeroth},
@@ -25,51 +22,6 @@ impl NthRootRem for UBig {
     fn nth_root_rem(&self, n: usize) -> (Self::Output, Self) {
         let (root, rem) = self.repr().nth_root_rem(n);
         (UBig(root), UBig(rem))
-    }
-}
-
-impl SquareRootExact for UBig {
-    type Output = UBig;
-
-    #[inline]
-    fn sqrt_exact(&self) -> (Self::Output, bool) {
-        let (root, exact) = self.repr().sqrt_exact();
-        (UBig(root), exact)
-    }
-
-    #[inline]
-    fn is_square(&self) -> bool {
-        self.sqrt_exact().1
-    }
-}
-
-impl CubicRootExact for UBig {
-    type Output = UBig;
-
-    #[inline]
-    fn cbrt_exact(&self) -> (Self::Output, bool) {
-        let (root, exact) = self.repr().nth_root_exact(3);
-        (UBig(root), exact)
-    }
-
-    #[inline]
-    fn is_cube(&self) -> bool {
-        self.cbrt_exact().1
-    }
-}
-
-impl NthRootExact for UBig {
-    type Output = UBig;
-
-    #[inline]
-    fn nth_root_exact(&self, n: usize) -> (Self::Output, bool) {
-        let (root, exact) = self.repr().nth_root_exact(n);
-        (UBig(root), exact)
-    }
-
-    #[inline]
-    fn is_nth_power(&self, n: usize) -> bool {
-        self.repr().nth_root_exact(n).1
     }
 }
 
@@ -195,71 +147,6 @@ impl CubicRoot for IBig {
     }
 }
 
-impl SquareRootExact for IBig {
-    type Output = UBig;
-
-    #[inline]
-    fn sqrt_exact(&self) -> (Self::Output, bool) {
-        let (sign, mag) = self.as_sign_repr();
-        if sign == Sign::Negative {
-            panic_root_negative()
-        }
-        let (root, exact) = mag.sqrt_exact();
-        (UBig(root), exact)
-    }
-
-    #[inline]
-    fn is_square(&self) -> bool {
-        let (sign, mag) = self.as_sign_repr();
-        sign != Sign::Negative && mag.sqrt_exact().1
-    }
-}
-
-impl CubicRootExact for IBig {
-    type Output = IBig;
-
-    #[inline]
-    fn cbrt_exact(&self) -> (Self::Output, bool) {
-        let (sign, mag) = self.as_sign_repr();
-        let (root, exact) = mag.nth_root_exact(3);
-        (IBig(root.with_sign(sign)), exact)
-    }
-
-    #[inline]
-    fn is_cube(&self) -> bool {
-        self.cbrt_exact().1
-    }
-}
-
-impl NthRootExact for IBig {
-    type Output = IBig;
-
-    #[inline]
-    fn nth_root_exact(&self, n: usize) -> (Self::Output, bool) {
-        if n == 0 {
-            panic_root_zeroth()
-        }
-        let (sign, mag) = self.as_sign_repr();
-        if sign == Sign::Negative && n % 2 == 0 {
-            panic_root_negative()
-        }
-        let (root, exact) = mag.nth_root_exact(n);
-        (IBig(root.with_sign(sign)), exact)
-    }
-
-    #[inline]
-    fn is_nth_power(&self, n: usize) -> bool {
-        if n == 0 {
-            panic_root_zeroth()
-        }
-        let (sign, mag) = self.as_sign_repr();
-        if sign == Sign::Negative && n % 2 == 0 {
-            return false;
-        }
-        mag.nth_root_exact(n).1
-    }
-}
-
 mod repr {
     use super::*;
     use crate::{
@@ -361,62 +248,6 @@ mod repr {
     }
 
     impl<'a> TypedReprRef<'a> {
-        #[inline]
-        pub fn sqrt_exact(self) -> (Repr, bool) {
-            let (root, rem) = self.sqrt_rem();
-            (root, rem.is_zero())
-        }
-
-        pub fn nth_root_exact(self, n: usize) -> (Repr, bool) {
-            match n {
-                0 => panic_root_zeroth(),
-                1 => return (Repr::from_ref(self), true),
-                2 => return self.sqrt_exact(),
-                _ => {}
-            }
-
-            let bits = self.bit_len();
-            if bits == 0 {
-                return (Repr::zero(), true);
-            }
-            if bits <= n {
-                // With `bits <= n`, a positive integer is an exact nth power
-                // only when it is 1.
-                return (Repr::one(), bits == 1);
-            }
-
-            if let RefSmall(_) = self {
-                let result =
-                    root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::ExactOnly);
-                return (result.root, result.exact);
-            }
-
-            let has_small_factor = n.trailing_zeros() > 0 || n % 3 == 0 || n % 5 == 0 || n % 7 == 0;
-            let is_small_prime = matches!(n, 3 | 5 | 7);
-            if !has_small_factor || is_small_prime {
-                let result =
-                    root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::ExactOnly);
-                return (result.root, result.exact);
-            }
-
-            let (repr, remaining, exact) = reduce_by_small_factors_exact(self, n);
-            match remaining {
-                1 => (repr, exact),
-                2 => {
-                    let (root, rem) = repr.as_typed().sqrt_rem();
-                    (root, exact && rem.is_zero())
-                }
-                _ => {
-                    let result = root::nth_root_newton_with_rem(
-                        repr.as_typed(),
-                        remaining,
-                        root::NthRootRemMode::ExactOnly,
-                    );
-                    (result.root, exact && result.exact)
-                }
-            }
-        }
-
         pub fn nth_root_rem(self, n: usize) -> (Repr, Repr) {
             match n {
                 0 => panic_root_zeroth(),
@@ -523,42 +354,5 @@ mod repr {
         }
 
         (repr, n)
-    }
-
-    /// Like [`reduce_by_small_factors`], while tracking whether every step was
-    /// an exact root (`exact`). Exactness of the chain is equivalent to
-    /// exactness of the full order: once any stage truncates, the final root's
-    /// power is strictly below the original value.
-    fn reduce_by_small_factors_exact(num: TypedReprRef<'_>, mut n: usize) -> (Repr, usize, bool) {
-        let mut exact = true;
-        let twos = n.trailing_zeros() as usize;
-        n >>= twos;
-        let mut repr = if twos == 0 {
-            Repr::from_ref(num)
-        } else {
-            let (mut r, rem) = num.sqrt_rem();
-            exact &= rem.is_zero();
-            for _ in 1..twos {
-                let (next, rem) = r.as_typed().sqrt_rem();
-                exact &= rem.is_zero();
-                r = next;
-            }
-            r
-        };
-
-        for factor in [3usize, 5, 7] {
-            while n % factor == 0 {
-                let result = root::nth_root_newton_with_rem(
-                    repr.as_typed(),
-                    factor,
-                    root::NthRootRemMode::ExactOnly,
-                );
-                exact &= result.exact;
-                repr = result.root;
-                n /= factor;
-            }
-        }
-
-        (repr, n, exact)
     }
 }

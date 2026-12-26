@@ -1,5 +1,5 @@
 use dashu_base::{
-    ring::DivRem, Approximation, CubicRoot, EstimatedLog2, NthRootExact, Sign, SquareRoot,
+    ring::DivRem, Approximation, CubicRoot, EstimatedLog2, NthRootRem, Sign, SquareRoot,
     SquareRootRem, UnsignedAbs,
 };
 use dashu_int::{IBig, UBig};
@@ -106,7 +106,6 @@ impl<R: Round> Context<R> {
     /// # Panics
     ///
     /// Panics if `n` is zero, if the precision is unlimited, or if `n` is even and `x` is negative.
-    #[allow(deprecated)] // NthRootExact::nth_root_exact is kept until its planned rename to nth_root
     pub fn nth_root<const B: Word>(&self, n: usize, x: &Repr<B>) -> FpResult<FBig<R, B>> {
         if x.is_infinite() {
             return Err(FpError::InfiniteInput);
@@ -168,7 +167,8 @@ impl<R: Round> Context<R> {
         };
 
         let mag: UBig = signif.unsigned_abs();
-        let (root, exact_mag) = NthRootExact::nth_root_exact(&mag, n);
+        let (root, rem) = NthRootRem::nth_root_rem(&mag, n);
+        let exact_mag = rem.is_zero();
         let exp = (x.exponent - shift) / n as isize;
 
         if use_extra_digit {
