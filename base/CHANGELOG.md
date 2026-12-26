@@ -8,6 +8,11 @@
   and `fn nth_root_rem(&self, n: usize) -> (Self::Output, Self)`. Implemented for
   the primitive unsigned integers `u8`–`u128` with floor semantics and
   `root^n + rem == self`, `0 <= rem < (root + 1)^n - root^n`.
+- `SquareRootExact`, `CubicRootExact` and `NthRootExact` traits in `ring`, exposing
+  `*_exact()` methods returning `(root, bool)` plus `is_square()`, `is_cube()` and
+  `is_nth_power(n)` predicates. `NthRootExact::nth_root_exact` is deprecated for now:
+  the next version is expected to rename it to `nth_root` and unify the
+  exact-returning root interface for `sqrt`, `cbrt` and nth roots.
 - `nth_root_approx(mantissa, exponent, n)`: a table-assisted (512 bytes),
   `no_std` fixed-width binary-float estimator for `(mantissa · 2^exponent)^(1/n)`
   with about 8 bits of relative accuracy, used as an initial root seed by

@@ -399,3 +399,40 @@ fn test_nth_root_rem() {
 fn test_zeroth_root_rem_panic() {
     let _ = NthRootRem::nth_root_rem(&ubig!(2), 0);
 }
+
+#[test]
+#[allow(deprecated)]
+fn test_root_exact_traits() {
+    use dashu_base::{CubicRootExact, NthRootExact, SquareRootExact};
+
+    // Squares.
+    assert_eq!(ubig!(16).sqrt_exact(), (ubig!(4), true));
+    assert_eq!(ubig!(17).sqrt_exact(), (ubig!(4), false));
+    assert!(ubig!(16).is_square());
+    assert!(!ubig!(17).is_square());
+    assert_eq!(ibig!(16).sqrt_exact(), (ubig!(4), true));
+    assert!(ibig!(16).is_square());
+    assert!(!ibig!(-16).is_square());
+
+    // Cubes, including negative odd roots of IBig.
+    assert_eq!(ubig!(27).cbrt_exact(), (ubig!(3), true));
+    assert_eq!(ubig!(28).cbrt_exact(), (ubig!(3), false));
+    assert!(ubig!(27).is_cube());
+    assert!(!ubig!(28).is_cube());
+    assert_eq!(ibig!(-27).cbrt_exact(), (ibig!(-3), true));
+    assert_eq!(ibig!(-28).cbrt_exact(), (ibig!(-3), false));
+    assert!(ibig!(-27).is_cube());
+    assert!(!ibig!(-28).is_cube());
+
+    // nth powers, including composite orders and a large multi-limb power.
+    assert_eq!(ubig!(1024).nth_root_exact(5), (ubig!(4), true));
+    assert_eq!(ubig!(1025).nth_root_exact(5), (ubig!(4), false));
+    assert!(ubig!(1024).is_nth_power(5));
+    assert!(!ubig!(1025).is_nth_power(5));
+    assert_eq!(ubig!(2).pow(70).nth_root_exact(70), (ubig!(2), true));
+    assert_eq!((&ubig!(2).pow(70) + ubig!(1)).nth_root_exact(70), (ubig!(2), false));
+    assert_eq!(ibig!(-32).nth_root_exact(5), (ibig!(-2), true));
+    assert_eq!(ibig!(32).nth_root_exact(5), (ibig!(2), true));
+    assert!(ibig!(-32).is_nth_power(5));
+    assert!(!ibig!(-32).is_nth_power(4));
+}

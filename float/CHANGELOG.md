@@ -4,15 +4,14 @@
 
 ### Change
 - `Context::nth_root` / `FBig::nth_root` no longer compute extra powers to decide
-  rounding. `NthRootRem::nth_root_rem` replaces the `mag - root^n` remainder check
-  (its remainder is already produced by the integer kernel for prime orders), and
-  for even bases (binary, decimal, hex, ...) the root is aligned to one extra
-  base-`B` digit so the dropped digit and the remainder-zero check decide rounding
-  directly, removing the `(2·root + 1)^n` midpoint power as well. Odd bases keep the
-  exact midpoint comparison (the half-way point of an odd-base grid is not an integer
-  digit). On p=30720, n=70, binary `nth_root(1.37)` drops from ~45 ms to ~38 ms;
-  p=30720, n=7 drops from ~2.7 ms to ~1.45 ms, and p=3840, n=70 from ~2.65 ms to
-  ~2.23 ms.
+  rounding. `NthRootExact::nth_root_exact` replaces the `mag - root^n` remainder
+  check without materializing the remainder for composite orders, and for even bases
+  (binary, decimal, hex, ...) the root is aligned to one extra base-`B` digit so the
+  dropped digit and the exactness flag decide rounding directly, removing the
+  `(2·root + 1)^n` midpoint power as well. Odd bases keep the exact midpoint
+  comparison (the half-way point of an odd-base grid is not an integer digit). On
+  p=30720, n=70, binary `nth_root(1.37)` drops from ~45 ms to ~26 ms; p=30720, n=7
+  drops from ~2.7 ms to ~1.4 ms, and p=3840, n=70 from ~2.65 ms to ~1.4 ms.
 - Added the test-only `postgres-tests` feature: the optional `postgres` client dependency and the
   external PostgreSQL integration tests in `tests/postgres.rs` are no longer compiled in default
   test builds. They are gated behind `postgres-tests` and run by a dedicated `test-postgres` CI

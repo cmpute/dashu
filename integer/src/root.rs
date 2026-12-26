@@ -200,21 +200,28 @@ const MAX_NTH_ROOT_STAGES: usize = 2 * usize::BITS as usize + 2;
 /// How much of the root computation's remainder work the caller needs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NthRootRemMode {
-    /// Only the floor root is needed; skip the remainder.
+    /// Only the floor root is needed; skip exactness and the remainder.
     RootOnly,
+    /// Report whether the root is exact, without materializing the remainder.
+    ExactOnly,
     /// Return the remainder `num - root^n` as well.
     FullRem,
 }
 
-/// Result of an nth-root computation with an optional remainder.
+/// Result of an nth-root computation with optional exactness/remainder.
 pub(crate) struct NthRootResult {
     pub root: Repr,
+    pub exact: bool,
     pub rem: Option<Repr>,
 }
 
 impl NthRootResult {
     fn root_only(root: Repr) -> Self {
-        NthRootResult { root, rem: None }
+        NthRootResult {
+            root,
+            exact: false,
+            rem: None,
+        }
     }
 }
 
@@ -322,6 +329,7 @@ fn nth_root_dword_full(
     let rem = num - power;
     NthRootResult {
         root: Repr::from_dword(root),
+        exact: rem == 0,
         rem: if mode == NthRootRemMode::FullRem {
             Some(Repr::from_dword(rem))
         } else {
@@ -448,12 +456,17 @@ fn nth_root_large(num: &[Word], bits: usize, n: usize, mode: NthRootRemMode) -> 
         let w = s.as_typed().pow(n - 1);
         sn = w.as_typed() * s.as_typed();
     }
+    let exact = sn.magnitude_cmp(&m_cur).is_eq();
     let rem = if mode == NthRootRemMode::FullRem {
         Some(m_cur.into_typed() - sn.into_typed())
     } else {
         None
     };
-    NthRootResult { root: s, rem }
+    NthRootResult {
+        root: s,
+        exact,
+        rem,
+    }
 }
 
 // Bit-by-bit search for a root of at most `log2(n) + 2` bits.
@@ -493,13 +506,14 @@ fn finish_small_large_root(
         return NthRootResult::root_only(root);
     }
     let power = root.as_typed().pow(n);
+    let exact = cmp::cmp_in_place(power.as_slice(), num).is_eq();
     let rem = if mode == NthRootRemMode::FullRem {
         let full = Repr::from_ref(RefLarge(num));
         Some(full.into_typed() - power.into_typed())
     } else {
         None
     };
-    NthRootResult { root, rem }
+    NthRootResult { root, exact, rem }
 }
 
 #[inline]

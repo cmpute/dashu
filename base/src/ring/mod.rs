@@ -197,6 +197,56 @@ pub trait CubicRootRem {
     fn cbrt_rem(&self) -> (Self::Output, Self);
 }
 
+/// Compute the floored square root of the number and tell whether it is exact.
+pub trait SquareRootExact {
+    /// The type of the (floored) root.
+    type Output;
+
+    /// Compute the floored square root together with whether it is exact
+    /// (`root*root == *self`).
+    fn sqrt_exact(&self) -> (Self::Output, bool);
+
+    /// Return whether the number is a perfect square.
+    fn is_square(&self) -> bool;
+}
+
+/// Compute the floored cubic root of the number and tell whether it is exact.
+pub trait CubicRootExact {
+    /// The type of the (floored) root.
+    type Output;
+
+    /// Compute the floored cubic root together with whether it is exact
+    /// (`root*root*root == *self`).
+    fn cbrt_exact(&self) -> (Self::Output, bool);
+
+    /// Return whether the number is a perfect cube.
+    fn is_cube(&self) -> bool;
+}
+
+/// Compute the floored nth root of the number and tell whether it is exact.
+pub trait NthRootExact {
+    /// The type of the (floored) root.
+    type Output;
+
+    /// Compute the floored nth root together with whether it is exact
+    /// (`root^n == *self`).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n` is zero.
+    #[deprecated(
+        note = "will be renamed to `nth_root` in the next version, unifying the exact-returning root interface for `sqrt`, `cbrt` and nth roots"
+    )]
+    fn nth_root_exact(&self, n: usize) -> (Self::Output, bool);
+
+    /// Return whether the number is a perfect nth power.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n` is zero.
+    fn is_nth_power(&self, n: usize) -> bool;
+}
+
 /// Compute the floored nth root of the number and return the remainder at the same time.
 ///
 /// # Examples
