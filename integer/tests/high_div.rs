@@ -1,20 +1,8 @@
 //! Exact-integer validation of the public short-division error contract.
 
 mod helpers;
+use crate::helpers::pattern_words;
 use dashu_int::{high::div_high, IBig, UBig, Word};
-
-fn pattern_words(len: usize, step: u64) -> Vec<Word> {
-    (0..len)
-        .map(|i| {
-            let w = (i as u64 + 1).wrapping_mul(step).wrapping_add(i as u64) as Word;
-            if i + 1 == len && w == 0 {
-                1
-            } else {
-                w
-            }
-        })
-        .collect()
-}
 
 /// Fixed (denominator, numerator) step pairs: complementary patterns, so
 /// the two operands of a case never align.

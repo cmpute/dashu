@@ -283,20 +283,8 @@ fn test_mul_all_ones_large() {
 /// Public `UBig::sqr` vs multiplication over the simple-kernel size range and
 /// carry-heavy patterns (moved out of `src/sqr/simple.rs`).
 mod sqr_matches_mul {
+    use crate::helpers::pattern_words;
     use dashu_int::{UBig, Word};
-
-    fn pattern_words(len: usize, step: u64) -> Vec<Word> {
-        (0..len)
-            .map(|i| {
-                let w = (i as u64 + 1).wrapping_mul(step).wrapping_add(i as u64) as Word;
-                if i + 1 == len && w == 0 {
-                    1
-                } else {
-                    w
-                }
-            })
-            .collect()
-    }
 
     /// Fixed step constants (odd, mixed bit runs) — one operand flavor per
     /// former random seed.
@@ -352,19 +340,8 @@ mod sqr_matches_mul {
 /// (moved out of `src/mul/toom_4_2.rs`).
 #[test]
 fn toom42_dispatch_budget_sweep() {
-    use dashu_int::{UBig, Word};
-    fn pattern_words(len: usize, step: u64) -> Vec<Word> {
-        (0..len)
-            .map(|i| {
-                let w = (i as u64 + 1).wrapping_mul(step).wrapping_add(i as u64) as Word;
-                if i + 1 == len && w == 0 {
-                    1
-                } else {
-                    w
-                }
-            })
-            .collect()
-    }
+    use crate::helpers::pattern_words;
+    use dashu_int::UBig;
     for &ys in &[96usize, 128, 256, 512, 1024] {
         for &ratio in &[1.5f64, 2.0, 2.6, 4.0] {
             let xs = ((ys as f64) * ratio).round() as usize;

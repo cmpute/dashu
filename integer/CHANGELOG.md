@@ -27,6 +27,11 @@
 [#151]: https://github.com/cmpute/dashu/issues/151
 
 ### Change
+- Centralize the dense `pattern_words` operand builder in `test_utils::pattern_words`
+  (now compiled for `test` and `tuning`): the duplicate copies in the
+  high-product, Toom, SS and FMA-NTT test and tuning modules import the shared
+  helper (the sweep tests' kind-based helper delegates its dense case to it),
+  and the integration-test copies consolidate in `tests/helpers.rs`.
 - Reorganize the test suite by validation layer: public-API cases moved from inline
   `src` test modules to integration files (`convert`, `remove`, `sqrt`, `num_integer`,
   `modular_symbols`, `div_exact`, `const_div`, `mul`, `reducer`, `rkyv`, and the new split
