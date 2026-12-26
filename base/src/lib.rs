@@ -13,15 +13,10 @@ pub mod math;
 pub mod ring;
 pub mod sign;
 
-/// Some useful utility functions that are also used internally in this crate.
+/// Some useful utility functions.
 pub mod utils {
+    pub use super::math::float_root::nth_root_approx;
     pub use super::math::log::{next_down, next_up};
-}
-
-/// Internal helpers shared by the workspace crates; not part of the public API.
-#[doc(hidden)]
-pub mod __private {
-    pub use crate::math::float_root::nth_root_approx;
 }
 
 pub use approx::*;

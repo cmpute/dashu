@@ -19,7 +19,7 @@ use crate::{
     shift_ops, sqr,
 };
 use alloc::alloc::Layout;
-use dashu_base::{__private::nth_root_approx, DivRem, SquareRootRem};
+use dashu_base::{utils::nth_root_approx, DivRem, SquareRootRem};
 
 // n is the size of the output, or half the size of the input
 pub fn memory_requirement_sqrt_rem(n: usize) -> Layout {

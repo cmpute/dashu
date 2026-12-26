@@ -56,9 +56,8 @@
   remainder directly from the kernel when no factor is peeled off, avoiding the extra
   `root^n` power there; chained plans form the remainder with one power.
 - `nth_root` on large integers now lifts the root precision in a single doubling loop
-  seeded by the shared internal 512-byte table-assisted binary-float estimate from
-  `dashu-base`, instead of recursing over Newton iterations that rebuild the
-  `(n-1)`th power and do a
+  seeded by `dashu_base::utils::nth_root_approx`, instead of recursing over Newton
+  iterations that rebuild the `(n-1)`th power and do a
   full-width division at every level. Progress per stage uses the residual of the previous
   approximation and divides only by the already-computed `n·S^(n-1)`. On a 2.15M-bit
   input with order 70 the root drops from ~41 ms to ~27 ms on this machine; odd-composite

@@ -63,6 +63,17 @@ const EXP2_FRAC_TAB: [u8; 256] = [
 /// # Panics
 ///
 /// Panics if `mantissa` is not normalized (`mantissa < 2^63`) or if `n == 0`.
+///
+/// # Examples
+///
+/// ```
+/// use dashu_base::utils::nth_root_approx;
+///
+/// // 4 = (1 << 63) * 2^(-61); its square root is 2.
+/// let (mantissa, exponent) = nth_root_approx(1 << 63, -61, 2);
+/// assert_eq!(mantissa, 1 << 63);
+/// assert_eq!(exponent, -62); // 2^63 * 2^-62 = 2
+/// ```
 #[inline]
 pub fn nth_root_approx(mantissa: u64, exponent: i128, n: usize) -> (u64, i128) {
     assert!(mantissa >= 1 << 63, "mantissa must be normalized");

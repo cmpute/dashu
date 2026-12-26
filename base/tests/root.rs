@@ -95,7 +95,7 @@ fn test_zeroth_root_rem_panic() {
 
 #[test]
 fn test_nth_root_approx_accuracy() {
-    use dashu_base::__private::nth_root_approx;
+    use dashu_base::utils::nth_root_approx;
 
     // Every table entry, both extremes of the discarded mantissa bits, a spread
     // of root orders (including large ones) and signed exponents.
