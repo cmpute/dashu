@@ -296,11 +296,164 @@ pub fn add_mul_qword_same_len_in_place(
     crate::arch::generic::mul::add_mul_qword(words, rhs, [mult0, mult1, mult2, mult3])
 }
 
+/// Max sweep length (the longer operand's words) at which the chunk loop
+/// consumes the multiplier four words at a time; above it the two-word loop
+/// takes over (see [`quad_chunk_pass`]).
+// Defined on every target, allowed unused where the gate reads it nowhere
+// (the x86-64 assembly gate is compiled out).
+#[allow(dead_code)]
+const THRESHOLD_QUAD_CHUNK_MAX_LEN: usize = 28;
+
+/// Whether the chunk loop consumes the multiplier four words at a time.
+///
+/// The fused four-word sweep folds the four product rows per column and touches
+/// each accumulator word once per four multiplier words; the two-word loop runs
+/// the double-word kernel twice per pair (four row sweeps over the
+/// accumulator). The choice follows the backends the two kernels reach at this
+/// sweep length:
+///
+/// * the four-word sweep has an assembly build only where BMI2, ADX and SSE2
+///   meet, and only from 10 words on ([`THRESHOLD_ADX_QWORD_MIN_LEN`]); there
+///   it costs the same per multiply as the four `mulx` row sweeps it replaces
+///   and keeps only its saved accumulator traffic, which pays while the sweep
+///   is short: measured 0.86-0.96x to 28 words, even at 36-40 and 1.03-1.14x
+///   from 48 words on (Zen 3, see the `crossover_add_mul_chunk_width` tuning
+///   entry) — the same economics that put the single-word REDC pass in front
+///   from 48 words on. Whole products confirm the window (whole monty
+///   multiplications measure 1-6% faster from 16 words of operand on; the
+///   tiniest shapes lose their few nanoseconds back to layout noise);
+/// * where the double-word kernel has a `mulx` build but the four-word kernel
+///   does not (BMI2 without ADX — no assembly exists for the latter, and below
+///   10 words neither does its length window), the two-word loop stays far
+///   ahead;
+/// * on the portable kernels the four-word sweep is a measured ~1.1x win at
+///   every length (one accumulator pass per four multiplier words instead of
+///   four), so it always runs.
+#[inline]
+fn quad_chunk_pass(n: usize) -> bool {
+    // `n` is read only by the x86-64 assembly gate below; the portable
+    // fallbacks run the four-word sweep at every length.
+    #[cfg(not(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    )))]
+    {
+        let _ = n;
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    ))]
+    {
+        if crate::arch::adx::has_xmm_kernels() {
+            // The four-word sweep has its assembly: it outguns the double-word
+            // kernel's `mulx` row sweeps only inside the measured window.
+            (THRESHOLD_ADX_QWORD_MIN_LEN..=THRESHOLD_QUAD_CHUNK_MAX_LEN).contains(&n)
+        } else {
+            // The four-word sweep runs portably. It beats the portable
+            // double-word kernel at every length, but the double-word kernel
+            // runs `mulx` row sweeps wherever BMI2 is available (compile time,
+            // or the runtime probe under `std`) — against those the portable
+            // four-word loop cannot keep up.
+            #[cfg(target_feature = "bmi2")]
+            {
+                false
+            }
+            #[cfg(all(not(target_feature = "bmi2"), feature = "std"))]
+            {
+                !crate::arch::features::has_bmi2()
+            }
+            // Without `std` there is no runtime probe: the double-word kernel
+            // is portable here too, and the four-word sweep beats it portably.
+            #[cfg(all(not(target_feature = "bmi2"), not(feature = "std")))]
+            {
+                true
+            }
+        }
+    }
+    #[cfg(not(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    )))]
+    {
+        true
+    }
+}
+
 /// c += a * b
 /// Simple method: O(a.len() * b.len()).
 ///
+/// Consumes the multiplier four words at a time while the sweep is short (see
+/// [`quad_chunk_pass`]), two words at a time otherwise.
+///
 /// Returns carry.
 fn add_mul_chunk(c: &mut [Word], a: &[Word], b: &[Word]) -> bool {
+    debug_assert!(a.len() >= b.len() && c.len() == a.len() + b.len());
+    debug_assert!(a.len() < 2 * CHUNK_LEN);
+    if quad_chunk_pass(a.len()) {
+        add_mul_chunk_quad(c, a, b)
+    } else {
+        add_mul_chunk_pairs(c, a, b)
+    }
+}
+
+/// c += a * b, consuming the multiplier four words at a time through the fused
+/// four-word kernel: one sweep per four multiplier words folds the four product
+/// rows per column (the accumulator word is loaded and stored once), and the
+/// four-word carry lands at `c[i + n..]`, propagated by the tail add. The
+/// multiplier's remainder falls through the two-word and one-word kernels.
+///
+/// Returns carry.
+fn add_mul_chunk_quad(c: &mut [Word], a: &[Word], b: &[Word]) -> bool {
+    debug_assert!(a.len() >= b.len() && c.len() == a.len() + b.len());
+    debug_assert!(a.len() < 2 * CHUNK_LEN);
+    let n = a.len();
+    let mut overflow = false;
+    let mut i = 0;
+
+    let mut quads = b.chunks_exact(4);
+    for quad in &mut quads {
+        let carry = add_mul_qword_same_len_in_place(
+            &mut c[i..i + n],
+            a,
+            quad[0],
+            quad[1],
+            quad[2],
+            quad[3],
+        );
+        // The four-word carry lands in `c[i + n..i + n + 4]`; its propagation
+        // may run a further word, out of `c` only past the accumulator's end.
+        if add::add_same_len_in_place(&mut c[i + n..i + n + 4], &carry) {
+            overflow |= add::add_one_in_place(&mut c[i + n + 4..]);
+        }
+        i += 4;
+    }
+
+    let mut pairs = quads.remainder().chunks_exact(2);
+    for pair in &mut pairs {
+        let (carry_lo, carry_hi) =
+            add_mul_dword_same_len_in_place(&mut c[i..i + n], a, pair[0], pair[1]);
+        overflow |= add::add_dword_in_place(&mut c[i + n..], double_word(carry_lo, carry_hi));
+        i += 2;
+    }
+
+    // Handle the leftover odd multiplier word with a plain add_mul_word_same_len_in_place.
+    if let &[m] = pairs.remainder() {
+        let carry_word = add_mul_word_same_len_in_place(&mut c[i..i + n], m, a);
+        overflow |= add::add_word_in_place(&mut c[i + n..], carry_word);
+    }
+
+    overflow
+}
+
+/// c += a * b, consuming the multiplier two words at a time (the shape the
+/// four-word pass loses to above [`quad_chunk_pass`]'s window).
+///
+/// Returns carry.
+fn add_mul_chunk_pairs(c: &mut [Word], a: &[Word], b: &[Word]) -> bool {
     debug_assert!(a.len() >= b.len() && c.len() == a.len() + b.len());
     debug_assert!(a.len() < 2 * CHUNK_LEN);
     let n = a.len();
@@ -530,6 +683,56 @@ mod tests {
         }
     }
 
+    /// The chunk loop's two multiplier-consumption widths agree with each other
+    /// and with a schoolbook product, across the four-word pass's gate and every
+    /// remainder class of the multiplier length; maximal operands force the tail
+    /// adds to propagate and, at the accumulator's end, to overflow out of it.
+    #[test]
+    fn add_mul_chunk_quad_matches_pairs_and_schoolbook() {
+        use super::{add_mul_chunk_pairs, add_mul_chunk_quad};
+        use crate::test_utils::schoolbook_mul;
+
+        for &n in &[1usize, 3, 10, 15, 16, 24, 28, 29, 32, 48] {
+            for bw in [1usize, 2, 3, 4, 5, 7, 8, 9, 12, 16, 24]
+                .into_iter()
+                .take_while(|&bw| bw <= n)
+            {
+                let a = pattern_words(n, 0x0123_4567_89ab_cdef);
+                let b = pattern_words(bw, 0xfedc_ba98_7654_3211);
+                let expected = schoolbook_mul(&a, &b);
+
+                let mut cq = vec![0 as Word; n + bw];
+                let overflow_quad = add_mul_chunk_quad(&mut cq, &a, &b);
+                let mut cp = vec![0 as Word; n + bw];
+                let overflow_pairs = add_mul_chunk_pairs(&mut cp, &a, &b);
+                assert_eq!(cq, expected, "quad schoolbook mismatch n={n} bw={bw}");
+                assert_eq!(cp, expected, "pairs schoolbook mismatch n={n} bw={bw}");
+                assert!(!overflow_quad, "the product fits n={n} bw={bw}");
+                assert_eq!(overflow_quad, overflow_pairs, "overflow flags differ n={n} bw={bw}");
+            }
+        }
+
+        for &(n, bw) in &[
+            (4usize, 4),
+            (24, 4),
+            (24, 5),
+            (24, 8),
+            (28, 4),
+            (28, 5),
+            (28, 8),
+        ] {
+            let a = vec![Word::MAX; n];
+            let b = vec![Word::MAX; bw];
+            let mut cq = vec![Word::MAX; n + bw];
+            let overflow_quad = add_mul_chunk_quad(&mut cq, &a, &b);
+            let mut cp = vec![Word::MAX; n + bw];
+            let overflow_pairs = add_mul_chunk_pairs(&mut cp, &a, &b);
+            assert_eq!(cq, cp, "max operands mismatch n={n} bw={bw}");
+            assert_eq!(overflow_quad, overflow_pairs, "max overflow flags differ n={n} bw={bw}");
+            assert!(overflow_quad, "the maximal accumulate overflows n={n} bw={bw}");
+        }
+    }
+
     #[test]
     fn sub_mul_dword_bmi2_matches_portable() {
         for (li, &n) in LENGTHS.iter().enumerate() {
@@ -675,6 +878,11 @@ pub(crate) mod tuning {
             (16, 16),
             (20, 20),
             (24, 24),
+            (28, 28),
+            (32, 32),
+            (40, 40),
+            (28, 24),
+            (36, 24),
             (48, 24),
             (128, 16),
             (256, 24),
