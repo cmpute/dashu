@@ -807,7 +807,11 @@ mod tests {
             redc_fused_in_place(&mut fused, &r);
             redc_mul_low_in_place(&mut mul_low, &r, &mut memory);
             assert_eq!(&fused[words..], &mul_low[words..], "words={words}");
-            assert_eq!(canonicalize(&mut fused, &r), canonicalize(&mut mul_low, &r));
+            assert_eq!(
+                canonicalize(&mut fused, &r),
+                canonicalize(&mut mul_low, &r),
+                "words={words}"
+            );
         }
     }
 

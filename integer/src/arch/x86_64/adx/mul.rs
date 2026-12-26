@@ -443,7 +443,7 @@ mod tests {
     use crate::arch::features::has_bmi2_adx;
     use crate::{
         arch::word::DoubleWord,
-        primitive::{extend_word, split_dword, DWORD_BITS},
+        primitive::{extend_word, split_dword},
     };
     use alloc::vec;
     use alloc::vec::Vec;
@@ -489,30 +489,32 @@ mod tests {
     /// `words -= rhs * (mults[0] + mults[1] * B + ...)`.
     fn sub_mul_ref(words: &[Word], rhs: &[Word], mults: &[Word]) -> (Vec<Word>, Vec<Word>) {
         let n = words.len();
-        let zeros = vec![0; n];
+        let zeros = vec![0 as Word; n];
         let product = add_mul_ref(&zeros, rhs, mults);
         let mut owed = product[n..].to_vec();
-        // limbs are little-endian: compare from the most significant word
-        if words.iter().rev().lt(product[..n].iter().rev()) {
-            // the subtraction below wraps, which owes one more at position n
-            let mut i = 0;
-            while {
-                let (v, overflow) = owed[i].overflowing_add(1);
-                owed[i] = v;
-                overflow
-            } {
-                i += 1;
+        // Limbs are little-endian, so compare the low halves from the top.
+        if crate::cmp::cmp_same_len(words, &product[..n]).is_lt() {
+            // The subtraction below wraps, which owes one more at position n.
+            let mut carry = true;
+            for word in &mut owed {
+                let (sum, overflow) = word.overflowing_add(Word::from(carry));
+                *word = sum;
+                carry = overflow;
+                if !carry {
+                    break;
+                }
             }
+            assert!(!carry, "the extra borrow overflows the returned carry words");
         }
-        let mut borrow = 0 as DoubleWord;
-        let updated = (0..n)
-            .map(|i| {
-                // a negative difference leaves its top bit set in the wrapped value
-                let d = extend_word(words[i])
-                    .wrapping_sub(extend_word(product[i]))
-                    .wrapping_sub(borrow);
-                borrow = d >> (DWORD_BITS - 1);
-                split_dword(d).0
+        let mut borrow = false;
+        let updated: Vec<Word> = words
+            .iter()
+            .zip(&product[..n])
+            .map(|(&word, &product_word)| {
+                let (diff, under1) = word.overflowing_sub(product_word);
+                let (diff, under2) = diff.overflowing_sub(Word::from(borrow));
+                borrow = under1 | under2;
+                diff
             })
             .collect();
         (updated, owed)
