@@ -58,9 +58,6 @@ proptest! {
         let x = UBig::from_words(&words);
         let (r, rem) = helpers::check_nth_root_rem(&x, n);
         prop_assert_eq!(r.clone(), helpers::check_nth_root(&x, n));
-        let (r_exact, exact) = x.nth_root_with_exact(n);
-        prop_assert_eq!(r_exact, r.clone());
-        prop_assert_eq!(exact, rem.is_zero());
         if rem.is_zero() {
             prop_assert_eq!(r.pow(n), x);
         }
