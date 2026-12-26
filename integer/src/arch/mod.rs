@@ -6,6 +6,9 @@ pub(crate) use arch_impl::add;
 pub(crate) use arch_impl::digits;
 pub(crate) use arch_impl::word;
 
+/// Portable kernels shared by every target.
+pub(crate) mod generic;
+
 /// x86-64 runtime CPU feature detection, shared by the BMI2 fallback and the ADX
 /// assembly kernels. Mounted here rather than under the `arch_impl` word-type
 /// selection so `force_bits = "64"` (which selects `generic_64_bit`) keeps it

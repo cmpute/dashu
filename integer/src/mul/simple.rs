@@ -3,10 +3,9 @@
 use crate::{
     add,
     arch::word::{SignedWord, Word},
-    math,
     memory::Memory,
     mul::helpers,
-    primitive::{double_word, extend_word, split_dword},
+    primitive::double_word,
     Sign::{self, *},
 };
 
@@ -15,20 +14,6 @@ pub const CHUNK_LEN: usize = 1024;
 
 /// Max supported Smaller factor length.
 pub const MAX_SMALLER_LEN: usize = CHUNK_LEN;
-
-/// Min length for which the manually unrolled 8-word sweep of the add kernel
-/// wins over the plain scalar loop: the win starts firmly at 12 words. Below
-/// it the chunks_exact setup dominates and the scalar loop is kept.
-const UNROLL_ADD_MIN_LEN: usize = 12;
-
-/// Min length for the unrolled sweep of the sub kernel: its extra borrow chain
-/// makes the scalar loop costlier, so the unrolled sweep already wins from
-/// 8 words.
-const UNROLL_SUB_MIN_LEN: usize = 8;
-
-/// Min length for unrolling the single-word kernels: their tighter scalar loop
-/// stays ahead up to ~24 words, the unrolled sweep pulls ahead from ~32.
-const UNROLL_WORD_MIN_LEN: usize = 32;
 
 /// Min length for the single-word kernels to take the x86-64 assembly sweep (see
 /// [`crate::arch::adx`]). Below it the two break even: the saving of about two cycles per column (on
@@ -52,65 +37,6 @@ const THRESHOLD_ADX_DWORD_SUB_MIN_LEN: usize = 16;
 #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
 const THRESHOLD_ADX_QWORD_MIN_LEN: usize = 10;
 
-/// One word of the sweep `words[k] += rhs[k] * (mult0 + mult1 * B)`; updates the two
-/// carry accumulators in place. Shared by the scalar, unrolled-chunk and tail
-/// loops so all sweeps stay arithmetically identical.
-#[inline(always)]
-fn add_mul_dword_step(
-    x: &mut Word,
-    y: Word,
-    mult0: Word,
-    mult1: Word,
-    carry_lo: &mut Word,
-    carry_hi: &mut Word,
-) {
-    (*x, *carry_lo) = math::mul_add_2carry(y, mult0, *x, *carry_lo);
-    (*carry_lo, *carry_hi) = math::mul_add_2carry(y, mult1, *carry_lo, *carry_hi);
-}
-
-/// One word of the sweep `words[k] -= rhs[k] * (mult0 + mult1 * B)`; see
-/// [`add_mul_dword_step`].
-#[inline(always)]
-fn sub_mul_dword_step(
-    x: &mut Word,
-    y: Word,
-    mult0: Word,
-    mult1: Word,
-    carry_lo: &mut Word,
-    carry_hi: &mut Word,
-    borrow: &mut Word,
-) {
-    let (prod_word, carry_a) = math::mul_add_carry(y, mult0, *carry_lo);
-    (*carry_lo, *carry_hi) = math::mul_add_2carry(y, mult1, carry_a, *carry_hi);
-    let (t, b1) = (*x).overflowing_sub(prod_word);
-    let (t, b2) = t.overflowing_sub(*borrow);
-    *x = t;
-    *borrow = Word::from(b1 | b2);
-}
-
-/// One word of the sweep `words[k] += mult * rhs[k]`.
-#[inline(always)]
-fn add_mul_word_step(x: &mut Word, y: Word, mult: Word, carry: &mut Word) {
-    let (v_lo, v_hi) = math::mul_add_2carry(mult, y, *x, *carry);
-    *x = v_lo;
-    *carry = v_hi;
-}
-
-/// One word of the sweep `words[k] -= mult * rhs[k]` in the `carry_plus_max`
-/// representation (see [`sub_mul_word_same_len_in_place`]).
-#[inline(always)]
-fn sub_mul_word_step(x: &mut Word, y: Word, mult: Word, borrow: &mut Word) {
-    // x -= mult * y + borrow (mod 2^64); the borrow accumulates the high half
-    // of the product plus the subtraction underflows. The wrap-around form
-    // keeps the per-word dependency to two single-word subtractions instead
-    // of a double-word offset-carry chain.
-    let (plo, phi) = split_dword(extend_word(mult) * extend_word(y));
-    let (v, under1) = x.overflowing_sub(plo);
-    let (v, under2) = v.overflowing_sub(*borrow);
-    *x = v;
-    *borrow = phi + under1 as Word + under2 as Word;
-}
-
 /// words += mult * rhs
 ///
 /// On x86-64 (64-bit words) this dispatches at runtime to the assembly sweep (see
@@ -133,29 +59,7 @@ pub fn add_mul_word_same_len_in_place(words: &mut [Word], mult: Word, rhs: &[Wor
         }
     }
 
-    let mut carry: Word = 0;
-    if words.len() < UNROLL_WORD_MIN_LEN {
-        for (a, b) in words.iter_mut().zip(rhs.iter()) {
-            add_mul_word_step(a, *b, mult, &mut carry);
-        }
-        return carry;
-    }
-    // Unroll 8 words per iteration to amortize loop overhead on long sweeps.
-    let mut w_chunks = words.chunks_exact_mut(8);
-    let mut r_chunks = rhs.chunks_exact(8);
-    for (wc, rc) in (&mut w_chunks).zip(&mut r_chunks) {
-        for j in 0..8 {
-            add_mul_word_step(&mut wc[j], rc[j], mult, &mut carry);
-        }
-    }
-    for (a, b) in w_chunks
-        .into_remainder()
-        .iter_mut()
-        .zip(r_chunks.remainder().iter())
-    {
-        add_mul_word_step(a, *b, mult, &mut carry);
-    }
-    carry
+    crate::arch::generic::mul::add_mul_word(words, mult, rhs)
 }
 
 /// words += mult * rhs
@@ -202,32 +106,7 @@ pub fn sub_mul_word_same_len_in_place(words: &mut [Word], mult: Word, rhs: &[Wor
         }
     }
 
-    // a[i] -= mult * b[i] + borrow (mod 2^64), with the borrow accumulating
-    // the high half of the product plus the subtraction underflows. The
-    // wrap-around subtraction keeps the per-word dependency to two
-    // single-word subtractions instead of a double-word offset-carry chain.
-    let mut borrow = 0;
-    if words.len() < UNROLL_WORD_MIN_LEN {
-        for (a, b) in words.iter_mut().zip(rhs.iter()) {
-            sub_mul_word_step(a, *b, mult, &mut borrow);
-        }
-        return borrow;
-    }
-    let mut w_chunks = words.chunks_exact_mut(8);
-    let mut r_chunks = rhs.chunks_exact(8);
-    for (wc, rc) in (&mut w_chunks).zip(&mut r_chunks) {
-        for j in 0..8 {
-            sub_mul_word_step(&mut wc[j], rc[j], mult, &mut borrow);
-        }
-    }
-    for (a, b) in w_chunks
-        .into_remainder()
-        .iter_mut()
-        .zip(r_chunks.remainder().iter())
-    {
-        sub_mul_word_step(a, *b, mult, &mut borrow);
-    }
-    borrow
+    crate::arch::generic::mul::sub_mul_word(words, mult, rhs)
 }
 
 /// c += sign * a * b
@@ -334,7 +213,7 @@ pub fn add_mul_dword_same_len_in_place(
     // Crate already built with BMI2: `_impl` itself uses `mulx`, skip the check.
     #[cfg(target_feature = "bmi2")]
     {
-        add_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
+        crate::arch::generic::mul::add_mul_dword(words, rhs, mult0, mult1)
     }
     // Otherwise detect BMI2 at runtime so a baseline binary still uses `mulx`.
     #[cfg(not(target_feature = "bmi2"))]
@@ -344,55 +223,14 @@ pub fn add_mul_dword_same_len_in_place(
             // SAFETY: `bmi2` support was just confirmed at runtime.
             return unsafe { add_mul_dword_same_len_in_place_bmi2(words, rhs, mult0, mult1) };
         }
-        add_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
+        crate::arch::generic::mul::add_mul_dword(words, rhs, mult0, mult1)
     }
 }
 
-/// Shared body of [`add_mul_dword_same_len_in_place`] and its BMI2 build.
-///
-/// `#[inline(always)]` so the body is re-code-generated under each caller's
-/// target features: the portable call site emits plain `mul`, while the BMI2
-/// wrapper below emits `mulx`. Writing the arithmetic once guarantees the two
-/// builds can never diverge.
-#[inline(always)]
-fn add_mul_dword_same_len_in_place_impl(
-    words: &mut [Word],
-    rhs: &[Word],
-    mult0: Word,
-    mult1: Word,
-) -> (Word, Word) {
-    debug_assert!(words.len() == rhs.len());
-    let mut carry_lo: Word = 0;
-    let mut carry_hi: Word = 0;
-    if words.len() < UNROLL_ADD_MIN_LEN {
-        for (x, &y) in words.iter_mut().zip(rhs.iter()) {
-            add_mul_dword_step(x, y, mult0, mult1, &mut carry_lo, &mut carry_hi);
-        }
-        return (carry_lo, carry_hi);
-    }
-    // Unroll 8 words per iteration to amortize loop overhead over the two
-    // carry chains.
-    let mut w_chunks = words.chunks_exact_mut(8);
-    let mut r_chunks = rhs.chunks_exact(8);
-    for (wc, rc) in (&mut w_chunks).zip(&mut r_chunks) {
-        for j in 0..8 {
-            add_mul_dword_step(&mut wc[j], rc[j], mult0, mult1, &mut carry_lo, &mut carry_hi);
-        }
-    }
-    for (x, &y) in w_chunks
-        .into_remainder()
-        .iter_mut()
-        .zip(r_chunks.remainder().iter())
-    {
-        add_mul_dword_step(x, y, mult0, mult1, &mut carry_lo, &mut carry_hi);
-    }
-    (carry_lo, carry_hi)
-}
-
-/// BMI2/`mulx` build of [`add_mul_dword_same_len_in_place_impl`].
+/// BMI2/`mulx` build of [`crate::arch::generic::mul::add_mul_dword`].
 ///
 /// Only called from the baseline dispatch path. When the crate is itself built
-/// with BMI2 the dispatch short-circuits straight to `_impl` (which already uses
+/// with BMI2 the dispatch calls the generic kernel directly (which already uses
 /// `mulx`), so this wrapper is then unused and dropped by the linker.
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
 #[cfg_attr(target_feature = "bmi2", allow(dead_code))]
@@ -404,7 +242,7 @@ unsafe fn add_mul_dword_same_len_in_place_bmi2(
     mult0: Word,
     mult1: Word,
 ) -> (Word, Word) {
-    add_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
+    crate::arch::generic::mul::add_mul_dword(words, rhs, mult0, mult1)
 }
 
 /// `words += rhs * (q0 + q1*B + q2*B^2 + q3*B^3)`, where `n == rhs.len()`.
@@ -438,47 +276,7 @@ pub fn add_mul_qword_same_len_in_place(
         }
     }
 
-    let mut c = [0 as Word; 4];
-    if words.len() < UNROLL_ADD_MIN_LEN {
-        for (x, &y) in words.iter_mut().zip(rhs.iter()) {
-            add_mul_qword_step(x, y, mult0, mult1, mult2, mult3, &mut c);
-        }
-        return c;
-    }
-    let mut w_chunks = words.chunks_exact_mut(8);
-    let mut r_chunks = rhs.chunks_exact(8);
-    for (wc, rc) in (&mut w_chunks).zip(&mut r_chunks) {
-        for j in 0..8 {
-            add_mul_qword_step(&mut wc[j], rc[j], mult0, mult1, mult2, mult3, &mut c);
-        }
-    }
-    for (x, &y) in w_chunks
-        .into_remainder()
-        .iter_mut()
-        .zip(r_chunks.remainder().iter())
-    {
-        add_mul_qword_step(x, y, mult0, mult1, mult2, mult3, &mut c);
-    }
-    c
-}
-
-/// One word of the sweep `words[k] += rhs[k] * (q0 + q1*B + q2*B^2 + q3*B^3)`;
-/// the four carry words shift one column per row of the product, exactly like
-/// two chained [`add_mul_dword_step`]s.
-#[inline(always)]
-fn add_mul_qword_step(
-    x: &mut Word,
-    y: Word,
-    q0: Word,
-    q1: Word,
-    q2: Word,
-    q3: Word,
-    c: &mut [Word; 4],
-) {
-    (*x, c[0]) = math::mul_add_2carry(y, q0, *x, c[0]);
-    (c[0], c[1]) = math::mul_add_2carry(y, q1, c[0], c[1]);
-    (c[1], c[2]) = math::mul_add_2carry(y, q2, c[1], c[2]);
-    (c[2], c[3]) = math::mul_add_2carry(y, q3, c[2], c[3]);
+    crate::arch::generic::mul::add_mul_qword(words, rhs, [mult0, mult1, mult2, mult3])
 }
 
 /// c += a * b
@@ -544,7 +342,7 @@ pub fn sub_mul_dword_same_len_in_place(
     // Crate already built with BMI2: `_impl` itself uses `mulx`, skip the check.
     #[cfg(target_feature = "bmi2")]
     {
-        sub_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
+        crate::arch::generic::mul::sub_mul_dword(words, rhs, mult0, mult1)
     }
     // Otherwise detect BMI2 at runtime so a baseline binary still uses `mulx`.
     #[cfg(not(target_feature = "bmi2"))]
@@ -554,57 +352,11 @@ pub fn sub_mul_dword_same_len_in_place(
             // SAFETY: `bmi2` support was just confirmed at runtime.
             return unsafe { sub_mul_dword_same_len_in_place_bmi2(words, rhs, mult0, mult1) };
         }
-        sub_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
+        crate::arch::generic::mul::sub_mul_dword(words, rhs, mult0, mult1)
     }
 }
 
-/// Shared body of [`sub_mul_dword_same_len_in_place`] and its BMI2 build; see
-/// [`add_mul_dword_same_len_in_place_impl`] for why it is `#[inline(always)]`.
-#[inline(always)]
-fn sub_mul_dword_same_len_in_place_impl(
-    words: &mut [Word],
-    rhs: &[Word],
-    mult0: Word,
-    mult1: Word,
-) -> (Word, Word) {
-    debug_assert!(words.len() == rhs.len());
-    let mut carry_lo: Word = 0;
-    let mut carry_hi: Word = 0;
-    let mut borrow: Word = 0;
-    if words.len() < UNROLL_SUB_MIN_LEN {
-        for (x, &y) in words.iter_mut().zip(rhs.iter()) {
-            sub_mul_dword_step(x, y, mult0, mult1, &mut carry_lo, &mut carry_hi, &mut borrow);
-        }
-        let (lo, overflow) = carry_lo.overflowing_add(borrow);
-        return (lo, carry_hi.wrapping_add(overflow as Word));
-    }
-    let mut w_chunks = words.chunks_exact_mut(8);
-    let mut r_chunks = rhs.chunks_exact(8);
-    for (wc, rc) in (&mut w_chunks).zip(&mut r_chunks) {
-        for j in 0..8 {
-            sub_mul_dword_step(
-                &mut wc[j],
-                rc[j],
-                mult0,
-                mult1,
-                &mut carry_lo,
-                &mut carry_hi,
-                &mut borrow,
-            );
-        }
-    }
-    for (x, &y) in w_chunks
-        .into_remainder()
-        .iter_mut()
-        .zip(r_chunks.remainder().iter())
-    {
-        sub_mul_dword_step(x, y, mult0, mult1, &mut carry_lo, &mut carry_hi, &mut borrow);
-    }
-    let (lo, overflow) = carry_lo.overflowing_add(borrow);
-    (lo, carry_hi.wrapping_add(overflow as Word))
-}
-
-/// BMI2/`mulx` build of [`sub_mul_dword_same_len_in_place_impl`]; see
+/// BMI2/`mulx` build of [`crate::arch::generic::mul::sub_mul_dword`]; see
 /// [`add_mul_dword_same_len_in_place_bmi2`] for the dead-code allowance.
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
 #[cfg_attr(target_feature = "bmi2", allow(dead_code))]
@@ -616,7 +368,7 @@ unsafe fn sub_mul_dword_same_len_in_place_bmi2(
     mult0: Word,
     mult1: Word,
 ) -> (Word, Word) {
-    sub_mul_dword_same_len_in_place_impl(words, rhs, mult0, mult1)
+    crate::arch::generic::mul::sub_mul_dword(words, rhs, mult0, mult1)
 }
 
 /// c -= a * b
@@ -728,7 +480,7 @@ mod tests {
                 let expected = add_mul_dword_ref(&words, &rhs, m0, m1);
 
                 let mut w = words.clone();
-                let (cl, ch) = add_mul_dword_same_len_in_place_impl(&mut w, &rhs, m0, m1);
+                let (cl, ch) = crate::arch::generic::mul::add_mul_dword(&mut w, &rhs, m0, m1);
                 assert_eq!(&w[..], &expected[..n], "portable words mismatch n={n} kind={kind}");
                 assert_eq!(cl, expected[n], "portable carry_lo mismatch n={n} kind={kind}");
                 assert_eq!(ch, expected[n + 1], "portable carry_hi mismatch n={n} kind={kind}");
@@ -780,9 +532,9 @@ mod tests {
                 // The portable carries are only compared against the BMI2 kernel below; on
                 // targets without that cfg there is nothing to check them against.
                 #[cfg(all(target_arch = "x86_64", feature = "std"))]
-                let (cl_p, ch_p) = sub_mul_dword_same_len_in_place_impl(&mut w_p, &rhs, m0, m1);
+                let (cl_p, ch_p) = crate::arch::generic::mul::sub_mul_dword(&mut w_p, &rhs, m0, m1);
                 #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
-                sub_mul_dword_same_len_in_place_impl(&mut w_p, &rhs, m0, m1);
+                crate::arch::generic::mul::sub_mul_dword(&mut w_p, &rhs, m0, m1);
 
                 #[cfg(all(target_arch = "x86_64", feature = "std"))]
                 {

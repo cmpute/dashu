@@ -100,8 +100,10 @@
   sweep 1.3-1.7x, the two-word add sweep 1.1-1.6x from 8 words, the two-word sub sweep
   1.1-1.3x from 16 words and the four-word sweep 1.2-1.3x from 10 words (see the new
   `crossover_adx_sweeps` tuning entry). Every caller of the sweeps benefits: Toom-Cook
-  interpolation, division, high and low products, and REDC. The x86-64 BMI2 and ADX
-  feature probes are shared in `arch::features` and cached in one atomic bit mask.
+  interpolation, division, high and low products, and REDC. The portable sweep bodies
+  live in `arch::generic::mul`, the generic counterpart of the ADX kernels; the
+  x86-64 BMI2 and ADX feature probes are shared in `arch::features` and cached in
+  one atomic bit mask.
 - The basecase square takes the same assembly on those CPUs: the off-diagonal half is
   accumulated by strips of four rows against the words above them, each strip running the
   four-word column kernel (its first three columns, which have one to three rows, through
