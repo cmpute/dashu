@@ -126,6 +126,7 @@ pub trait NthRoot {
     fn nth_root(&self, n: usize) -> Self::Output;
 }
 
+pub(crate) mod float_root;
 mod inv;
 pub(crate) mod log;
 mod root;

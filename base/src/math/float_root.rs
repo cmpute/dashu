@@ -64,7 +64,7 @@ const EXP2_FRAC_TAB: [u8; 256] = [
 ///
 /// Panics if `mantissa` is not normalized (`mantissa < 2^63`) or if `n == 0`.
 #[inline]
-pub(crate) fn nth_root_approx(mantissa: u64, exponent: i128, n: usize) -> (u64, i128) {
+pub fn nth_root_approx(mantissa: u64, exponent: i128, n: usize) -> (u64, i128) {
     assert!(mantissa >= 1 << 63, "mantissa must be normalized");
     assert!(n > 0, "root order must be nonzero");
 

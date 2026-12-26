@@ -18,6 +18,12 @@ pub mod utils {
     pub use super::math::log::{next_down, next_up};
 }
 
+/// Internal helpers shared by the workspace crates; not part of the public API.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::math::float_root::nth_root_approx;
+}
+
 pub use approx::*;
 pub use bit::*;
 pub use error::*;

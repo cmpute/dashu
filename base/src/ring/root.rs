@@ -1,5 +1,5 @@
 use super::{CubicRootRem, NthRootRem, SquareRootRem};
-use crate::DivRem;
+use crate::{math::float_root::nth_root_approx, DivRem};
 
 pub(crate) trait NormalizedRootRem: Sized {
     type OutputRoot;
@@ -462,21 +462,35 @@ macro_rules! impl_nth_root_rem_for_primitive {
                     Some(result)
                 }
 
-                // The root has at most `root_bits` bits; search the floor root in
-                // `[1, 2^root_bits)` with an exclusive upper bound.
+                // Seed the integer Newton iteration from the table-assisted binary-float
+                // estimate. The estimate is accurate to about 7 bits; the margin turns it
+                // into a strict upper bound for the decreasing Newton sequence.
                 let root_bits = (bits + n - 1) / n;
-                let mut lo: $t = 1;
-                let mut hi: $t = 1 << root_bits;
-                while lo + 1 < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    if pow_checked(mid, n).map_or(false, |p| p <= *self) {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
+                let mantissa = if bits <= 64 {
+                    (*self as u64) << (64 - bits)
+                } else {
+                    (*self >> (bits - 64)) as u64
+                };
+                let (root_mantissa, root_exp) = nth_root_approx(mantissa, bits as i128 - 64, n);
+                debug_assert!((-63..0).contains(&root_exp));
+                let approx = (root_mantissa >> ((-root_exp) as u32)) as $t;
+                debug_assert!(approx != 0);
+                let mut g = approx + (approx >> 5) + 2;
+                if pow_checked(g, n).map_or(false, |p| p <= *self) {
+                    // Fallback if the estimate bound is ever violated.
+                    g = 1 << root_bits;
                 }
-                let power = pow_checked(lo, n).unwrap_or(*self);
-                (lo, *self - power)
+                debug_assert!(pow_checked(g, n).map_or(true, |p| p > *self));
+                loop {
+                    let quotient = pow_checked(g, n - 1).map_or(0, |power| *self / power);
+                    let next = ((n as $t - 1) * g + quotient) / n as $t;
+                    if next >= g {
+                        break;
+                    }
+                    g = next;
+                }
+                let power = pow_checked(g, n).unwrap_or(*self);
+                (g, *self - power)
             }
         }
     };

@@ -15,12 +15,11 @@ use crate::{
         Repr,
         TypedReprRef::{self, RefLarge, RefSmall},
     },
-    root_approx::nth_root_approx,
     shift::{self, shr_in_place_with_carry},
     shift_ops, sqr,
 };
 use alloc::alloc::Layout;
-use dashu_base::{DivRem, SquareRootRem};
+use dashu_base::{__private::nth_root_approx, DivRem, SquareRootRem};
 
 // n is the size of the output, or half the size of the input
 pub fn memory_requirement_sqrt_rem(n: usize) -> Layout {

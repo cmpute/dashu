@@ -15,6 +15,9 @@
   This is the remainder oracle needed by Cornacchia's method for solving `x^2 + d*y^2 = m`.
 
 ### Change
+- Primitive `NthRootRem` implementations now seed their root with the internal
+  table-assisted binary-float estimator and converge with integer Newton steps,
+  instead of searching the whole root range by bisection.
 - Move the public-API tests for `Approximation`, `DivRem`/`DivRemEuclid`, `Gcd`/`ExtendedGcd`,
   `SquareRootRem`/`CubicRootRem`, `EstimatedLog2`, `Signed`/`AbsOrd` and `FloatEncoding` out of
   inline test modules into `tests/` integration tests. The inline random root loops become
