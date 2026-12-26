@@ -367,9 +367,10 @@ fn test_nth_root_rem() {
     let max_rem = (&r + ubig!(1)).pow(7) - r.pow(7) - ubig!(1);
     assert_eq!(x.nth_root_rem(7), (r.clone(), max_rem));
 
-    // Prime orders above the small-factor threshold use the direct kernel;
-    // composite orders (including 70 = 2 * 5 * 7) use the factor chain.
-    for &n in &[11usize, 13, 49, 70, 100, 128, 1009] {
+    // Orders that peel no small factor use the direct kernel; orders reduced by
+    // the small-factor chain (including 70 = 2 * 5 * 7 and odd multiples of 3)
+    // form the remainder with one power.
+    for &n in &[11usize, 13, 15, 21, 35, 45, 49, 70, 75, 100, 105, 128, 1009] {
         for x in [
             &(ubig!(1) << 300) - ubig!(1),
             &(ubig!(1) << 300) + ubig!(123),

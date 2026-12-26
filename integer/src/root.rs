@@ -187,9 +187,10 @@ fn sqrt_rem_42(b: &mut [Word], a: &mut [Word]) -> bool {
 
 /// Number of significant bits produced by the binary-float seed estimator.
 ///
-/// The base table estimator is good to about 8 bits of relative accuracy; the
-/// extra bit leaves an integer-significand seed in `[2^8, 2^9)` that the first
-/// lifting stage corrects to the exact floor root of a small input prefix.
+/// The base table estimator has a relative error below 0.8% (a little over 7
+/// bits); the extra bit leaves an integer-significand seed in `[2^8, 2^9)`
+/// that the first lifting stage corrects to the exact floor root of a small
+/// input prefix.
 const NTH_ROOT_SEED_BITS: usize = 9;
 
 /// Size of the stage schedule kept on the stack. The ascending lift count is
@@ -218,16 +219,13 @@ impl NthRootResult {
     }
 }
 
-// The integer nth root (n > 2) of a positive number with more than n bits, by
-// Newton's method with precision doubling.
+// The integer nth root (n > 2) of a positive number with more than n bits.
 //
-// The root of the leading part of the number (dropping a multiple of n low bits)
-// is computed recursively and, scaled back, gives a starting point just above
-// the root. From an overestimate the Newton iteration decreases monotonically
-// until it reaches the floor of the root, and it converges quadratically once
-// the relative error of the estimate is below about 1/n. The recursion therefore
-// always keeps more than log2(n) bits of the root, and a root this short is found
-// bit by bit instead.
+// The root is lifted from a table-assisted binary-float estimate of the leading
+// bits of the input. Each stage doubles the root precision: the current
+// approximation is corrected, then the residual of the next input prefix over
+// S^n is divided by n·S^(n-1) to obtain the next root bits. A root of at most
+// `max(bit_len(n) + 2, NTH_ROOT_SEED_BITS)` bits is found bit by bit instead.
 //
 // A number that fits in a double word is handled on machine words, without
 // allocating.
@@ -235,7 +233,7 @@ pub fn nth_root_newton(num: TypedReprRef<'_>, n: usize) -> Repr {
     nth_root_newton_with_rem(num, n, NthRootRemMode::RootOnly).root
 }
 
-/// Compute the floor nth root, optionally with exactness and the full remainder.
+/// Compute the floor nth root, optionally together with the full remainder.
 ///
 /// Requires `n > 2` and `num.bit_len() > n` (the small and trivial cases are
 /// handled by the caller in `root_ops.rs`).
@@ -348,10 +346,11 @@ fn nth_root_large(num: &[Word], bits: usize, n: usize, mode: NthRootRemMode) -> 
         return finish_small_large_root(num, n, root, mode);
     }
 
-    // Build the stage sizes from `root_bits` down to the seed size. Sizes grow in
-    // reverse order (from the last array entry towards the first); each next size is
-    // at most `2 * cur - ceil_log2(n) - 1`, which keeps the Newton lift's overshoot
-    // to at most one unit.
+    // Build the stage sizes from `root_bits` down to the table seed size
+    // (`NTH_ROOT_SEED_BITS`). Sizes grow in reverse order (from the last array
+    // entry towards the first); each next size is at most
+    // `2 * cur - ceil_log2(n) - 1`, which keeps the Newton lift's overshoot to at
+    // most one unit.
     let logk = bit_len(n - 1) as usize + 1;
     let mut sizes = [0usize; MAX_NTH_ROOT_STAGES];
     let mut count = 0;
@@ -456,7 +455,8 @@ fn nth_root_large(num: &[Word], bits: usize, n: usize, mode: NthRootRemMode) -> 
     NthRootResult { root: s, rem }
 }
 
-// Bit-by-bit search for a root of at most `log2(n) + 2` bits.
+// Bit-by-bit search for a root of at most
+// `max(bit_len(n) + 2, NTH_ROOT_SEED_BITS)` bits.
 fn nth_root_large_bit_by_bit(num: &[Word], bits: usize, n: usize, root_bits: usize) -> Repr {
     let mut root: DoubleWord = 1 << (root_bits - 1);
     // the number with its low bits removed, built when a comparison needs its words

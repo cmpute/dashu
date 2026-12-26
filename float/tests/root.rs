@@ -2,7 +2,10 @@ use dashu_base::Approximation::*;
 use dashu_base::Sign;
 use dashu_float::round::mode;
 use dashu_float::round::{ErrorBounds, Rounding::*};
-use dashu_float::{ops::CubicRoot, Context, DBig, FBig, Repr};
+use dashu_float::{
+    ops::{CubicRoot, NthRoot},
+    Context, DBig, FBig, Repr,
+};
 use dashu_int::IBig;
 
 mod helpers;
@@ -175,6 +178,15 @@ fn test_cbrt_decimal() {
             panic!("the result should be inexact!")
         }
     }
+}
+
+#[test]
+fn test_nth_root_trait() {
+    assert_eq!(NthRoot::nth_root(&dbig!(16), 4), dbig!(2));
+    assert_eq!(NthRoot::nth_root(&fbig!(-0x8), 3), fbig!(-0x2));
+    // The trait matches the inherent method on the same input.
+    let x = dbig!(2).with_precision(50).value();
+    assert_eq!(NthRoot::nth_root(&x, 7), x.nth_root(7));
 }
 
 #[test]

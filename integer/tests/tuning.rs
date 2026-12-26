@@ -21,7 +21,7 @@ use helpers::{operands, product, square, with_env, WORD_BITS};
 /// The FMA-NTT variables are only read with the `fma-ntt` feature on a target with a
 /// fused `mul_add`, and `DASHU_THRESHOLD_SS_NTT` only where the SS engine is the transform
 /// tier's; setting a variable is harmless (it goes unread) when its engine is not built.
-const VARS: [&str; 21] = [
+const VARS: [&str; 24] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
@@ -43,6 +43,9 @@ const VARS: [&str; 21] = [
     "DASHU_THRESHOLD_MUL_LOW_SIMPLE",
     "DASHU_THRESHOLD_REDC_MUL_LOW",
     "DASHU_THRESHOLD_BARRETT_PREPARE",
+    "DASHU_THRESHOLD_NTH_ROOT_DECOMPOSE_5_7",
+    "DASHU_THRESHOLD_NTH_ROOT_PROFILE_NUM",
+    "DASHU_THRESHOLD_NTH_ROOT_PROFILE_DEN",
 ];
 
 fn check_products(shapes: &[(usize, usize)]) {
@@ -329,6 +332,25 @@ fn test_threshold_overrides_never_fail() {
                 assert_eq!(r, UBig::ZERO);
             });
         }
+    }
+
+    // the nth-root decomposition thresholds: forcing the 5/7 stages on or off at
+    // a small size must preserve the floor root and remainder for composite orders
+    for value in ["0", "18446744073709551615"] {
+        with_env(
+            &[
+                ("DASHU_THRESHOLD_NTH_ROOT_DECOMPOSE_5_7", value),
+                ("DASHU_THRESHOLD_NTH_ROOT_PROFILE_NUM", "9"),
+                ("DASHU_THRESHOLD_NTH_ROOT_PROFILE_DEN", "20"),
+            ],
+            || {
+                let x = (UBig::ONE << 300) - UBig::ONE;
+                for n in [35usize, 70, 105] {
+                    helpers::check_nth_root(&x, n);
+                    helpers::check_nth_root_rem(&x, n);
+                }
+            },
+        );
     }
 
     // every threshold at once, over shapes around the minimum lengths of the kernels

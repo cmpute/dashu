@@ -8,7 +8,7 @@
 //! Run with: `cargo test --manifest-path fuzz/Cargo.toml --test integer -- --ignored --nocapture`
 
 use dashu::base::ring::{DivRem, Gcd};
-use dashu::base::SquareRoot;
+use dashu::base::{NthRoot, SquareRoot};
 use dashu::integer::{IBig, UBig};
 use proptest::prelude::*;
 use rug::ops::Pow;
@@ -95,7 +95,7 @@ proptest! {
     #[test]
     #[ignore]
     fn ubig_nth_root(a in fuzz::ubig_strategy(6), n in 2u32..=6) {
-        let d = a.nth_root(n as usize);
+        let d = NthRoot::nth_root(&a, n as usize);
         let r = u_to_rug(&a).root(n);
         prop_assert_eq!(d, rug_to_u(&r));
     }

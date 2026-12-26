@@ -50,7 +50,8 @@ const EXP2_FRAC_TAB: [u8; 256] = [
 /// `mantissa` must lie in `[2^63, 2^64)`, so the value is `mantissa * 2^exponent`.
 /// The returned `(root_mantissa, root_exponent)` follows the same convention:
 /// `root_mantissa` is normalized in `[2^63, 2^64)` and the result approximates
-/// `(mantissa * 2^exponent)^(1 / n)` with about 8 bits of relative accuracy.
+/// `(mantissa * 2^exponent)^(1 / n)` with about 7 bits of relative accuracy
+/// (relative error below 0.8%).
 ///
 /// The computation uses two 256-byte tables and integer arithmetic only; it is
 /// `no_std` compatible and independent of `n` (any positive order is accepted).
@@ -60,8 +61,7 @@ const EXP2_FRAC_TAB: [u8; 256] = [
 ///
 /// # Panics
 ///
-/// Debug builds panic if `mantissa` is not normalized (`mantissa < 2^63`) or if
-/// `n == 0`.
+/// Panics if `mantissa` is not normalized (`mantissa < 2^63`) or if `n == 0`.
 ///
 /// # Examples
 ///
@@ -75,8 +75,8 @@ const EXP2_FRAC_TAB: [u8; 256] = [
 /// ```
 #[inline]
 pub fn nth_root_approx(mantissa: u64, exponent: i128, n: usize) -> (u64, i128) {
-    debug_assert!(mantissa >= 1 << 63, "mantissa must be normalized");
-    debug_assert!(n > 0, "root order must be nonzero");
+    assert!(mantissa >= 1 << 63, "mantissa must be normalized");
+    assert!(n > 0, "root order must be nonzero");
 
     let idx = ((mantissa >> 55) & 0xff) as usize;
     // Q8 fixed point of log2(mantissa / 2^63) in [0, 1).

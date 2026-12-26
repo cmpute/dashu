@@ -90,6 +90,18 @@ fn test_nth_root_approx_exact_powers() {
 }
 
 #[test]
+#[should_panic]
+fn test_nth_root_approx_unnormalized_panics() {
+    let _ = dashu_base::nth_root_approx(1u64 << 62, 0, 2);
+}
+
+#[test]
+#[should_panic]
+fn test_nth_root_approx_zeroth_order_panics() {
+    let _ = dashu_base::nth_root_approx(1u64 << 63, 0, 0);
+}
+
+#[test]
 fn test_nth_root() {
     use dashu_base::{CubicRoot, NthRoot, NthRootRem, SquareRoot};
 

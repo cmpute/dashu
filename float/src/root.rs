@@ -1,5 +1,5 @@
 use dashu_base::{
-    ring::DivRem, Approximation, CubicRoot, EstimatedLog2, NthRootRem, Sign, SquareRoot,
+    ring::DivRem, Approximation, CubicRoot, EstimatedLog2, NthRoot, NthRootRem, Sign, SquareRoot,
     SquareRootRem, UnsignedAbs,
 };
 use dashu_int::{IBig, UBig};
@@ -30,14 +30,23 @@ impl<R: Round, const B: Word> CubicRoot for FBig<R, B> {
     }
 }
 
+impl<R: Round, const B: Word> NthRoot for FBig<R, B> {
+    type Output = Self;
+    #[inline]
+    fn nth_root(&self, n: usize) -> Self::Output {
+        self.context
+            .unwrap_fp(self.context.nth_root(n, self.repr()))
+    }
+}
+
 impl<R: Round, const B: Word> FBig<R, B> {
     /// Calculate the nth root of the floating point number.
     ///
     /// When `n` is large the computation can be expensive — the significand is
-    /// aligned to up to `n · precision` digits before the integer root is taken, and
-    /// the integer Newton iteration works with numbers of that size. For large
-    /// `n` consider [`powf`][`FBig::powf`] with a rational exponent `1 / n`
-    /// as a faster approximate alternative.
+    /// aligned to up to `n · (precision + 1)` digits and the integer nth root is
+    /// computed on an integer of that size. For large `n` consider
+    /// [`powf`][`FBig::powf`] with a rational exponent `1 / n` as a faster
+    /// approximate alternative.
     ///
     /// # Examples
     ///
@@ -123,7 +132,6 @@ impl<R: Round> Context<R> {
             return self.finish_rounded(self.repr_round_ref(x));
         }
         if x.significand.is_zero() {
-            // UBig::ZERO.nth_root(n) erroneously returns ONE, so short-circuit here.
             // An even root of -0 already errored above, so reaching here the sign is
             // preserved: odd root of ±0 is ±0.
             return Ok(Approximation::Exact(FBig::new(x.clone(), *self)));
@@ -133,15 +141,15 @@ impl<R: Round> Context<R> {
         // the original sign is re-applied to the result at the end.
         let xmag: IBig = x.significand.clone() * sign;
 
-        // Adjust the significand so that the exponent is divisible by n and the root of the
-        // aligned significand carries exactly `precision` digits. The alignment allows two
-        // shifts that differ by n digits: `+r` (padding the significand up) or `r − n`
-        // (truncating it, with the dropped part kept as the sticky `low`). When r > 0 the
-        // padding choice yields n·precision + r aligned digits whose root carries
-        // `precision + 1` digits, which would then have to be rounded to the precision in a
-        // second step — and the two roundings disagree exactly at midpoints of the coarse
-        // grid (round-to-integer-then-re-round is a double rounding). The truncating choice
-        // keeps the root at exactly `precision` digits, so a single rounding decides.
+        // Adjust the significand so that the exponent is divisible by n and the root has
+        // `work_precision` digits. The alignment allows two shifts that differ by n digits:
+        // `+r` (padding the significand up) or `r − n` (truncating it, with the dropped
+        // part kept as the sticky `low`). For an odd base `work_precision` is `precision`
+        // and the padding choice (when r > 0) would produce a `precision + 1`-digit root
+        // that has to be rounded in a second step — double rounding disagrees at coarse
+        // midpoints. The truncating choice keeps the root at `precision` digits, so a
+        // single rounding decides. An even base asks for `precision + 1` digits and drops
+        // one digit in the single rounding step below instead.
         let digits = x.digits() as isize;
         let r = (x.exponent + digits).rem_euclid(n as isize);
 

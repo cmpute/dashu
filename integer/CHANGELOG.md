@@ -8,9 +8,10 @@
   are deprecated in favour of `NthRoot::nth_root`.
 - `NthRootRem for UBig`: `nth_root_rem(&self, n) -> (UBig, UBig)` returns the floor
   nth root together with the remainder, satisfying `root^n + rem = self` with
-  `0 <= rem < (root + 1)^n - root^n`. Orders without a small prime factor take the
-  remainder from the root kernel's final stage directly; composite orders keep the
-  small-factor chain and compute the remainder with one power.
+  `0 <= rem < (root + 1)^n - root^n`. It uses the same automatic decomposition as
+  `nth_root`: when no small factor is peeled off the remainder comes directly from
+  the root kernel's final stage, while orders reduced by the small-factor chain
+  compute the remainder with one power.
 - Implement `PartialEuclid::partial_euclid` for `UBig` and `IBig` (owned and borrowed
   operands, plus the mixed unsigned/signed combinations): the Euclidean algorithm with an
   early stop, returning the adjacent remainder pair `(prev, curr)` at the first position of
@@ -37,15 +38,18 @@
 ### Change
 - Added the `crossover_nth_root_decomp` tuning entry (behind the existing `tuning`
   feature) comparing direct, 2/3-only, full 2/3/5/7 and automatic nth-root
-  decomposition plans across bit sizes and composite orders to calibrate the
-  small-factor crossover.
+  decomposition plans across bit sizes and composite orders (including odd multiples
+  of 3) to calibrate the small-factor crossover.
 - Small-factor decomposition is now size- and order-aware: below `2^21` reduced input
-  bits (after the 2/3 stages, calibrated by `crossover_nth_root_decomp`) only powers
-  of 2 and 3 are peeled off; at larger sizes 5/7 are split only for orders whose
-  remaining direct binary powering profile has a large multiply-by-S step (repeated
-  5/7 factors, or even orders with more than one factor 2, stay direct).
-  `nth_root_rem` takes the remainder directly from the kernel for odd orders that do
-  not benefit from the chain, avoiding the extra `root^n` power there.
+  bits (`THRESHOLD_NTH_ROOT_DECOMPOSE_5_7_DEFAULT`, calibrated by
+  `crossover_nth_root_decomp`; tunable via
+  `DASHU_THRESHOLD_NTH_ROOT_DECOMPOSE_5_7` under `tuning`) only powers of 2 and 3
+  are peeled off; at larger sizes 5/7 are split only for orders whose remaining
+  direct binary powering profile has a large multiply-by-S step (repeated 5/7
+  factors, or even orders with more than one factor 2, stay direct).
+  `nth_root_rem` uses the same automatic decomposition as `nth_root` and takes the
+  remainder directly from the kernel when no factor is peeled off, avoiding the extra
+  `root^n` power there; chained plans form the remainder with one power.
 - `nth_root` on large integers now lifts the root precision in a single doubling loop
   seeded by a table-assisted binary-float estimate (`dashu_base::nth_root_approx`),
   instead of recursing over Newton iterations that rebuild the `(n-1)`th power and do a
