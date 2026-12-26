@@ -745,8 +745,9 @@ pub(crate) fn finish_reduced_root(repr: Repr, remaining: usize) -> Repr {
 }
 
 /// Strip powers of 2 and 3 from `n`, and (according to `mode`) powers of 5
-/// and 7, applying the corresponding root operation at each step. Returns
-/// `(intermediate_root, remaining_n)`.
+/// and 7, applying the corresponding root operation at each step. This reduces
+/// the order incrementally so the direct kernel's `S^(n-1)` power stays small.
+/// Returns `(intermediate_root, remaining_n)`.
 pub(crate) fn reduce_by_small_factors(
     num: TypedReprRef<'_>,
     mut n: usize,

@@ -3,8 +3,8 @@
 //! The tables index the high 8 fractional bits of a normalized 64-bit binary
 //! significand (and the high 8 fractional bits of a base-2 logarithm); they do
 //! not depend on the root order or on the integer width, so they cover every
-//! order without growing. This is an internal implementation detail of the
-//! nth-root lifting kernel.
+//! order without growing. The estimator seeds the primitive nth-root
+//! implementation and the large-integer lifting kernel.
 
 /// Rounded `log2(1 + i / 256) * 256`, clamped to `u8`.
 const LOG2_FRAC_TAB: [u8; 256] = [
