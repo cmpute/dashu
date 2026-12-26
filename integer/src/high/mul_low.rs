@@ -5,8 +5,9 @@
 //! schoolbook multiplication; above it the sweeping quadratic falls behind the
 //! subquadratic full multiplication dispatch, and the kernel computes the
 //! full product of the window-trimmed operands and keeps the low words
-//! instead. (The transform band could reach half price through truncated
-//! transforms; that remains future work — see issue #157.)
+//! instead. (Half price in the transform band would take truncated transforms;
+//! the windowed kernels of issue #157 stopped short of that, and nothing
+//! tracks the idea since.)
 
 use crate::Sign::Positive;
 use crate::{
