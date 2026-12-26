@@ -13,7 +13,7 @@ pub mod math;
 pub mod ring;
 pub mod sign;
 
-/// Some useful utility functions.
+/// Some useful utility functions that are also used internally in this crate.
 pub mod utils {
     pub use super::math::float_root::nth_root_approx;
     pub use super::math::log::{next_down, next_up};
