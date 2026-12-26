@@ -9,7 +9,8 @@
 //!
 //! The four-word sweep folds its four product rows per column instead of running four
 //! row sweeps: the accumulator word is loaded and stored once per column and the four
-//! multiplies overlap the column's carry chains.
+//! multiplies overlap the column's carry chains. It keeps its loop bounds in XMM
+//! registers, so it is compiled only when the target has SSE2.
 //!
 //! The kernels are reached through the safe `try_*` entries in the parent module (see
 //! [`crate::arch::features::has_bmi2_adx`]), so a baseline build stays portable. A build that enables
@@ -344,10 +345,12 @@ pub(super) unsafe fn sub_mul_dword(
 /// words, which the caller adds to `words[n..]`.
 ///
 /// The main loop takes five columns per pass: the carry words rotate through five
-/// registers and are back in place after a pass.
+/// registers and are back in place after a pass. It keeps the loop bounds in XMM
+/// registers, so it is compiled only when the target has SSE2.
 ///
 /// # Safety
 /// The CPU must support BMI2 and ADX (see [`crate::arch::features::has_bmi2_adx`]), and `words` must not be empty.
+#[cfg(target_feature = "sse2")]
 #[target_feature(enable = "bmi2,adx")]
 #[inline]
 pub(super) unsafe fn add_mul_qword(words: &mut [Word], rhs: &[Word], q: [Word; 4]) -> [Word; 4] {
@@ -387,11 +390,7 @@ pub(super) unsafe fn add_mul_qword(words: &mut [Word], rhs: &[Word], q: [Word; 4
             "jz 3f\n",
             ".p2align 5\n",
             "2:\n",
-            qword_column!("0", "r12", "r13", "r14", "r15", "r11"),
-            qword_column!("8", "r11", "r12", "r13", "r14", "r15"),
-            qword_column!("16", "r15", "r11", "r12", "r13", "r14"),
-            qword_column!("24", "r14", "r15", "r11", "r12", "r13"),
-            qword_column!("32", "r13", "r14", "r15", "r11", "r12"),
+            qword_columns_5!(),
             "lea rsi, [rsi + 40]\n",
             "lea rdi, [rdi + 40]\n",
             "movq rax, xmm0\n",
@@ -566,10 +565,22 @@ mod tests {
                     [expected[n], expected[n + 1]],
                     "add dword carries: n={n} kind={kind}"
                 );
+            }
+        }
+    }
 
+    #[cfg(target_feature = "sse2")]
+    #[test]
+    fn add_mul_qword_matches_reference() {
+        if !has_bmi2_adx() {
+            return;
+        }
+        for &n in LENGTHS {
+            for kind in 0..5 {
+                let (words, rhs, m) = inputs(n, kind);
                 let expected = add_mul_ref(&words, &rhs, &m);
                 let mut w = words.clone();
-                // SAFETY: as above.
+                // SAFETY: the CPU supports BMI2 and ADX (checked above); `w` is not empty.
                 let c = unsafe { add_mul_qword(&mut w, &rhs, m) };
                 assert_eq!(w[..], expected[..n], "add qword: n={n} kind={kind}");
                 assert_eq!(

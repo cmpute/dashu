@@ -33,13 +33,19 @@ use super::repr::{
 /// so the portable boundary sits at 704 words.
 const THRESHOLD_REDC_MUL_LOW_DEFAULT: usize = 704;
 
-/// The mul_low-REDC threshold where the x86-64 assembly sweeps run. On Zen 3 the two
+/// The mul_low-REDC threshold where the x86-64 assembly sweeps run (the fused route
+/// uses the four-word sweep, so this needs the XMM kernels: SSE2 as well as BMI2
+/// and ADX). On Zen 3 the two
 /// routes come out even at 544 words of modulus and the mul_low-based reduction is
 /// 1.05x / 1.07x / 1.14x / 1.19x faster at 576 / 640 / 704 / 768 words, measured end
 /// to end on modular exponentiation with two builds that differ only in this constant,
 /// the same with and without the `fma-ntt` feature (see the `tuning_bench` entry
 /// `crossover_redc_mul_low` for the reduction alone).
-#[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+#[cfg(all(
+    target_arch = "x86_64",
+    target_pointer_width = "64",
+    not(any(force_bits = "16", force_bits = "32"))
+))]
 const THRESHOLD_REDC_MUL_LOW_ADX: usize = 544;
 
 /// Smallest usable value of the mul_low-REDC threshold (used to clamp tuning).
@@ -55,17 +61,29 @@ const_assert!(THRESHOLD_REDC_MUL_LOW_DEFAULT >= MIN_THRESHOLD_REDC_MUL_LOW);
 /// exponentiation at 48 / 64 / 96 words, and the two are even at 32 words and below.
 /// On the portable kernels the fused pass wins at every size up to the mul_low
 /// threshold, so it stays the default there.
-#[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+#[cfg(all(
+    target_arch = "x86_64",
+    target_pointer_width = "64",
+    not(any(force_bits = "16", force_bits = "32"))
+))]
 const THRESHOLD_REDC_SINGLE_MIN_LEN: usize = 48;
 
 /// Whether the single-word reduction is the faster one below the mul_low threshold.
 #[inline]
 fn redc_single_is_faster(s: usize) -> bool {
-    #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    ))]
     {
         s >= THRESHOLD_REDC_SINGLE_MIN_LEN && crate::arch::features::has_bmi2_adx()
     }
-    #[cfg(not(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32")))))]
+    #[cfg(not(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    )))]
     {
         let _ = s;
         false
@@ -88,8 +106,12 @@ pub(super) mod threshold {
                 }
             }
         }
-        #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
-        if crate::arch::features::has_bmi2_adx() {
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_pointer_width = "64",
+            not(any(force_bits = "16", force_bits = "32"))
+        ))]
+        if crate::arch::adx::has_xmm_kernels() {
             return super::THRESHOLD_REDC_MUL_LOW_ADX;
         }
         super::THRESHOLD_REDC_MUL_LOW_DEFAULT

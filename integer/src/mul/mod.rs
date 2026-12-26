@@ -1753,7 +1753,11 @@ pub(crate) mod tuning {
     /// Time the portable sweeps against the x86-64 assembly sweeps (BMI2 + ADX) at
     /// various word counts, to set the `THRESHOLD_ADX_*` lengths in `simple`. Run with:
     ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_adx_sweeps
-    #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    ))]
     fn crossover_adx_sweeps() {
         use std::hint::black_box;
         use std::time::Instant;
@@ -1762,6 +1766,7 @@ pub(crate) mod tuning {
             println!("BMI2 and ADX are not available on this CPU");
             return;
         }
+        let qword_available = crate::arch::adx::has_xmm_kernels();
 
         let sizes: &[usize] = &[
             2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 48, 64, 96, 128, 256,
@@ -1787,12 +1792,14 @@ pub(crate) mod tuning {
             ]
             .map(|v| v as Word);
 
-            // Times one sweep with the assembly path forced off and on.
-            let time = |sweep: &dyn Fn(&mut [Word]) -> Word| -> (f64, f64) {
+            // Times one sweep on each backend directly, so both sides are measured
+            // at every length, including below the production thresholds. The
+            // assembly `try_` entries report that the kernel ran.
+            let time = |portable: &dyn Fn(&mut [Word]) -> Word,
+                        assembly: &dyn Fn(&mut [Word]) -> Word|
+             -> (f64, f64) {
                 let iters = (20_000 / n).max(200);
-                let run = |assembly: bool| {
-                    // SAFETY: the CPU has the features (checked above).
-                    unsafe { crate::arch::features::force_bmi2_adx(assembly) };
+                let run = |sweep: &dyn Fn(&mut [Word]) -> Word| {
                     let mut acc = 0 as Word;
                     let mut best = f64::MAX;
                     for _ in 0..9 {
@@ -1807,34 +1814,73 @@ pub(crate) mod tuning {
                     }
                     best * 1e9
                 };
-                (run(false), run(true))
+                (run(portable), run(assembly))
             };
-            let cell = |portable: f64, assembly: f64| {
+            let cell = |(portable, assembly): (f64, f64)| {
                 format!("{portable:>10.1} / {assembly:>7.1} ({:>4.2}x)", portable / assembly)
             };
 
-            let add_word = time(&|w| simple::add_mul_word_same_len_in_place(w, m[0], &rhs));
-            let sub_word = time(&|w| simple::sub_mul_word_same_len_in_place(w, m[0], &rhs));
-            let add_dword = time(&|w| {
-                let (lo, hi) = simple::add_mul_dword_same_len_in_place(w, &rhs, m[0], m[1]);
-                lo ^ hi
+            let add_word =
+                time(&|w| crate::arch::generic::mul::add_mul_word(w, m[0], &rhs), &|w| {
+                    crate::arch::adx::try_add_mul_word(w, m[0], &rhs)
+                        .expect("BMI2/ADX assembly sweep unavailable")
+                });
+            let sub_word =
+                time(&|w| crate::arch::generic::mul::sub_mul_word(w, m[0], &rhs), &|w| {
+                    crate::arch::adx::try_sub_mul_word(w, m[0], &rhs)
+                        .expect("BMI2/ADX assembly sweep unavailable")
+                });
+            let add_dword = time(
+                &|w| {
+                    let (lo, hi) = crate::arch::generic::mul::add_mul_dword(w, &rhs, m[0], m[1]);
+                    lo ^ hi
+                },
+                &|w| {
+                    let (lo, hi) = crate::arch::adx::try_add_mul_dword(w, &rhs, m[0], m[1])
+                        .expect("BMI2/ADX assembly sweep unavailable");
+                    lo ^ hi
+                },
+            );
+            let sub_dword = time(
+                &|w| {
+                    let (lo, hi) = crate::arch::generic::mul::sub_mul_dword(w, &rhs, m[0], m[1]);
+                    lo ^ hi
+                },
+                &|w| {
+                    let (lo, hi) = crate::arch::adx::try_sub_mul_dword(w, &rhs, m[0], m[1])
+                        .expect("BMI2/ADX assembly sweep unavailable");
+                    lo ^ hi
+                },
+            );
+            let add_qword = qword_available.then(|| {
+                time(
+                    &|w| {
+                        let c = crate::arch::generic::mul::add_mul_qword(
+                            w,
+                            &rhs,
+                            [m[0], m[1], m[2], m[3]],
+                        );
+                        c[0] ^ c[1] ^ c[2] ^ c[3]
+                    },
+                    &|w| {
+                        let c = crate::arch::adx::try_add_mul_qword(w, &rhs, m)
+                            .expect("BMI2/ADX/SSE2 assembly sweep unavailable");
+                        c[0] ^ c[1] ^ c[2] ^ c[3]
+                    },
+                )
             });
-            let sub_dword = time(&|w| {
-                let (lo, hi) = simple::sub_mul_dword_same_len_in_place(w, &rhs, m[0], m[1]);
-                lo ^ hi
-            });
-            let add_qword = time(&|w| {
-                let c = simple::add_mul_qword_same_len_in_place(w, &rhs, m[0], m[1], m[2], m[3]);
-                c[0] ^ c[3]
-            });
+            let add_qword_cell = match add_qword {
+                Some(times) => cell(times),
+                None => format!("{:>24}", "unavailable (SSE2 disabled)"),
+            };
 
             println!(
                 "{n:>6} {} {} {} {} {}",
-                cell(add_word.0, add_word.1),
-                cell(sub_word.0, sub_word.1),
-                cell(add_dword.0, add_dword.1),
-                cell(sub_dword.0, sub_dword.1),
-                cell(add_qword.0, add_qword.1)
+                cell(add_word),
+                cell(sub_word),
+                cell(add_dword),
+                cell(sub_dword),
+                add_qword_cell,
             );
         }
     }
@@ -1842,7 +1888,11 @@ pub(crate) mod tuning {
     pub(crate) fn run(name: &str) -> Result<(), String> {
         match name {
             "crossover_karatsuba" => crossover_karatsuba(),
-            #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+            #[cfg(all(
+                target_arch = "x86_64",
+                target_pointer_width = "64",
+                not(any(force_bits = "16", force_bits = "32"))
+            ))]
             "crossover_adx_sweeps" => crossover_adx_sweeps(),
             "crossover_toom4" => crossover_toom4(),
             #[cfg(all(

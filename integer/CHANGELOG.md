@@ -108,16 +108,21 @@
   accumulated by strips of four rows against the words above them, each strip running the
   four-word column kernel (its first three columns, which have one to three rows, through
   three short one-word sweeps), and a final pass doubles the half and adds the diagonal
-  squares. The basecase runs 1.2-1.9x faster than the portable one from 5 words on (1.36x
-  at 5 words, 1.46x at 16, 1.70x at 32, 1.90x at 96; `crossover_adx_sqr`), public
+  squares. The basecase runs 1.2-1.7x faster than the portable one from 5 words on (1.20x
+  at 5 words, 1.42x at 16, 1.62x at 32, 1.71x at 96; `crossover_adx_sqr`), public
   `UBig::sqr` 1.2-1.5x at 8-256 words, and with the faster basecase the basecase threshold
   of the squaring recursion rises from 30 to 48 words there. Modular exponentiation
   (issue #201) on the calibration machine, before → after: 1024 bits 0.32 → 0.29 ms,
   2048 bits 2.12 → 1.82 ms, 4096 bits 14.2 → 12.4 ms, 8192 bits 94.7 → 85.2 ms,
   16384 bits 657 → 600 ms, now 1.2-1.55x GMP 6.3.0's. ([#201])
-- The x86-64 assembly kernels live under `arch::adx` (`arch/x86_64/adx/`); the
-  squaring kernel uses XMM registers for two loop bounds, so it is compiled only on
-  targets with SSE2 and other targets keep the portable square.
+- The x86-64 assembly kernels live under `arch::adx` (`arch/x86_64/adx/`), gated on
+  64-bit words and pointers (the x32 ABI keeps the portable kernels). The four-word
+  sweep and the basecase square use XMM registers for loop bounds, so they are compiled
+  and dispatched only on targets with SSE2 (one shared `has_xmm_kernels` check also
+  gates the thresholds tuned for them), while the single- and two-word sweeps use only
+  general registers. The two ADX crossover tuning entries call the portable and
+  assembly backends directly, so both columns are timed at every length and the table
+  covers both sides of each threshold.
 - With the assembly in place one quotient word per pass is the faster quadratic REDC
   from 48 words of modulus on (the sweep costs the same per multiply either way, so the
   four-word pass keeps only its extra quotient product and carry handling): the

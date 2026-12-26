@@ -2,7 +2,8 @@
 //!
 //! The kernels accelerate the multiply-accumulate sweeps of `mul::simple` and the
 //! basecase squaring of `sqr::simple`. Each `try_*` entry checks that the CPU
-//! supports BMI2 and ADX through [`crate::arch::features`] and then calls a
+//! supports BMI2 and ADX through [`crate::arch::features`] (and, for the kernels
+//! that use XMM registers, that the target compiles with SSE2) and then calls a
 //! private `#[target_feature]` kernel. The length thresholds that decide when to
 //! try the assembly live in the calling operation modules, not here.
 
@@ -10,8 +11,9 @@ use static_assertions::const_assert_eq;
 
 use crate::arch::word::Word;
 
-// The assembly moves 64-bit words.
+// The assembly moves 64-bit words and passes 64-bit pointers and lengths.
 const_assert_eq!(core::mem::size_of::<Word>(), core::mem::size_of::<u64>());
+const_assert_eq!(core::mem::size_of::<usize>(), core::mem::size_of::<u64>());
 
 /// One column of the four-word sweep.
 ///
@@ -22,6 +24,7 @@ const_assert_eq!(core::mem::size_of::<Word>(), core::mem::size_of::<u64>());
 ///
 /// `rdx` holds the operand word (dead after the fourth product), `rax` the product's
 /// low half or the updated accumulator word, and `r8, r9, r10, rcx` the four multipliers.
+#[cfg(target_feature = "sse2")]
 macro_rules! qword_column {
     ($offset:expr, $a:literal, $b:literal, $c:literal, $d:literal, $p:literal) => {
         concat!(
@@ -82,9 +85,33 @@ macro_rules! qword_column {
     };
 }
 
+/// Five consecutive columns of the four-word sweep. The carry words rotate
+/// through the five registers and come back in place after the fifth column, so
+/// the sequence can repeat every pass of the main loop.
+#[cfg(target_feature = "sse2")]
+macro_rules! qword_columns_5 {
+    () => {
+        concat!(
+            qword_column!("0", "r12", "r13", "r14", "r15", "r11"),
+            qword_column!("8", "r11", "r12", "r13", "r14", "r15"),
+            qword_column!("16", "r15", "r11", "r12", "r13", "r14"),
+            qword_column!("24", "r14", "r15", "r11", "r12", "r13"),
+            qword_column!("32", "r13", "r14", "r15", "r11", "r12"),
+        )
+    };
+}
+
 mod mul;
 #[cfg(target_feature = "sse2")]
 mod sqr;
+
+/// Whether the assembly kernels that keep loop bounds in XMM registers — the
+/// four-word sweep and the basecase square — can run: the CPU has BMI2 and ADX
+/// and the target is compiled with SSE2.
+#[inline]
+pub(crate) fn has_xmm_kernels() -> bool {
+    cfg!(target_feature = "sse2") && crate::arch::features::has_bmi2_adx()
+}
 
 /// Adds `mult * rhs` to `words` with the assembly sweep when BMI2 and ADX are
 /// available; returns the carry into position `words.len()`.
@@ -161,23 +188,32 @@ pub(crate) fn try_sub_mul_dword(
 }
 
 /// Adds `rhs * (q0 + q1 * B + q2 * B^2 + q3 * B^3)` to `words` with the assembly
-/// sweep when BMI2 and ADX are available; returns the four carry words.
+/// sweep when BMI2 and ADX are available and the target has SSE2; returns the
+/// four carry words.
 ///
-/// Returns `None` if the CPU lacks the features.
+/// Returns `None` if the CPU lacks the features or SSE2 is disabled.
 #[inline]
 pub(crate) fn try_add_mul_qword(
     words: &mut [Word],
     rhs: &[Word],
     q: [Word; 4],
 ) -> Option<[Word; 4]> {
-    if !crate::arch::features::has_bmi2_adx() {
-        return None;
+    #[cfg(target_feature = "sse2")]
+    {
+        if !has_xmm_kernels() {
+            return None;
+        }
+        assert_eq!(words.len(), rhs.len());
+        assert!(!words.is_empty());
+        // SAFETY: the CPU supports BMI2 and ADX and the target has SSE2 (just
+        // checked); the lengths match and `words` is non-empty.
+        Some(unsafe { mul::add_mul_qword(words, rhs, q) })
     }
-    assert_eq!(words.len(), rhs.len());
-    assert!(!words.is_empty());
-    // SAFETY: the CPU supports BMI2 and ADX (just checked); the lengths match and
-    // `words` is non-empty.
-    Some(unsafe { mul::add_mul_qword(words, rhs, q) })
+    #[cfg(not(target_feature = "sse2"))]
+    {
+        let _ = (words, rhs, q);
+        None
+    }
 }
 
 /// Squares `a` into the pre-zeroed `b` (twice `a`'s length, at least two words)
@@ -189,14 +225,14 @@ pub(crate) fn try_add_mul_qword(
 pub(crate) fn try_square(b: &mut [Word], a: &[Word]) -> bool {
     #[cfg(target_feature = "sse2")]
     {
-        if !crate::arch::features::has_bmi2_adx() {
+        if !has_xmm_kernels() {
             return false;
         }
         assert_eq!(b.len(), 2 * a.len());
         assert!(a.len() >= 2);
-        // SAFETY: the CPU supports BMI2 and ADX (just checked); `b` is twice `a`'s
-        // length, at least four words, and zero on entry (the contract of
-        // `simple::square`).
+        // SAFETY: the CPU supports BMI2 and ADX and the target has SSE2 (just
+        // checked); `b` is twice `a`'s length, at least four words, and zero on
+        // entry (the contract of `simple::square`).
         unsafe { sqr::square(b, a) };
         true
     }

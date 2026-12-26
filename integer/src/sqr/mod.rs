@@ -53,13 +53,18 @@ mod toom_4;
 const THRESHOLD_SIMPLE_SQR_DEFAULT: usize = 30;
 
 /// The same threshold where the x86-64 assembly kernels run (see
-/// [`crate::arch::adx`]): their basecase is fast enough to beat one more
-/// Karatsuba level. Public `UBig::sqr` on an AMD Ryzen 5 7535U (Zen 3,
-/// native codegen), threshold 40 / 48 / 64 in words, microseconds: at 48
+/// [`crate::arch::adx`], which needs SSE2 for the basecase square): their
+/// basecase is fast enough to beat one more Karatsuba level. Public
+/// `UBig::sqr` on an AMD Ryzen 5 7535U (Zen 3, native codegen), threshold
+/// 40 / 48 / 64 in words, microseconds: at 48
 /// words 0.56 / 0.51 / 0.52, at 96 words 1.81 / 1.69 / 1.71, at 128 words
 /// 3.20 / 3.06 / 3.11; at 64 words the larger value loses (0.86 / 0.86 /
 /// 0.90) and below 48 words all three are level.
-#[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+#[cfg(all(
+    target_arch = "x86_64",
+    target_pointer_width = "64",
+    not(any(force_bits = "16", force_bits = "32"))
+))]
 const THRESHOLD_SIMPLE_SQR_ADX: usize = 48;
 const_assert!(THRESHOLD_SIMPLE_SQR_DEFAULT >= MIN_THRESHOLD_SIMPLE_SQR);
 
@@ -156,8 +161,12 @@ pub(crate) mod threshold {
                 }
             }
         }
-        #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
-        if crate::arch::features::has_bmi2_adx() {
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_pointer_width = "64",
+            not(any(force_bits = "16", force_bits = "32"))
+        ))]
+        if crate::arch::adx::has_xmm_kernels() {
             return super::THRESHOLD_SIMPLE_SQR_ADX;
         }
         super::THRESHOLD_SIMPLE_SQR_DEFAULT
@@ -827,13 +836,17 @@ pub(crate) mod tuning {
     ///
     /// A core that was idle runs below its sustained clock for its first second, so
     /// the core is kept busy first and the best of nine batches is reported.
-    #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    ))]
     fn crossover_adx_sqr() {
         use std::hint::black_box;
         use std::time::Instant;
 
-        if !crate::arch::features::has_bmi2_adx() {
-            println!("BMI2 and ADX are not available on this CPU");
+        if !crate::arch::adx::has_xmm_kernels() {
+            println!("BMI2, ADX and SSE2 are not available for the assembly square");
             return;
         }
 
@@ -850,10 +863,10 @@ pub(crate) mod tuning {
             black_box(acc);
         }
 
-        // The assembly path starts at the 5-word threshold; shorter squares are
-        // portable on both sides, so they cannot calibrate the assembly crossover.
+        // Start at two words, the shortest operand the assembly square accepts, so
+        // the table also shows the portable side of the 5-word threshold.
         let sizes: &[usize] = &[
-            5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 80, 96,
+            2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 80, 96,
         ];
         println!("{:>6} {:>14} {:>14} {:>8}", "words", "portable ns", "assembly ns", "speedup");
 
@@ -864,24 +877,29 @@ pub(crate) mod tuning {
             let mut b = vec![0 as Word; 2 * n];
 
             // The portable result is the reference the assembly path is checked against.
-            // SAFETY: the CPU has the features (checked above).
-            unsafe { crate::arch::features::force_bmi2_adx(false) };
-            simple::square(&mut b, &a);
+            crate::arch::generic::sqr::square(&mut b, &a);
             let portable_result = b.clone();
 
-            // Times one square with the assembly path forced off or on.
+            // Times one square on each backend directly; the assembly kernel is
+            // called through its `try_` entry, which reports that it ran.
             let mut time = |assembly: bool| -> f64 {
-                // SAFETY: the CPU has the features (checked above).
-                unsafe { crate::arch::features::force_bmi2_adx(assembly) };
                 b.fill(0);
-                simple::square(&mut b, &a);
+                if assembly {
+                    assert!(crate::arch::adx::try_square(&mut b, &a));
+                } else {
+                    crate::arch::generic::sqr::square(&mut b, &a);
+                }
                 let iters = (40_000 / (n * n)).max(200);
                 let mut best = f64::MAX;
                 for _ in 0..9 {
                     let start = Instant::now();
                     for _ in 0..iters {
                         b.fill(0);
-                        simple::square(&mut b, &a);
+                        if assembly {
+                            assert!(crate::arch::adx::try_square(&mut b, &a));
+                        } else {
+                            crate::arch::generic::sqr::square(&mut b, &a);
+                        }
                         black_box(b[0]);
                     }
                     best = best.min(start.elapsed().as_secs_f64() / iters as f64);
@@ -901,8 +919,6 @@ pub(crate) mod tuning {
             let speedup = portable / assembly;
             println!("{n:>6} {portable:>14.1} {assembly:>14.1} {speedup:>7.2}x");
         }
-        // SAFETY: as above.
-        unsafe { crate::arch::features::force_bmi2_adx(true) };
     }
 
     pub(crate) fn run(name: &str) -> Result<(), String> {
@@ -940,7 +956,11 @@ pub(crate) mod tuning {
                 ))
             ))]
             "crossover_ss_sqr" => crossover_ss_sqr(),
-            #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+            #[cfg(all(
+                target_arch = "x86_64",
+                target_pointer_width = "64",
+                not(any(force_bits = "16", force_bits = "32"))
+            ))]
             "crossover_adx_sqr" => crossover_adx_sqr(),
             _ => return Err(format!("{name} is unavailable on this target or feature set")),
         }

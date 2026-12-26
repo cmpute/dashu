@@ -312,12 +312,17 @@ pub mod tuning_bench {
                 }
             }
             "crossover_adx_sweeps" | "crossover_adx_sqr" => {
-                #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+                #[cfg(all(
+                    target_arch = "x86_64",
+                    target_pointer_width = "64",
+                    not(any(force_bits = "16", force_bits = "32"))
+                ))]
                 {
                     Ok(())
                 }
                 #[cfg(not(all(
                     target_arch = "x86_64",
+                    target_pointer_width = "64",
                     not(any(force_bits = "16", force_bits = "32"))
                 )))]
                 {
@@ -340,7 +345,11 @@ pub mod tuning_bench {
             "crossover_toom4_sqr" | "crossover_fma_ntt_sqr" | "crossover_ss_sqr" => {
                 crate::sqr::tuning::run(name)
             }
-            #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+            #[cfg(all(
+                target_arch = "x86_64",
+                target_pointer_width = "64",
+                not(any(force_bits = "16", force_bits = "32"))
+            ))]
             "crossover_adx_sqr" => crate::sqr::tuning::run(name),
             "crossover_mulhigh" => crate::high::mul_tuning::run(name),
             "crossover_mul_low" => crate::high::mul_low_tuning::run(name),

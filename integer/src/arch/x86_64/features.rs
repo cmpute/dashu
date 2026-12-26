@@ -10,11 +10,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 const BMI2: u8 = 1 << 0;
 const ADX: u8 = 1 << 1;
-#[cfg(all(feature = "tuning", not(any(force_bits = "16", force_bits = "32"))))]
-const FORCED_OFF: u8 = 1 << 2;
-#[cfg(all(feature = "tuning", not(any(force_bits = "16", force_bits = "32"))))]
-const FORCED_ON: u8 = 1 << 3;
-/// Set once the probe has run (or an override has been installed).
+/// Set once the probe has run.
 const PROBED: u8 = 1 << 7;
 
 /// Cached feature bits and probe state.
@@ -77,35 +73,15 @@ pub(crate) fn has_bmi2() -> bool {
 
 /// Whether the current CPU has both BMI2 and ADX, required by the inline assembly
 /// kernels.
-#[cfg(not(any(force_bits = "16", force_bits = "32")))]
+///
+/// The assembly kernels also assume 64-bit words and pointers, so they are only
+/// built when `target_pointer_width` is 64 (see `arch::adx`).
+#[cfg(all(
+    target_pointer_width = "64",
+    not(any(force_bits = "16", force_bits = "32"))
+))]
 #[inline]
 pub(crate) fn has_bmi2_adx() -> bool {
     let bits = features();
-    #[cfg(feature = "tuning")]
-    {
-        if bits & FORCED_ON != 0 {
-            return true;
-        }
-        if bits & FORCED_OFF != 0 {
-            return false;
-        }
-    }
     (bits & (BMI2 | ADX)) == (BMI2 | ADX)
-}
-
-/// Overrides [`has_bmi2_adx`] from now on, so that one binary can be timed on both
-/// paths. Only for the tuning harness.
-///
-/// # Safety
-/// `enabled` must not be `true` on a CPU without BMI2 and ADX: the kernels would
-/// then run without the instructions they execute.
-#[cfg(all(feature = "tuning", not(any(force_bits = "16", force_bits = "32"))))]
-pub(crate) unsafe fn force_bmi2_adx(enabled: bool) {
-    let bits = features() & !(FORCED_OFF | FORCED_ON);
-    let bits = if enabled {
-        bits | FORCED_ON
-    } else {
-        bits | FORCED_OFF
-    };
-    FEATURES.store(bits, Ordering::Relaxed);
 }

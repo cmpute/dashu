@@ -19,27 +19,43 @@ pub const MAX_SMALLER_LEN: usize = CHUNK_LEN;
 /// [`crate::arch::adx`]). Below it the two break even: the saving of about two cycles per column (on
 /// Zen 3) is eaten by the feature probe, the call and the sweep's own setup; from 4
 /// words on the sweep wins, 1.3x at first and 2.2x at 256 words.
-#[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+#[cfg(all(
+    target_arch = "x86_64",
+    target_pointer_width = "64",
+    not(any(force_bits = "16", force_bits = "32"))
+))]
 const THRESHOLD_ADX_WORD_MIN_LEN: usize = 4;
 
 /// Min length for the two-word add kernel to take the x86-64 assembly path: two row
 /// sweeps plus the carry composition, so the break-even sits higher than for one word.
-#[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+#[cfg(all(
+    target_arch = "x86_64",
+    target_pointer_width = "64",
+    not(any(force_bits = "16", force_bits = "32"))
+))]
 const THRESHOLD_ADX_DWORD_ADD_MIN_LEN: usize = 8;
 
 /// Min length for the two-word sub kernel to take the x86-64 assembly path. Its
 /// assembly sweep is slower than the add sweep (one more instruction per column), so
 /// it breaks even later.
-#[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+#[cfg(all(
+    target_arch = "x86_64",
+    target_pointer_width = "64",
+    not(any(force_bits = "16", force_bits = "32"))
+))]
 const THRESHOLD_ADX_DWORD_SUB_MIN_LEN: usize = 16;
 
 /// Min length for the four-word kernel to take the x86-64 assembly sweep.
-#[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+#[cfg(all(
+    target_arch = "x86_64",
+    target_pointer_width = "64",
+    not(any(force_bits = "16", force_bits = "32"))
+))]
 const THRESHOLD_ADX_QWORD_MIN_LEN: usize = 10;
 
 /// words += mult * rhs
 ///
-/// On x86-64 (64-bit words) this dispatches at runtime to the assembly sweep (see
+/// On x86-64 (64-bit words and pointers) this dispatches at runtime to the assembly sweep (see
 /// [`crate::arch::adx`]) from its calibrated length threshold on when the CPU supports BMI2 and ADX
 /// (probed under `std`, or known at compile time with those features enabled). Other
 /// targets and shorter sweeps use the portable loop.
@@ -52,7 +68,11 @@ pub fn add_mul_word_same_len_in_place(words: &mut [Word], mult: Word, rhs: &[Wor
         return 0;
     }
 
-    #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    ))]
     if words.len() >= THRESHOLD_ADX_WORD_MIN_LEN {
         if let Some(carry) = crate::arch::adx::try_add_mul_word(words, mult, rhs) {
             return carry;
@@ -86,7 +106,7 @@ pub fn add_mul_word_in_place(words: &mut [Word], mult: Word, rhs: &[Word]) -> Wo
 
 /// words -= mult * rhs
 ///
-/// On x86-64 (64-bit words) this dispatches at runtime to the assembly sweep (see
+/// On x86-64 (64-bit words and pointers) this dispatches at runtime to the assembly sweep (see
 /// [`crate::arch::adx`]) from its calibrated length threshold on when the CPU supports BMI2 and ADX
 /// (probed under `std`, or known at compile time with those features enabled). Other
 /// targets and shorter sweeps use the portable loop.
@@ -99,7 +119,11 @@ pub fn sub_mul_word_same_len_in_place(words: &mut [Word], mult: Word, rhs: &[Wor
         return 0;
     }
 
-    #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    ))]
     if words.len() >= THRESHOLD_ADX_WORD_MIN_LEN {
         if let Some(borrow) = crate::arch::adx::try_sub_mul_word(words, mult, rhs) {
             return borrow;
@@ -186,7 +210,7 @@ fn add_signed_mul_chunk(
 /// `(carry_lo, carry_hi)`, to be accumulated by the caller at `words[n]`
 /// and `words[n + 1]`.
 ///
-/// On x86-64 (64-bit words) this first dispatches at runtime to the assembly sweep
+/// On x86-64 (64-bit words and pointers) this first dispatches at runtime to the assembly sweep
 /// (see [`crate::arch::adx`]) from its calibrated length threshold on when the CPU supports BMI2
 /// and ADX. Below that threshold (or without ADX) it dispatches at runtime to a BMI2
 /// build of the identical arithmetic under `std`; LLVM then lowers the widening
@@ -203,7 +227,11 @@ pub fn add_mul_dword_same_len_in_place(
     mult1: Word,
 ) -> (Word, Word) {
     assert_eq!(words.len(), rhs.len());
-    #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    ))]
     if words.len() >= THRESHOLD_ADX_DWORD_ADD_MIN_LEN {
         if let Some(carry) = crate::arch::adx::try_add_mul_dword(words, rhs, mult0, mult1) {
             return carry;
@@ -253,10 +281,11 @@ unsafe fn add_mul_dword_same_len_in_place_bmi2(
 /// four-word-quotient passes run on. Returns the four-word carry, which the
 /// caller adds to `words[n..]` (its propagation may take a further carry word).
 ///
-/// On x86-64 (64-bit words) this dispatches at runtime to the assembly sweep (see
+/// On x86-64 (64-bit words and pointers) this dispatches at runtime to the assembly sweep (see
 /// [`crate::arch::adx`]) from its calibrated length threshold on when the CPU supports BMI2 and ADX
-/// (probed under `std`, or known at compile time with those features enabled). Other
-/// targets and shorter sweeps use the portable loop.
+/// and the target compiles with SSE2 (the four-word sweep keeps its loop bounds in
+/// XMM registers; probed under `std`, or known at compile time with those features
+/// enabled). Other targets and shorter sweeps use the portable loop.
 #[inline]
 pub fn add_mul_qword_same_len_in_place(
     words: &mut [Word],
@@ -267,7 +296,11 @@ pub fn add_mul_qword_same_len_in_place(
     mult3: Word,
 ) -> [Word; 4] {
     assert_eq!(words.len(), rhs.len());
-    #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    ))]
     if words.len() >= THRESHOLD_ADX_QWORD_MIN_LEN {
         if let Some(carry) =
             crate::arch::adx::try_add_mul_qword(words, rhs, [mult0, mult1, mult2, mult3])
@@ -319,7 +352,7 @@ fn add_mul_chunk(c: &mut [Word], a: &[Word], b: &[Word]) -> bool {
 /// `carry_lo`, so the caller only needs [`add::sub_dword_in_place`] on the returned
 /// `(carry_lo, carry_hi)`.
 ///
-/// On x86-64 (64-bit words) this dispatches at runtime to the assembly sweep (see
+/// On x86-64 (64-bit words and pointers) this dispatches at runtime to the assembly sweep (see
 /// [`crate::arch::adx`]) from its calibrated length threshold on when the CPU supports BMI2 and ADX
 /// (probed under `std`, or known at compile time with those features enabled). Below
 /// that threshold (or without ADX) it dispatches at runtime to a BMI2 build of the
@@ -332,7 +365,11 @@ pub fn sub_mul_dword_same_len_in_place(
     mult1: Word,
 ) -> (Word, Word) {
     assert_eq!(words.len(), rhs.len());
-    #[cfg(all(target_arch = "x86_64", not(any(force_bits = "16", force_bits = "32"))))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    ))]
     if words.len() >= THRESHOLD_ADX_DWORD_SUB_MIN_LEN {
         if let Some(carry) = crate::arch::adx::try_sub_mul_dword(words, rhs, mult0, mult1) {
             return carry;
@@ -402,7 +439,6 @@ fn sub_mul_chunk(c: &mut [Word], a: &[Word], b: &[Word]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::arch::word::Word;
     use alloc::vec::Vec;
 
@@ -490,8 +526,9 @@ mod tests {
                     if crate::arch::features::has_bmi2() {
                         let mut w2 = words;
                         // SAFETY: bmi2 was just confirmed at runtime.
-                        let (cl2, ch2) =
-                            unsafe { add_mul_dword_same_len_in_place_bmi2(&mut w2, &rhs, m0, m1) };
+                        let (cl2, ch2) = unsafe {
+                            super::add_mul_dword_same_len_in_place_bmi2(&mut w2, &rhs, m0, m1)
+                        };
                         assert_eq!(
                             &w2[..],
                             &expected[..n],
@@ -541,8 +578,9 @@ mod tests {
                     if crate::arch::features::has_bmi2() {
                         let mut w_b = words;
                         // SAFETY: bmi2 was just confirmed at runtime.
-                        let (cl_b, ch_b) =
-                            unsafe { sub_mul_dword_same_len_in_place_bmi2(&mut w_b, &rhs, m0, m1) };
+                        let (cl_b, ch_b) = unsafe {
+                            super::sub_mul_dword_same_len_in_place_bmi2(&mut w_b, &rhs, m0, m1)
+                        };
                         assert_eq!(
                             &w_p[..],
                             &w_b[..],
