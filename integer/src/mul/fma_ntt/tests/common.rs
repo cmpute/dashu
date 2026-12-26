@@ -47,18 +47,7 @@ pub(super) fn words_from_digits(digits: &[u128]) -> Vec<Word> {
 }
 
 /// Fixed dense operand pattern with a nonzero top word.
-pub(super) fn pattern_words(len: usize, step: u64) -> Vec<Word> {
-    (0..len)
-        .map(|i| {
-            let w = (i as u64 + 1).wrapping_mul(step).wrapping_add(i as u64) as Word;
-            if i + 1 == len && w == 0 {
-                1
-            } else {
-                w
-            }
-        })
-        .collect()
-}
+pub(super) use crate::test_utils::pattern_words;
 
 /// Fixed pseudo-random-looking word sequence.
 pub(super) fn fixed_word(index: u64, salt: u64) -> Word {

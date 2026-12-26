@@ -136,7 +136,7 @@ mod shift;
 mod shift_ops;
 mod sign;
 mod sqr;
-#[cfg(test)]
+#[cfg(any(test, feature = "tuning"))]
 mod test_utils;
 mod third_party;
 mod ubig;

@@ -2,6 +2,8 @@
 
 use super::*;
 
+use crate::test_utils::pattern_words;
+
 /// The four-prime 92-bit chunked candidate (probe-only): whole-
 /// divisor chunks, scoring 4*(1+2F)*transform_mulmods, capacity
 /// 65166 digits.

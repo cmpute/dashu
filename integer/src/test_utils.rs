@@ -1,4 +1,5 @@
 use crate::Word;
+#[cfg(test)]
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -21,6 +22,7 @@ pub(crate) fn pattern_words(len: usize, step: u64) -> Vec<Word> {
 }
 
 /// Naive schoolbook multiplication for private kernel comparisons (`Vec<Word>` result).
+#[cfg(test)]
 pub(crate) fn schoolbook_mul(a: &[Word], b: &[Word]) -> Vec<Word> {
     let mut c = vec![0 as Word; a.len() + b.len()];
     for (i, &ai) in a.iter().enumerate() {

@@ -27,6 +27,11 @@
 [#151]: https://github.com/cmpute/dashu/issues/151
 
 ### Change
+- Centralize the dense `pattern_words` operand builder in `test_utils::pattern_words`
+  (now compiled for `test` and `tuning`): the duplicate copies in the
+  high-product, Toom, SS and FMA-NTT test and tuning modules import the shared
+  helper (the sweep tests' kind-based helper delegates its dense case to it),
+  and the integration-test copies consolidate in `tests/helpers.rs`.
 - The FMA-NTT squaring-pipelines tuning entry covers the larger sizes its
   calibration verdict cites (1536, 1900-8000, 11314-16384, 22627 words), and its
   model column asks the dispatcher's selector instead of ranking raw pipeline

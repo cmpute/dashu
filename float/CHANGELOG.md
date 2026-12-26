@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Change
+- The integration-test dense operand builder moved to `tests/helpers.rs` and is
+  shared by `tests/high.rs` instead of being defined locally.
 - Added the test-only `postgres-tests` feature: the optional `postgres` client dependency and the
   external PostgreSQL integration tests in `tests/postgres.rs` are no longer compiled in default
   test builds. They are gated behind `postgres-tests` and run by a dedicated `test-postgres` CI

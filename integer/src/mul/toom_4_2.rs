@@ -332,22 +332,7 @@ mod tests {
 #[cfg(feature = "tuning")]
 pub(crate) mod tuning {
     use super::*;
-    use crate::{arch::word::Word, mul::helpers};
-
-    /// Same fixed dense pattern as the test helper: word `i` is
-    /// `(i+1)*step + i`, with a nonzero top word.
-    fn pattern_words(len: usize, step: u64) -> Vec<Word> {
-        (0..len)
-            .map(|i| {
-                let w = (i as u64 + 1).wrapping_mul(step).wrapping_add(i as u64) as Word;
-                if i + 1 == len && w == 0 {
-                    1
-                } else {
-                    w
-                }
-            })
-            .collect()
-    }
+    use crate::{arch::word::Word, mul::helpers, test_utils::pattern_words};
 
     /// Compare toom-4x2 against the chunked Toom-3 path it replaces, to tune
     /// `threshold::toom42_min`. Run with:

@@ -424,6 +424,7 @@ fn sub_mul_chunk(c: &mut [Word], a: &[Word], b: &[Word]) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::arch::word::Word;
+    use crate::test_utils::pattern_words;
     use alloc::vec::Vec;
 
     /// Independent reference for `words[..n] += rhs[..n] * (m0 + m1 * B)` (B = 2^Word::BITS),
@@ -455,34 +456,26 @@ mod tests {
         col.iter().map(|&c| c as Word).collect()
     }
 
-    /// Deterministic word patterns: zero, all-ones, alternating bits and a
-    /// sparse carry-chain-like pattern.
-    fn pattern_words(n: usize, kind: usize, step: u64) -> Vec<Word> {
-        (0..n)
-            .map(|i| match kind {
-                0 => 0,
-                1 => Word::MAX,
-                2 => {
+    /// Deterministic word patterns by kind: zero, all-ones, alternating bits,
+    /// a sparse carry-chain-like pattern, or the shared dense pattern.
+    fn sweep_pattern(n: usize, kind: usize, step: u64) -> Vec<Word> {
+        match kind {
+            0 => vec![0 as Word; n],
+            1 => vec![Word::MAX; n],
+            2 => (0..n)
+                .map(|i| {
                     if i % 2 == 0 {
-                        (Word::MAX / 3) as Word
+                        Word::MAX / 3
                     } else {
-                        (Word::MAX / 3 * 2) as Word
+                        Word::MAX / 3 * 2
                     }
-                }
-                3 => {
-                    if i + 1 == n {
-                        Word::MAX
-                    } else {
-                        0
-                    }
-                }
-                _ => (i as u64 + 1)
-                    .wrapping_mul(step)
-                    .wrapping_add(kind as u64)
-                    .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                    .rotate_left(13) as Word,
-            })
-            .collect()
+                })
+                .collect(),
+            3 => (0..n)
+                .map(|i| if i + 1 == n { Word::MAX } else { 0 })
+                .collect(),
+            _ => pattern_words(n, step),
+        }
     }
 
     const LENGTHS: &[usize] = &[0, 1, 2, 3, 7, 11, 12, 13, 19, 20, 24, 31, 32, 33, 40];
@@ -492,10 +485,10 @@ mod tests {
         for (li, &n) in LENGTHS.iter().enumerate() {
             for kind in 0..5usize {
                 let words =
-                    pattern_words(n, kind, 0x1234_5678_9abc_def0u64.wrapping_add(li as u64));
-                let rhs = pattern_words(n, (kind + 2) % 5, 0xdead_beef_cafe_babeu64);
-                let m0 = pattern_words(1, (kind + 1) % 5, 0x1111_2222_3333_4444u64)[0];
-                let m1 = pattern_words(1, (kind + 3) % 5, 0x5555_6666_7777_8888u64)[0];
+                    sweep_pattern(n, kind, 0x1234_5678_9abc_def0u64.wrapping_add(li as u64));
+                let rhs = sweep_pattern(n, (kind + 2) % 5, 0xdead_beef_cafe_babeu64);
+                let m0 = sweep_pattern(1, (kind + 1) % 5, 0x1111_2222_3333_4444u64)[0];
+                let m1 = sweep_pattern(1, (kind + 3) % 5, 0x5555_6666_7777_8888u64)[0];
 
                 let expected = add_mul_dword_ref(&words, &rhs, m0, m1);
 
@@ -544,10 +537,10 @@ mod tests {
             }
             for kind in 0..5usize {
                 let words =
-                    pattern_words(n, kind, 0xdead_beef_cafe_babeu64.wrapping_add(li as u64));
-                let rhs = pattern_words(n, (kind + 2) % 5, 0x1234_5678_9abc_def0u64);
-                let m0 = pattern_words(1, (kind + 1) % 5, 0x1111_2222_3333_4444u64)[0];
-                let m1 = pattern_words(1, (kind + 3) % 5, 0x5555_6666_7777_8888u64)[0];
+                    sweep_pattern(n, kind, 0xdead_beef_cafe_babeu64.wrapping_add(li as u64));
+                let rhs = sweep_pattern(n, (kind + 2) % 5, 0x1234_5678_9abc_def0u64);
+                let m0 = sweep_pattern(1, (kind + 1) % 5, 0x1111_2222_3333_4444u64)[0];
+                let m1 = sweep_pattern(1, (kind + 3) % 5, 0x5555_6666_7777_8888u64)[0];
 
                 let mut w_p = words.clone();
                 // The portable carries are only compared against the BMI2 kernel below; on

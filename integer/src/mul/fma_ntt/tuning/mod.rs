@@ -30,19 +30,6 @@ fn random_words(len: usize, state: &mut u64) -> Vec<Word> {
     (0..len).map(|_| lcg(state)).collect()
 }
 
-fn pattern_words(len: usize, step: u64) -> Vec<Word> {
-    (0..len)
-        .map(|i| {
-            let w = (i as u64 + 1).wrapping_mul(step).wrapping_add(i as u64) as Word;
-            if i + 1 == len && w == 0 {
-                1
-            } else {
-                w
-            }
-        })
-        .collect()
-}
-
 /// Reference schoolbook product as little-endian 64-bit digits for the probe
 /// self-check (each u128 entry is kept below 2^64).
 fn schoolbook_mul(a: &[Word], b: &[Word]) -> Vec<u128> {

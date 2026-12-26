@@ -1,7 +1,8 @@
 use alloc::vec;
 
-use super::super::testing::{pattern_words, W};
+use super::super::testing::W;
 use super::super::*;
+use crate::test_utils::pattern_words;
 use crate::UBig;
 
 #[test]
