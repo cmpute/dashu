@@ -126,9 +126,6 @@ pub trait NthRoot {
     fn nth_root(&self, n: usize) -> Self::Output;
 }
 
-mod float_root;
 mod inv;
 pub(crate) mod log;
 mod root;
-
-pub use float_root::nth_root_approx;

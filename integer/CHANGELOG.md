@@ -6,6 +6,11 @@
 - Implement `NthRoot` for `UBig` and `IBig`, and `NthRootRem` for `UBig`
   (`dashu_base` traits). The `UBig::nth_root` / `IBig::nth_root` inherent methods
   are deprecated in favour of `NthRoot::nth_root`.
+- `UBig::nth_root_with_exact(&self, n) -> (UBig, bool)`: the floor nth root together
+  with whether it is exact (`root^n == self`). Composite orders accumulate the
+  exactness flag across the small-factor chain, so callers that only need the
+  exactness (such as `dashu-float`'s correctly rounded root rounding) avoid an
+  extra `root^n` power.
 - `NthRootRem for UBig`: `nth_root_rem(&self, n) -> (UBig, UBig)` returns the floor
   nth root together with the remainder, satisfying `root^n + rem = self` with
   `0 <= rem < (root + 1)^n - root^n`. It uses the same automatic decomposition as
@@ -51,8 +56,8 @@
   remainder directly from the kernel when no factor is peeled off, avoiding the extra
   `root^n` power there; chained plans form the remainder with one power.
 - `nth_root` on large integers now lifts the root precision in a single doubling loop
-  seeded by a table-assisted binary-float estimate (`dashu_base::nth_root_approx`),
-  instead of recursing over Newton iterations that rebuild the `(n-1)`th power and do a
+  seeded by an internal 512-byte table-assisted binary-float estimate, instead of
+  recursing over Newton iterations that rebuild the `(n-1)`th power and do a
   full-width division at every level. Progress per stage uses the residual of the previous
   approximation and divides only by the already-computed `n·S^(n-1)`. On a 2.15M-bit
   input with order 70 the root drops from ~41 ms to ~27 ms on this machine; odd-composite

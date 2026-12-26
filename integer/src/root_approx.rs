@@ -3,7 +3,8 @@
 //! The tables index the high 8 fractional bits of a normalized 64-bit binary
 //! significand (and the high 8 fractional bits of a base-2 logarithm); they do
 //! not depend on the root order or on the integer width, so they cover every
-//! order without growing.
+//! order without growing. This is an internal implementation detail of the
+//! nth-root lifting kernel.
 
 /// Rounded `log2(1 + i / 256) * 256`, clamped to `u8`.
 const LOG2_FRAC_TAB: [u8; 256] = [
@@ -62,19 +63,8 @@ const EXP2_FRAC_TAB: [u8; 256] = [
 /// # Panics
 ///
 /// Panics if `mantissa` is not normalized (`mantissa < 2^63`) or if `n == 0`.
-///
-/// # Examples
-///
-/// ```
-/// use dashu_base::nth_root_approx;
-///
-/// // 4 = (1 << 63) * 2^(-61); its square root is 2.
-/// let (mantissa, exponent) = nth_root_approx(1 << 63, -61, 2);
-/// assert_eq!(mantissa, 1 << 63);
-/// assert_eq!(exponent, -62); // 2^63 * 2^-62 = 2
-/// ```
 #[inline]
-pub fn nth_root_approx(mantissa: u64, exponent: i128, n: usize) -> (u64, i128) {
+pub(crate) fn nth_root_approx(mantissa: u64, exponent: i128, n: usize) -> (u64, i128) {
     assert!(mantissa >= 1 << 63, "mantissa must be normalized");
     assert!(n > 0, "root order must be nonzero");
 
@@ -93,4 +83,33 @@ pub fn nth_root_approx(mantissa: u64, exponent: i128, n: usize) -> (u64, i128) {
     let root_mantissa = (1u64 << 63) | ((EXP2_FRAC_TAB[frac_idx] as u64) << 55);
     // root ≈ (root_mantissa / 2^63) * 2^q = root_mantissa * 2^(q - 63).
     (root_mantissa, q.saturating_sub(63))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nth_root_approx;
+
+    #[test]
+    fn test_exact_powers() {
+        // 4 = (1 << 63) * 2^-61; its square root is 2.
+        assert_eq!(nth_root_approx(1 << 63, -61, 2), (1 << 63, -62));
+        // 1 = (1 << 63) * 2^-63; any root is 1.
+        for n in [1usize, 2, 3, 70, 100_000] {
+            assert_eq!(nth_root_approx(1 << 63, -63, n), (1 << 63, -63));
+        }
+        // 2^300 = (1 << 63) * 2^237; the cube root is 2^100.
+        assert_eq!(nth_root_approx(1 << 63, 237, 3), (1 << 63, 37));
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_unnormalized_mantissa_panics() {
+        let _ = nth_root_approx(1u64 << 62, 0, 2);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_zeroth_order_panics() {
+        let _ = nth_root_approx(1u64 << 63, 0, 0);
+    }
 }

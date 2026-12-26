@@ -1,5 +1,5 @@
 use dashu_base::{
-    ring::DivRem, Approximation, CubicRoot, EstimatedLog2, NthRoot, NthRootRem, Sign, SquareRoot,
+    ring::DivRem, Approximation, CubicRoot, EstimatedLog2, NthRoot, Sign, SquareRoot,
     SquareRootRem, UnsignedAbs,
 };
 use dashu_int::{IBig, UBig};
@@ -175,8 +175,7 @@ impl<R: Round> Context<R> {
         };
 
         let mag: UBig = signif.unsigned_abs();
-        let (root, rem) = NthRootRem::nth_root_rem(&mag, n);
-        let exact_mag = rem.is_zero();
+        let (root, exact_mag) = mag.nth_root_with_exact(n);
         let exp = (x.exponent - shift) / n as isize;
 
         if use_extra_digit {

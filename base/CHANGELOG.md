@@ -8,11 +8,6 @@
   and `fn nth_root_rem(&self, n: usize) -> (Self::Output, Self)`. Implemented for
   the primitive unsigned integers `u8`–`u128` with floor semantics and
   `root^n + rem == self`, `0 <= rem < (root + 1)^n - root^n`.
-- `nth_root_approx(mantissa, exponent, n)`: a table-assisted (512 bytes),
-  `no_std` fixed-width binary-float estimator for `(mantissa · 2^exponent)^(1/n)`
-  with relative error below 0.8% (a little over 7 bits), used as an initial root
-  seed by `dashu-int`. The two 256-entry tables index the normalized significand
-  and logarithm fraction, so they are independent of the root order and exponent.
 - `PartialEuclid` trait with `partial_euclid(a, b, bound)`, generic over the right operand
   (the associated `Output` type holds the unsigned magnitude): runs the Euclidean algorithm on
   the absolute values of `(a, b)` and returns the adjacent remainder pair `(prev, curr)` at

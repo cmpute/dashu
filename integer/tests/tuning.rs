@@ -346,8 +346,11 @@ fn test_threshold_overrides_never_fail() {
             || {
                 let x = (UBig::ONE << 300) - UBig::ONE;
                 for n in [35usize, 70, 105] {
-                    helpers::check_nth_root(&x, n);
+                    let root = helpers::check_nth_root(&x, n);
                     helpers::check_nth_root_rem(&x, n);
+                    let (exact_root, exact) = x.nth_root_with_exact(n);
+                    assert_eq!(exact_root, root);
+                    assert_eq!(exact, root.pow(n) == x);
                 }
             },
         );

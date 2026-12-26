@@ -48,6 +48,37 @@ impl UBig {
     pub fn nth_root(&self, n: usize) -> UBig {
         <Self as NthRoot>::nth_root(self, n)
     }
+
+    /// Calculate the nth-root together with whether it is exact.
+    ///
+    /// Returns `(r, exact)` where `r` is the floor nth root, and `exact` is
+    /// `true` exactly when `r`<sup>`n`</sup> = `self`. Unlike
+    /// [`NthRootRem::nth_root_rem`], this does not materialize the remainder for
+    /// composite orders, so it avoids an extra power when the caller only needs
+    /// the exactness flag.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_int::UBig;
+    /// assert_eq!(
+    ///     UBig::from(1024u16).nth_root_with_exact(5),
+    ///     (UBig::from(4u8), true)
+    /// );
+    /// assert_eq!(
+    ///     UBig::from(1001u16).nth_root_with_exact(3),
+    ///     (UBig::from(10u8), false)
+    /// );
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If `n` is zero
+    #[inline]
+    pub fn nth_root_with_exact(&self, n: usize) -> (UBig, bool) {
+        let (root, exact) = self.repr().nth_root_with_exact(n);
+        (UBig(root), exact)
+    }
 }
 
 impl SquareRoot for UBig {
@@ -248,6 +279,53 @@ mod repr {
     }
 
     impl<'a> TypedReprRef<'a> {
+        pub fn nth_root_with_exact(self, n: usize) -> (Repr, bool) {
+            match n {
+                0 => panic_root_zeroth(),
+                1 => return (Repr::from_ref(self), true),
+                2 => {
+                    let (root, rem) = self.sqrt_rem();
+                    return (root, rem.is_zero());
+                }
+                _ => {}
+            }
+
+            let bits = self.bit_len();
+            if bits == 0 {
+                return (Repr::zero(), true);
+            }
+            if bits <= n {
+                // With `bits <= n`, a positive integer is an exact nth power
+                // only when it is 1.
+                return (Repr::one(), bits == 1);
+            }
+
+            if let RefSmall(_) = self {
+                let result =
+                    root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::ExactOnly);
+                return (result.root, result.exact);
+            }
+
+            // Use the same automatic decomposition as `nth_root`, accumulating the
+            // exactness flag of every stage so composite orders avoid a final power.
+            let (repr, remaining, exact) = reduce_by_small_factors_exact(self, n, DecompMode::Auto);
+            match remaining {
+                1 => (repr, exact),
+                2 => {
+                    let (root, rem) = repr.as_typed().sqrt_rem();
+                    (root, exact && rem.is_zero())
+                }
+                _ => {
+                    let result = root::nth_root_newton_with_rem(
+                        repr.as_typed(),
+                        remaining,
+                        root::NthRootRemMode::ExactOnly,
+                    );
+                    (result.root, exact && result.exact)
+                }
+            }
+        }
+
         pub fn nth_root_rem(self, n: usize) -> (Repr, Repr) {
             match n {
                 0 => panic_root_zeroth(),
@@ -281,8 +359,7 @@ mod repr {
             // Use the same automatic decomposition as `nth_root`. When no factor is
             // peeled off, call the kernel directly: its final stage already forms
             // `root^n`, so the remainder is free there. Chained plans pay one power
-            // for the remainder (the float layer only needs to know whether the
-            // remainder is zero; see `Context::nth_root`).
+            // for the remainder.
             let (repr, remaining) = reduce_by_small_factors(self, n, DecompMode::Auto);
             if remaining == n {
                 let result = root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::FullRem);
@@ -501,13 +578,7 @@ mod repr {
             n /= 3;
         }
 
-        let split_5_7 = match mode {
-            #[cfg(feature = "tuning")]
-            DecompMode::Only23 => false,
-            #[cfg(any(test, feature = "tuning"))]
-            DecompMode::Full => true,
-            DecompMode::Auto => should_reduce_5_7(orig_n, n, cur_bits),
-        };
+        let split_5_7 = should_split_5_7(orig_n, n, cur_bits, mode);
         if split_5_7 {
             // Factor 5
             while n % 5 == 0 {
@@ -522,6 +593,85 @@ mod repr {
         }
 
         (repr, n)
+    }
+
+    fn should_split_5_7(orig_n: usize, remaining: usize, cur_bits: u64, mode: DecompMode) -> bool {
+        match mode {
+            #[cfg(feature = "tuning")]
+            DecompMode::Only23 => false,
+            #[cfg(any(test, feature = "tuning"))]
+            DecompMode::Full => true,
+            DecompMode::Auto => should_reduce_5_7(orig_n, remaining, cur_bits),
+        }
+    }
+
+    /// Like [`reduce_by_small_factors`], while tracking whether every step was
+    /// an exact root (`exact`). Exactness of the chain is equivalent to
+    /// exactness of the full order: once any stage truncates, the final root's
+    /// power is strictly below the original value.
+    fn reduce_by_small_factors_exact(
+        num: TypedReprRef<'_>,
+        mut n: usize,
+        mode: DecompMode,
+    ) -> (Repr, usize, bool) {
+        let orig_n = n;
+        let mut cur_bits = num.bit_len() as u64;
+        let mut exact = true;
+
+        // Factor 2 (specialized sqrt)
+        let twos = n.trailing_zeros() as usize;
+        n >>= twos;
+        let mut repr = if twos == 0 {
+            Repr::from_ref(num)
+        } else {
+            let (mut r, rem) = num.sqrt_rem();
+            exact &= rem.is_zero();
+            cur_bits = (cur_bits + 1) / 2;
+            for _ in 1..twos {
+                let (next, rem) = r.as_typed().sqrt_rem();
+                exact &= rem.is_zero();
+                cur_bits = (cur_bits + 1) / 2;
+                r = next;
+            }
+            r
+        };
+
+        // Factor 3
+        while n % 3 == 0 {
+            let result =
+                root::nth_root_newton_with_rem(repr.as_typed(), 3, root::NthRootRemMode::ExactOnly);
+            exact &= result.exact;
+            repr = result.root;
+            cur_bits = (cur_bits + 2) / 3;
+            n /= 3;
+        }
+
+        if should_split_5_7(orig_n, n, cur_bits, mode) {
+            // Factor 5
+            while n % 5 == 0 {
+                let result = root::nth_root_newton_with_rem(
+                    repr.as_typed(),
+                    5,
+                    root::NthRootRemMode::ExactOnly,
+                );
+                exact &= result.exact;
+                repr = result.root;
+                n /= 5;
+            }
+            // Factor 7
+            while n % 7 == 0 {
+                let result = root::nth_root_newton_with_rem(
+                    repr.as_typed(),
+                    7,
+                    root::NthRootRemMode::ExactOnly,
+                );
+                exact &= result.exact;
+                repr = result.root;
+                n /= 7;
+            }
+        }
+
+        (repr, n, exact)
     }
 
     #[cfg(test)]

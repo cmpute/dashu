@@ -400,3 +400,46 @@ fn test_nth_root_rem() {
 fn test_zeroth_root_rem_panic() {
     let _ = NthRootRem::nth_root_rem(&ubig!(2), 0);
 }
+
+#[test]
+fn test_nth_root_with_exact() {
+    use helpers::check_nth_root;
+
+    let cases = [
+        (ubig!(0), 5usize),
+        (ubig!(1), 5),
+        (ubig!(2), 5),
+        (ubig!(31), 5),
+        (ubig!(32), 5),
+        (ubig!(1024), 5),
+        (ubig!(1025), 5),
+        (ubig!(100), 1),
+        (ubig!(100), 2),
+        (ubig!(3).pow(50), 50),
+        (&ubig!(3).pow(50) - ubig!(1), 50),
+        (ubig!(3).pow(70), 70),
+        (&ubig!(3).pow(70) + ubig!(1), 70),
+    ];
+    for (x, n) in cases {
+        let (root, exact) = x.nth_root_with_exact(n);
+        assert_eq!(root, check_nth_root(&x, n));
+        assert_eq!(exact, root.pow(n) == x, "x={x:?} n={n}");
+        let (root_rem, rem) = x.nth_root_rem(n);
+        assert_eq!(root_rem, root);
+        assert_eq!(exact, rem.is_zero());
+    }
+
+    // Prime and composite orders on multi-limb inputs.
+    let base = (ubig!(1) << 200) + ubig!(12345);
+    for &n in &[11usize, 49, 70, 105] {
+        let power = base.pow(n);
+        assert_eq!(power.nth_root_with_exact(n), (base.clone(), true));
+        assert_eq!((&power + ubig!(1)).nth_root_with_exact(n), (base.clone(), false));
+    }
+}
+
+#[test]
+#[should_panic]
+fn test_zeroth_root_with_exact_panic() {
+    let _ = ubig!(2).nth_root_with_exact(0);
+}
