@@ -482,7 +482,7 @@ mod tests {
         for a in &patterns {
             for b in &patterns {
                 let product = schoolbook_mul(a, b);
-                assert_eq!(mul_low_qword(a, b)[..], product[..4]);
+                assert_eq!(mul_low_qword(a, b)[..], product[..4], "a={a:?} b={b:?}");
             }
         }
     }
