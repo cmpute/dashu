@@ -36,8 +36,16 @@
 
 ### Change
 - Added the `crossover_nth_root_decomp` tuning entry (behind the existing `tuning`
-  feature) comparing direct, 2/3-only, and full 2/3/5/7 nth-root decomposition plans
-  across bit sizes and composite orders to calibrate the small-factor crossover.
+  feature) comparing direct, 2/3-only, full 2/3/5/7 and automatic nth-root
+  decomposition plans across bit sizes and composite orders to calibrate the
+  small-factor crossover.
+- Small-factor decomposition is now size- and order-aware: below `2^21` reduced input
+  bits (after the 2/3 stages, calibrated by `crossover_nth_root_decomp`) only powers
+  of 2 and 3 are peeled off; at larger sizes 5/7 are split only for orders whose
+  remaining direct binary powering profile has a large multiply-by-S step (repeated
+  5/7 factors, or even orders with more than one factor 2, stay direct).
+  `nth_root_rem` takes the remainder directly from the kernel for odd orders that do
+  not benefit from the chain, avoiding the extra `root^n` power there.
 - `nth_root` on large integers now lifts the root precision in a single doubling loop
   seeded by a table-assisted binary-float estimate (`dashu_base::nth_root_approx`),
   instead of recursing over Newton iterations that rebuild the `(n-1)`th power and do a

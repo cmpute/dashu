@@ -271,25 +271,33 @@ mod repr {
                 return (result.root, result.rem.unwrap());
             }
 
-            // The kernel's final stage already forms `root^n`, so its remainder is
-            // free. Prime orders (including the small primes whose factor-reduced
-            // chain would only save nothing) use it directly; reduced composite
-            // orders keep the faster factor chain and pay one power for the
-            // remainder.
-            let has_small_factor = n.trailing_zeros() > 0 || n % 3 == 0 || n % 5 == 0 || n % 7 == 0;
-            let is_small_prime = matches!(n, 3 | 5 | 7);
-            if !has_small_factor || is_small_prime {
+            // A direct kernel call returns the remainder for free (its final
+            // stage already forms `root^n`). For odd orders that cannot benefit
+            // from the small-factor chain, use it directly; odd multiples of 3
+            // keep the cube-root reduction (without 5/7 splitting) and even
+            // orders keep the square-root-first plan. Chained plans pay one
+            // power for the remainder.
+            let direct = n % 2 != 0 && (n % 3 != 0 || n == 3 || n == 9);
+            if direct {
                 let result = root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::FullRem);
                 return (result.root, result.rem.unwrap());
             }
 
-            let root = self.nth_root(n);
+            let root = if n % 2 == 0 {
+                self.nth_root(n)
+            } else {
+                self.nth_root_with_policy(n, DecompMode::Only23)
+            };
             let power = root.as_typed().pow(n);
             let rem = self - power.into_typed();
             (root, rem)
         }
 
         pub fn nth_root(self, n: usize) -> Repr {
+            self.nth_root_with_policy(n, DecompMode::Auto)
+        }
+
+        fn nth_root_with_policy(self, n: usize, mode: DecompMode) -> Repr {
             match n {
                 0 => panic_root_zeroth(),
                 1 => return Repr::from_ref(self),
@@ -305,11 +313,7 @@ mod repr {
                 return Repr::one();
             }
 
-            // Peel off powers of small primes (2, 3, 5, 7) to shrink the
-            // exponent.  Computing x^{n-1} in Newton is prohibitively
-            // expensive for large n, but reducing the exponent step-wise
-            // keeps the intermediate values small.
-            let (repr, remaining) = reduce_by_small_factors(self, n, true);
+            let (repr, remaining) = reduce_by_small_factors(self, n, mode);
             if remaining == 1 {
                 return repr;
             }
@@ -321,14 +325,83 @@ mod repr {
         }
     }
 
-    /// Strip powers of 2, 3, and (when `allow_5_7` is set) 5 and 7 from `n`,
-    /// applying the corresponding root operation at each step. Returns
+    /// Which small-prime stages to apply after the specialized 2/3 reductions.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum DecompMode {
+        /// Pick 5/7 by the size and power-profile heuristic.
+        Auto,
+        /// Stop after the 2 and 3 stages.
+        Only23,
+        /// Always peel 2, 3, 5 and 7 (tuning only).
+        #[cfg(feature = "tuning")]
+        Full,
+    }
+
+    /// Below this reduced input size (after the 2 and 3 stages), only powers of
+    /// 2 and 3 are peeled off. Calibrated with the `crossover_nth_root_decomp`
+    /// tuning entry: for n=70 the remaining 35th root is cheaper with `only23`
+    /// up to `3 << 19` reduced bits and the `full` chain wins at `1 << 21`.
+    const NTH_ROOT_DECOMPOSE_5_7_MIN_BITS: usize = 1 << 21;
+
+    /// A multiply-by-S step whose resulting exponent exceeds this fraction of
+    /// the order makes the direct binary powering profile expensive.
+    const NTH_ROOT_PROFILE_NUM: u128 = 9;
+    const NTH_ROOT_PROFILE_DEN: u128 = 20;
+
+    /// Whether the left-to-right binary exponentiation of `order - 1` has a
+    /// multiply-an-accumulator-by-S step at a large fraction of the final size.
+    /// Such a large asymmetric multiplication makes the direct kernel expensive,
+    /// so peeling 5/7 can pay off; squaring-heavy profiles stay direct.
+    fn has_large_multiply_step(order: usize) -> bool {
+        debug_assert!(order >= 2);
+        let exp = order - 1;
+        let bit_len = usize::BITS - exp.leading_zeros();
+        let mut k: usize = 1;
+        for shift in (0..bit_len - 1).rev() {
+            k *= 2;
+            if (exp >> shift) & 1 != 0 {
+                k += 1;
+                if k as u128 * NTH_ROOT_PROFILE_DEN >= order as u128 * NTH_ROOT_PROFILE_NUM {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Decide whether the remaining 5/7 stages should be peeled off after the
+    /// 2/3 stages. `remaining` is the odd order left after removing 2s and 3s,
+    /// and `cur_bits` is the input bit length at that point.
+    fn should_reduce_5_7(orig_n: usize, remaining: usize, cur_bits: usize) -> bool {
+        if cur_bits < NTH_ROOT_DECOMPOSE_5_7_MIN_BITS {
+            return false;
+        }
+        if remaining % 5 != 0 && remaining % 7 != 0 {
+            return false;
+        }
+        // Repeating 5/7 (25 | n or 49 | n) keeps the direct kernel cheaper.
+        if remaining % 25 == 0 || remaining % 49 == 0 {
+            return false;
+        }
+        // Even orders only keep the 5/7 stages after exactly one sqrt; after
+        // multiple sqrts the reduced direct kernel is cheaper.
+        if orig_n.trailing_zeros() > 0 && orig_n.trailing_zeros() != 1 {
+            return false;
+        }
+        has_large_multiply_step(remaining)
+    }
+
+    /// Strip powers of 2 and 3 from `n`, and (according to `mode`) powers of 5
+    /// and 7, applying the corresponding root operation at each step. Returns
     /// `(intermediate_root, remaining_n)`.
     fn reduce_by_small_factors(
         num: TypedReprRef<'_>,
         mut n: usize,
-        allow_5_7: bool,
+        mode: DecompMode,
     ) -> (Repr, usize) {
+        let orig_n = n;
+        let mut cur_bits = num.bit_len();
+
         // Factor 2 (specialized sqrt)
         let twos = n.trailing_zeros() as usize;
         n >>= twos;
@@ -336,8 +409,10 @@ mod repr {
             Repr::from_ref(num)
         } else {
             let mut r = num.sqrt();
+            cur_bits = (cur_bits + 1) / 2;
             for _ in 1..twos {
                 r = r.as_typed().sqrt();
+                cur_bits = (cur_bits + 1) / 2;
             }
             r
         };
@@ -345,9 +420,17 @@ mod repr {
         // Factor 3
         while n % 3 == 0 {
             repr = root::nth_root_newton(repr.as_typed(), 3);
+            cur_bits = (cur_bits + 2) / 3;
             n /= 3;
         }
-        if allow_5_7 {
+
+        let split_5_7 = match mode {
+            DecompMode::Only23 => false,
+            #[cfg(feature = "tuning")]
+            DecompMode::Full => true,
+            DecompMode::Auto => should_reduce_5_7(orig_n, n, cur_bits),
+        };
+        if split_5_7 {
             // Factor 5
             while n % 5 == 0 {
                 repr = root::nth_root_newton(repr.as_typed(), 5);
@@ -363,6 +446,48 @@ mod repr {
         (repr, n)
     }
 
+    #[cfg(test)]
+    mod tests {
+        use super::{has_large_multiply_step, should_reduce_5_7, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS};
+
+        #[test]
+        fn test_has_large_multiply_step() {
+            for n in [35, 55, 70, 94, 150, 175] {
+                assert!(has_large_multiply_step(n), "n={n}");
+            }
+            for n in [25, 49, 65, 77, 125, 245] {
+                assert!(!has_large_multiply_step(n), "n={n}");
+            }
+        }
+
+        #[test]
+        fn test_should_reduce_5_7() {
+            // Small inputs keep only 2/3 decomposition.
+            assert!(!should_reduce_5_7(70, 35, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS - 1));
+            assert!(!should_reduce_5_7(50, 25, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS - 1));
+            // Even orders with one factor 2 keep the 5/7 stages at large size
+            // when the remaining direct profile is expensive; the 25 profile is
+            // cheap and stays direct.
+            assert!(should_reduce_5_7(70, 35, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS));
+            assert!(!should_reduce_5_7(50, 25, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS));
+            // More than one sqrt: the reduced direct kernel is cheaper.
+            assert!(!should_reduce_5_7(100, 25, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS));
+            assert!(!should_reduce_5_7(140, 35, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS));
+            // Odd orders: repeated 5/7 stay direct; large multiply profiles split.
+            assert!(!should_reduce_5_7(49, 49, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS));
+            assert!(!should_reduce_5_7(125, 125, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS));
+            assert!(!should_reduce_5_7(175, 175, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS));
+            assert!(!should_reduce_5_7(245, 245, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS));
+            assert!(!should_reduce_5_7(65, 65, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS));
+            assert!(!should_reduce_5_7(77, 77, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS));
+            assert!(should_reduce_5_7(55, 55, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS));
+            assert!(should_reduce_5_7(35, 35, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS));
+            // No factor 5/7 left.
+            assert!(!should_reduce_5_7(21, 7, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS));
+            assert!(!should_reduce_5_7(27, 1, NTH_ROOT_DECOMPOSE_5_7_MIN_BITS));
+        }
+    }
+
     /// Crossover calibration for the small-factor decomposition strategy.
     #[cfg(feature = "tuning")]
     pub(crate) mod tuning {
@@ -375,6 +500,7 @@ mod repr {
             Direct,
             Only23,
             Full,
+            Auto,
         }
 
         impl Plan {
@@ -383,12 +509,13 @@ mod repr {
                     Plan::Direct => "direct",
                     Plan::Only23 => "only23",
                     Plan::Full => "full",
+                    Plan::Auto => "auto",
                 }
             }
         }
 
         fn root_with_plan(num: TypedReprRef<'_>, n: usize, plan: Plan) -> Repr {
-            match plan {
+            let mode = match plan {
                 Plan::Direct => {
                     if n <= 2 {
                         // Not used by the sweep orders, but keep the helper total.
@@ -398,17 +525,17 @@ mod repr {
                             _ => panic_root_zeroth(),
                         };
                     }
-                    root::nth_root_newton(num, n)
+                    return root::nth_root_newton(num, n);
                 }
-                Plan::Only23 | Plan::Full => {
-                    let (repr, remaining) =
-                        reduce_by_small_factors(num, n, matches!(plan, Plan::Full));
-                    match remaining {
-                        1 => repr,
-                        2 => repr.as_typed().sqrt(),
-                        _ => root::nth_root_newton(repr.as_typed(), remaining),
-                    }
-                }
+                Plan::Only23 => DecompMode::Only23,
+                Plan::Full => DecompMode::Full,
+                Plan::Auto => DecompMode::Auto,
+            };
+            let (repr, remaining) = reduce_by_small_factors(num, n, mode);
+            match remaining {
+                1 => repr,
+                2 => repr.as_typed().sqrt(),
+                _ => root::nth_root_newton(repr.as_typed(), remaining),
             }
         }
 
@@ -430,28 +557,50 @@ mod repr {
             }
         }
 
+        fn reduced_bits(mut bits: usize, mut n: usize) -> usize {
+            while n % 2 == 0 {
+                bits = (bits + 1) / 2;
+                n /= 2;
+            }
+            while n % 3 == 0 {
+                bits = (bits + 2) / 3;
+                n /= 3;
+            }
+            bits
+        }
+
         fn run_sweep() -> Result<(), String> {
             // Representative composite orders for the 2/3-only vs 5/7 split
             // crossover. Sizes span the small-input regime through the large
             // one where the 5th/7th-root stages first pay off.
-            const SIZES: &[usize] = &[1 << 15, 1 << 17, 1 << 19, 1 << 20, 1 << 21, 1 << 22];
-            const ORDERS: &[usize] = &[25, 35, 49, 55, 70, 100, 125, 175, 245];
-            let plans = [Plan::Direct, Plan::Only23, Plan::Full];
+            const SIZES: &[usize] = &[
+                1 << 15,
+                1 << 17,
+                1 << 19,
+                1 << 20,
+                3 << 19,
+                1 << 21,
+                3 << 20,
+                1 << 22,
+            ];
+            const ORDERS: &[usize] = &[25, 35, 49, 50, 55, 70, 100, 125, 175, 245];
+            let plans = [Plan::Direct, Plan::Only23, Plan::Full, Plan::Auto];
 
             println!(
-                "{:>10} {:>5} {:>12} {:>12} {:>12}  winner",
-                "bits", "n", "direct", "only23", "full"
+                "{:>10} {:>10} {:>5} {:>10} {:>10} {:>10} {:>10}  winner",
+                "bits", "red_bits", "n", "direct", "only23", "full", "auto"
             );
             for &bits in SIZES {
                 let x = (UBig::from(1u8) << bits) - UBig::from(1u8);
                 let typed = x.0.as_typed();
-                let reps = if bits >= 1 << 21 { 2 } else { 5 };
+                let reps = if bits >= 1 << 21 { 3 } else { 5 };
                 for &n in ORDERS {
                     if bits <= 2 * n {
                         continue;
                     }
+                    let red = reduced_bits(bits, n);
                     let mut winners: Vec<Plan> = Vec::new();
-                    let mut times = [Duration::ZERO; 3];
+                    let mut times = [Duration::ZERO; 4];
                     let mut expected: Option<Repr> = None;
                     for (i, &plan) in plans.iter().enumerate() {
                         let (t, root) = time_plan(typed, n, plan, reps);
@@ -475,12 +624,14 @@ mod repr {
                     }
                     let winner_names: Vec<&str> = winners.iter().map(|p| p.name()).collect();
                     println!(
-                        "{:>10} {:>5} {:>10.3}ms {:>10.3}ms {:>10.3}ms  {}",
+                        "{:>10} {:>10} {:>5} {:>8.3}ms {:>8.3}ms {:>8.3}ms {:>8.3}ms  {}",
                         bits,
+                        red,
                         n,
                         times[0].as_secs_f64() * 1e3,
                         times[1].as_secs_f64() * 1e3,
                         times[2].as_secs_f64() * 1e3,
+                        times[3].as_secs_f64() * 1e3,
                         winner_names.join("/")
                     );
                 }
