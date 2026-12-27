@@ -180,6 +180,8 @@ pub mod tuning_bench {
             "crossover_mul_low",
             "crossover_redc_mul_low",
             "crossover_nth_root_decomp",
+            "modpow_breakdown",
+            "crossover_add_mul_chunk_width",
             "crossover_adx_sweeps",
             "crossover_adx_sqr",
             "bench_planner_sweep",
@@ -354,8 +356,9 @@ pub mod tuning_bench {
             "crossover_adx_sqr" => crate::sqr::tuning::run(name),
             "crossover_mulhigh" => crate::high::mul_tuning::run(name),
             "crossover_mul_low" => crate::high::mul_low_tuning::run(name),
-            "crossover_redc_mul_low" => crate::monty::mul_tuning::run(name),
+            "crossover_redc_mul_low" | "modpow_breakdown" => crate::monty::mul_tuning::run(name),
             "crossover_nth_root_decomp" => crate::root::tuning::run(name),
+            "crossover_add_mul_chunk_width" => crate::mul::simple_tuning::run(name),
             #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
             "bench_planner_sweep" | "bench_stage_breakdown" => crate::mul::ss::tuning::run(name),
             #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]

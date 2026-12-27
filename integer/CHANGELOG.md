@@ -95,6 +95,40 @@
   approximation and divides only by the already-computed `n·S^(n-1)`. On a 2.15M-bit
   input with order 70 the root drops from ~41 ms to ~27 ms on this machine; odd-composite
   orders improve similarly while powers of two keep their square-root chain.
+- The schoolbook chunk loop consumes the multiplier four words at a time through
+  the fused four-word sweep where that sweep is the right tool: on the x86-64
+  assembly kernels (BMI2, ADX, SSE2) its measured window is 10-28 words of
+  sweep — 0.86-0.96x to 28 words, even at 36-40 and 1.03-1.14x from 48 words on
+  (Zen 3), the same economics that put the single-word REDC pass in front from
+  48 words on — and where the double-word kernel has its `mulx` build but the
+  four-word sweep has no assembly (BMI2 without ADX) the two-word loop stays.
+  On the portable kernels the four-word sweep wins at every length and always
+  runs. Whole monty multiplications measure 1-6% faster from 512 bits on (1024
+  bits −6.3%, 2048 bits −4.3%, 4096 bits −3.0%) and Fermat-shaped modular
+  exponentiation at 32768 bits 0.4% faster (that workload spends most of its
+  time in the squarings and the quadratic REDC, which this does not touch).
+  The basecase square keeps its dedicated four-row strips. Calibration tables
+  via the new `crossover_add_mul_chunk_width` tuning entry. ([#201])
+- The mul_low-based REDC accumulates its quotient product straight into the
+  reduction buffer (`t[..2s] += q·m`, through the accumulate entries of the
+  multiplication ladder and of the prepared-spectrum pipeline) instead of
+  materializing `q·m` in scratch and merging its high half back: the temporary
+  product buffer, its zero-fill and the merge pass disappear, the reduction's
+  scratch budget drops by `2s` words (s = modulus words), and the low half of
+  the buffer is zeroed by the cancellation on return. Measured neutral to ~1-2%
+  faster on the mul_low route at 544-2048 words of modulus on the calibration
+  machine (Ryzen 5 7535U; `modpow_breakdown` / `crossover_redc_mul_low`).
+  ([#201])
+- The criterion `modular_pow` bench covers 32768 bits (issue #201's prover hot
+  path, where the reduction route and the product ladder meet at 512 words on a
+  64-bit target), and the hidden tuning harness gains two entries:
+  `modpow_breakdown` prints the bare product, square and dispatched REDC of one
+  Montgomery step next to an end-to-end Fermat-shaped `3^(m-1) mod m` at the
+  word sizes around the reduction route boundary, and
+  `crossover_add_mul_chunk_width` times the schoolbook chunk loop's two
+  multiplier-consumption widths side by side at the ladder's leaf shapes (with
+  the portable backends' kernels direct for the targets without the assembly
+  sweeps).
 - Centralize the dense `pattern_words` operand builder in `test_utils::pattern_words`
   (now compiled for `test` and `tuning`): the duplicate copies in the
   high-product, Toom, SS and FMA-NTT test and tuning modules import the shared
