@@ -1,5 +1,6 @@
 //! Bounded property tests for `UBig::nth_root` tightness.
 
+use dashu_base::NthRootRem;
 use dashu_int::{UBig, Word};
 use proptest::prelude::*;
 
@@ -40,6 +41,33 @@ proptest! {
             let x = if delta < 0 { &power - &offset } else { &power + &offset };
             let expected = if delta < 0 { &root - UBig::ONE } else { root.clone() };
             prop_assert_eq!(check_nth_root(&x, n), expected);
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(helpers::proptest_config(BASE_CASES))]
+
+    /// The remainder contract `r^n + rem == x` and its tight upper bound.
+    #[test]
+    fn test_nth_root_rem_prop(
+        (n, words) in (2usize..64).prop_flat_map(|n| (
+            Just(n),
+            prop::collection::vec(any::<Word>(), 0..=12),
+        )),
+    ) {
+        let x = UBig::from_words(&words);
+        let (r, rem) = NthRootRem::nth_root_rem(&x, n);
+        let rn = r.pow(n);
+        let root = helpers::check_nth_root(&x, n);
+        let (r_exact, exact) = x.nth_root_with_exact(n);
+        prop_assert_eq!(&rn + &rem, x.clone());
+        prop_assert!(rem < (&r + UBig::ONE).pow(n) - rn.clone());
+        prop_assert_eq!(r.clone(), root);
+        prop_assert_eq!(r_exact, r);
+        prop_assert_eq!(exact, rem.is_zero());
+        if rem.is_zero() {
+            prop_assert_eq!(rn, x);
         }
     }
 }

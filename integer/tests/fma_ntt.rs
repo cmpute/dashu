@@ -70,7 +70,7 @@ fn test_fma_ntt_end_to_end() {
     // comparisons and shifts besides the operations under test.
     with_env(&forced_on(), || {
         let x = (UBig::ONE << (WORD_BITS * 1100)) - ubig!(12345);
-        let s = x.nth_root(2);
+        let s = dashu_base::NthRoot::nth_root(&x, 2);
         assert!(s.sqr() <= x);
         assert!((s + UBig::ONE).sqr() > x);
 

@@ -2,18 +2,18 @@
 
 ## 整数的幂与根
 
-整数类型提供完整的幂与根函数族（根方法来自 `dashu-base` 中的 `SquareRoot` / `SquareRootRem` / `CubicRoot` / `CubicRootRem` trait）：
+整数类型提供完整的幂与根函数族（根方法来自 `dashu-base` 中的 `SquareRoot` / `SquareRootRem` / `CubicRoot` / `CubicRootRem` / `NthRoot` / `NthRootRem` trait）：
 
 - `pow(exp)` — 幂运算（`exp` 为 `usize`）。
 - `sqr()` / `cubic()` — 平方 / 立方，比显式书写 `x * x` / `x * x * x` 更快。
 - `sqrt()` / `sqrt_rem()`、`cbrt()` / `cbrt_rem()` — 平方 / 立方根，余数变体一次返回 `(根, 余数)`（对 `sqrt_rem`，`root² ≤ self < (root+1)²`）。
-- `nth_root(n)` — n 次方根，向零取整。
+- `nth_root(n)` / `nth_root_rem(n)` — n 次方根，向零取整；余数变体一次返回 `(根, 余数)`（对非负输入，`root^n ≤ self < (root+1)^n`）。
 - `ilog(&base)` — 以 `base` 为底的对数（截断）。
 
-`IBig::sqrt` 返回 `UBig`，对负值会 panic；对负的 `IBig` 取偶次 `nth_root` 也会 panic。`ilog` 对零或以 0 或 1 为底会 panic。
+`IBig::sqrt` 返回 `UBig`，对负值会 panic；对负的 `IBig` 取偶次 `nth_root` 也会 panic。`NthRoot` 为 `UBig` 和 `IBig` 实现，`NthRootRem` 为 `UBig` 和原始无符号整数实现。`ilog` 对零或以 0 或 1 为底会 panic。
 
 ```rust
-use dashu::base::{CubicRoot, SquareRoot, SquareRootRem};
+use dashu::base::{CubicRoot, NthRoot, NthRootRem, SquareRoot, SquareRootRem};
 use dashu::integer::UBig;
 
 let n = UBig::from(10u32);
@@ -22,6 +22,11 @@ assert_eq!(n.sqr(), UBig::from(100u32));
 assert_eq!(n.cubic(), UBig::from(1000u32));
 assert_eq!(UBig::from(1000u32).sqrt_rem(), (UBig::from(31u8), UBig::from(39u8)));
 assert_eq!(UBig::from(27u8).cbrt(), UBig::from(3u8));
+assert_eq!(NthRoot::nth_root(&UBig::from(1024u16), 5), UBig::from(4u8));
+assert_eq!(
+    NthRootRem::nth_root_rem(&UBig::from(1024u16), 5),
+    (UBig::from(4u8), UBig::from(0u8))
+);
 ```
 
 ## 实数函数

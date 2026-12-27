@@ -22,7 +22,7 @@ use crate::{
 };
 
 use dashu::base::{
-    Abs, BitTest, CubicRoot, PowerOfTwo, Sign, Signed, SquareRoot, UnsignedAbs,
+    Abs, BitTest, CubicRoot, NthRoot, PowerOfTwo, Sign, Signed, SquareRoot, UnsignedAbs,
     ring::{DivRemEuclid, ExtendedGcd, Gcd},
 };
 use dashu::float::FBig;
@@ -577,7 +577,7 @@ impl UPy {
         UPy(self.0.cbrt())
     }
     fn nth_root(&self, n: usize) -> Self {
-        UPy(self.0.nth_root(n))
+        UPy(NthRoot::nth_root(&self.0, n))
     }
     fn sqr(&self) -> Self {
         UPy(self.0.sqr())
@@ -959,13 +959,13 @@ impl IPy {
     }
     fn cbrt(&self) -> Self {
         // IBig's CubicRoot trait impl panics on negatives; nth_root(3) is sign-preserving.
-        IPy(self.0.nth_root(3))
+        IPy(NthRoot::nth_root(&self.0, 3))
     }
     fn nth_root(&self, n: usize) -> PyResult<Self> {
         if n % 2 == 0 && self.0.sign() == Sign::Negative {
             return Err(PyValueError::new_err("cannot compute an even root of a negative number"));
         }
-        Ok(IPy(self.0.nth_root(n)))
+        Ok(IPy(NthRoot::nth_root(&self.0, n)))
     }
     fn sqr(&self) -> UPy {
         UPy(self.0.sqr())

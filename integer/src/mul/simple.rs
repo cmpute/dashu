@@ -425,6 +425,7 @@ fn sub_mul_chunk(c: &mut [Word], a: &[Word], b: &[Word]) -> bool {
 mod tests {
     use crate::arch::word::Word;
     use crate::test_utils::pattern_words;
+    use alloc::vec;
     use alloc::vec::Vec;
 
     /// Independent reference for `words[..n] += rhs[..n] * (m0 + m1 * B)` (B = 2^Word::BITS),
