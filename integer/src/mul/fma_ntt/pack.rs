@@ -3,7 +3,7 @@
 use super::field::{Field, INTEGER_ROUNDING_BIAS, INTEGER_ROUNDING_BIAS_BITS};
 use super::plan::Packing;
 use crate::arch::word::Word;
-use wide::f64x8;
+use fearless_simd::{dispatch, f64x8, prelude::*};
 
 /// Produce canonical residues in `[0, p)`, zero-padded to the transform length.
 #[inline]
@@ -127,13 +127,22 @@ pub(super) fn pack64(out: &mut [f64], words: &[Word], field: Field) {
 /// group is padded with zero words and only its valid digits are stored.
 /// The tail past the operand's digits is zeroed.
 pub(super) fn pack192(out: &mut [f64], src: &[Word], field: Field) {
+    dispatch!(super::level(), simd => pack192_impl(simd, out, src, field));
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn pack192_impl<S: Simd>(simd: S, out: &mut [f64], src: &[Word], field: Field) {
     // 2^48 < p for every prime in the set, so the first fold constant is
     // `2^48` itself; the other two are its square and cube mod p (two
     // exact lane products, off the hot loop).
     let r1 = (1u64 << 48) as f64;
     let r2 = field.mulmod(r1, r1);
     let r3 = field.mulmod(r2, r1);
-    let folds = [f64x8::splat(r1), f64x8::splat(r2), f64x8::splat(r3)];
+    let folds = [
+        f64x8::splat(simd, r1),
+        f64x8::splat(simd, r2),
+        f64x8::splat(simd, r3),
+    ];
     let stride = (192 / u64::from(Word::BITS)) as usize; // 3 at the only supported width
     debug_assert_eq!(stride, 3);
     // Groups are counted in words, not digits: a last group of eight
@@ -145,7 +154,7 @@ pub(super) fn pack192(out: &mut [f64], src: &[Word], field: Field) {
         .zip(out[..groups * 8].chunks_exact_mut(8))
     {
         let blk: &[Word; 8 * 3] = blk.try_into().expect("eight whole digits");
-        let v: [f64; 8] = pack192_block(blk, field, &folds).into();
+        let v: [f64; 8] = pack192_block(simd, blk, field, &folds).into();
         dst.copy_from_slice(&v);
     }
     debug_assert!(digits - groups * 8 <= 8);
@@ -157,7 +166,7 @@ pub(super) fn pack192(out: &mut [f64], src: &[Word], field: Field) {
         let mut tail = [0 as Word; 8 * 3];
         let tail_src = &src[groups * 8 * stride..];
         tail[..tail_src.len()].copy_from_slice(tail_src);
-        let v: [f64; 8] = pack192_block(&tail, field, &folds).into();
+        let v: [f64; 8] = pack192_block(simd, &tail, field, &folds).into();
         out[groups * 8..digits].copy_from_slice(&v[..rest]);
     }
     out[digits..].fill(0.0);
@@ -174,8 +183,13 @@ pub(super) fn pack192(out: &mut [f64], src: &[Word], field: Field) {
 /// integer, so the canonical form costs two conditional subtractions
 /// (`2p`, then `p`) instead of three `addmod`s. Nothing here widens a
 /// `mulmod`'s operand domain: every product's operands are canonical.
-#[inline]
-fn pack192_block(blk: &[Word; 8 * 3], field: Field, folds: &[f64x8; 3]) -> f64x8 {
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn pack192_block<S: Simd>(
+    simd: S,
+    blk: &[Word; 8 * 3],
+    field: Field,
+    folds: &[f64x8<S>; 3],
+) -> f64x8<S> {
     const MASK48: u64 = (1 << 48) - 1;
     let mut d = [[0f64; 8]; 4];
     for i in 0..8 {
@@ -188,14 +202,14 @@ fn pack192_block(blk: &[Word; 8 * 3], field: Field, folds: &[f64x8; 3]) -> f64x8
         d[2][i] = biased_f64((x1 >> 32) | ((x2 << 32) & MASK48));
         d[3][i] = biased_f64(x2 >> 16);
     }
-    let base = f64x8::splat(INTEGER_ROUNDING_BIAS);
-    let d0 = f64x8::from(d[0]) - base;
-    let d1 = f64x8::from(d[1]) - base;
-    let d2 = f64x8::from(d[2]) - base;
-    let d3 = f64x8::from(d[3]) - base;
+    let base = f64x8::splat(simd, INTEGER_ROUNDING_BIAS);
+    let d0 = f64x8::simd_from(simd, d[0]) - base;
+    let d1 = f64x8::simd_from(simd, d[1]) - base;
+    let d2 = f64x8::simd_from(simd, d[2]) - base;
+    let d3 = f64x8::simd_from(simd, d[3]) - base;
     let s = (d0 + field.mulmod_lanes(d1, folds[0]))
         + (field.mulmod_lanes(d2, folds[1]) + field.mulmod_lanes(d3, folds[2]));
-    let p = f64x8::splat(field.modulus());
+    let p = f64x8::splat(simd, field.modulus());
     let p2 = p + p;
     let s = s.simd_ge(p2).select(s - p2, s);
     s.simd_ge(p).select(s - p, s)

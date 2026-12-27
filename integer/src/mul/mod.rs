@@ -576,7 +576,8 @@ mod fma_ntt_dispatch_tests {
 }
 
 /// FMA-NTT backend: exact modular arithmetic on `f64` lanes over two Proth
-/// primes near `2^50`, processed eight lanes at a time with `wide::f64x8`.
+/// primes near `2^50`, processed eight lanes at a time on `fearless_simd`
+/// vectors at the SIMD level detected at run time.
 /// Only built for 64-bit words and only with the `fma-ntt` feature.
 #[cfg(all(
     feature = "fma-ntt",

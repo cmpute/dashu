@@ -104,9 +104,11 @@ fn test_mulmod_first_operand_two_p() {
     for field in FIELDS {
         let p = field.modulus_u64();
         let inputs = [0, 1, p - 1, p, p + 1, 2 * p - 3, 2 * p - 2, 2 * p - 1];
-        let va = f64x8::from(inputs.map(|a| a as f64));
-        let vb = f64x8::splat((p - 1) as f64);
-        let got = <[f64; 8]>::from(field.mulmod_lanes(va, vb));
+        let got = dispatch!(crate::mul::fma_ntt::level(), simd => {
+            let va = inputs.map(|a| a as f64).simd_into(simd);
+            let vb = f64x8::splat(simd, (p - 1) as f64);
+            <[f64; 8]>::from(field.mulmod_lanes(va, vb))
+        });
         assert_eq!(got, inputs.map(|a| oracle(field, a, p - 1)));
         for &a in &inputs {
             for &b in &[0u64, 1, p / 2, p - 1] {

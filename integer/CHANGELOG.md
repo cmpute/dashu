@@ -16,6 +16,23 @@
   (which returns the root only) in method-call position; call the trait explicitly for the
   plain root. `NthRootRem::nth_root_rem` is unchanged, and the rule is documented in the
   guide.
+- The `fma-ntt` backend's lane kernels run on `fearless_simd` in place of `wide` (no
+  longer pinned; the feature now needs Rust >= 1.89). Every kernel is generic over the
+  SIMD level and each entry point selects the level with `fearless_simd`'s `dispatch!`:
+  detected from the CPU at run time with `std`, the compile-time baseline without it.
+  The lane products go through `mul_add_precise`, whose single rounding — the premise of
+  the mulmod proof — holds on every level: one fused instruction on AVX2, AVX-512 and
+  NEON, an exactly rounded software sequence on SSE2 and SSE4.2. The kernel tests run
+  at the detected level and again at the baseline SSE2 level (x86-64), where that
+  software path is taken, and require the two to agree. Measured end to end on a Ryzen 5
+  7535U (AVX2, `-C target-cpu=native`), before -> after: balanced products and squares
+  from 1100 words 5% faster, chunked 1:16 products 9%; the L1-resident stage kernels
+  measure within 3% each. The forced inlining the kernels need is enabled in optimized
+  builds only — fully inlined and unoptimized, a transform's stack frames reach
+  megabytes and overflow the default thread stack. A build that enables the AVX2 level
+  statically (`x86-64-v3`, `native`) keeps the binary size and compile time of the
+  `wide` build within about a fifth; a build that enables only `fma` instantiates four
+  levels instead, which costs about twice the code for the backend.
 
 ## 0.6.5
 

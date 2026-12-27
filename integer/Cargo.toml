@@ -21,7 +21,7 @@ all-features = true
 
 [features]
 default = ["std", "num-order"]
-std = ["dashu-base/std"]
+std = ["dashu-base/std", "fearless_simd?/std"]
 tuning = ["std"]
 
 # unstable dependencies
@@ -34,9 +34,8 @@ num-integer_v01 = ["dep:num-integer_v01", "num-traits_v02"]
 rkyv = ["rkyv_v08"]
 rkyv_v07 = ["dep:rkyv_v07"]
 rkyv_v08 = ["dep:rkyv_v08"]
-# SIMD-accelerated FMA-NTT multiplication backend (requires Rust >= 1.90,
-# 64-bit words, and a target with a fused f64 multiply-add)
-fma-ntt = ["dep:wide", "dep:libm"]
+# SIMD-accelerated FMA-NTT multiplication backend (requires Rust >= 1.89 and 64-bit words)
+fma-ntt = ["dep:fearless_simd", "dep:libm", "fearless_simd?/libm"]
 
 [dependencies]
 dashu-base = { version = "0.6.3", default-features = false, path = "../base" }
@@ -57,8 +56,8 @@ num-traits_v02 = { optional = true, version = "0.2.14", package = "num-traits", 
 num-integer_v01 = { optional = true, version = "0.1.45", package = "num-integer", default-features = false }
 rkyv_v07 = { optional = true, version = "0.7", package = "rkyv", default-features = false, features = ["alloc", "size_32"] }
 rkyv_v08 = { optional = true, version = "0.8", package = "rkyv", default-features = false, features = ["alloc", "pointer_width_32"] }
-# pinned exactly: the FMA-NTT mulmod proof audits the generated fused code
-wide = { optional = true, version = "=1.8.0", default-features = false }
+# the lane kernels rely on `mul_add_precise`'s single-rounding contract
+fearless_simd = { optional = true, version = "1.4.0", default-features = false }
 # scalar fused multiply-add and ties-to-even rounding for the FMA-NTT
 # backend's no_std builds (std's f64 methods are unavailable without std)
 libm = { optional = true, version = "0.2.15", default-features = false, features = ["arch"] }

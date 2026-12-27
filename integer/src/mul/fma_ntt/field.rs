@@ -4,13 +4,15 @@
 //! first input of [`Field::mulmod`]. The DIF butterflies pass a biased
 //! difference `u − v + p` in `[0, 2p)`. These integers all fit in binary64.
 //!
-//! The fused multiply-add contract matters: `mul_add(x, y, z)` rounds the
-//! value `x * y + z` once, which is what makes [`Field::mulmod`] exact.
-//! No fast-math-style reassociation of these expressions is allowed. The
-//! whole module compiles only for targets whose `mul_add` is genuinely
-//! fused (x86 `fma` feature, aarch64 NEON): `wide`'s generic fallback is
-//! an unfused `(a * b) + c`, whose double rounding would break the
-//! mulmod error budget, so those targets use the integer ladder instead.
+//! The fused multiply-add contract matters: `mul_add_precise(x, y, z)`
+//! rounds the value `x * y + z` once, which is what makes
+//! [`Field::mulmod`] exact. No fast-math-style reassociation of these
+//! expressions is allowed. The SIMD level is picked at run time: on x86
+//! AVX2 and AVX-512 and on aarch64 NEON the operation is one fused
+//! instruction; on the remaining levels (x86 SSE2 and SSE4.2, the scalar
+//! fallback) it is a slower software sequence with the same single
+//! rounding. Every level therefore satisfies the contract, and none has
+//! to be excluded for correctness.
 //!
 //! For `0 ≤ a < 2p` and `0 ≤ b < p`, let `h = fl(a·b)` and `r = fl(1/p)`.
 //! Since `a·b < 2^101`, the product error `e = a·b − h` is an integer
@@ -38,12 +40,14 @@
 //! both operands to approach `2p` doubles both error contributions and
 //! would require a separate bound or an additional correction.
 
-// The fma-ntt feature (and thus this whole module) requires Rust 1.90
-// through its `wide` dependency, so `round_ties_even` (stable since 1.77)
+// The fma-ntt feature (and thus this whole module) requires Rust 1.89
+// through its `fearless_simd` dependency, so `round_ties_even` (stable since 1.77)
 // is fine here despite the crate's 1.68 MSRV covering the default build.
 #![allow(clippy::incompatible_msrv)]
 
-use wide::f64x8;
+#[cfg(test)]
+use fearless_simd::dispatch;
+use fearless_simd::{f64x8, prelude::*};
 
 /// The prime `p0 = 262131 * 2^32 + 1`.
 pub const P0: u64 = 1_125_844_072_267_777;
@@ -446,36 +450,37 @@ impl Field {
     /// Exact product reduced into `[0, p)` (eight independent lanes). The
     /// first operand may lie in `[0, 2p)` — the butterflies pass the biased
     /// difference `u − v + p` — the second must be canonical.
-    #[inline]
-    pub fn mulmod_lanes(self, a: f64x8, b: f64x8) -> f64x8 {
-        let p = f64x8::splat(self.p);
-        let pinv = f64x8::splat(self.pinv);
-        let bias = f64x8::splat(INTEGER_ROUNDING_BIAS);
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub fn mulmod_lanes<S: Simd>(self, a: f64x8<S>, b: f64x8<S>) -> f64x8<S> {
+        let simd = a.simd;
+        let p = f64x8::splat(simd, self.p);
+        let pinv = f64x8::splat(simd, self.pinv);
+        let bias = f64x8::splat(simd, INTEGER_ROUNDING_BIAS);
         let h = a * b;
-        let e = a.mul_add(b, -h);
+        let e = a.mul_add_precise(b, -h);
         // One fused multiply-add rounds the exact product h * pinv to the
         // nearest integer (ties even): see the scalar `mulmod` — the bias
         // puts the sum in [2^52, 2^53), where binary64's ulp is 1.
-        let q = h.mul_add(pinv, bias) - bias;
-        let d = (-q).mul_add(p, h);
+        let q = h.mul_add_precise(pinv, bias) - bias;
+        let d = (-q).mul_add_precise(p, h);
         let r = d + e;
-        r.simd_lt(f64x8::ZERO).select(r + p, r)
+        r.simd_lt(0.0).select(r + p, r)
     }
 
     /// Canonical sum of two canonical residues (eight independent lanes).
-    #[inline]
-    pub fn addmod_lanes(self, u: f64x8, v: f64x8) -> f64x8 {
-        let p = f64x8::splat(self.p);
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub fn addmod_lanes<S: Simd>(self, u: f64x8<S>, v: f64x8<S>) -> f64x8<S> {
+        let p = f64x8::splat(u.simd, self.p);
         let s = u + v;
         s.simd_ge(p).select(s - p, s)
     }
 
     /// Canonical difference of two canonical residues (eight independent lanes).
-    #[inline]
-    pub fn submod_lanes(self, u: f64x8, v: f64x8) -> f64x8 {
-        let p = f64x8::splat(self.p);
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub fn submod_lanes<S: Simd>(self, u: f64x8<S>, v: f64x8<S>) -> f64x8<S> {
+        let p = f64x8::splat(u.simd, self.p);
         let d = u - v;
-        d.simd_lt(f64x8::ZERO).select(d + p, d)
+        d.simd_lt(0.0).select(d + p, d)
     }
 }
 
@@ -590,8 +595,12 @@ mod tests {
         assert!(4 * err > 3 * p && err < p);
         let expected = ((a as u128 * b as u128) % P7 as u128) as f64;
         assert_eq!(Field::P7.mulmod(af, bf), expected);
-        let lanes = Field::P7.mulmod_lanes(f64x8::splat(af), f64x8::splat(bf));
-        assert_eq!(<[f64; 8]>::from(lanes), [expected; 8]);
+        let lanes: [f64; 8] = dispatch!(crate::mul::fma_ntt::level(), simd => {
+            Field::P7
+                .mulmod_lanes(f64x8::splat(simd, af), f64x8::splat(simd, bf))
+                .into()
+        });
+        assert_eq!(lanes, [expected; 8]);
     }
 
     #[test]
@@ -613,21 +622,40 @@ mod tests {
     #[test]
     fn test_lanes_match_scalar() {
         for field in FIELDS {
-            let p = field.modulus_u64();
-            let a_vals = [0u64, 1, 2, p / 2, p - 1, 17, p - 17, 1 << 49];
-            let b_vals = [p - 1, 2, p / 2, p / 2 + 1, 0, p - 3, 3, (1 << 49) - 1];
-            let va = f64x8::from(a_vals.map(|v| v as f64));
-            let vb = f64x8::from(b_vals.map(|v| v as f64));
-            let exp_mul =
-                core::array::from_fn(|i| field.mulmod(a_vals[i] as f64, b_vals[i] as f64));
-            let exp_add =
-                core::array::from_fn(|i| field.addmod(a_vals[i] as f64, b_vals[i] as f64));
-            let exp_sub =
-                core::array::from_fn(|i| field.submod(a_vals[i] as f64, b_vals[i] as f64));
-            assert_eq!(<[f64; 8]>::from(field.mulmod_lanes(va, vb)), exp_mul);
-            assert_eq!(<[f64; 8]>::from(field.addmod_lanes(va, vb)), exp_add);
-            assert_eq!(<[f64; 8]>::from(field.submod_lanes(va, vb)), exp_sub);
+            dispatch!(crate::mul::fma_ntt::level(), simd => {
+                check_lanes_against_scalar(simd, field)
+            });
         }
+    }
+
+    /// x86-64's baseline level has no fused multiply-add, so the kernels take
+    /// the software path of `mul_add_precise` there; it must agree with the
+    /// scalar (fused) results.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn test_lanes_match_scalar_without_fused_multiply_add() {
+        // The compile-time baseline of x86-64 already proves SSE2.
+        let simd = fearless_simd::Level::baseline()
+            .as_sse2()
+            .expect("the x86-64 baseline includes SSE2");
+        for field in FIELDS {
+            check_lanes_against_scalar(simd, field);
+        }
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn check_lanes_against_scalar<S: Simd>(simd: S, field: Field) {
+        let p = field.modulus_u64();
+        let a_vals = [0u64, 1, 2, p / 2, p - 1, 17, p - 17, 1 << 49];
+        let b_vals = [p - 1, 2, p / 2, p / 2 + 1, 0, p - 3, 3, (1 << 49) - 1];
+        let va = f64x8::simd_from(simd, a_vals.map(|v| v as f64));
+        let vb = f64x8::simd_from(simd, b_vals.map(|v| v as f64));
+        let exp_mul = core::array::from_fn(|i| field.mulmod(a_vals[i] as f64, b_vals[i] as f64));
+        let exp_add = core::array::from_fn(|i| field.addmod(a_vals[i] as f64, b_vals[i] as f64));
+        let exp_sub = core::array::from_fn(|i| field.submod(a_vals[i] as f64, b_vals[i] as f64));
+        assert_eq!(<[f64; 8]>::from(field.mulmod_lanes(va, vb)), exp_mul);
+        assert_eq!(<[f64; 8]>::from(field.addmod_lanes(va, vb)), exp_add);
+        assert_eq!(<[f64; 8]>::from(field.submod_lanes(va, vb)), exp_sub);
     }
 
     #[test]

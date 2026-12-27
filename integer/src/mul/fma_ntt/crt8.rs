@@ -2,7 +2,7 @@
 
 use super::field::{Field, INTEGER_ROUNDING_BIAS, INTEGER_ROUNDING_BIAS_BITS};
 use crate::arch::word::Word;
-use wide::f64x8;
+use fearless_simd::{dispatch, f64x8, prelude::*};
 
 /// The direct-CRT inverses of the eight-prime reconstruction:
 /// `C_i = (P / p_i)^-1 mod p_i` with `P = P0*..*P7` (`test_eight_prime_coeff_bound`
@@ -132,12 +132,17 @@ pub(super) const CRT_4P_LIMBS: [u64; 7] = [
 /// The `2^52` bias converts the lanes back to integers: a scalar
 /// `f64 as u64` would pay a saturating convert sequence per coefficient.
 pub(super) fn export_crt_residues(src: &[f64], out: &mut [u64], field: Field, c: u64) {
+    dispatch!(super::level(), simd => export_crt_residues_impl(simd, src, out, field, c));
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn export_crt_residues_impl<S: Simd>(simd: S, src: &[f64], out: &mut [u64], field: Field, c: u64) {
     debug_assert!(src.len() >= out.len());
-    let cv = f64x8::splat(c as f64);
-    let bias = f64x8::splat(INTEGER_ROUNDING_BIAS);
+    let cv = f64x8::splat(simd, c as f64);
+    let bias = f64x8::splat(simd, INTEGER_ROUNDING_BIAS);
     let mut i = 0;
     while i + 8 <= out.len() {
-        let u = field.mulmod_lanes(load8(src, i), cv) + bias;
+        let u = field.mulmod_lanes(load8(simd, src, i), cv) + bias;
         let arr: [f64; 8] = u.into();
         for (o, &x) in out[i..i + 8].iter_mut().zip(&arr) {
             *o = x.to_bits().wrapping_sub(INTEGER_ROUNDING_BIAS_BITS);
@@ -150,11 +155,9 @@ pub(super) fn export_crt_residues(src: &[f64], out: &mut [u64], field: Field, c:
 }
 
 /// Load eight consecutive lane values starting at element `i`.
-#[inline]
-fn load8(buf: &[f64], i: usize) -> f64x8 {
-    let mut arr = [0.0f64; 8];
-    arr.copy_from_slice(&buf[i..i + 8]);
-    f64x8::from(arr)
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn load8<S: Simd>(simd: S, buf: &[f64], i: usize) -> f64x8<S> {
+    f64x8::from_slice(simd, &buf[i..i + 8])
 }
 
 /// Direct eight-prime CRT write-back (product below `P = P0*..*P7`).
