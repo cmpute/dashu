@@ -27,6 +27,20 @@
 [#151]: https://github.com/cmpute/dashu/issues/151
 
 ### Change
+- The SS FFT halves its residue-width alignment with a square-root-of-two
+  twist: the input twist root is `θ = ρ^(2N/K)` where `ρ = 2^(3N/4) − 2^(N/4)`
+  is a square root of two in `Z/(2^N+1)` (`ρ² ≡ 2`), so the modulus bit width
+  `N = s·W` only needs `K | 2N` instead of `K | N`. Odd twist exponents multiply
+  by `ρ` as the sum of two rotations (new `sqrt2_mul_pow2` and
+  `add_mod_in_place` residue helpers); even exponents keep the plain power of
+  two. The planner's pointwise estimate gains a calibrated linear-in-residue
+  term so the finer candidate grid keeps choosing measured winners; without it
+  the planner picks doubled transforms at some sizes (at 136k words: K=4096,
+  s=160 ran 36.6 ms against K=2048, s=272 at 31.5 ms). On the calibration
+  machine (AMD Ryzen 5 7535U, 64-bit words, native codegen), the forced-parameter
+  sweep improves 1.01-1.22x over the old planner's picks across 8k-545k words
+  (squares), and the product stage breakdown is 1.14x faster at 136k words
+  (63.7 ms vs 73.7 ms) and 1.17x faster at 545k words (365.9 ms vs 439.0 ms).
 - Centralize the dense `pattern_words` operand builder in `test_utils::pattern_words`
   (now compiled for `test` and `tuning`): the duplicate copies in the
   high-product, Toom, SS and FMA-NTT test and tuning modules import the shared

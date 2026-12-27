@@ -16,7 +16,7 @@ fn test_params_constraints() {
     ] {
         let p = Params::select(l as usize, l as usize);
         let w = WORD_BITS;
-        assert_eq!((p.s * w) % p.k, 0usize, "K | N for l={l}");
+        assert_eq!((2 * p.s * w) % p.k, 0usize, "K | 2N for l={l}");
         assert!(p.s > 2 * p.m, "s bound for l={l}");
         assert!(p.k * p.m >= l as usize, "covers l for l={l}");
         assert!(p.k_log >= MIN_LOG_K && p.k_log <= MAX_LOG_K);
@@ -43,7 +43,12 @@ fn test_candidate_constraints() {
                 None => continue,
             };
             count += 1;
-            assert_eq!((p.s * WORD_BITS) % p.k, 0, "K | N (total={total}, k_log={k_log})");
+            assert_eq!((2 * p.s * WORD_BITS) % p.k, 0, "K | 2N (total={total}, k_log={k_log})");
+            assert_eq!(
+                (p.s * WORD_BITS) % 4,
+                0,
+                "4 | N for the sqrt(2) root (total={total}, k_log={k_log})"
+            );
             assert!(p.k * p.m >= total, "coverage (total={total}, k_log={k_log})");
             assert!(
                 2 * p.m * WORD_BITS + k_log < p.s * WORD_BITS,
@@ -54,7 +59,7 @@ fn test_candidate_constraints() {
                 "residue slack (total={total}, k_log={k_log})"
             );
             // narrowest: one alignment step less must break the bound
-            let step = p.k / (p.k as u64).gcd(W) as usize;
+            let step = p.k / (p.k as u64).gcd(2 * W) as usize;
             if p.s > step {
                 assert!(
                     2 * p.m * WORD_BITS + k_log + 1 > (p.s - step) * WORD_BITS,
@@ -89,24 +94,33 @@ fn test_planner_choices() {
         // pinned for 64-bit words only
         return;
     }
-    // the choices that a forced-parameter sweep measured fastest on the
-    // calibration machine (64-bit words; one point per sweep size); pin
-    // them so that a change to the model or the kernel ladder shows up
-    // as a diff
+    // the planner's choices at the forced-parameter sweep sizes, calibrated on
+    // the 64-bit calibration machine; pin them so that a change to the model
+    // or the kernel ladder shows up as a diff
     let pick = |words: usize| {
         let p = Params::select(words, words);
         (p.k, p.s)
     };
     let expected: &[(usize, usize, usize)] = &[
-        (8_000, 512, 72),
-        (17_000, 1024, 80),
-        (34_000, 1024, 144),
-        (68_000, 2048, 160),
-        (136_000, 2048, 288),
-        (272_000, 4096, 320),
-        (545_000, 4096, 576),
+        (8_000, 512, 68),
+        (17_000, 1024, 72),
+        (34_000, 1024, 136),
+        (68_000, 2048, 144),
+        (136_000, 2048, 272),
+        (272_000, 4096, 288),
+        (545_000, 8192, 320),
     ];
     for &(words, k, s) in expected {
         assert_eq!(pick(words), (k, s), "planner choice at {words} words");
     }
+}
+
+#[test]
+fn test_half_aligned_twist_is_selected() {
+    // The fixed 333-word runtime tests must exercise the sqrt(2) twist path:
+    // the selected modulus is half-aligned (K | 2N but not K | N).
+    let p = Params::select(333, 333);
+    assert_eq!((2 * p.s * WORD_BITS) % p.k, 0);
+    assert_ne!((p.s * WORD_BITS) % p.k, 0, "K | N at 333 words");
+    assert!(p.twist_step() % 2 == 1, "odd twist exponent at 333 words");
 }
