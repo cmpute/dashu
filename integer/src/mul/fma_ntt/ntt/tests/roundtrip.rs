@@ -9,10 +9,13 @@ fn test_inverse_roundtrip_fixed() {
         let (omega, omega_inv) = omega_of(field);
         for (i, &len) in [4usize, 24, 64].iter().enumerate() {
             let input = pattern_input(field, len, 0xdead_beef_cafe_0002u64.wrapping_add(i as u64));
-            let mut buf = as_f64(&input);
-            let mut scratch = vec![0.0; table_scratch_len(len)];
-            forward(&mut buf, len, field, omega, &mut scratch);
-            inverse(&mut buf, len, field, omega_inv, &mut scratch);
+            let buf = at_test_levels!(simd => {
+                let mut buf = as_f64(&input);
+                let mut scratch = vec![0.0; table_scratch_len(len)];
+                forward_impl(simd, &mut buf, len, field, omega, &mut scratch);
+                inverse_impl(simd, &mut buf, len, field, omega_inv, &mut scratch);
+                buf
+            });
             for (i, &x) in input.iter().enumerate() {
                 assert_eq!(buf[i], x as f64);
             }
@@ -26,17 +29,20 @@ fn test_table_transforms_match_oneshot_fixed() {
     let (omega, omega_inv) = omega_of(field);
     for (i, &len) in [8usize, 32].iter().enumerate() {
         let input = pattern_input(field, len, 0xdead_beef_cafe_0005u64.wrapping_add(i as u64));
-        let mut scratch = vec![0.0; table_scratch_len(len)];
-        let mut buf1 = as_f64(&input);
-        forward(&mut buf1, len, field, omega, &mut scratch);
-        inverse(&mut buf1, len, field, omega_inv, &mut scratch);
-        let mut fwd_table = vec![0.0; len - 1];
-        let mut inv_table = vec![0.0; len - 1];
-        build_stage_table(&mut fwd_table, len, field, omega, false);
-        build_stage_table(&mut inv_table, len, field, omega_inv, true);
-        let mut buf2 = as_f64(&input);
-        forward_with_table(&mut buf2, len, field, &fwd_table);
-        inverse_with_table(&mut buf2, len, field, &inv_table);
+        let (buf1, buf2) = at_test_levels!(simd => {
+            let mut scratch = vec![0.0; table_scratch_len(len)];
+            let mut buf1 = as_f64(&input);
+            forward_impl(simd, &mut buf1, len, field, omega, &mut scratch);
+            inverse_impl(simd, &mut buf1, len, field, omega_inv, &mut scratch);
+            let mut fwd_table = vec![0.0; len - 1];
+            let mut inv_table = vec![0.0; len - 1];
+            build_stage_table_impl(simd, &mut fwd_table, len, field, omega, false);
+            build_stage_table_impl(simd, &mut inv_table, len, field, omega_inv, true);
+            let mut buf2 = as_f64(&input);
+            forward_with_table_impl(simd, &mut buf2, len, field, &fwd_table);
+            inverse_with_table_impl(simd, &mut buf2, len, field, &inv_table);
+            (buf1, buf2)
+        });
         assert_eq!(buf1, buf2);
     }
 }

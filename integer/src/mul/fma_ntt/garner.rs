@@ -2,7 +2,7 @@
 
 use super::field::{Field, INV_P012_MOD_P3, INV_P01_MOD_P2, INV_P0_MOD_P1, P0, P1, P2, P3};
 use crate::arch::word::Word;
-use wide::f64x8;
+use fearless_simd::{dispatch, f64x8, prelude::*};
 
 /// `p0 * p1 mod p3` — the residual of the two-prime sub-product on the
 /// fourth prime, the lane constant of [`garner_write_back_4`]'s third
@@ -35,8 +35,19 @@ pub(super) fn garner_two(r0: u64, r1: u64) -> u128 {
 /// `r0 + p0 * u` stays scalar (one 50x50-bit product, no division). The
 /// scalar tail keeps [`garner_two`].
 pub(super) fn garner_write_back_2(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
+    dispatch!(super::level(), simd => garner_write_back_2_impl(simd, residues, t, b, prod));
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn garner_write_back_2_impl<S: Simd>(
+    simd: S,
+    residues: &[u64],
+    t: usize,
+    b: u32,
+    prod: &mut [Word],
+) {
     let field1 = Field::P1;
-    let inv01 = f64x8::splat(INV_P0_MOD_P1 as f64);
+    let inv01 = f64x8::splat(simd, INV_P0_MOD_P1 as f64);
 
     // Append one reconstructed coefficient (little-endian limbs) at its
     // digit offset with carry ripple into `prod`.
@@ -51,9 +62,9 @@ pub(super) fn garner_write_back_2(residues: &[u64], t: usize, b: u32, prod: &mut
         // s = r0 mod p1 (one conditional subtraction suffices: p0 < 2 * p1),
         // d = r1 - s mod p1, u = d * inv01 mod p1; all inputs are canonical
         // [0, p1) values, so the lane path is exact.
-        let r0v = load_residues(&residues[k..k + 8]);
-        let r1v = load_residues(&residues[t + k..t + k + 8]);
-        let s = field1.addmod_lanes(r0v, f64x8::ZERO);
+        let r0v = load_residues(simd, &residues[k..k + 8]);
+        let r1v = load_residues(simd, &residues[t + k..t + k + 8]);
+        let s = field1.addmod_lanes(r0v, f64x8::splat(simd, 0.0));
         let d = field1.submod_lanes(r1v, s);
         let u = field1.mulmod_lanes(d, inv01);
         let u_arr: [f64; 8] = u.into();
@@ -76,12 +87,23 @@ pub(super) fn garner_write_back_2(residues: &[u64], t: usize, b: u32, prod: &mut
 /// The mod-`p2` steps run on lanes through [`Field::P2`]; the 150-bit
 /// reconstruction stays scalar in three limbs.
 pub(super) fn garner_write_back_3(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
+    dispatch!(super::level(), simd => garner_write_back_3_impl(simd, residues, t, b, prod));
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn garner_write_back_3_impl<S: Simd>(
+    simd: S,
+    residues: &[u64],
+    t: usize,
+    b: u32,
+    prod: &mut [Word],
+) {
     let field1 = Field::P1;
     let field2 = Field::P2;
-    let inv01 = f64x8::splat(INV_P0_MOD_P1 as f64);
+    let inv01 = f64x8::splat(simd, INV_P0_MOD_P1 as f64);
     // p0 - p2 = 2^35: both the r0 mod-p2 reduction and the pm2 factor are canonical.
-    let pm2 = f64x8::splat((P0 - P2) as f64);
-    let c2 = f64x8::splat(INV_P01_MOD_P2 as f64);
+    let pm2 = f64x8::splat(simd, (P0 - P2) as f64);
+    let c2 = f64x8::splat(simd, INV_P01_MOD_P2 as f64);
 
     /// Reconstruct one coefficient's 150-bit value into three little-endian
     /// limbs: `ck = r0 + p0 * u1 + (p0 * p1) * u2`.
@@ -110,18 +132,18 @@ pub(super) fn garner_write_back_3(residues: &[u64], t: usize, b: u32, prod: &mut
 
     let mut k = 0;
     while k + 8 <= t {
-        let r0v = load_residues(&residues[k..k + 8]);
-        let r1v = load_residues(&residues[t + k..t + k + 8]);
-        let r2v = load_residues(&residues[2 * t + k..2 * t + k + 8]);
+        let r0v = load_residues(simd, &residues[k..k + 8]);
+        let r1v = load_residues(simd, &residues[t + k..t + k + 8]);
+        let r2v = load_residues(simd, &residues[2 * t + k..2 * t + k + 8]);
         // First layer modulo p1.
-        let s1 = field1.addmod_lanes(r0v, f64x8::ZERO);
+        let s1 = field1.addmod_lanes(r0v, f64x8::splat(simd, 0.0));
         let d1 = field1.submod_lanes(r1v, s1);
         let u1 = field1.mulmod_lanes(d1, inv01);
         // Second layer modulo p2. u1 lives in [0, p1) with p1 slightly above
         // p2, so it is canonicalized first; every input stays canonical and
         // the lane path is exact.
-        let s2 = field2.addmod_lanes(r0v, f64x8::ZERO);
-        let u1c = field2.addmod_lanes(u1, f64x8::ZERO);
+        let s2 = field2.addmod_lanes(r0v, f64x8::splat(simd, 0.0));
+        let u1c = field2.addmod_lanes(u1, f64x8::splat(simd, 0.0));
         let x2 = field2.addmod_lanes(s2, field2.mulmod_lanes(pm2, u1c));
         let d2 = field2.submod_lanes(r2v, x2);
         let u2 = field2.mulmod_lanes(d2, c2);
@@ -175,38 +197,49 @@ pub(super) fn garner_three(r0: u64, r1: u64, r2: u64) -> [u64; 3] {
 /// `p0 - p3 = 219 * 2^32` and `p0 * p1 mod p3` ([`PM01_MOD_P3`]); the
 /// 200-bit reconstruction stays scalar in four limbs.
 pub(super) fn garner_write_back_4(residues: &[u64], t: usize, b: u32, prod: &mut [Word]) {
+    dispatch!(super::level(), simd => garner_write_back_4_impl(simd, residues, t, b, prod));
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn garner_write_back_4_impl<S: Simd>(
+    simd: S,
+    residues: &[u64],
+    t: usize,
+    b: u32,
+    prod: &mut [Word],
+) {
     let field1 = Field::P1;
     let field2 = Field::P2;
     let field3 = Field::P3;
-    let inv01 = f64x8::splat(INV_P0_MOD_P1 as f64);
-    let pm2 = f64x8::splat((P0 - P2) as f64);
-    let c2 = f64x8::splat(INV_P01_MOD_P2 as f64);
-    let pm3 = f64x8::splat((P0 - P3) as f64);
-    let pm01 = f64x8::splat(PM01_MOD_P3 as f64);
-    let c3 = f64x8::splat(INV_P012_MOD_P3 as f64);
+    let inv01 = f64x8::splat(simd, INV_P0_MOD_P1 as f64);
+    let pm2 = f64x8::splat(simd, (P0 - P2) as f64);
+    let c2 = f64x8::splat(simd, INV_P01_MOD_P2 as f64);
+    let pm3 = f64x8::splat(simd, (P0 - P3) as f64);
+    let pm01 = f64x8::splat(simd, PM01_MOD_P3 as f64);
+    let c3 = f64x8::splat(simd, INV_P012_MOD_P3 as f64);
 
     let mut k = 0;
     while k + 8 <= t {
-        let r0v = load_residues(&residues[k..k + 8]);
-        let r1v = load_residues(&residues[t + k..t + k + 8]);
-        let r2v = load_residues(&residues[2 * t + k..2 * t + k + 8]);
-        let r3v = load_residues(&residues[3 * t + k..3 * t + k + 8]);
+        let r0v = load_residues(simd, &residues[k..k + 8]);
+        let r1v = load_residues(simd, &residues[t + k..t + k + 8]);
+        let r2v = load_residues(simd, &residues[2 * t + k..2 * t + k + 8]);
+        let r3v = load_residues(simd, &residues[3 * t + k..3 * t + k + 8]);
         // First layer modulo p1.
-        let s1 = field1.addmod_lanes(r0v, f64x8::ZERO);
+        let s1 = field1.addmod_lanes(r0v, f64x8::splat(simd, 0.0));
         let d1 = field1.submod_lanes(r1v, s1);
         let u1 = field1.mulmod_lanes(d1, inv01);
         // Second layer modulo p2 (see `garner_write_back_3`).
-        let s2 = field2.addmod_lanes(r0v, f64x8::ZERO);
-        let u1c = field2.addmod_lanes(u1, f64x8::ZERO);
+        let s2 = field2.addmod_lanes(r0v, f64x8::splat(simd, 0.0));
+        let u1c = field2.addmod_lanes(u1, f64x8::splat(simd, 0.0));
         let x2 = field2.addmod_lanes(s2, field2.mulmod_lanes(pm2, u1c));
         let d2 = field2.submod_lanes(r2v, x2);
         let u2 = field2.mulmod_lanes(d2, c2);
         // Third layer modulo p3: x012 = r0 + (p0 - p3) * u1
         // + (p0 * p1 mod p3) * u2 (mod p3), every input canonicalized
         // (u1 < p1 and u2 < p2 sit a hair above p3, and p0 < 2 * p3).
-        let s3 = field3.addmod_lanes(r0v, f64x8::ZERO);
-        let u1p = field3.addmod_lanes(u1, f64x8::ZERO);
-        let u2p = field3.addmod_lanes(u2, f64x8::ZERO);
+        let s3 = field3.addmod_lanes(r0v, f64x8::splat(simd, 0.0));
+        let u1p = field3.addmod_lanes(u1, f64x8::splat(simd, 0.0));
+        let u2p = field3.addmod_lanes(u2, f64x8::splat(simd, 0.0));
         let x3 = field3.addmod_lanes(s3, field3.mulmod_lanes(pm3, u1p));
         let x3 = field3.addmod_lanes(x3, field3.mulmod_lanes(pm01, u2p));
         let d3 = field3.submod_lanes(r3v, x3);
@@ -306,12 +339,8 @@ pub(super) fn garner_four(r0: u64, r1: u64, r2: u64, r3: u64) -> [u64; 4] {
 
 /// Load eight little-endian u64 residues (all below 2^50, exact in f64)
 /// into a lane vector.
-#[inline]
-fn load_residues(residues: &[u64]) -> f64x8 {
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn load_residues<S: Simd>(simd: S, residues: &[u64]) -> f64x8<S> {
     debug_assert!(residues.len() == 8);
-    let mut arr = [0.0f64; 8];
-    for (dst, &src) in arr.iter_mut().zip(residues) {
-        *dst = src as f64;
-    }
-    f64x8::from(arr)
+    f64x8::from_fn(simd, |i| residues[i] as f64)
 }

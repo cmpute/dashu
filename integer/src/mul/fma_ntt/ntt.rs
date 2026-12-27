@@ -43,20 +43,39 @@
 //! dependency chains leave, and the extra concurrent load streams only
 //! dilute the hardware prefetchers. The sweep kernels stay separate per
 //! prime.
+//!
+//! The SIMD level is picked at run time (see `super::level()`): every
+//! entry point below dispatches to an instantiation of the kernels for the
+//! detected level. In optimized builds the generic bodies are inlined into
+//! that level's context (see the module notes on inlining); the entry
+//! points are the only places that dispatch, and the generic bodies call
+//! each other directly.
 
 use super::field::Field;
-use wide::f64x8;
+use fearless_simd::{dispatch, f64x8, prelude::*};
 /// In-place forward transform of `a[..len]`: natural order in,
 /// **bit-reversed order out** (Gentleman-Sande decimation in frequency).
 ///
 /// `scratch` is twiddle workspace, `scratch.len() >= table_scratch_len(len)`.
 pub(super) fn forward(a: &mut [f64], len: usize, field: Field, omega: f64, scratch: &mut [f64]) {
+    dispatch!(super::level(), simd => forward_impl(simd, a, len, field, omega, scratch));
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn forward_impl<S: Simd>(
+    simd: S,
+    a: &mut [f64],
+    len: usize,
+    field: Field,
+    omega: f64,
+    scratch: &mut [f64],
+) {
     if len % 3 == 0 {
-        build_stage_table(scratch, len, field, omega, false);
-        forward_with_table(a, len, field, scratch);
+        build_stage_table_impl(simd, scratch, len, field, omega, false);
+        forward_with_table_impl(simd, a, len, field, scratch);
         return;
     }
-    dif_sweep(a, len, field, omega, scratch);
+    dif_sweep(simd, a, len, field, omega, scratch);
 }
 
 /// In-place forward transform of two arrays sharing each stage's twiddle
@@ -72,15 +91,28 @@ pub(super) fn forward_pair(
     omega: f64,
     scratch: &mut [f64],
 ) {
+    dispatch!(super::level(), simd => forward_pair_impl(simd, a, b, len, field, omega, scratch));
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn forward_pair_impl<S: Simd>(
+    simd: S,
+    a: &mut [f64],
+    b: &mut [f64],
+    len: usize,
+    field: Field,
+    omega: f64,
+    scratch: &mut [f64],
+) {
     if len % 3 == 0 {
-        build_stage_table(scratch, len, field, omega, false);
+        build_stage_table_impl(simd, scratch, len, field, omega, false);
         let (_, s) = mixed_parts(len);
         let (frac, stage) = (&scratch[..2 * s], &scratch[2 * s..]);
         let omega3 = frac[s + s / 2];
-        mixed_dif_pair_impl(Some(b), a, field, omega3, frac, stage);
+        mixed_dif_pair_impl(simd, Some(b), a, field, omega3, frac, stage);
         return;
     }
-    dif_sweep_pair(a, b, len, field, omega, scratch);
+    dif_sweep_pair(simd, a, b, len, field, omega, scratch);
 }
 
 /// In-place inverse transform of `a[..len]`: **bit-reversed order in**,
@@ -96,13 +128,25 @@ pub(super) fn inverse(
     omega_inv: f64,
     scratch: &mut [f64],
 ) {
+    dispatch!(super::level(), simd => inverse_impl(simd, a, len, field, omega_inv, scratch));
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn inverse_impl<S: Simd>(
+    simd: S,
+    a: &mut [f64],
+    len: usize,
+    field: Field,
+    omega_inv: f64,
+    scratch: &mut [f64],
+) {
     if len % 3 == 0 {
-        build_stage_table(scratch, len, field, omega_inv, true);
-        inverse_with_table(a, len, field, scratch);
+        build_stage_table_impl(simd, scratch, len, field, omega_inv, true);
+        inverse_with_table_impl(simd, a, len, field, scratch);
         return;
     }
-    dit_sweep(a, len, field, omega_inv, scratch);
-    scale_by_inverse_len(a, len, field);
+    dit_sweep(simd, a, len, field, omega_inv, scratch);
+    scale_by_inverse_len(simd, a, len, field);
 }
 
 /// Stage-major twiddle table for transforms of `len` points in one
@@ -112,6 +156,21 @@ pub(super) fn inverse(
 /// across transforms replaces the per-stage regeneration that otherwise
 /// runs a serial scalar chain per transform call.
 pub(super) fn build_stage_table(
+    table: &mut [f64],
+    len: usize,
+    field: Field,
+    root: f64,
+    inverse: bool,
+) {
+    dispatch!(
+        super::level(),
+        simd => build_stage_table_impl(simd, table, len, field, root, inverse)
+    );
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn build_stage_table_impl<S: Simd>(
+    simd: S,
     table: &mut [f64],
     len: usize,
     field: Field,
@@ -143,14 +202,16 @@ pub(super) fn build_stage_table(
         // normalization.
         let inv_s = inverse_power_of_two_mod_p(k, field.modulus_u64()) as f64;
         let scale = field.mulmod(field.inverse_of_three(), inv_s);
-        gen_twiddles(&mut table[..s], s, w, field);
-        gen_twiddles(&mut table[s..2 * s], s, w2, field);
+        gen_twiddles(simd, &mut table[..s], s, w, field);
+        gen_twiddles(simd, &mut table[s..2 * s], s, w2, field);
         if inverse {
             let (region1, region2) = table[..2 * s].split_at_mut(s);
             for region in [region1, region2] {
                 let mut i = 0;
                 for chunk in region.chunks_exact_mut(8) {
-                    store8(chunk, 0, field.mulmod_lanes(load8(chunk, 0), f64x8::splat(scale)));
+                    let twiddles = load8(simd, chunk, 0);
+                    let scaled = field.mulmod_lanes(twiddles, f64x8::splat(simd, scale));
+                    store8(chunk, 0, scaled);
                     i += 8;
                 }
                 for x in &mut region[i..] {
@@ -171,7 +232,7 @@ pub(super) fn build_stage_table(
         let mut offset = 2 * s;
         for (stage, &root) in stage_roots_sub.iter().enumerate().skip(1).take(k as usize) {
             let h = (1usize << stage) / 2;
-            gen_twiddles(&mut table[offset..], h, root, field);
+            gen_twiddles(simd, &mut table[offset..], h, root, field);
             offset += h;
         }
         debug_assert_eq!(offset + 1, len);
@@ -183,7 +244,7 @@ pub(super) fn build_stage_table(
     let mut offset = 0;
     for (stage, &r) in roots[..=log_len as usize].iter().enumerate().skip(1) {
         let h = (1usize << stage) / 2;
-        gen_twiddles(&mut table[offset..], h, r, field);
+        gen_twiddles(simd, &mut table[offset..], h, r, field);
         offset += h;
     }
     debug_assert_eq!(offset + 1, len);
@@ -192,6 +253,17 @@ pub(super) fn build_stage_table(
 /// In-place forward transform over a [`build_stage_table`] layout:
 /// natural order in, **bit-reversed order out**.
 pub(super) fn forward_with_table(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
+    dispatch!(super::level(), simd => forward_with_table_impl(simd, a, len, field, table));
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn forward_with_table_impl<S: Simd>(
+    simd: S,
+    a: &mut [f64],
+    len: usize,
+    field: Field,
+    table: &[f64],
+) {
     debug_assert!(a.len() >= len && table.len() + 1 >= len);
     if len % 3 == 0 {
         let (_, s) = mixed_parts(len);
@@ -200,16 +272,27 @@ pub(super) fn forward_with_table(a: &mut [f64], len: usize, field: Field, table:
         // order-3 root of this transform).
         let (frac, stage) = (&table[..2 * s], &table[2 * s..]);
         let omega3 = frac[s + s / 2];
-        mixed_dif_pair_impl(None, a, field, omega3, frac, stage);
+        mixed_dif_pair_impl(simd, None, a, field, omega3, frac, stage);
         return;
     }
-    dif_prebuilt(a, len, field, table);
+    dif_prebuilt(simd, a, len, field, table);
 }
 
 /// In-place inverse transform over a [`build_stage_table`] layout built
 /// from `omega_inv`: **bit-reversed order in**, natural order out,
 /// normalized by `1/len`.
 pub(super) fn inverse_with_table(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
+    dispatch!(super::level(), simd => inverse_with_table_impl(simd, a, len, field, table));
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn inverse_with_table_impl<S: Simd>(
+    simd: S,
+    a: &mut [f64],
+    len: usize,
+    field: Field,
+    table: &[f64],
+) {
     debug_assert!(a.len() >= len && table.len() + 1 >= len);
     if len % 3 == 0 {
         let (k, s) = mixed_parts(len);
@@ -224,23 +307,24 @@ pub(super) fn inverse_with_table(a: &mut [f64], len: usize, field: Field, table:
         let frac = &table[..2 * s];
         let stage = &table[2 * s..];
         for r in 0..3 {
-            dit_prebuilt(&mut a[r * s..(r + 1) * s], s, field, stage);
+            dit_prebuilt(simd, &mut a[r * s..(r + 1) * s], s, field, stage);
         }
-        r3_dit_combine(&mut a[..len], s, field, omega3inv, frac);
+        r3_dit_combine(simd, &mut a[..len], s, field, omega3inv, frac);
         return;
     }
-    dit_prebuilt(a, len, field, table);
-    scale_by_inverse_len(a, len, field);
+    dit_prebuilt(simd, a, len, field, table);
+    scale_by_inverse_len(simd, a, len, field);
 }
 
 /// Scale `a[..len]` by the inverse of `len` on lanes (len a power of two
 /// below 2^32): the shared normalization tail of the inverse transforms.
-fn scale_by_inverse_len(a: &mut [f64], len: usize, field: Field) {
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn scale_by_inverse_len<S: Simd>(simd: S, a: &mut [f64], len: usize, field: Field) {
     let inv_len = inverse_power_of_two_mod_p(len.trailing_zeros(), field.modulus_u64()) as f64;
     debug_assert!(inv_len < field.modulus());
     for chunk in a[..len].chunks_exact_mut(8) {
-        let v = load8(chunk, 0);
-        store8(chunk, 0, field.mulmod_lanes(v, f64x8::splat(inv_len)));
+        let v = load8(simd, chunk, 0);
+        store8(chunk, 0, field.mulmod_lanes(v, f64x8::splat(simd, inv_len)));
     }
     for x in &mut a[len - len % 8..] {
         *x = field.mulmod(*x, inv_len);
@@ -249,11 +333,12 @@ fn scale_by_inverse_len(a: &mut [f64], len: usize, field: Field) {
 
 /// Prebuilt-table GS-DIF walk for a pure power-of-two length: natural
 /// order in, bit-reversed order out.
-fn dif_prebuilt(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn dif_prebuilt<S: Simd>(simd: S, a: &mut [f64], len: usize, field: Field, table: &[f64]) {
     for stage in (1..=len.trailing_zeros()).rev() {
         if stage == 3 && len >= 16 {
             // covers the 16-, 8- and 4-point stages together
-            tail_dif(a, len, table, field);
+            tail_dif(simd, a, len, table, field);
             break;
         }
         let m = 1usize << stage;
@@ -262,18 +347,19 @@ fn dif_prebuilt(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
         if m < 16 {
             scalar_stage_dif(a, None, len, m, h, field, w);
         } else {
-            simd_stage_dif(a, None, len, m, h, field, w);
+            simd_stage_dif(simd, a, None, len, m, h, field, w);
         }
     }
 }
 
 /// Prebuilt-table CT-DIT walk for a pure power-of-two length: bit-reversed
 /// order in, natural order out, **unscaled**.
-fn dit_prebuilt(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn dit_prebuilt<S: Simd>(simd: S, a: &mut [f64], len: usize, field: Field, table: &[f64]) {
     for stage in 1..=len.trailing_zeros() {
         if stage == 3 && len >= 16 {
             // covers the 4-, 8- and 16-point stages together
-            tail_dit(a, len, table, field);
+            tail_dit(simd, a, len, table, field);
             continue;
         }
         if stage < 3 && len >= 16 {
@@ -285,7 +371,7 @@ fn dit_prebuilt(a: &mut [f64], len: usize, field: Field, table: &[f64]) {
         if m < 16 {
             scalar_stage_dit(a, len, m, h, field, w);
         } else {
-            simd_stage_dit(a, len, m, h, field, w);
+            simd_stage_dit(simd, a, len, m, h, field, w);
         }
     }
 }
@@ -326,7 +412,15 @@ pub(super) fn table_scratch_len(len: usize) -> usize {
 /// textbook form produces, at one `mulmod` per triad. The shared `t`
 /// serializes the two outputs' tail; across triads the independent chains
 /// keep the multiplier ports fed.
-fn r3_dif_stage(a: &mut [f64], s: usize, field: Field, omega3: f64, frac: &[f64]) {
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn r3_dif_stage<S: Simd>(
+    simd: S,
+    a: &mut [f64],
+    s: usize,
+    field: Field,
+    omega3: f64,
+    frac: &[f64],
+) {
     if s < 8 {
         for n1 in 0..s {
             let x0 = a[n1];
@@ -341,17 +435,17 @@ fn r3_dif_stage(a: &mut [f64], s: usize, field: Field, omega3: f64, frac: &[f64]
             a[n1 + 2 * s] = field.mulmod(v2, frac[s + n1]);
         }
     } else {
-        let w3 = f64x8::splat(omega3);
+        let w3 = f64x8::splat(simd, omega3);
         for n1 in (0..s).step_by(8) {
-            let x0 = load8(a, n1);
-            let x1 = load8(a, n1 + s);
-            let x2 = load8(a, n1 + 2 * s);
+            let x0 = load8(simd, a, n1);
+            let x1 = load8(simd, a, n1 + s);
+            let x2 = load8(simd, a, n1 + 2 * s);
             let t = field.mulmod_lanes(w3, field.submod_lanes(x1, x2));
             let v0 = field.addmod_lanes(field.addmod_lanes(x0, x1), x2);
             let v1 = field.addmod_lanes(field.submod_lanes(x0, x2), t);
             let v2 = field.submod_lanes(field.submod_lanes(x0, x1), t);
-            let o1 = field.mulmod_lanes(v1, load8(frac, n1));
-            let o2 = field.mulmod_lanes(v2, load8(frac, s + n1));
+            let o1 = field.mulmod_lanes(v1, load8(simd, frac, n1));
+            let o2 = field.mulmod_lanes(v2, load8(simd, frac, s + n1));
             store8(a, n1, v0);
             store8(a, n1 + s, o1);
             store8(a, n1 + 2 * s, o2);
@@ -368,7 +462,15 @@ fn r3_dif_stage(a: &mut [f64], s: usize, field: Field, omega3: f64, frac: &[f64]
 /// multiplies into one via `omega3inv^2 = -1 - omega3inv`:
 /// `t = omega3inv * (u1 - u2)`, outputs `u0 + u1 + u2`, `u0 - u2 + t`,
 /// `u0 - u1 - t` — the same field elements as the textbook form.
-fn r3_dit_combine(a: &mut [f64], s: usize, field: Field, omega3inv: f64, frac: &[f64]) {
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn r3_dit_combine<S: Simd>(
+    simd: S,
+    a: &mut [f64],
+    s: usize,
+    field: Field,
+    omega3inv: f64,
+    frac: &[f64],
+) {
     // Every difference below is exact (`u0 - u2 > -p` on canonical
     // inputs), so each `submod` chain tail is one compare + one add.
     if s < 8 {
@@ -382,12 +484,12 @@ fn r3_dit_combine(a: &mut [f64], s: usize, field: Field, omega3inv: f64, frac: &
             a[n1 + 2 * s] = field.submod(field.submod(u0, u1), t);
         }
     } else {
-        let w1 = f64x8::splat(omega3inv);
-        let t0 = f64x8::splat(frac[0]);
+        let w1 = f64x8::splat(simd, omega3inv);
+        let t0 = f64x8::splat(simd, frac[0]);
         for n1 in (0..s).step_by(8) {
-            let u0 = field.mulmod_lanes(load8(a, n1), t0);
-            let u1 = field.mulmod_lanes(load8(a, n1 + s), load8(frac, n1));
-            let u2 = field.mulmod_lanes(load8(a, n1 + 2 * s), load8(frac, s + n1));
+            let u0 = field.mulmod_lanes(load8(simd, a, n1), t0);
+            let u1 = field.mulmod_lanes(load8(simd, a, n1 + s), load8(simd, frac, n1));
+            let u2 = field.mulmod_lanes(load8(simd, a, n1 + 2 * s), load8(simd, frac, s + n1));
             let t = field.mulmod_lanes(w1, field.submod_lanes(u1, u2));
             store8(a, n1, field.addmod_lanes(field.addmod_lanes(u0, u1), u2));
             store8(a, n1 + s, field.addmod_lanes(field.submod_lanes(u0, u2), t));
@@ -399,7 +501,9 @@ fn r3_dit_combine(a: &mut [f64], s: usize, field: Field, omega3inv: f64, frac: &
 /// Mixed-radix GS-DIF: the radix-3 stage first, then the three `s`-point
 /// radix-2 sub-sweeps over the contiguous slices. `b`, when present, is
 /// transformed alongside `a`.
-fn mixed_dif_pair_impl(
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn mixed_dif_pair_impl<S: Simd>(
+    simd: S,
     mut b: Option<&mut [f64]>,
     a: &mut [f64],
     field: Field,
@@ -414,27 +518,32 @@ fn mixed_dif_pair_impl(
         debug_assert!(bb.len() >= len);
     }
     match b.as_deref_mut() {
-        None => r3_dif_stage(a, s, field, omega3, frac),
+        None => r3_dif_stage(simd, a, s, field, omega3, frac),
         Some(bb) => {
-            r3_dif_stage(a, s, field, omega3, frac);
-            r3_dif_stage(bb, s, field, omega3, frac);
+            r3_dif_stage(simd, a, s, field, omega3, frac);
+            r3_dif_stage(simd, bb, s, field, omega3, frac);
         }
     }
     for r in 0..3 {
         let lo = r * s;
-        dif_prebuilt(&mut a[lo..lo + s], s, field, stage);
+        dif_prebuilt(simd, &mut a[lo..lo + s], s, field, stage);
         if let Some(bb) = b.as_deref_mut() {
-            dif_prebuilt(&mut bb[lo..lo + s], s, field, stage);
+            dif_prebuilt(simd, &mut bb[lo..lo + s], s, field, stage);
         }
     }
 }
 
 pub(super) fn pointwise_mul(a: &mut [f64], b: &[f64], len: usize, field: Field) {
+    dispatch!(super::level(), simd => pointwise_mul_impl(simd, a, b, len, field));
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn pointwise_mul_impl<S: Simd>(simd: S, a: &mut [f64], b: &[f64], len: usize, field: Field) {
     debug_assert!(a.len() >= len && b.len() >= len);
     let mut i = 0;
     while i + 8 <= len {
-        let va = load8(a, i);
-        let vb = load8(b, i);
+        let va = load8(simd, a, i);
+        let vb = load8(simd, b, i);
         store8(a, i, field.mulmod_lanes(va, vb));
         i += 8;
     }
@@ -445,9 +554,14 @@ pub(super) fn pointwise_mul(a: &mut [f64], b: &[f64], len: usize, field: Field) 
 
 /// Pointwise modular square of a transformed spectrum, in place.
 pub(super) fn pointwise_sqr(a: &mut [f64], len: usize, field: Field) {
+    dispatch!(super::level(), simd => pointwise_sqr_impl(simd, a, len, field));
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn pointwise_sqr_impl<S: Simd>(simd: S, a: &mut [f64], len: usize, field: Field) {
     let mut i = 0;
     while i + 8 <= len {
-        let v = load8(a, i);
+        let v = load8(simd, a, i);
         store8(a, i, field.mulmod_lanes(v, v));
         i += 8;
     }
@@ -460,7 +574,8 @@ pub(super) fn pointwise_sqr(a: &mut [f64], len: usize, field: Field) {
 /// powers w^0..w^7 and the stride chain (w^8)^q: only h/8 + 7 of the
 /// entries run on the sequential scalar chain, the rest come from one
 /// vectorized modular multiply per group of eight.
-fn gen_twiddles(scratch: &mut [f64], h: usize, root: f64, field: Field) {
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn gen_twiddles<S: Simd>(simd: S, scratch: &mut [f64], h: usize, root: f64, field: Field) {
     // W[0] = root^0 = 1 must be set explicitly: this function may run
     // before any other stage (the DIF sweep starts at the full length),
     // and a freshly allocated scratch is zero-filled.
@@ -474,7 +589,7 @@ fn gen_twiddles(scratch: &mut [f64], h: usize, root: f64, field: Field) {
         for j in 1..8 {
             scratch[j] = field.mulmod(scratch[j - 1], root);
         }
-        let base = load8(scratch, 0);
+        let base = load8(simd, scratch, 0);
         let w8 = {
             let w2 = field.mulmod(root, root);
             let w4 = field.mulmod(w2, w2);
@@ -482,7 +597,8 @@ fn gen_twiddles(scratch: &mut [f64], h: usize, root: f64, field: Field) {
         };
         let mut stride = w8;
         for chunk in (8..h).step_by(8) {
-            store8(scratch, chunk, field.mulmod_lanes(f64x8::splat(stride), base));
+            let next = field.mulmod_lanes(f64x8::splat(simd, stride), base);
+            store8(scratch, chunk, next);
             stride = field.mulmod(stride, w8);
         }
     }
@@ -505,7 +621,9 @@ fn stage_roots(field: Field, omega: f64, log_len: u32) -> [f64; 33] {
 /// down to 2, each butterfly folds the pair's sum into the lower half and
 /// the twiddle-multiplied difference into the upper half. Natural order in,
 /// bit-reversed order out. Two operands may share the sweep.
-fn dif_sweep_pair_impl(
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn dif_sweep_pair_impl<S: Simd>(
+    simd: S,
     mut b: Option<&mut [f64]>,
     a: &mut [f64],
     len: usize,
@@ -526,31 +644,41 @@ fn dif_sweep_pair_impl(
         if stage == 3 && len >= 16 {
             // The three smallest stages run fused; their twiddles go to
             // the prebuilt layout the fused kernel reads.
-            gen_twiddles(&mut scratch[3..], 4, roots[3], field);
-            gen_twiddles(&mut scratch[1..], 2, roots[2], field);
-            tail_dif(a, len, scratch, field);
+            gen_twiddles(simd, &mut scratch[3..], 4, roots[3], field);
+            gen_twiddles(simd, &mut scratch[1..], 2, roots[2], field);
+            tail_dif(simd, a, len, scratch, field);
             if let Some(b) = b.as_deref_mut() {
-                tail_dif(b, len, scratch, field);
+                tail_dif(simd, b, len, scratch, field);
             }
             break;
         }
         let m = 1 << stage;
         let h = m / 2;
-        gen_twiddles(scratch, h, root, field);
+        gen_twiddles(simd, scratch, h, root, field);
 
         if m < 16 {
             scalar_stage_dif(a, b.as_deref_mut(), len, m, h, field, scratch);
         } else {
-            simd_stage_dif(a, b.as_deref_mut(), len, m, h, field, scratch);
+            simd_stage_dif(simd, a, b.as_deref_mut(), len, m, h, field, scratch);
         }
     }
 }
 
-fn dif_sweep(a: &mut [f64], len: usize, field: Field, omega: f64, scratch: &mut [f64]) {
-    dif_sweep_pair_impl(None, a, len, field, omega, scratch);
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn dif_sweep<S: Simd>(
+    simd: S,
+    a: &mut [f64],
+    len: usize,
+    field: Field,
+    omega: f64,
+    scratch: &mut [f64],
+) {
+    dif_sweep_pair_impl(simd, None, a, len, field, omega, scratch);
 }
 
-fn dif_sweep_pair(
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn dif_sweep_pair<S: Simd>(
+    simd: S,
     a: &mut [f64],
     b: &mut [f64],
     len: usize,
@@ -558,14 +686,22 @@ fn dif_sweep_pair(
     omega: f64,
     scratch: &mut [f64],
 ) {
-    dif_sweep_pair_impl(Some(b), a, len, field, omega, scratch);
+    dif_sweep_pair_impl(simd, Some(b), a, len, field, omega, scratch);
 }
 
 /// Cooley-Tukey decimation-in-time sweep: blocks grow from 2 to `len`, each
 /// butterfly multiplies the upper half by the stage twiddle and folds it
 /// into both halves. Bit-reversed order in, natural order out. `b`, when
 /// present, is transformed alongside `a`.
-fn dit_sweep(a: &mut [f64], len: usize, field: Field, omega_inv: f64, scratch: &mut [f64]) {
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn dit_sweep<S: Simd>(
+    simd: S,
+    a: &mut [f64],
+    len: usize,
+    field: Field,
+    omega_inv: f64,
+    scratch: &mut [f64],
+) {
     let log_len = len.trailing_zeros();
     let roots = stage_roots(field, omega_inv, log_len);
 
@@ -573,9 +709,9 @@ fn dit_sweep(a: &mut [f64], len: usize, field: Field, omega_inv: f64, scratch: &
         if stage == 3 && len >= 16 {
             // The three smallest stages run fused; their twiddles go to
             // the prebuilt layout the fused kernel reads.
-            gen_twiddles(&mut scratch[3..], 4, roots[3], field);
-            gen_twiddles(&mut scratch[1..], 2, roots[2], field);
-            tail_dit(a, len, scratch, field);
+            gen_twiddles(simd, &mut scratch[3..], 4, roots[3], field);
+            gen_twiddles(simd, &mut scratch[1..], 2, roots[2], field);
+            tail_dit(simd, a, len, scratch, field);
             continue;
         }
         if stage < 3 && len >= 16 {
@@ -583,11 +719,11 @@ fn dit_sweep(a: &mut [f64], len: usize, field: Field, omega_inv: f64, scratch: &
         }
         let m = 1 << stage;
         let h = m / 2;
-        gen_twiddles(scratch, h, root, field);
+        gen_twiddles(simd, scratch, h, root, field);
         if m < 16 {
             scalar_stage_dit(a, len, m, h, field, scratch);
         } else {
-            simd_stage_dit(a, len, m, h, field, scratch);
+            simd_stage_dit(simd, a, len, m, h, field, scratch);
         }
     }
 }
@@ -616,39 +752,40 @@ fn dit_sweep(a: &mut [f64], len: usize, field: Field, omega_inv: f64, scratch: &
 /// butterfly's data-dependent corrections compile to branches that
 /// mispredict about half the time, and every mispredict discards the
 /// independent butterflies the out-of-order window had started.
-fn tail_dif(a: &mut [f64], len: usize, table: &[f64], field: Field) {
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn tail_dif<S: Simd>(simd: S, a: &mut [f64], len: usize, table: &[f64], field: Field) {
     debug_assert!(len % 16 == 0 && a.len() >= len && table.len() >= 7);
     let w8: [f64; 4] = table[3..7].try_into().expect("four 16-point twiddles");
-    let big = f64x8::from([w8[0], w8[1], w8[2], w8[3], w8[0], w8[1], w8[2], w8[3]]);
+    let big = f64x8::simd_from(simd, [w8[0], w8[1], w8[2], w8[3], w8[0], w8[1], w8[2], w8[3]]);
     let w = table[2];
-    let half = f64x8::from([1.0, w, 1.0, w, 1.0, w, 1.0, w]);
-    let pv = f64x8::splat(field.modulus());
+    let half = f64x8::simd_from(simd, [1.0, w, 1.0, w, 1.0, w, 1.0, w]);
+    let pv = f64x8::splat(simd, field.modulus());
     for blk in a[..len].chunks_exact_mut(16) {
-        let x: [f64; 8] = load8(blk, 0).into();
-        let y: [f64; 8] = load8(blk, 8).into();
+        let x: [f64; 8] = load8(simd, blk, 0).into();
+        let y: [f64; 8] = load8(simd, blk, 8).into();
         // 16-point stage: low halves against high halves.
-        let lo = f64x8::from([x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3]]);
-        let hi = f64x8::from([x[4], x[5], x[6], x[7], y[4], y[5], y[6], y[7]]);
+        let lo = f64x8::simd_from(simd, [x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3]]);
+        let hi = f64x8::simd_from(simd, [x[4], x[5], x[6], x[7], y[4], y[5], y[6], y[7]]);
         let s = field.addmod_lanes(lo, hi);
         let d = field.mulmod_lanes(lo - hi + pv, big);
         let (s, d): ([f64; 8], [f64; 8]) = (s.into(), d.into());
         // 8-point stage: `s` holds the blocks' elements 0..4, `d` 4..8;
         // pair members (0, 2), (1, 3), (4, 6), (5, 7) of each block.
-        let lo = f64x8::from([s[0], s[1], d[0], d[1], s[4], s[5], d[4], d[5]]);
-        let hi = f64x8::from([s[2], s[3], d[2], d[3], s[6], s[7], d[6], d[7]]);
+        let lo = f64x8::simd_from(simd, [s[0], s[1], d[0], d[1], s[4], s[5], d[4], d[5]]);
+        let hi = f64x8::simd_from(simd, [s[2], s[3], d[2], d[3], s[6], s[7], d[6], d[7]]);
         let e = field.addmod_lanes(lo, hi);
         let f = field.mulmod_lanes(lo - hi + pv, half);
         let (e, f): ([f64; 8], [f64; 8]) = (e.into(), f.into());
         // 4-point stage: `e` holds elements 0, 1, 4, 5, `f` 2, 3, 6, 7 of
         // each block; the pairs are neighbours.
-        let lo = f64x8::from([e[0], f[0], e[2], f[2], e[4], f[4], e[6], f[6]]);
-        let hi = f64x8::from([e[1], f[1], e[3], f[3], e[5], f[5], e[7], f[7]]);
+        let lo = f64x8::simd_from(simd, [e[0], f[0], e[2], f[2], e[4], f[4], e[6], f[6]]);
+        let hi = f64x8::simd_from(simd, [e[1], f[1], e[3], f[3], e[5], f[5], e[7], f[7]]);
         let r = field.addmod_lanes(lo, hi);
         let dif = lo - hi + pv;
         let s = dif.simd_ge(pv).select(dif - pv, dif);
         let (r, s): ([f64; 8], [f64; 8]) = (r.into(), s.into());
-        store8(blk, 0, f64x8::from([r[0], s[0], r[1], s[1], r[2], s[2], r[3], s[3]]));
-        store8(blk, 8, f64x8::from([r[4], s[4], r[5], s[5], r[6], s[6], r[7], s[7]]));
+        store8(blk, 0, f64x8::simd_from(simd, [r[0], s[0], r[1], s[1], r[2], s[2], r[3], s[3]]));
+        store8(blk, 8, f64x8::simd_from(simd, [r[4], s[4], r[5], s[5], r[6], s[6], r[7], s[7]]));
     }
 }
 
@@ -656,50 +793,61 @@ fn tail_dif(a: &mut [f64], len: usize, table: &[f64], field: Field) {
 /// ones — over `a[..len]` (`len` a multiple of 16) in one pass, eight lanes
 /// at a time; the decimation-in-time twin of [`tail_dif`], with the same
 /// pairings in the opposite order and the butterflies of [`butterfly_dit`].
-fn tail_dit(a: &mut [f64], len: usize, table: &[f64], field: Field) {
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn tail_dit<S: Simd>(simd: S, a: &mut [f64], len: usize, table: &[f64], field: Field) {
     debug_assert!(len % 16 == 0 && a.len() >= len && table.len() >= 7);
     let w8: [f64; 4] = table[3..7].try_into().expect("four 16-point twiddles");
-    let big = f64x8::from([w8[0], w8[1], w8[2], w8[3], w8[0], w8[1], w8[2], w8[3]]);
+    let big = f64x8::simd_from(simd, [w8[0], w8[1], w8[2], w8[3], w8[0], w8[1], w8[2], w8[3]]);
     let w = table[2];
-    let half = f64x8::from([1.0, w, 1.0, w, 1.0, w, 1.0, w]);
+    let half = f64x8::simd_from(simd, [1.0, w, 1.0, w, 1.0, w, 1.0, w]);
     for blk in a[..len].chunks_exact_mut(16) {
-        let x: [f64; 8] = load8(blk, 0).into();
-        let y: [f64; 8] = load8(blk, 8).into();
+        let x: [f64; 8] = load8(simd, blk, 0).into();
+        let y: [f64; 8] = load8(simd, blk, 8).into();
         // 4-point stage: even elements against odd ones (unit twiddle).
-        let lo = f64x8::from([x[0], x[2], x[4], x[6], y[0], y[2], y[4], y[6]]);
-        let hi = f64x8::from([x[1], x[3], x[5], x[7], y[1], y[3], y[5], y[7]]);
+        let lo = f64x8::simd_from(simd, [x[0], x[2], x[4], x[6], y[0], y[2], y[4], y[6]]);
+        let hi = f64x8::simd_from(simd, [x[1], x[3], x[5], x[7], y[1], y[3], y[5], y[7]]);
         let e = field.addmod_lanes(lo, hi);
         let f = field.submod_lanes(lo, hi);
         let (e, f): ([f64; 8], [f64; 8]) = (e.into(), f.into());
         // 8-point stage: `e` holds elements 0, 2, 4, 6, `f` 1, 3, 5, 7 of
         // each block; pairs (0, 2), (1, 3), (4, 6), (5, 7).
-        let lo = f64x8::from([e[0], f[0], e[2], f[2], e[4], f[4], e[6], f[6]]);
-        let hi =
-            field.mulmod_lanes(f64x8::from([e[1], f[1], e[3], f[3], e[5], f[5], e[7], f[7]]), half);
+        let lo = f64x8::simd_from(simd, [e[0], f[0], e[2], f[2], e[4], f[4], e[6], f[6]]);
+        let hi = field.mulmod_lanes(
+            f64x8::simd_from(simd, [e[1], f[1], e[3], f[3], e[5], f[5], e[7], f[7]]),
+            half,
+        );
         let s = field.addmod_lanes(lo, hi);
         let d = field.submod_lanes(lo, hi);
         let (s, d): ([f64; 8], [f64; 8]) = (s.into(), d.into());
         // 16-point stage: `s` holds elements 0, 1, 4, 5, `d` 2, 3, 6, 7 of
         // each block; pairs (j, j + 4).
-        let lo = f64x8::from([s[0], s[1], d[0], d[1], s[4], s[5], d[4], d[5]]);
-        let hi =
-            field.mulmod_lanes(f64x8::from([s[2], s[3], d[2], d[3], s[6], s[7], d[6], d[7]]), big);
+        let lo = f64x8::simd_from(simd, [s[0], s[1], d[0], d[1], s[4], s[5], d[4], d[5]]);
+        let hi = field.mulmod_lanes(
+            f64x8::simd_from(simd, [s[2], s[3], d[2], d[3], s[6], s[7], d[6], d[7]]),
+            big,
+        );
         let sum = field.addmod_lanes(lo, hi);
         let dif = field.submod_lanes(lo, hi);
         let (sum, dif): ([f64; 8], [f64; 8]) = (sum.into(), dif.into());
         store8(
             blk,
             0,
-            f64x8::from([
-                sum[0], sum[1], sum[2], sum[3], dif[0], dif[1], dif[2], dif[3],
-            ]),
+            f64x8::simd_from(
+                simd,
+                [
+                    sum[0], sum[1], sum[2], sum[3], dif[0], dif[1], dif[2], dif[3],
+                ],
+            ),
         );
         store8(
             blk,
             8,
-            f64x8::from([
-                sum[4], sum[5], sum[6], sum[7], dif[4], dif[5], dif[6], dif[7],
-            ]),
+            f64x8::simd_from(
+                simd,
+                [
+                    sum[4], sum[5], sum[6], sum[7], dif[4], dif[5], dif[6], dif[7],
+                ],
+            ),
         );
     }
 }
@@ -766,19 +914,20 @@ fn butterfly_dif(lo: &mut f64, hi: &mut f64, w: f64, field: Field) {
 
 /// DIF butterflies for one 2h-point block, eight lanes at a time. Requires
 /// `h % 8 == 0`, which holds for every stage of at least 16 points.
-#[inline]
-fn simd_block_dif(
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn simd_block_dif<S: Simd>(
+    simd: S,
     lo: &mut [f64],
     hi: &mut [f64],
     scratch: &[f64],
     h: usize,
     field: Field,
-    pv: f64x8,
+    pv: f64x8<S>,
 ) {
     for j in (0..h).step_by(8) {
-        let w = load8(scratch, j);
-        let u = load8(lo, j);
-        let v = load8(hi, j);
+        let w = load8(simd, scratch, j);
+        let u = load8(simd, lo, j);
+        let v = load8(simd, hi, j);
         let s = field.addmod_lanes(u, v);
         let d = field.mulmod_lanes(u - v + pv, w);
         store8(lo, j, s);
@@ -788,7 +937,10 @@ fn simd_block_dif(
 
 /// DIF butterflies for one stage, eight lanes at a time, interleaving the
 /// two operands' blocks.
-fn simd_stage_dif(
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn simd_stage_dif<S: Simd>(
+    simd: S,
     a: &mut [f64],
     b: Option<&mut [f64]>,
     len: usize,
@@ -799,7 +951,7 @@ fn simd_stage_dif(
 ) {
     debug_assert!(h >= 8 && h % 8 == 0);
     // The butterflies' biased differences all use this one constant.
-    let pv = f64x8::splat(field.modulus());
+    let pv = f64x8::splat(simd, field.modulus());
     match b {
         Some(b) => {
             let mut b_blocks = b[..len].chunks_exact_mut(m);
@@ -807,14 +959,14 @@ fn simd_stage_dif(
                 let b_block = b_blocks.next().unwrap();
                 let (lo, hi) = a_block.split_at_mut(h);
                 let (blo, bhi) = b_block.split_at_mut(h);
-                simd_block_dif(lo, hi, scratch, h, field, pv);
-                simd_block_dif(blo, bhi, scratch, h, field, pv);
+                simd_block_dif(simd, lo, hi, scratch, h, field, pv);
+                simd_block_dif(simd, blo, bhi, scratch, h, field, pv);
             }
         }
         None => {
             for block in a[..len].chunks_exact_mut(m) {
                 let (lo, hi) = block.split_at_mut(h);
-                simd_block_dif(lo, hi, scratch, h, field, pv);
+                simd_block_dif(simd, lo, hi, scratch, h, field, pv);
             }
         }
     }
@@ -855,19 +1007,28 @@ fn butterfly_dit(lo: &mut f64, hi: &mut f64, w: f64, field: Field) {
 
 /// DIT butterflies for one 2h-point block, eight lanes at a time. Requires
 /// `h % 8 == 0`.
-#[inline]
-fn simd_block_dit(lo: &mut [f64], hi: &mut [f64], scratch: &[f64], h: usize, field: Field) {
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn simd_block_dit<S: Simd>(
+    simd: S,
+    lo: &mut [f64],
+    hi: &mut [f64],
+    scratch: &[f64],
+    h: usize,
+    field: Field,
+) {
     for j in (0..h).step_by(8) {
-        let w = load8(scratch, j);
-        let u = load8(lo, j);
-        let v = field.mulmod_lanes(load8(hi, j), w);
+        let w = load8(simd, scratch, j);
+        let u = load8(simd, lo, j);
+        let v = field.mulmod_lanes(load8(simd, hi, j), w);
         store8(lo, j, field.addmod_lanes(u, v));
         store8(hi, j, field.submod_lanes(u, v));
     }
 }
 
 /// DIT butterflies for one stage, eight lanes at a time.
-fn simd_stage_dit(
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn simd_stage_dit<S: Simd>(
+    simd: S,
     operand: &mut [f64],
     len: usize,
     m: usize,
@@ -878,21 +1039,18 @@ fn simd_stage_dit(
     debug_assert!(h >= 8 && h % 8 == 0);
     for block in operand[..len].chunks_exact_mut(m) {
         let (lo, hi) = block.split_at_mut(h);
-        simd_block_dit(lo, hi, scratch, h, field);
+        simd_block_dit(simd, lo, hi, scratch, h, field);
     }
 }
 /// Load eight consecutive lane values starting at element `i`.
-#[inline]
-fn load8(buf: &[f64], i: usize) -> f64x8 {
-    let mut arr = [0.0f64; 8];
-    arr.copy_from_slice(&buf[i..i + 8]);
-    f64x8::from(arr)
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn load8<S: Simd>(simd: S, buf: &[f64], i: usize) -> f64x8<S> {
+    f64x8::from_slice(simd, &buf[i..i + 8])
 }
 
-#[inline]
-fn store8(buf: &mut [f64], i: usize, v: f64x8) {
-    let arr: [f64; 8] = v.into();
-    buf[i..i + 8].copy_from_slice(&arr);
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn store8<S: Simd>(buf: &mut [f64], i: usize, v: f64x8<S>) {
+    v.store_slice(&mut buf[i..i + 8]);
 }
 
 /// `omega` raised to `2^exp` modulo the field's prime, by exact squarings.

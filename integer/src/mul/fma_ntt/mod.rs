@@ -8,6 +8,16 @@
 //! transforms, pointwise product and inverse transform in `ntt`, `garner`
 //! or `crt8` reconstructs the product. `chunked` reuses the short
 //! operand's spectrum for unbalanced shapes.
+//!
+//! # Kernel inlining
+//!
+//! The lane kernels are generic over the SIMD level and only get that
+//! level's instructions once inlined into its context, so they are
+//! `#[inline(always)]` in optimized builds. Debug builds drop the forced
+//! inlining: fully inlined and unoptimized, a transform's frames reach
+//! megabytes and overflow the default thread stack. Uninlined kernels are
+//! still exact — every lane operation carries its own level context —
+//! only slow, which a debug build is anyway.
 
 mod chunked;
 mod cost;
@@ -30,6 +40,7 @@ use crate::{
 use alloc::alloc::Layout;
 use chunked::{add_signed_product_chunked, add_signed_product_chunked_8};
 use crt8::{export_crt_residues, CRT_CI};
+use fearless_simd::Level;
 use field::{FIELDS, OMEGAS, OMEGA_INVS};
 use layout::{memory_requirement_chunked_plan, memory_requirement_plan};
 use pack::pack_operand;
@@ -41,6 +52,25 @@ pub(crate) use layout::memory_requirement_envelope;
 #[cfg(any(test, feature = "tuning"))]
 pub(crate) use plan::plan;
 pub(super) use select::{candidate, envelope};
+
+/// The SIMD level the lane kernels run at.
+///
+/// With `std`, the x86 level is detected from the CPU on the first call and
+/// cached by `fearless_simd`; the other targets have a fixed level. A
+/// `no_std` build gets the level its compile-time target features
+/// guarantee, so the fused kernels need an AVX2-capable build there (for
+/// example `-C target-cpu=x86-64-v3`).
+#[inline]
+pub(super) fn level() -> Level {
+    #[cfg(feature = "std")]
+    {
+        Level::new()
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        Level::baseline()
+    }
+}
 
 /// The backend's two pipelines, as the transform tier routes them: the
 /// engine's share of a `TransformPlan`.
