@@ -61,10 +61,10 @@ const MAX_LOG_K: usize = 16;
 /// sizes (4.5k words: K=256, s=74 loses to K=512, s=40) and the doubled-`K`
 /// side at large ones (136k words: K=4096, s=160 runs 36.6 ms against
 /// 31.5 ms for K=2048, s=272).
-const PRODUCT_OVERHEAD: u64 = 20;
+const PRODUCT_OVERHEAD: u64 = 24;
 /// Linear cost per pointwise word in the same unit; see
 /// [`PRODUCT_OVERHEAD`] for the recalibration.
-const PRODUCT_LINEAR_COST: u64 = 4;
+const PRODUCT_LINEAR_COST: u64 = 6;
 /// Cost of one butterfly word relative to the same unit, as a fraction.
 const BUTTERFLY_WORD_NUM: u64 = 2;
 const BUTTERFLY_WORD_DEN: u64 = 5;
