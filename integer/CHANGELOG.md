@@ -41,6 +41,22 @@
 [#151]: https://github.com/cmpute/dashu/issues/151
 
 ### Change
+- The SS FFT halves its residue-width alignment with a square-root-of-two
+  twist: the input twist root is `θ = ρ^(2N/K)` where `ρ = 2^(3N/4) − 2^(N/4)`
+  is a square root of two in `Z/(2^N+1)` (`ρ² ≡ 2`), so the modulus bit width
+  `N = s·W` only needs `K | 2N` instead of `K | N`. Odd twist exponents multiply
+  by `ρ` as the sum of two rotations (new `sqrt2_mul_pow2` and
+  `add_mod_in_place` residue helpers); even exponents keep the plain power of
+  two. The planner's pointwise estimate recalibrates its cost weights (a
+  smaller fixed per-step cost and a linear-in-residue term) so the finer
+  candidate grid keeps choosing measured winners at both small and large sizes
+  (4.5k and 10k words keep the lower-residue K=512/s=40 and K=1024/s=48
+  choices; 20k words takes K=2048/s=48; at 136k words K=2048/s=272 beats
+  K=4096/s=160, 31.5 ms vs 36.6 ms). On the calibration
+  machine (AMD Ryzen 5 7535U, 64-bit words, native codegen), the forced-parameter
+  sweep improves 1.01-1.22x over the old planner's picks across 8k-545k words
+  (squares), and the product stage breakdown is 1.14x faster at 136k words
+  (63.7 ms vs 73.7 ms) and 1.17x faster at 545k words (365.9 ms vs 439.0 ms).
 - Added the `crossover_nth_root_decomp` tuning entry (behind the existing `tuning`
   feature) comparing direct, 2/3-only, full 2/3/5/7 and automatic nth-root
   decomposition plans across bit sizes and composite orders (including odd multiples
