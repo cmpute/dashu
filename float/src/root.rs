@@ -52,6 +52,41 @@ fn mag_lower_pow(mut base: Mag, mut exp: usize) -> Mag {
     acc
 }
 
+/// Conservative eligibility gate for the Newton/Ziv fast path.
+///
+/// The exact aligned integer root is very fast for small orders (especially
+/// when `n` decomposes into square/cube roots) and small precisions, while the
+/// fast path has a fixed per-call overhead and a slower base-10 kernel. Require
+/// enough estimated work (`precision * n`, with a discount for orders that the
+/// exact kernel decomposes into cheap small-factor stages) before taking it.
+fn nth_root_fast_eligible<const B: Word>(precision: usize, n: usize) -> bool {
+    if n < 5 {
+        return false;
+    }
+    // Base 2 precision is in bits; base 10 precision is in decimal digits.
+    // The decimal fast path has a higher kernel constant and needs a larger
+    // minimum precision.
+    let min_precision = if B == 2 { 128 } else { 100 };
+    if precision < min_precision {
+        return false;
+    }
+    // Small-factor decomposition in the exact kernel makes even orders,
+    // multiples of 3, and multiples of 5 cheaper than the generic order.
+    let (factor_num, factor_den) = if n % 2 == 0 {
+        (1u128, 2u128)
+    } else if n % 3 == 0 {
+        (7u128, 10u128)
+    } else if n % 5 == 0 {
+        (4u128, 5u128)
+    } else {
+        (1u128, 1u128)
+    };
+    let work = (precision as u128)
+        .saturating_mul(n as u128)
+        .saturating_mul(factor_num);
+    work >= 25_000u128.saturating_mul(factor_den)
+}
+
 impl<R: ErrorBounds, const B: Word> SquareRoot for FBig<R, B> {
     type Output = Self;
     #[inline]
@@ -80,14 +115,15 @@ impl<R: Round, const B: Word> NthRoot for FBig<R, B> {
 impl<R: Round, const B: Word> FBig<R, B> {
     /// Calculate the nth root of the floating point number.
     ///
-    /// For binary and decimal bases with `n >= 3` and at least 128 bits of
-    /// precision, the root is lifted by Newton iterations from a low-precision
-    /// seed and its rounding is certified by an a-posteriori residual bound,
-    /// retrying with a larger working precision near a rounding boundary.
-    /// Other bases, small precisions, and cases the certificate declines fall
-    /// back to aligning the significand to up to `n · (precision + 1)` digits
-    /// and computing the exact integer nth root, which is expensive for large
-    /// `n`.
+    /// For binary and decimal bases with a sufficiently large precision and
+    /// order (`n >= 5`; small orders such as cube and fourth roots stay on the
+    /// exact path, which is faster for them), the root is lifted by Newton
+    /// iterations from a low-precision seed and its rounding is certified by an
+    /// a-posteriori residual bound, retrying with a larger working precision
+    /// near a rounding boundary. Other bases, small precisions/orders, and cases
+    /// the certificate declines fall back to aligning the significand to up to
+    /// `n · (precision + 1)` digits and computing the exact integer nth root,
+    /// which is expensive for large `n`.
     ///
     /// # Examples
     ///
@@ -374,21 +410,14 @@ impl<R: Round> Context<R> {
         if n < 3 || n >= isize::MAX as usize || !(B == 2 || B == 10) {
             return None;
         }
+        if !nth_root_fast_eligible::<B>(self.precision, n) {
+            return None;
+        }
         let bits_per_digit = if B.is_power_of_two() {
             B.trailing_zeros() as usize
         } else {
             4
         };
-        // Require at least 128 actual bits of precision (the decimal estimate
-        // below uses 3 bits/digit as a lower bound for log2(10)).
-        let precision_bits_lb = if B == 2 {
-            self.precision
-        } else {
-            self.precision.saturating_mul(3)
-        };
-        if precision_bits_lb < 128 {
-            return None;
-        }
         let nbits = (usize::BITS - n.leading_zeros()) as usize;
         let seed_bits = 2 * nbits + 32;
         let seed_digits = (seed_bits + bits_per_digit - 1) / bits_per_digit;
@@ -776,18 +805,16 @@ mod tests {
     #[test]
     fn nth_root_fast_path_gates() {
         let x = Repr::<2>::new(IBig::from(3), 0);
-        let ctx = Context::<mode::HalfEven>::new(200);
-        assert!(ctx.nth_root_ziv(7, &x).is_some());
-        // 20/50/100-bit precisions stay below the fast-path threshold.
+        let ctx = Context::<mode::HalfEven>::new(1000);
+        assert!(ctx.nth_root_ziv(60, &x).is_some());
+        // Low precision, small orders, and non-{2,10} bases stay on the exact path.
         assert!(Context::<mode::HalfEven>::new(100)
-            .nth_root_ziv(7, &x)
+            .nth_root_ziv(60, &x)
             .is_none());
-        // n = 2 stays on the dedicated sqrt/exact path.
-        assert!(ctx.nth_root_ziv(2, &x).is_none());
-        // Bases other than 2 and 10 stay on the exact path.
+        assert!(ctx.nth_root_ziv(4, &x).is_none());
         let x3 = Repr::<3>::new(IBig::from(2), 0);
-        assert!(Context::<mode::HalfEven>::new(200)
-            .nth_root_ziv(7, &x3)
+        assert!(Context::<mode::HalfEven>::new(2000)
+            .nth_root_ziv(60, &x3)
             .is_none());
     }
 }
