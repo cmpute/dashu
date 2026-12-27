@@ -56,13 +56,15 @@ const MAX_LOG_K: usize = 16;
 
 /// Fixed cost of one pointwise step relative to its `s·√s` term in
 /// [`Params::estimate`] (zero-filling the product, the fold, the dispatch).
-const PRODUCT_OVERHEAD: u64 = 64;
-/// Linear cost per pointwise word, in the same unit. Together with the
-/// half-alignment grid of the sqrt(2) twist the planner otherwise prefers
-/// doubling `K` at the smaller residue widths that grid admits; the measured
-/// sweep puts that choice behind the wider residue (at 136k words, K=2048
-/// with s=272 runs 31.5 ms against 36.6 ms for K=4096 with s=160).
-const PRODUCT_LINEAR_COST: u64 = 3;
+/// Together with [`PRODUCT_LINEAR_COST`] it was recalibrated for the
+/// half-alignment grid: the old weights preferred the lower-`K` side at small
+/// sizes (4.5k words: K=256, s=74 loses to K=512, s=40) and the doubled-`K`
+/// side at large ones (136k words: K=4096, s=160 runs 36.6 ms against
+/// 31.5 ms for K=2048, s=272).
+const PRODUCT_OVERHEAD: u64 = 20;
+/// Linear cost per pointwise word in the same unit; see
+/// [`PRODUCT_OVERHEAD`] for the recalibration.
+const PRODUCT_LINEAR_COST: u64 = 4;
 /// Cost of one butterfly word relative to the same unit, as a fraction.
 const BUTTERFLY_WORD_NUM: u64 = 2;
 const BUTTERFLY_WORD_DEN: u64 = 5;
@@ -696,8 +698,9 @@ pub(crate) fn add_signed_mul_same_len_with_prepared(
 /// the SS input twist `block_j ← θ^j·block_j (mod 2^N+1)` so the wrapped
 /// convolution terms acquire the negacyclic sign (`θ^K ≡ −1`).
 ///
-/// `θ = ρ^e` with `e = 2N/K` and `ρ² ≡ 2`: an even exponent gives `2^(e/2)`
-/// and an odd one `ρ·2^(e/2 − 1)`, the latter via [`residue::sqrt2_mul_pow2`].
+/// `θ = ρ^e` with `e = 2N/K` and `ρ² ≡ 2`: for a twist exponent `t = j·e`,
+/// even `t` gives `2^(t/2)` and odd `t` gives `ρ·2^((t−1)/2)` (passed as the
+/// integer quotient `t/2`), the latter via [`residue::sqrt2_mul_pow2`].
 fn load_twisted(spec: &mut [Word], x: &[Word], p: &Params, aux: &mut [Word], unit: &mut [Word]) {
     let stride = p.s + 1;
     let theta_step = p.twist_step();
@@ -966,7 +969,8 @@ fn fold_product(r: &mut [Word], product: &[Word], s: usize) {
 /// Each coefficient is `e_j·θ^(−j)/K`. With `ρ² = 2`, `θ = ρ^(2N/K)` and
 /// `θ^K = −1`, the multiplier is `θ^(2K−j)·2^(2N−k_log) = ρ^t` where
 /// `t = (2K − j)·(2N/K) + 2·(2N − k_log)` reduced modulo `4N` (the period
-/// of `ρ`): `2^(t/2)` for even `t` and `ρ·2^(t/2 − 1)` for odd `t`.
+/// of `ρ`): `2^(t/2)` for even `t` and `ρ·2^((t−1)/2)` for odd `t` (passed
+/// as the integer quotient `t/2`).
 /// The true coefficient `v_j` (bounded by
 /// `(j+1)·2^(2mW)`) satisfies `v_j ≡ r_j (mod 2^N+1)`; the representative is
 /// `r_j` when the words at and above bit position `2mW` are `< j+1`, and
