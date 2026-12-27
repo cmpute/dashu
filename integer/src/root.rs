@@ -959,3 +959,160 @@ mod tests {
         assert!(root.magnitude_cmp(&Repr::from_word(3)).is_eq());
     }
 }
+
+/// Crossover calibration for the small-factor decomposition strategy.
+#[cfg(feature = "tuning")]
+pub(crate) mod tuning {
+    use super::*;
+    use crate::ubig::UBig;
+    use std::time::{Duration, Instant};
+
+    #[derive(Clone, Copy)]
+    enum Plan {
+        Direct,
+        Only23,
+        Full,
+        Auto,
+    }
+
+    impl Plan {
+        fn name(self) -> &'static str {
+            match self {
+                Plan::Direct => "direct",
+                Plan::Only23 => "only23",
+                Plan::Full => "full",
+                Plan::Auto => "auto",
+            }
+        }
+    }
+
+    fn root_with_plan(num: TypedReprRef<'_>, n: usize, plan: Plan) -> Repr {
+        let mode = match plan {
+            Plan::Direct => {
+                if n <= 2 {
+                    // Not used by the sweep orders, but keep the helper total.
+                    return match n {
+                        1 => Repr::from_ref(num),
+                        2 => num.sqrt(),
+                        _ => panic_root_zeroth(),
+                    };
+                }
+                return nth_root_newton(num, n);
+            }
+            Plan::Only23 => DecompMode::Only23,
+            Plan::Full => DecompMode::Full,
+            Plan::Auto => DecompMode::Auto,
+        };
+        let (repr, remaining) = reduce_by_small_factors(num, n, mode);
+        match remaining {
+            1 => repr,
+            2 => repr.as_typed().sqrt(),
+            _ => nth_root_newton(repr.as_typed(), remaining),
+        }
+    }
+
+    fn time_plan(num: TypedReprRef<'_>, n: usize, plan: Plan, reps: usize) -> (Duration, Repr) {
+        let mut best = Duration::MAX;
+        let mut out = Repr::zero();
+        for _ in 0..reps {
+            let t0 = Instant::now();
+            out = root_with_plan(num, n, plan);
+            best = best.min(t0.elapsed());
+        }
+        (best, out)
+    }
+
+    pub(crate) fn run(name: &str) -> Result<(), String> {
+        match name {
+            "crossover_nth_root_decomp" => run_sweep(),
+            _ => Err(format!("{name} is unavailable on this target or feature set")),
+        }
+    }
+
+    fn reduced_bits(mut bits: usize, mut n: usize) -> usize {
+        while n % 2 == 0 {
+            bits = (bits + 1) / 2;
+            n /= 2;
+        }
+        while n % 3 == 0 {
+            bits = (bits + 2) / 3;
+            n /= 3;
+        }
+        bits
+    }
+
+    fn run_sweep() -> Result<(), String> {
+        // Representative composite orders for the 2/3-only vs 5/7 split
+        // crossover. Sizes span the small-input regime through the large
+        // one where the 5th/7th-root stages first pay off.
+        const SIZES: &[u64] = &[
+            1 << 15,
+            1 << 17,
+            1 << 19,
+            1 << 20,
+            3 << 19,
+            1 << 21,
+            3 << 20,
+            1 << 22,
+        ];
+        const ORDERS: &[usize] = &[
+            15, 21, 25, 35, 45, 49, 50, 55, 70, 75, 100, 105, 125, 175, 245,
+        ];
+        let plans = [Plan::Direct, Plan::Only23, Plan::Full, Plan::Auto];
+
+        println!(
+            "{:>10} {:>10} {:>5} {:>10} {:>10} {:>10} {:>10}  winner",
+            "bits", "red_bits", "n", "direct", "only23", "full", "auto"
+        );
+        for &bits_u64 in SIZES {
+            let Ok(bits) = usize::try_from(bits_u64) else {
+                continue;
+            };
+            let x = (UBig::from(1u8) << bits) - UBig::from(1u8);
+            let typed = x.0.as_typed();
+            let reps = if bits_u64 >= 1 << 21 { 3 } else { 5 };
+            for &n in ORDERS {
+                if bits_u64 <= 2 * n as u64 {
+                    continue;
+                }
+                let red = reduced_bits(bits, n);
+                let mut winners: Vec<Plan> = Vec::new();
+                let mut times = [Duration::ZERO; 4];
+                let mut expected: Option<Repr> = None;
+                for (i, &plan) in plans.iter().enumerate() {
+                    let (t, root) = time_plan(typed, n, plan, reps);
+                    if let Some(ref e) = expected {
+                        if e.magnitude_cmp(&root).is_ne() {
+                            return Err(format!(
+                                "plan {} produced a different root for n={n}, bits={bits}",
+                                plan.name()
+                            ));
+                        }
+                    } else {
+                        expected = Some(root);
+                    }
+                    times[i] = t;
+                }
+                let best = times.iter().copied().min().unwrap();
+                for (i, &plan) in plans.iter().enumerate() {
+                    if times[i] == best {
+                        winners.push(plan);
+                    }
+                }
+                let winner_names: Vec<&str> = winners.iter().map(|p| p.name()).collect();
+                println!(
+                    "{:>10} {:>10} {:>5} {:>8.3}ms {:>8.3}ms {:>8.3}ms {:>8.3}ms  {}",
+                    bits,
+                    red,
+                    n,
+                    times[0].as_secs_f64() * 1e3,
+                    times[1].as_secs_f64() * 1e3,
+                    times[2].as_secs_f64() * 1e3,
+                    times[3].as_secs_f64() * 1e3,
+                    winner_names.join("/")
+                );
+            }
+        }
+        Ok(())
+    }
+}
