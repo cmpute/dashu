@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Change
+- `Context::nth_root` / `FBig::nth_root` gain a Newton-lifting fast path for binary and decimal
+  bases (`n >= 3`, at least 128 bits of precision): a low-precision correctly-rounded seed is
+  lifted by precision-doubling Newton iterations, an a-posteriori residual bound certifies the
+  final rounding (retrying with a larger guard or falling back to the exact aligned integer-root
+  path when the rounding interval is not certified). On binary `nth_root(1.37)`, p=30720 bits
+  drops from ~21.5 ms to ~0.82 ms at n=70 (and from ~1.1 ms to ~0.59 ms at n=7); p=3840 bits
+  at n=70 drops from ~1.0 ms to ~0.053 ms.
 - **(breaking) `from_repr_const` takes the precision as a parameter**:
   `from_repr_const(repr, precision)` builds the float at the given precision (`0` means
   unlimited) instead of always setting unlimited precision. The digit count of the `Repr` is
