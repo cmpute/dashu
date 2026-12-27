@@ -5,6 +5,7 @@ mod helpers;
 use core::cell::RefCell;
 use std::rc::Rc;
 
+use dashu_float::ops::NthRoot;
 use dashu_float::round::mode;
 use dashu_float::{CachedFBig, ConstCache, Context, FBig, Repr};
 
@@ -182,6 +183,7 @@ fn test_mirrored_methods_match_fbig() {
 
     // roots / norms
     assert_eq!(cached.nth_root(2).into_fbig(), plain.nth_root(2));
+    assert_eq!(NthRoot::nth_root(&cached, 2).into_fbig(), NthRoot::nth_root(&plain, 2));
     let other = CachedFBig::<mode::HalfAway, 10>::with_cache(
         dbig!(3.00).into_repr(), // 3.00
         Context::new(50),

@@ -3,6 +3,20 @@
 ## Unreleased
 
 ### Add
+- Implement `NthRoot` for `UBig` and `IBig`, and `NthRootRem` for `UBig`
+  (`dashu_base` traits). The `UBig::nth_root` / `IBig::nth_root` inherent methods
+  are deprecated in favour of `NthRoot::nth_root`.
+- `UBig::nth_root_with_exact(&self, n) -> (UBig, bool)`: the floor nth root together
+  with whether it is exact (`root^n == self`). Composite orders accumulate the
+  exactness flag across the small-factor chain, so callers that only need the
+  exactness (such as `dashu-float`'s correctly rounded root rounding) avoid an
+  extra `root^n` power.
+- `NthRootRem for UBig`: `nth_root_rem(&self, n) -> (UBig, UBig)` returns the floor
+  nth root together with the remainder, satisfying `root^n + rem = self` with
+  `0 <= rem < (root + 1)^n - root^n`. It uses the same automatic decomposition as
+  `nth_root`: when no small factor is peeled off the remainder comes directly from
+  the root kernel's final stage, while orders reduced by the small-factor chain
+  compute the remainder with one power.
 - Implement `PartialEuclid::partial_euclid` for `UBig` and `IBig` (owned and borrowed
   operands, plus the mixed unsigned/signed combinations): the Euclidean algorithm with an
   early stop, returning the adjacent remainder pair `(prev, curr)` at the first position of
@@ -27,6 +41,27 @@
 [#151]: https://github.com/cmpute/dashu/issues/151
 
 ### Change
+- Added the `crossover_nth_root_decomp` tuning entry (behind the existing `tuning`
+  feature) comparing direct, 2/3-only, full 2/3/5/7 and automatic nth-root
+  decomposition plans across bit sizes and composite orders (including odd multiples
+  of 3) to calibrate the small-factor crossover.
+- Small-factor decomposition is now size- and order-aware: below `2^21` reduced input
+  bits (`THRESHOLD_NTH_ROOT_DECOMPOSE_5_7_DEFAULT`, calibrated by
+  `crossover_nth_root_decomp`; tunable via
+  `DASHU_THRESHOLD_NTH_ROOT_DECOMPOSE_5_7` under `tuning`) only powers of 2 and 3
+  are peeled off; at larger sizes 5/7 are split only for orders whose remaining
+  direct binary powering profile has a large multiply-by-S step (repeated 5/7
+  factors, or even orders with more than one factor 2, stay direct).
+  `nth_root_rem` uses the same automatic decomposition as `nth_root` and takes the
+  remainder directly from the kernel when no factor is peeled off, avoiding the extra
+  `root^n` power there; chained plans form the remainder with one power.
+- `nth_root` on large integers now lifts the root precision in a single doubling loop
+  seeded by `dashu_base::utils::nth_root_approx`, instead of recursing over Newton
+  iterations that rebuild the `(n-1)`th power and do a
+  full-width division at every level. Progress per stage uses the residual of the previous
+  approximation and divides only by the already-computed `n·S^(n-1)`. On a 2.15M-bit
+  input with order 70 the root drops from ~41 ms to ~27 ms on this machine; odd-composite
+  orders improve similarly while powers of two keep their square-root chain.
 - Centralize the dense `pattern_words` operand builder in `test_utils::pattern_words`
   (now compiled for `test` and `tuning`): the duplicate copies in the
   high-product, Toom, SS and FMA-NTT test and tuning modules import the shared

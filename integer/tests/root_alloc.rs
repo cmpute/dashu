@@ -2,7 +2,7 @@
 //!
 //! This test installs a global allocator, so it lives in its own test binary.
 
-use dashu_base::BitTest;
+use dashu_base::{BitTest, NthRoot, NthRootRem};
 use dashu_int::{UBig, Word};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -32,11 +32,31 @@ static GLOBAL: Counter = Counter;
 /// nothing is allocated for it.
 fn check_root_alloc(x: &UBig, n: usize) {
     COUNT.store(0, SeqCst);
-    let root = x.nth_root(n);
+    let root = NthRoot::nth_root(x, n);
     let count = COUNT.load(SeqCst);
     assert!(root.pow(n) <= *x, "root too large: n = {n}, x = {x:?}");
     assert!((&root + UBig::ONE).pow(n) > *x, "root too small: n = {n}, x = {x:?}");
     assert_eq!(count, 0, "allocations for n = {n}, x = {x:?}");
+}
+
+/// Like `check_root_alloc`, for `nth_root_rem`: the root and remainder of an
+/// inline number must both be computed without allocating.
+fn check_root_rem_alloc(x: &UBig, n: usize) {
+    COUNT.store(0, SeqCst);
+    let (root, rem) = NthRootRem::nth_root_rem(x, n);
+    let count = COUNT.load(SeqCst);
+    assert_eq!(&root.pow(n) + &rem, *x, "remainder mismatch: n = {n}, x = {x:?}");
+    assert!(rem < (&root + UBig::ONE).pow(n) - root.pow(n));
+    assert_eq!(count, 0, "allocations for nth_root_rem({n}) of {x:?}");
+}
+
+/// The exactness-only variant must not allocate for inline numbers either.
+fn check_root_exact_alloc(x: &UBig, n: usize) {
+    COUNT.store(0, SeqCst);
+    let (root, exact) = x.nth_root_with_exact(n);
+    let count = COUNT.load(SeqCst);
+    assert_eq!(root.pow(n) == *x, exact);
+    assert_eq!(count, 0, "allocations for nth_root_with_exact({n}) of {x:?}");
 }
 
 // a single test in this binary, so that no other thread allocates concurrently
@@ -78,6 +98,8 @@ fn test_nth_root_of_inline_number_does_not_allocate() {
     for n in (1..=24).chain([32, 63, 64, 101, 210, 211, 1009]) {
         for x in &numbers {
             check_root_alloc(x, n);
+            check_root_rem_alloc(x, n);
+            check_root_exact_alloc(x, n);
         }
     }
     // an odd root of a negative number takes the same path
@@ -85,10 +107,10 @@ fn test_nth_root_of_inline_number_does_not_allocate() {
         for x in &numbers {
             let negative = -x;
             COUNT.store(0, SeqCst);
-            let root = negative.nth_root(n);
+            let root = NthRoot::nth_root(&negative, n);
             let count = COUNT.load(SeqCst);
             assert_eq!(count, 0, "allocations for n = {n}, x = {negative:?}");
-            assert_eq!(root, -x.nth_root(n));
+            assert_eq!(root, -NthRoot::nth_root(x, n));
         }
     }
 }

@@ -8,6 +8,7 @@
 
 mod helpers;
 
+use dashu_base::NthRootRem;
 use dashu_int::{
     fast_div::ConstDivisor,
     high::{mul_high, mul_low, sqr_high},
@@ -21,7 +22,7 @@ use helpers::{operands, product, square, with_env, WORD_BITS};
 /// The FMA-NTT variables are only read with the `fma-ntt` feature on a target with a
 /// fused `mul_add`, and `DASHU_THRESHOLD_SS_NTT` only where the SS engine is the transform
 /// tier's; setting a variable is harmless (it goes unread) when its engine is not built.
-const VARS: [&str; 23] = [
+const VARS: [&str; 26] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
@@ -45,6 +46,9 @@ const VARS: [&str; 23] = [
     "DASHU_THRESHOLD_MUL_LOW_SIMPLE",
     "DASHU_THRESHOLD_REDC_MUL_LOW",
     "DASHU_THRESHOLD_BARRETT_PREPARE",
+    "DASHU_THRESHOLD_NTH_ROOT_DECOMPOSE_5_7",
+    "DASHU_THRESHOLD_NTH_ROOT_PROFILE_NUM",
+    "DASHU_THRESHOLD_NTH_ROOT_PROFILE_DEN",
 ];
 
 fn check_products(shapes: &[(usize, usize)]) {
@@ -331,6 +335,32 @@ fn test_threshold_overrides_never_fail() {
                 assert_eq!(r, UBig::ZERO);
             });
         }
+    }
+
+    // the nth-root decomposition thresholds: forcing the 5/7 stages on or off at
+    // a small size must preserve the floor root and remainder for composite orders
+    for value in ["0", "18446744073709551615"] {
+        with_env(
+            &[
+                ("DASHU_THRESHOLD_NTH_ROOT_DECOMPOSE_5_7", value),
+                ("DASHU_THRESHOLD_NTH_ROOT_PROFILE_NUM", "9"),
+                ("DASHU_THRESHOLD_NTH_ROOT_PROFILE_DEN", "20"),
+            ],
+            || {
+                let x = (UBig::ONE << 300) - UBig::ONE;
+                for n in [35usize, 70, 105] {
+                    let root = helpers::check_nth_root(&x, n);
+                    let (r, rem) = NthRootRem::nth_root_rem(&x, n);
+                    let rn = r.pow(n);
+                    assert_eq!(r, root);
+                    assert_eq!(&rn + &rem, x);
+                    assert!(rem < (&r + UBig::ONE).pow(n) - rn.clone());
+                    let (exact_root, exact) = x.nth_root_with_exact(n);
+                    assert_eq!(exact_root, root);
+                    assert_eq!(exact, rn == x);
+                }
+            },
+        );
     }
 
     // every threshold at once, over shapes around the minimum lengths of the kernels
