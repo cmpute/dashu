@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.2
 
 ### Change
 - The inline unit-test module in `parse::common` is now named `tests` for consistency with the

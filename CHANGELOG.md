@@ -6,6 +6,69 @@ This changelog aggregates the releases of every dashu crate — `dashu`, `dashu-
 to; see the per-crate `CHANGELOG.md` in each subdirectory (`base/`, `integer/`, …) for
 full detail.
 
+## 0.6.5 — dashu-int / dashu (dashu-base 0.6.3 / dashu-float 0.6.4 / dashu-ratio 0.6.3 / dashu-cmplx 0.6.3 / dashu-macros 0.6.2)
+
+### Add
+- **dashu-base**: `NthRoot` (math) and `NthRootRem` (ring) traits for the primitive unsigned
+  integers, the `PartialEuclid` trait — the Euclidean algorithm with an early stop at a
+  remainder bound, the remainder oracle for Cornacchia's method — and `utils::nth_root_approx`,
+  a `no_std` fixed-width binary-float nth-root estimator with relative error below 0.8%.
+- **dashu-int**: `NthRoot`/`NthRootRem` for `UBig`/`IBig` (the inherent `UBig::nth_root`/
+  `IBig::nth_root` are deprecated in favour of the trait), `UBig::nth_root_with_exact` — the
+  floor root together with its exactness flag, without an extra power —, `PartialEuclid`
+  implementations backed by the Lehmer gcd machinery with a certified first-crossing pair, and
+  `ConstDivisor::sqrt_plan`/`MontgomeryRepr::sqrt_plan` — the modulus-only precomputation for
+  many modular square roots under one prime, which drops the per-element cost to a single power
+  (0.95 → 0.32 ms at 1024-bit Montgomery rings).
+
+### Change
+- **dashu-int**: performance — the SS FFT halves its residue-width alignment with a √2 twist
+  (`K | 2N` instead of `K | N`; 1.01–1.22x over the old planner's picks at 8k–545k words);
+  nth-root precision lifting runs as a single doubling loop seeded by `nth_root_approx`
+  (2.15M-bit order-70 root 41 → 27 ms) with size- and order-aware small-factor decomposition;
+  the multi-prime FMA-NTT pipelines take squares as well as products — calibrated squares now
+  cost 0.74–0.81x the product of the same size — and the eight-prime squaring path exports its
+  CRT-scaled residues correctly, fixing wrong answers that waited behind a multiplication-only
+  gate since the pipeline landed (#199); the fused REDC processes four quotient words per pass
+  (reductions 1.2x faster, Fermat-shaped modular exponentiation 9–12% faster) and re-tunes its
+  route boundary; multiply-accumulate sweeps and the basecase square run in x86-64 BMI2/ADX
+  inline assembly on capable CPUs (runtime-probed, portable fallback), 1.2–2.2x faster sweeps
+  and 1.2–1.7x faster basecase squaring (#201).
+- **dashu-float**: a result no longer gets unlimited precision because of its value — an exact
+  zero or one from a transcendental carries the operand's precision like any other result
+  (previously the next transcendental on it panicked), rounding/fract/base-conversion results
+  derive a precision of at least one digit, and only an unlimited-precision operand yields an
+  unlimited-precision result; `Context::nth_root` decides rounding without extra midpoint
+  powers (up to ~1.9x faster). The optional PostgreSQL client moved behind a test-only
+  `postgres-tests` feature and is no longer compiled into default test builds.
+- **dashu-ratio**: with the alternate flag, `in_expanded` without a precision prints the exact
+  expansion (finite in full, repeating with the repetend in parentheses); the `+`/`0` flags,
+  width, fill and alignment apply to the number as a whole (`{:+}` of 1/2 is `+1/2`, it was
+  `+1/+2`); `RBig::simplest_from_float` locates the rounding interval by probing instead of
+  taking it from `ErrorBounds`.
+- **dashu-macros**: (breaking) `static_fbig!`/`static_dbig!` give the number the precision of
+  its digits, as documented (short literals previously got unlimited precision
+  inconsistently), and zero float literals have the precision of their digits.
+- **dashu-cmplx**: no user-facing changes (test-suite reorganization only).
+
+### Fix
+- **dashu-float**: `from_parts_const` honors `min_precision` for zero significands and infers
+  the same precision as `from_parts`; `try_from(0.0)` from `f32`/`f64` gives precision 1;
+  `with_base` (and so `to_decimal`/`to_binary`) derives a precision of at least one digit;
+  `Repr::new_const` saturates the exponent instead of overflowing.
+- **dashu-ratio**: parsing rejects zero denominators, misplaced signs and degenerate repetends,
+  and no longer runs out of memory on a huge-exponent zero literal; `in_expanded` rounds
+  correctly in odd radices and formats the zero exponent marker, flag padding and budget-exact
+  repetends correctly; `f32::try_from`/`f64::try_from` no longer panic from 2^31/2^63 and
+  `to_f32_fast`/`to_f64_fast` stay within one ulp of the correctly rounded result; integer
+  conversions of a non-lowest-terms integer succeed; `inv` of zero panics like every division
+  by zero; `Zeroize` keeps the valid zero `0/1`; `is_simpler_than` applies its criteria in
+  order.
+- **dashu-macros**: `cbig!` converts decimal/octal coefficients exactly and accepts a signed
+  exponent in the imaginary coefficient; float literals keep the sign of a negative zero;
+  `rbig!` accepts `base N` without a denominator and rejects malformed separators and repeated
+  signs; `ibig!`/`ubig!` reject repeated signs and base markers.
+
 ## 0.6.4 — dashu-int only
 
 ### Add

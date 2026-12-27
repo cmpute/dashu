@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.4
 
 ### Add
 - `NthRoot` is implemented for `FBig`/`DBig` and `CachedFBig` and re-exported from

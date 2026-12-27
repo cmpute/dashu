@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.3
 
 ### Add
 - `NthRoot` (math) and `NthRootRem` (ring) traits, mirroring `SquareRoot` and

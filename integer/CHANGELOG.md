@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.5
 
 ### Add
 - Implement `NthRoot` for `UBig` and `IBig`, and `NthRootRem` for `UBig`

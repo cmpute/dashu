@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.3
 
 ### Change
 - Use sign multiplication for the signed-zero square case and compare magnitudes without
