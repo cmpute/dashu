@@ -98,6 +98,35 @@ pub trait CubicRoot {
     fn cbrt(&self) -> Self::Output;
 }
 
+/// Compute the nth root of the number.
+///
+/// The result should be rounded towards zero by default.
+///
+/// # Examples
+///
+/// ```
+/// # use dashu_base::NthRoot;
+/// assert_eq!(1024u32.nth_root(5), 4);
+/// assert_eq!(1025u32.nth_root(5), 4);
+/// assert_eq!(8u32.nth_root(3), 2);
+/// ```
+///
+/// # Panics
+///
+/// Panics if `n` is zero.
+pub trait NthRoot {
+    /// The type of the nth root.
+    type Output;
+
+    /// Compute the nth root, rounded towards zero by default.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n` is zero.
+    fn nth_root(&self, n: usize) -> Self::Output;
+}
+
+pub(crate) mod float_root;
 mod inv;
 pub(crate) mod log;
 mod root;

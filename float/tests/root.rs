@@ -2,7 +2,10 @@ use dashu_base::Approximation::*;
 use dashu_base::Sign;
 use dashu_float::round::mode;
 use dashu_float::round::{ErrorBounds, Rounding::*};
-use dashu_float::{ops::CubicRoot, Context, DBig, FBig, Repr};
+use dashu_float::{
+    ops::{CubicRoot, NthRoot},
+    Context, DBig, FBig, Repr,
+};
 use dashu_int::IBig;
 
 mod helpers;
@@ -175,6 +178,15 @@ fn test_cbrt_decimal() {
             panic!("the result should be inexact!")
         }
     }
+}
+
+#[test]
+fn test_nth_root_trait() {
+    assert_eq!(NthRoot::nth_root(&dbig!(16), 4), dbig!(2));
+    assert_eq!(NthRoot::nth_root(&fbig!(-0x8), 3), fbig!(-0x2));
+    // The trait matches the inherent method on the same input.
+    let x = dbig!(2).with_precision(50).value();
+    assert_eq!(NthRoot::nth_root(&x, 7), x.nth_root(7));
 }
 
 #[test]
@@ -658,4 +670,66 @@ fn test_sqrt_exact_root_certifies_under_directed_rounding() {
     check!(mode::Zero, "Zero");
     check!(mode::HalfEven, "HalfEven");
     check!(mode::HalfAway, "HalfAway");
+}
+
+#[test]
+fn test_nth_root_odd_base() {
+    // Odd bases take the exact midpoint-comparison path (the extra-digit trick is
+    // only defined for even bases).
+    type F3Zero = FBig<mode::Zero, 3>;
+
+    // Exact roots in base 3: sqrt(9) = 3, cbrt(8) = 2, cbrt(-8) = -2.
+    let ctx = Context::<mode::HalfEven>::new(5);
+    let nine = Repr::<3>::new(IBig::from(9), 0);
+    let r = ctx.nth_root(2, &nine).unwrap();
+    assert!(matches!(r, Exact(_)));
+    assert_eq!(r.value().repr(), &Repr::<3>::new(IBig::from(3), 0));
+
+    let eight = Repr::<3>::new(IBig::from(8), 0);
+    let r = Context::<mode::Zero>::new(5).nth_root(3, &eight).unwrap();
+    assert!(matches!(r, Exact(_)));
+    assert_eq!(r.value().repr(), &Repr::<3>::new(IBig::from(2), 0));
+
+    let neg_eight = Repr::<3>::new(IBig::from(-8), 0);
+    let r = Context::<mode::Zero>::new(5)
+        .nth_root(3, &neg_eight)
+        .unwrap();
+    assert!(matches!(r, Exact(_)));
+    assert_eq!(r.value().repr(), &Repr::<3>::new(IBig::from(-2), 0));
+
+    // Directed rounding on a non-exact odd-base root: r^n <= x < (r + ulp)^n.
+    for p in [3usize, 20] {
+        for n in [2usize, 3, 5] {
+            let x =
+                F3Zero::from_repr(Repr::<3>::new(IBig::from(2), 0), Context::<mode::Zero>::new(p));
+            let r = x.nth_root(n);
+            let ulp = r.ulp();
+            let r0 = r.with_precision(0).value();
+            let ulp0 = ulp.with_precision(0).value();
+            let x0 = x.with_precision(0).value();
+            let lower = r0.clone().powi(IBig::from(n));
+            let upper = (r0 + ulp0).powi(IBig::from(n));
+            assert!(lower <= x0 && x0 < upper, "base-3 nth_root({n}) p={p} bracketing failed");
+        }
+    }
+}
+
+#[test]
+fn test_nth_root_decimal_extra_digit_rounding() {
+    // Even non-binary base: sqrt(1.5625) = 1.25 is exactly the midpoint of the
+    // p=2 decimal neighbours 1.2 and 1.3.
+    let x = Repr::<10>::new(IBig::from(15625), -4);
+    let r = Context::<mode::HalfEven>::new(2).nth_root(2, &x).unwrap();
+    assert!(matches!(r, Inexact(..)));
+    assert_eq!(r.value().repr(), &Repr::<10>::new(IBig::from(12), -1));
+
+    let r = Context::<mode::HalfAway>::new(2).nth_root(2, &x).unwrap();
+    assert!(matches!(r, Inexact(..)));
+    assert_eq!(r.value().repr(), &Repr::<10>::new(IBig::from(13), -1));
+
+    // Exact root with a zero dropped digit stays Exact at the target precision.
+    let x = Repr::<10>::new(IBig::from(144), -2); // 1.44 = 1.2^2
+    let r = Context::<mode::HalfEven>::new(2).nth_root(2, &x).unwrap();
+    assert!(matches!(r, Exact(..)));
+    assert_eq!(r.value().repr(), &Repr::<10>::new(IBig::from(12), -1));
 }

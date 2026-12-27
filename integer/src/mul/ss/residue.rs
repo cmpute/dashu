@@ -672,6 +672,51 @@ fn rotate<const SWAP: bool, const BS0: bool>(
     borrow
 }
 
+/// `a ← a + y (mod 2^N+1)` for canonical `s+1`-word residues.
+///
+/// The low words add with a carry and the top words stand for `−1` each, so
+/// the full sum is `low_sum − (carry + a_top + y_top)` modulo `2^N+1`;
+/// [`finish_mod`] canonicalizes it.
+#[inline]
+pub(super) fn add_mod_in_place(a: &mut [Word], y: &[Word]) {
+    let s = a.len() - 1;
+    debug_assert!(y.len() == s + 1);
+    debug_assert!(a[s] <= 1 && y[s] <= 1, "canonical residues");
+    let mut carry = 0 as Word;
+    for (x, &v) in a[..s].iter_mut().zip(&y[..s]) {
+        let (sum, c) = add_with_carry(*x, v, carry);
+        *x = sum;
+        carry = c;
+    }
+    let top = carry as i64 + a[s] as i64 + y[s] as i64;
+    a[s] = finish_mod(&mut a[..s], top);
+}
+
+/// `out ← ρ·2^t·v (mod 2^N+1)` for a canonical residue or a short
+/// zero-extended block `v`, where `ρ = 2^(3N/4) − 2^(N/4)` is a square root
+/// of two in the ring (`ρ² = 2^(3N/2) − 2·2^N + 2^(N/2) ≡ 2`).
+///
+/// Since `2^N ≡ −1`, `−2^(N/4) ≡ 2^(5N/4)`, so the product is the sum of two
+/// plain rotations, `2^(t+3N/4)·v + 2^(t+5N/4)·v`. `out`, `aux` and `unit`
+/// are `s+1`-word buffers; `aux` and `unit` are scratch, and all of them
+/// are disjoint from `v`.
+pub(super) fn sqrt2_mul_pow2(
+    out: &mut [Word],
+    v: &[Word],
+    t: u64,
+    aux: &mut [Word],
+    unit: &mut [Word],
+) {
+    let s = out.len() - 1;
+    let n = (s as u64) * Word::BITS as u64;
+    debug_assert!(v.len() <= s + 1 && aux.len() == s + 1 && unit.len() == s + 1);
+    debug_assert!(n % 4 == 0, "the quarter shifts need a multiple-of-4 bit width");
+    let quarter = n / 4;
+    mul_pow2(aux, v, t + 3 * quarter, unit);
+    mul_pow2(out, v, t + 5 * quarter, unit);
+    add_mod_in_place(out, aux);
+}
+
 /// `out ← v·2^t (mod 2^N+1)` (canonical) for a residue, or for a short
 /// operand block of at most `s+1` implicitly zero-extended words. `unit` is
 /// an `s+1`-word scratch buffer disjoint from `out` and `v`.

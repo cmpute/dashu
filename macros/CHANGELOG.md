@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.2
 
 ### Change
 - The static float literal macros build their values with `FBig::from_repr_const(repr, precision)`

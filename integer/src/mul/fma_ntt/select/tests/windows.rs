@@ -101,14 +101,14 @@ fn test_fma_ntt_candidate_windows() {
         (65_600, 65_600),
     ];
     for (a, b) in three_true {
-        assert!(three_prime_window(a, b).is_some(), "three_prime_window({a}, {b})");
+        assert!(three_prime_window(a, b, Op::Mul).is_some(), "three_prime_window({a}, {b})");
     }
     for (a, b) in [
         (10_700usize, 10_700usize),
         (52_000, 13_000),
         (24_000, 11_000),
     ] {
-        assert!(three_prime_window(a, b).is_none(), "three_prime_window({a}, {b})");
+        assert!(three_prime_window(a, b, Op::Mul).is_none(), "three_prime_window({a}, {b})");
     }
 
     for (a, b) in [
@@ -123,13 +123,22 @@ fn test_fma_ntt_candidate_windows() {
         (100_000, 100_000),
         (1_000_000, 1_000_000),
     ] {
-        assert!(four_prime_window(a, b).is_some(), "four_prime_window({a}, {b})");
+        assert!(four_prime_window(a, b, Op::Mul).is_some(), "four_prime_window({a}, {b})");
     }
     for (a, b) in [(1_000usize, 1_000usize), (24_000, 11_000)] {
-        assert!(four_prime_window(a, b).is_none(), "four_prime_window({a}, {b})");
+        assert!(four_prime_window(a, b, Op::Mul).is_none(), "four_prime_window({a}, {b})");
     }
     assert!(plan_three_prime(13_000, 13_000, Op::Sqr).is_some());
     assert!(candidate(13_000, 13_000, Op::Sqr).is_some());
+    // The square floors sit at 500 words, where the three-prime square
+    // first clears the Toom-3 ladder by 23-25% and the eight-prime by
+    // 13-17% (`crossover_fma_ntt_sqr_pipelines`, AMD Ryzen 5 7535U);
+    // the four-prime window keeps the multiplication floor for squares
+    // (it stayed a ranked runner-up through 22627 words).
+    assert!(three_prime_window(500, 500, Op::Sqr).is_some());
+    assert!(three_prime_window(499, 499, Op::Sqr).is_none());
+    assert!(three_prime_window(500, 500, Op::Mul).is_none()); // product floor is 11000
+    assert!(four_prime_window(500, 500, Op::Sqr).is_none());
 
     for (a, b, k) in [
         (11_000usize, 11_000usize, 2usize),

@@ -138,3 +138,29 @@ fn test_three_prime_matches_schoolbook() {
     let ones = vec![Word::MAX; 70];
     assert_eq!(run_sqr_3p(&ones), words_from_digits(&schoolbook_sqr(&ones)));
 }
+
+fn run_sqr_4p(a: &[Word]) -> Vec<Word> {
+    let plan = plan_four_prime(a.len(), a.len(), Op::Sqr).expect("4-prime plan feasible");
+    let layout = memory_requirement_plan(&plan, 2 * a.len());
+    let mut alloc = MemoryAllocation::new(layout);
+    let mut memory = alloc.memory();
+    let mut out = vec![0 as Word; 2 * a.len()];
+    let carry = square_into_zeroed(&mut out, a, &plan, &mut memory);
+    assert_eq!(carry, 0);
+    out
+}
+
+/// Forced four-prime squaring against schoolbook: small shapes at the
+/// 92-bit digit boundaries, the all-ones carry chains, and a
+/// mixed-radix length past the windows' reach (issue #199 opened this
+/// path to the squaring dispatch).
+#[test]
+fn test_four_prime_sqr_matches_schoolbook() {
+    for (i, &n) in [1usize, 2, 16, 17, 23, 100, 257].iter().enumerate() {
+        let a = pattern_words(n, 0x5678_9abc_def0_1234u64.wrapping_add(i as u64 * 2));
+        let got = run_sqr_4p(&a);
+        assert_eq!(got, words_from_digits(&schoolbook_sqr(&a)), "4p sqr {n}");
+    }
+    let ones = vec![Word::MAX; 70];
+    assert_eq!(run_sqr_4p(&ones), words_from_digits(&schoolbook_sqr(&ones)));
+}

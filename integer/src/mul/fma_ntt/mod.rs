@@ -198,12 +198,18 @@ pub(crate) fn square_into_zeroed(
         ntt::forward(work_a, plan.len, *field, OMEGAS[pi] as f64, twiddles);
         ntt::pointwise_sqr(work_a, plan.len, *field);
         ntt::inverse(work_a, plan.len, *field, OMEGA_INVS[pi] as f64, twiddles);
+        // Cyclic convolution of zero-padded digits: coefficients at or past
+        // `t` are exactly zero (i + j <= t - 1 < len never wraps).
         debug_assert!(work_a[plan.t..plan.len].iter().all(|&x| x == 0.0));
-        for (kk, slot) in residues[pi * plan.t..(pi + 1) * plan.t]
-            .iter_mut()
-            .enumerate()
-        {
-            *slot = field.to_u64(work_a[kk]);
+        let out = &mut residues[pi * plan.t..(pi + 1) * plan.t];
+        if plan.packing == Packing::Eight192 {
+            // The direct CRT consumes `r * C_i mod p_i`: fold the constant
+            // into the export pass (as [`add_signed_product`] does).
+            export_crt_residues(&work_a[..plan.t], out, *field, CRT_CI[pi]);
+        } else {
+            for (slot, &x) in out.iter_mut().zip(&work_a[..plan.t]) {
+                *slot = field.to_u64(x);
+            }
         }
     }
 

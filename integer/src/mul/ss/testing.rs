@@ -6,6 +6,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::arch::word::Word;
+#[cfg(test)]
+use crate::test_utils::pattern_words;
 use crate::UBig;
 
 // ---- dual-use helpers: compiled for unit tests and for the tuning harness ----
@@ -70,22 +72,6 @@ impl Ref {
 }
 
 // ---- test-only helpers: fixed deterministic operand patterns ----
-
-/// Fixed dense operand pattern (no generator state): the i-th word is
-/// `(i+1)·step + i`, wrapping; the top word is kept nonzero.
-#[cfg(test)]
-pub(crate) fn pattern_words(len: usize, step: u64) -> Vec<Word> {
-    (0..len)
-        .map(|i| {
-            let w = (i as u64 + 1).wrapping_mul(step).wrapping_add(i as u64) as Word;
-            if i + 1 == len && w == 0 {
-                1
-            } else {
-                w
-            }
-        })
-        .collect()
-}
 
 /// A fixed canonical residue for tests: cycles through the boundary values
 /// (0, 1, ±1, ±2) and deterministic dense patterns.

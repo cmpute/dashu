@@ -25,7 +25,7 @@ fn test_band_fill_in() {
         (2_000_000, 1_000_000, 3_145_728),
     ] {
         assert!(balanced_candidate(a, b, Op::Mul).is_none(), "({a}, {b})");
-        assert!(eight_prime_window(a, b).is_none(), "({a}, {b})");
+        assert!(eight_prime_window(a, b, Op::Mul).is_none(), "({a}, {b})");
         assert!(
             matches!(
                 candidate(a, b, Op::Mul),

@@ -106,3 +106,31 @@ fn test_eight_prime_envelope_covers_exact_budget() {
     assert!(plan_chunked_8(3 * 410, 410).is_some());
     assert!(plan_eight_prime(2, 1, Op::Mul).is_some());
 }
+
+/// The square bands of issue #199: at these sizes the two-prime
+/// squaring window declines the shape (under its threshold or 7/10
+/// utilization floor — 1024 and 2827 fill 67-97% of a length just past
+/// a transform doubling, 5590/5700 and 11008/11243 fill 67-70% of the
+/// mixed len 24576 and the pure len 49152) while a multi-prime square
+/// pipeline claims it (see `crossover_fma_ntt_sqr_pipelines`). Each
+/// routed plan's budget must stay under the engine envelope the square
+/// callers reserve — `sqr`'s range bound prices the operand total
+/// `2 * max_len` (see `sqr::memory_requirement_envelope`).
+#[test]
+fn test_square_band_plans_under_envelope() {
+    for &n in &[1024usize, 2827, 5590, 5700, 11_008, 11_243] {
+        let FmaPlan::Balanced(plan) =
+            candidate(n, n, Op::Sqr).expect("a multi-prime window claims the band square")
+        else {
+            panic!("a balanced square is never routed to the chunked pipeline");
+        };
+        assert_ne!(plan.packing.primes(), 2, "a band square routes off the two-prime tier");
+        let exact = memory_requirement_plan(&plan, 2 * n);
+        let env = memory_requirement_envelope(2 * n);
+        assert!(
+            exact.size() <= env.size(),
+            "exact {exact:?} > envelope {env:?} at {n}x{n} (L {})",
+            plan.len
+        );
+    }
+}

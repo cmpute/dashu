@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.3
 
 ### Change
 - With the alternate flag, `in_expanded` without a precision prints the exact expansion: a

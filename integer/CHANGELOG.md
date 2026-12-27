@@ -6,6 +6,24 @@
 - `UBig::bit_len()` / `IBig::bit_len()` as inherent `const` methods (the `BitTest` trait
   counterpart can not be `const`). `dashu-float` uses the bit length for the const digit-count
   check of `FBig::from_repr_const`.
+
+## 0.6.5
+
+### Add
+- Implement `NthRoot` for `UBig` and `IBig`, and `NthRootRem` for `UBig`
+  (`dashu_base` traits). The `UBig::nth_root` / `IBig::nth_root` inherent methods
+  are deprecated in favour of `NthRoot::nth_root`.
+- `UBig::nth_root_with_exact(&self, n) -> (UBig, bool)`: the floor nth root together
+  with whether it is exact (`root^n == self`). Composite orders accumulate the
+  exactness flag across the small-factor chain, so callers that only need the
+  exactness (such as `dashu-float`'s correctly rounded root rounding) avoid an
+  extra `root^n` power.
+- `NthRootRem for UBig`: `nth_root_rem(&self, n) -> (UBig, UBig)` returns the floor
+  nth root together with the remainder, satisfying `root^n + rem = self` with
+  `0 <= rem < (root + 1)^n - root^n`. It uses the same automatic decomposition as
+  `nth_root`: when no small factor is peeled off the remainder comes directly from
+  the root kernel's final stage, while orders reduced by the small-factor chain
+  compute the remainder with one power.
 - Implement `PartialEuclid::partial_euclid` for `UBig` and `IBig` (owned and borrowed
   operands, plus the mixed unsigned/signed combinations): the Euclidean algorithm with an
   early stop, returning the adjacent remainder pair `(prev, curr)` at the first position of
@@ -30,6 +48,55 @@
 [#151]: https://github.com/cmpute/dashu/issues/151
 
 ### Change
+- The SS FFT halves its residue-width alignment with a square-root-of-two
+  twist: the input twist root is `θ = ρ^(2N/K)` where `ρ = 2^(3N/4) − 2^(N/4)`
+  is a square root of two in `Z/(2^N+1)` (`ρ² ≡ 2`), so the modulus bit width
+  `N = s·W` only needs `K | 2N` instead of `K | N`. Odd twist exponents multiply
+  by `ρ` as the sum of two rotations (new `sqrt2_mul_pow2` and
+  `add_mod_in_place` residue helpers); even exponents keep the plain power of
+  two. The planner's pointwise estimate recalibrates its cost weights (a
+  smaller fixed per-step cost and a linear-in-residue term) so the finer
+  candidate grid keeps choosing measured winners at both small and large sizes
+  (4.5k and 10k words keep the lower-residue K=512/s=40 and K=1024/s=48
+  choices; 20k words takes K=2048/s=48; at 136k words K=2048/s=272 beats
+  K=4096/s=160, 31.5 ms vs 36.6 ms). On the calibration
+  machine (AMD Ryzen 5 7535U, 64-bit words, native codegen), the forced-parameter
+  sweep improves 1.01-1.22x over the old planner's picks across 8k-545k words
+  (squares), and the product stage breakdown is 1.14x faster at 136k words
+  (63.7 ms vs 73.7 ms) and 1.17x faster at 545k words (365.9 ms vs 439.0 ms).
+- Added the `crossover_nth_root_decomp` tuning entry (behind the existing `tuning`
+  feature) comparing direct, 2/3-only, full 2/3/5/7 and automatic nth-root
+  decomposition plans across bit sizes and composite orders (including odd multiples
+  of 3) to calibrate the small-factor crossover.
+- Small-factor decomposition is now size- and order-aware: below `2^21` reduced input
+  bits (`THRESHOLD_NTH_ROOT_DECOMPOSE_5_7_DEFAULT`, calibrated by
+  `crossover_nth_root_decomp`; tunable via
+  `DASHU_THRESHOLD_NTH_ROOT_DECOMPOSE_5_7` under `tuning`) only powers of 2 and 3
+  are peeled off; at larger sizes 5/7 are split only for orders whose remaining
+  direct binary powering profile has a large multiply-by-S step (repeated 5/7
+  factors, or even orders with more than one factor 2, stay direct).
+  `nth_root_rem` uses the same automatic decomposition as `nth_root` and takes the
+  remainder directly from the kernel when no factor is peeled off, avoiding the extra
+  `root^n` power there; chained plans form the remainder with one power.
+- `nth_root` on large integers now lifts the root precision in a single doubling loop
+  seeded by `dashu_base::utils::nth_root_approx`, instead of recursing over Newton
+  iterations that rebuild the `(n-1)`th power and do a
+  full-width division at every level. Progress per stage uses the residual of the previous
+  approximation and divides only by the already-computed `n·S^(n-1)`. On a 2.15M-bit
+  input with order 70 the root drops from ~41 ms to ~27 ms on this machine; odd-composite
+  orders improve similarly while powers of two keep their square-root chain.
+- Centralize the dense `pattern_words` operand builder in `test_utils::pattern_words`
+  (now compiled for `test` and `tuning`): the duplicate copies in the
+  high-product, Toom, SS and FMA-NTT test and tuning modules import the shared
+  helper (the sweep tests' kind-based helper delegates its dense case to it),
+  and the integration-test copies consolidate in `tests/helpers.rs`.
+- The FMA-NTT squaring-pipelines tuning entry covers the larger sizes its
+  calibration verdict cites (1536, 1900-8000, 11314-16384, 22627 words), and its
+  model column asks the dispatcher's selector instead of ranking raw pipeline
+  plans, so the admission windows' thresholds and floors are applied. The two
+  multi-prime squaring threshold environment variables are listed in the
+  squaring threshold documentation and in the tuning contract test's variable
+  list.
 - Reorganize the test suite by validation layer: public-API cases moved from inline
   `src` test modules to integration files (`convert`, `remove`, `sqrt`, `num_integer`,
   `modular_symbols`, `div_exact`, `const_div`, `mul`, `reducer`, `rkyv`, and the new split
@@ -47,6 +114,112 @@
   kernel test trees were split into submodules under the inline size cap, retaining
   fixed boundary/layout/routing coverage, fixed oracle vectors, and the residue/high-window
   boundary scans (no random loops; duplicate fixed-vector tests removed).
+- The three-prime, four-prime and eight-prime pipelines take squares as well as
+  products: the windows thread the operation through to their floors (new square
+  floors `THRESHOLD_FMA_NTT_THREE_PRIME_SQR_DEFAULT` and
+  `THRESHOLD_FMA_NTT_EIGHT_PRIME_SQR_DEFAULT`, both 500 words; the four-prime
+  window keeps the multiplication floor), and the existing cost model ranks the
+  admitted pipelines per shape. A square packs one operand and runs one forward
+  transform fewer per prime, so the multi-prime pipelines pay off far earlier for
+  squares than for products: on the calibration machine (AMD Ryzen 5 7535U, AVX2,
+  native codegen) the two-prime squaring window's declined shapes — the bands
+  where the square cost up to 3.8x the product of the same size on x86-64/AVX-512
+  (issue #199) — run 20-25% faster through the eight-prime square pipeline than
+  through the product pipeline, and the shapes its window admits re-rank onto a
+  multi-prime pipeline wherever that wins (1536 words: -35%, 11300-16400:
+  -28-38%). Every calibrated square now costs 0.74-0.81x the product of the same
+  size end to end. The calibration table is runnable via the new
+  `crossover_fma_ntt_sqr_pipelines` tuning entry.
+- Fix the eight-prime squaring path: `square_into_zeroed` exported unscaled
+  residues where the direct CRT consumes `r * C_i mod p_i` — it was gated to
+  multiplication only ("the squaring table is not calibrated"), which the wrong
+  answers had been waiting behind since the eight-prime pipeline landed. The
+  export now folds the CRT constant in as the product path does, and the
+  pipeline is covered by forced schoolbook tests and the large-shape stress
+  identities.
+  ([#199])
+
+[#199]: https://github.com/cmpute/dashu/issues/199
+
+- The fused REDC of the Montgomery machinery processes four quotient words per pass:
+  the ring carries a four-word negated inverse `n0_qword` (the low four words of
+  its full-width `neg_mod_inv`), and each pass computes its quotient
+  as the low window of `t * n0_qword` before the four product rows fold through a
+  single carry chain per column (a new `add_mul_qword_same_len_in_place` sweep
+  kernel; narrower-word targets fold their tails through the double-word and
+  single-word passes as before). With a pass's quotient words known upfront, the
+  sweep rides four independent product chains — on the calibration machine (AMD
+  Ryzen 5 7535U, AVX2) the reduction runs 1.2x faster, and Fermat-shaped modular
+  exponentiations at 8k-32k bits (the prover hot path, issue #201) run 9-12%
+  faster: 16384 bits 2.16x -> 1.93x GMP's modular exponentiation, 32768 bits
+  2.86x -> 2.53x.
+  The fused/mul_low route boundary moves 640 -> 704 words accordingly
+  (`crossover_redc_mul_low` now also prints the single-word quotient route and the
+  fused/mul_low and fused/single ratios for reference). ([#201])
+- The x86-64 multiply-accumulate sweeps run in inline assembly on CPUs with BMI2 and
+  ADX (`mulx`, `adcx`, `adox`): the single-word add and sub sweeps (sixteen columns per
+  pass, then four, then one), the two-word ones (two row sweeps plus the composition of
+  their carries) and the four-word one (a column kernel that folds its four product rows
+  through two carry chains per column and touches the accumulator word once). A column
+  is two one-cycle lines, so a sweep runs at the multiplier's throughput instead of the
+  serialized multiply-add-carry. The features are probed once at runtime, so a baseline
+  binary takes the assembly on modern CPUs and the portable loops elsewhere; a build
+  that enables `adx` and `bmi2` at compile time needs no `std` for them. On the
+  calibration machine (AMD Ryzen 5 7535U, Zen 3) the single-word add sweep runs
+  1.3-2.2x faster than the portable one from 4 words on (2.2x at 256 words), the sub
+  sweep 1.3-1.7x, the two-word add sweep 1.1-1.6x from 8 words, the two-word sub sweep
+  1.1-1.3x from 16 words and the four-word sweep 1.2-1.3x from 10 words (see the new
+  `crossover_adx_sweeps` tuning entry). Every caller of the sweeps benefits: Toom-Cook
+  interpolation, division, high and low products, and REDC. The portable sweep
+  bodies and basecase square live in `arch::generic::{mul,sqr}`, the generic
+  counterparts of the ADX kernels; the x86-64 BMI2 and ADX feature probes are
+  shared in `arch::features` and cached in one atomic bit mask. Queries whose
+  features are all enabled at compile time fold to a constant without touching the
+  cache.
+- The basecase square takes the same assembly on those CPUs: the off-diagonal half is
+  accumulated by strips of four rows against the words above them, each strip running the
+  four-word column kernel (its first three columns, which have one to three rows, through
+  three short one-word sweeps), and a final pass doubles the half and adds the diagonal
+  squares. The basecase runs 1.2-1.7x faster than the portable one from 5 words on (1.20x
+  at 5 words, 1.42x at 16, 1.62x at 32, 1.71x at 96; `crossover_adx_sqr`), public
+  `UBig::sqr` 1.2-1.5x at 8-256 words, and with the faster basecase the basecase threshold
+  of the squaring recursion rises from 30 to 48 words there. Modular exponentiation
+  (issue #201) on the calibration machine, before → after: 1024 bits 0.32 → 0.29 ms,
+  2048 bits 2.12 → 1.82 ms, 4096 bits 14.2 → 12.4 ms, 8192 bits 94.7 → 85.2 ms,
+  16384 bits 657 → 600 ms, now 1.2-1.55x GMP 6.3.0's. ([#201])
+- The x86-64 assembly kernels live under `arch::adx` (`arch/x86_64/adx/`), gated on
+  64-bit words and pointers (the x32 ABI keeps the portable kernels). The four-word
+  sweep and the basecase square use XMM registers for loop bounds, so they are compiled
+  and dispatched only on targets with SSE2 (one shared `has_xmm_kernels` check also
+  gates the thresholds tuned for them), while the single- and two-word sweeps use only
+  general registers. The two ADX crossover tuning entries call the portable and
+  assembly backends directly, so both columns are timed at every length and the table
+  covers both sides of each threshold. The ADX threshold constants are defined on
+  every target and allowed unused where the kernels are compiled out. The inline kernel
+  tests report the failing length or operands in their assertions, and the subtraction
+  reference helper spells out its borrow propagation.
+- Fix the doc links flagged by current rustdoc (the SS parameter/entry links and the
+  high-module re-export) and split the radix ASCII const assertion into two assertions
+  to keep current Clippy clean.
+- With the assembly in place one quotient word per pass is the faster quadratic REDC
+  from 48 words of modulus on (the sweep costs the same per multiply either way, so the
+  four-word pass keeps only its extra quotient product and carry handling): the
+  reduction takes that route there, while the fused four-word pass stays the choice
+  below 48 words and on the portable kernels. On the assembly kernels the
+  quadratic/mul_low boundary moves 704 -> 544 words: measured end to end on two builds
+  that differ only in the constant, the routes are even at 544 words and the
+  mul_low-based one is 1.05-1.19x faster at 576-768 words, the same with and without
+  the `fma-ntt` feature; the portable kernels keep the 704-word boundary of the fused
+  pass. The `crossover_redc_mul_low` entry now warms the core first and takes the best
+  of nine batches; its small rows still carry the per-dispatch environment lookups of
+  the `tuning` build, so confirm small-size decisions end to end. Fermat-shaped modular
+  exponentiations (issue #201) on the same machine, with the `fma-ntt` feature and
+  native codegen (a default-codegen build with runtime detection measures the same):
+  2048 bits 2.41 ms -> 2.11 ms, 4096 bits 16.8 ms -> 14.0 ms, 8192 bits 122 ms -> 95 ms,
+  16384 bits 869 ms -> 655 ms, 32768 bits 6248 ms -> 4520 ms (-12% to -28%), which is
+  1.4x, 1.3x, 1.5x, 1.7x and 2.1x GMP's modular exponentiation. ([#201])
+
+[#201]: https://github.com/cmpute/dashu/issues/201
 
 ## 0.6.4
 

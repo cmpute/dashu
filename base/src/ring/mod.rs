@@ -197,6 +197,32 @@ pub trait CubicRootRem {
     fn cbrt_rem(&self) -> (Self::Output, Self);
 }
 
+/// Compute the floored nth root of the number and return the remainder at the same time.
+///
+/// # Examples
+///
+/// ```
+/// # use dashu_base::NthRootRem;
+/// assert_eq!(100u32.nth_root_rem(3), (4, 36));
+/// assert_eq!(1024u32.nth_root_rem(5), (4, 0));
+/// ```
+///
+/// # Panics
+///
+/// Panics if `n` is zero.
+pub trait NthRootRem {
+    /// The type of the (floored) root and the remainder.
+    type Output;
+
+    /// Compute the floored nth root together with the remainder, so that
+    /// `root^n + rem == *self` and `0 <= rem < (root + 1)^n - root^n`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n` is zero.
+    fn nth_root_rem(&self, n: usize) -> (Self::Output, Self);
+}
+
 mod div_rem;
 mod gcd;
 mod root;

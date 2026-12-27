@@ -13,6 +13,7 @@ use crate::{
 use crate::helper_macros::debug_assert_zero;
 #[cfg(not(any(force_bits = "16", target_pointer_width = "16")))]
 use crate::mul::transform;
+
 mod karatsuba;
 mod simple;
 /// The SS FFT's squaring entry, the counterpart of [`crate::mul::ss`]; like
@@ -50,6 +51,17 @@ mod toom_4;
 
 /// If operand length <= this, simple squaring will be used.
 const THRESHOLD_SIMPLE_SQR_DEFAULT: usize = 30;
+
+/// The same threshold where the x86-64 assembly kernels run (see
+/// [`crate::arch::adx`], which needs SSE2 for the basecase square): their
+/// basecase is fast enough to beat one more Karatsuba level. Public
+/// `UBig::sqr` on an AMD Ryzen 5 7535U (Zen 3, native codegen), threshold
+/// 40 / 48 / 64 in words, microseconds: at 48
+/// words 0.56 / 0.51 / 0.52, at 96 words 1.81 / 1.69 / 1.71, at 128 words
+/// 3.20 / 3.06 / 3.11; at 64 words the larger value loses (0.86 / 0.86 /
+/// 0.90) and below 48 words all three are level.
+#[allow(dead_code)]
+const THRESHOLD_SIMPLE_SQR_ADX: usize = 48;
 const_assert!(THRESHOLD_SIMPLE_SQR_DEFAULT >= MIN_THRESHOLD_SIMPLE_SQR);
 
 /// Smallest usable value of the simple squaring threshold: the Karatsuba kernel squares
@@ -82,12 +94,52 @@ const_assert!(THRESHOLD_TOOM4_SQR_DEFAULT > THRESHOLD_KARATSUBA_SQR_DEFAULT);
 #[allow(dead_code)]
 const THRESHOLD_FMA_NTT_SQR_DEFAULT: usize = 1_340;
 
+/// Smaller operand length at or above which a square may take the
+/// three-prime whole-word pipeline. The multiplication window's floor
+/// (11 000) marks where the third pipeline starts beating the *product*
+/// two-prime tier; a square packs one operand and runs one forward
+/// transform fewer, so the whole-word digits pay off much earlier: at
+/// the 500-word floor the three-prime square measured 23-25% faster
+/// than the Toom-3 ladder that runs otherwise, and from 1536 words up
+/// the cost model ranks it (or the eight-prime pipeline) ahead of the
+/// admitted two-prime square pipeline wherever it wins — 35% at 1536
+/// words, 29-38% at 11300-16400 (`crossover_fma_ntt_sqr_pipelines`;
+/// AMD Ryzen 5 7535U, AVX2, native codegen). At 400 words and below
+/// the win over the ladder stays under 11% and the ladder keeps the
+/// shape; the 600-1000-word stretch measures level and admits the
+/// pipelines without loss.
+// Defined on every target: the threshold is a plain constant, and it is
+// unused where the FMA-NTT backend is compiled out (no fused fma), which
+// the threshold itself never minds.
+#[allow(dead_code)]
+const THRESHOLD_FMA_NTT_THREE_PRIME_SQR_DEFAULT: usize = 500;
+
+/// Smaller operand length at or above which a square may take the
+/// eight-prime 192-bit pipeline. Measured below the multiplication
+/// window's floor (800): at the 500-word floor the eight-prime square
+/// is 13-17% faster than the Toom-3 ladder, and from 1100 words up it
+/// clears the ladder (or the admitted two-prime square pipeline, which
+/// it beats by 7-39%) at every calibrated size
+/// (`crossover_fma_ntt_sqr_pipelines`, AMD Ryzen 5 7535U, AVX2, native
+/// codegen). At 400 words and below the margin thins under 11% and the
+/// ladder keeps the shape; the 600-1000-word stretch measures level.
+/// Whether the pipeline takes a shape another window admits is the cost
+/// model's decision; with the product-calibrated constants its
+/// whole-pipeline margin picked the measured winner at every calibrated
+/// square size (within its 5% margin at the rest).
+// Defined on every target: the threshold is a plain constant, and it is
+// unused where the FMA-NTT backend is compiled out (no fused fma), which
+// the threshold itself never minds.
+#[allow(dead_code)]
+const THRESHOLD_FMA_NTT_EIGHT_PRIME_SQR_DEFAULT: usize = 500;
+
 /// Environment-variable overrides for squaring thresholds.
 ///
 /// When the `tuning` feature is active the user may set `DASHU_THRESHOLD_SIMPLE_SQR`,
-/// `DASHU_THRESHOLD_KARATSUBA_SQR`, `DASHU_THRESHOLD_TOOM4_SQR` or
-/// `DASHU_THRESHOLD_FMA_NTT_SQR` (the last with the `fma-ntt` feature on a
-/// fused-`mul_add` target) to override the compile-time defaults. As for the
+/// `DASHU_THRESHOLD_KARATSUBA_SQR`, `DASHU_THRESHOLD_TOOM4_SQR`,
+/// `DASHU_THRESHOLD_FMA_NTT_SQR`, `DASHU_THRESHOLD_FMA_NTT_THREE_PRIME_SQR` or
+/// `DASHU_THRESHOLD_FMA_NTT_EIGHT_PRIME_SQR` (the last three with the `fma-ntt`
+/// feature on a fused-`mul_add` target) to override the compile-time defaults. As for the
 /// multiplication thresholds, each value is clamped so that no kernel is
 /// entered below its minimum length. Where the SS FFT is the transform
 /// tier's engine, squares have no threshold of their own: it takes them
@@ -105,6 +157,14 @@ pub(crate) mod threshold {
                     return v.max(super::MIN_THRESHOLD_SIMPLE_SQR);
                 }
             }
+        }
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_pointer_width = "64",
+            not(any(force_bits = "16", force_bits = "32"))
+        ))]
+        if crate::arch::adx::has_xmm_kernels() {
+            return super::THRESHOLD_SIMPLE_SQR_ADX;
         }
         super::THRESHOLD_SIMPLE_SQR_DEFAULT
     }
@@ -150,6 +210,40 @@ pub(crate) mod threshold {
             }
         }
         super::THRESHOLD_FMA_NTT_SQR_DEFAULT.max(floor)
+    }
+    /// Floor of the three-prime window for squares; the multiplication
+    /// window keeps `crate::mul::threshold::fma_ntt_three_prime`.
+    // unused where the FMA-NTT backend is compiled out (no fused fma)
+    #[allow(dead_code)]
+    #[inline]
+    pub fn fma_ntt_three_prime_sqr() -> usize {
+        let floor = super::THRESHOLD_FMA_NTT_THREE_PRIME_SQR_DEFAULT;
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_THREE_PRIME_SQR") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v.max(floor);
+                }
+            }
+        }
+        super::THRESHOLD_FMA_NTT_THREE_PRIME_SQR_DEFAULT.max(floor)
+    }
+    /// Floor of the eight-prime window for squares; the multiplication
+    /// window keeps `crate::mul::threshold::fma_ntt_eight_prime`.
+    // unused where the FMA-NTT backend is compiled out (no fused fma)
+    #[allow(dead_code)]
+    #[inline]
+    pub fn fma_ntt_eight_prime_sqr() -> usize {
+        let floor = super::THRESHOLD_FMA_NTT_EIGHT_PRIME_SQR_DEFAULT;
+        #[cfg(feature = "tuning")]
+        {
+            if let Ok(s) = std::env::var("DASHU_THRESHOLD_FMA_NTT_EIGHT_PRIME_SQR") {
+                if let Ok(v) = s.parse::<usize>() {
+                    return v.max(floor);
+                }
+            }
+        }
+        super::THRESHOLD_FMA_NTT_EIGHT_PRIME_SQR_DEFAULT.max(floor)
     }
 }
 
@@ -247,6 +341,9 @@ pub(crate) fn memory_requirement_envelope(max_len: usize) -> Layout {
         // the FMA windows reject shapes of any size back to the Toom-4
         // ladder; its budget (monotone in the length) must be bounded too
         best = memory::max_layout(best, toom_4::memory_requirement_up_to(max_len));
+        // the engine's envelope over every shape with the operand's total
+        // (a square of at most `max_len` words) bounds every square the
+        // windows claim, whichever pipeline runs it
         best = memory::max_layout(
             best,
             crate::mul::fma_ntt::memory_requirement_envelope(max_len.saturating_mul(2)),
@@ -373,19 +470,26 @@ mod tests {
 
     /// The range bound must dominate the exact budget everywhere below it and
     /// grow monotonically: the root and power recursions square at decreasing
-    /// sizes under a single reservation computed from the top size.
+    /// sizes under a single reservation computed from the top size. The fixed
+    /// sizes past the dense sweep (they must exceed its 2000-word top to
+    /// keep the loop's maxima increasing) are the tops of the bands where
+    /// the FMA engine's squaring window declines a square its product
+    /// windows claim (issue #199) — the route with the newest budgets.
     #[test]
     fn test_memory_requirement_envelope_is_monotone() {
         let mut prev = 0usize;
-        for max_len in (4..=2000).step_by(7) {
+        let band_tops = [2_827, 5_590, 5_701, 11_008, 11_243, 12_000];
+        for max_len in (4..=2000).step_by(7).chain(band_tops) {
             let bound = memory_requirement_envelope(max_len).size();
             assert!(bound >= prev, "range bound regressed at max_len={max_len}: {bound} < {prev}");
             assert!(bound >= memory_requirement_exact(max_len).size());
             prev = bound;
         }
-        // domination over a dense sweep at the largest bound
-        let bound = memory_requirement_envelope(2000).size();
-        for len in 4..=2000 {
+        // domination over a dense sweep at the largest bound, with a coarse
+        // stride above the inline sweep of old (the band shapes themselves
+        // are covered by the fixed points in the loop above)
+        let bound = memory_requirement_envelope(12_000).size();
+        for len in (4..=2000).chain((2000..=12_000).step_by(11)) {
             assert!(
                 bound >= memory_requirement_exact(len).size(),
                 "exact budget at len={len} exceeds the range bound"
@@ -423,13 +527,22 @@ mod tests {
                 assert_ne!(square_route(ss - 1, true), SquareRoute::Transform);
                 assert_eq!(square_route(ss, true), SquareRoute::Transform);
             }
-            for len in [1024usize, 1400, 1900, 2800, 6000] {
-                let expected = transform::candidate(len, len, transform::Op::Sqr).is_some();
-                assert_eq!(
-                    square_route(len, true) == SquareRoute::Transform,
-                    expected,
-                    "square route for len={len}"
-                );
+            // The route must follow the tier's windows: the transform
+            // tier exactly where its windows claim the square, the
+            // ladder where none does. On the FMA-NTT's targets the list
+            // spans both outcomes: 400 sits under every FMA window's
+            // floor while 1024, 2827, 5590 and 11_100 sit in the bands
+            // of issue #199 (the two-prime squaring window declines
+            // each — under its threshold, or a plan under the 7/10
+            // floor — and a multi-prime pipeline claims the shape), and
+            // the rest take the transform tier as before.
+            for len in [
+                400usize, 600, 908, 1024, 1400, 1900, 2800, 2827, 5590, 6000, 9000, 11_100, 12_000,
+                12_300,
+            ] {
+                let sqr_plan = transform::candidate(len, len, transform::Op::Sqr).is_some();
+                let route = square_route(len, true);
+                assert_eq!(route == SquareRoute::Transform, sqr_plan, "square route for len={len}");
             }
         }
 
@@ -443,6 +556,12 @@ mod tests {
         };
         check(simple + 1);
         check(karatsuba + 1);
+        // A band shape of issue #199: where the FMA-NTT backend is the
+        // tier's engine this routes through a multi-prime square pipeline
+        // (see the engagement loop above), under the exact budget
+        // `memory_requirement_exact` reserves for that plan; elsewhere it
+        // is just another ladder square.
+        check(1024);
     }
 }
 
@@ -708,6 +827,97 @@ pub(crate) mod tuning {
         }
     }
 
+    /// Time the portable basecase square against the x86-64 assembly one (BMI2 + ADX)
+    /// at various word counts, to set `THRESHOLD_ADX_SQR_MIN_LEN` in `simple`. Run with:
+    ///   cargo bench -p dashu-int --features tuning --bench tuning -- crossover_adx_sqr
+    ///
+    /// A core that was idle runs below its sustained clock for its first second, so
+    /// the core is kept busy first and the best of nine batches is reported.
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_pointer_width = "64",
+        not(any(force_bits = "16", force_bits = "32"))
+    ))]
+    fn crossover_adx_sqr() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        if !crate::arch::adx::has_xmm_kernels() {
+            println!("BMI2, ADX and SSE2 are not available for the assembly square");
+            return;
+        }
+
+        {
+            let start = Instant::now();
+            let mut acc = 0 as Word;
+            while start.elapsed().as_secs_f64() < 2.0 {
+                for k in 0..1000 as Word {
+                    acc = acc
+                        .wrapping_mul(6364136223846793005u64 as Word)
+                        .wrapping_add(k);
+                }
+            }
+            black_box(acc);
+        }
+
+        // Start at two words, the shortest operand the assembly square accepts, so
+        // the table also shows the portable side of the 5-word threshold.
+        let sizes: &[usize] = &[
+            2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 80, 96,
+        ];
+        println!("{:>6} {:>14} {:>14} {:>8}", "words", "portable ns", "assembly ns", "speedup");
+
+        for &n in sizes {
+            let a: Vec<Word> = (0..n)
+                .map(|i| (i as Word + 1).wrapping_mul(0x9E3779B97F4A7C15u64 as Word))
+                .collect();
+            let mut b = vec![0 as Word; 2 * n];
+
+            // The portable result is the reference the assembly path is checked against.
+            crate::arch::generic::sqr::square(&mut b, &a);
+            let portable_result = b.clone();
+
+            // Times one square on each backend directly; the assembly kernel is
+            // called through its `try_` entry, which reports that it ran.
+            let mut time = |assembly: bool| -> f64 {
+                b.fill(0);
+                if assembly {
+                    assert!(crate::arch::adx::try_square(&mut b, &a));
+                } else {
+                    crate::arch::generic::sqr::square(&mut b, &a);
+                }
+                let iters = (40_000 / (n * n)).max(200);
+                let mut best = f64::MAX;
+                for _ in 0..9 {
+                    let start = Instant::now();
+                    for _ in 0..iters {
+                        b.fill(0);
+                        if assembly {
+                            assert!(crate::arch::adx::try_square(&mut b, &a));
+                        } else {
+                            crate::arch::generic::sqr::square(&mut b, &a);
+                        }
+                        black_box(b[0]);
+                    }
+                    best = best.min(start.elapsed().as_secs_f64() / iters as f64);
+                }
+                if assembly {
+                    assert_eq!(
+                        b[..],
+                        portable_result[..],
+                        "assembly differs from portable at n={n}"
+                    );
+                }
+                best * 1e9
+            };
+
+            let portable = time(false);
+            let assembly = time(true);
+            let speedup = portable / assembly;
+            println!("{n:>6} {portable:>14.1} {assembly:>14.1} {speedup:>7.2}x");
+        }
+    }
+
     pub(crate) fn run(name: &str) -> Result<(), String> {
         match name {
             "crossover_toom4_sqr" => crossover_toom4_sqr(),
@@ -743,6 +953,12 @@ pub(crate) mod tuning {
                 ))
             ))]
             "crossover_ss_sqr" => crossover_ss_sqr(),
+            #[cfg(all(
+                target_arch = "x86_64",
+                target_pointer_width = "64",
+                not(any(force_bits = "16", force_bits = "32"))
+            ))]
+            "crossover_adx_sqr" => crossover_adx_sqr(),
             _ => return Err(format!("{name} is unavailable on this target or feature set")),
         }
         Ok(())

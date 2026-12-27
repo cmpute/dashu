@@ -21,8 +21,10 @@
 //!
 //! # Parameter constraints
 //!
-//! The transform needs `K | N` (so the root `θ = 2^(N/K)` has an integral
-//! bit exponent). See [`Params::select`](ss::Params::select).
+//! The transform's roots are powers of `2^{2N/K}`, and the input twist is
+//! `θ = ρ^{2N/K}` where `ρ = 2^(3N/4) − 2^(N/4)` is a square root of two in
+//! `Z/(2^N+1)` (`ρ² ≡ 2`), so `K | 2N` and `4 | N` suffice; when `K | N`
+//! the twist reduces to a power of two. See [`Params::select`].
 
 mod residue;
 #[cfg(any(test, feature = "tuning"))]
@@ -54,7 +56,15 @@ const MAX_LOG_K: usize = 16;
 
 /// Fixed cost of one pointwise step relative to its `s·√s` term in
 /// [`Params::estimate`] (zero-filling the product, the fold, the dispatch).
-const PRODUCT_OVERHEAD: u64 = 64;
+/// Together with [`PRODUCT_LINEAR_COST`] it was recalibrated for the
+/// half-alignment grid: the old weights preferred the lower-`K` side at small
+/// sizes (4.5k words: K=256, s=74 loses to K=512, s=40) and the doubled-`K`
+/// side at large ones (136k words: K=4096, s=160 runs 36.6 ms against
+/// 31.5 ms for K=2048, s=272).
+const PRODUCT_OVERHEAD: u64 = 24;
+/// Linear cost per pointwise word in the same unit; see
+/// [`PRODUCT_OVERHEAD`] for the recalibration.
+const PRODUCT_LINEAR_COST: u64 = 6;
 /// Cost of one butterfly word relative to the same unit, as a fraction.
 const BUTTERFLY_WORD_NUM: u64 = 2;
 const BUTTERFLY_WORD_DEN: u64 = 5;
@@ -156,15 +166,17 @@ impl Params {
     /// `total` words, unless the length fits poorly: the alignment of the
     /// residue width may at most double it ([`MAX_RESIDUE_SLACK`]).
     ///
-    /// The root `θ = 2^(N/K)` needs `K | N`, so with `N = s·W` the residue
-    /// width `s` must be a multiple of `K / gcd(K, W)`. The operands are cut
+    /// The twist root `θ = ρ^(2N/K)` (`ρ² ≡ 2`) only needs `K | 2N`, so with
+    /// `N = s·W` the residue width `s` must be a multiple of
+    /// `K / gcd(K, 2W)` — half the alignment the plain power-of-two root
+    /// `θ = 2^(N/K)` would need. The operands are cut
     /// into `K` blocks of `m = ceil(total / k)` words, and the residue must
     /// keep the signed coefficients unambiguous: they are bounded by
     /// `(j+1)·(2^(mW) − 1)² ≤ K·2^(2mW)`, hence `s·W ≥ 2·m·W + k_log + 1`.
     fn candidate(k_log: usize, total: usize) -> Option<Params> {
         let w = Word::BITS as u64;
         let k = 1u64 << k_log;
-        let step = k / k.gcd(w);
+        let step = k / k.gcd(2 * w);
 
         // blocks of m = ceil(total / k) words cover the product; the residue
         // must hold 2·m·W + k_log + 1 bits for the coefficient bound above
@@ -206,7 +218,7 @@ impl Params {
     fn covering(k_log: usize, total: usize) -> Params {
         let w = Word::BITS as u64;
         let k = 1u64 << k_log;
-        let step = k / k.gcd(w);
+        let step = k / k.gcd(2 * w);
         let m = (total as u64 + k - 1) / k;
         let s_min = 2 * m + (k_log as u64 + w) / w;
         Params {
@@ -229,7 +241,7 @@ impl Params {
     /// differ by far more than the fit error, so the ranking is robust.
     fn estimate(&self) -> u64 {
         let s = self.s as u64;
-        let product = PRODUCT_OVERHEAD + s * u64::from(s.sqrt());
+        let product = PRODUCT_OVERHEAD + s * (u64::from(s.sqrt()) + PRODUCT_LINEAR_COST);
         let butterflies = BUTTERFLY_WORD_NUM * self.k_log as u64 * s;
         self.k as u64 * (BUTTERFLY_WORD_DEN * product + butterflies)
     }
@@ -237,6 +249,15 @@ impl Params {
     /// Bit length of the modulus: `N = s·W`.
     fn modulus_bits(&self) -> u64 {
         (self.s as u64) * (Word::BITS as u64)
+    }
+
+    /// Bit exponent of the twist root `θ = ρ^(2N/K)` (`ρ² ≡ 2`): `K | 2N`
+    /// makes it integral, and it is even exactly when `K | N`, in which case
+    /// the twists are plain powers of two.
+    fn twist_step(&self) -> u64 {
+        let step = 2 * self.modulus_bits() / self.k as u64;
+        debug_assert_eq!(step * self.k as u64, 2 * self.modulus_bits());
+        step
     }
 
     /// The planner's choice for these operand lengths, as `(K, residue words)`,
@@ -420,9 +441,9 @@ fn mul_with(
     // of the caller's allocation beyond this function's own buffers is
     // exactly the dispatcher's scratch budget for one (2s, s) product.
 
-    load_twisted(a_t, a, p, unit);
+    load_twisted(a_t, a, p, tmp, unit);
     if let Some(b_t) = &mut b_t {
-        load_twisted(b_t, b, p, unit);
+        load_twisted(b_t, b, p, tmp, unit);
     }
 
     transform::forward_transform(a_t, p, tmp, unit);
@@ -435,7 +456,7 @@ fn mul_with(
     let (prod, _spare) = rest.split_at_mut(prod_len);
     // the blocks cover `a` and `b` word for word, product buffer and all
     debug_assert!(prod_len >= c.len());
-    unwrap_and_accumulate(a_t, p, prod, scaled, unit);
+    unwrap_and_accumulate(a_t, p, prod, scaled, tmp, unit);
     add::add_signed_in_place(c, sign, &prod[..c.len()])
 }
 
@@ -477,14 +498,14 @@ fn mul_with_spectrum(
     // of the caller's allocation beyond this function's own buffers is
     // exactly the dispatcher's scratch budget for one (2s, s) product.
 
-    load_twisted(a_t, a, p, unit);
+    load_twisted(a_t, a, p, tmp, unit);
     transform::forward_transform(a_t, p, tmp, unit);
     pointwise_mul(a_t, Some(b_t), p, pw, &mut mem);
     transform::inverse_transform(a_t, p, tmp, unit);
 
     let (prod, _spare) = rest.split_at_mut(prod_len);
     debug_assert!(prod_len >= c.len(), "the blocks cover the result buffer");
-    unwrap_and_accumulate(a_t, p, prod, scaled, unit);
+    unwrap_and_accumulate(a_t, p, prod, scaled, tmp, unit);
     add::add_signed_in_place(c, sign, &prod[..c.len()])
 }
 
@@ -514,7 +535,7 @@ pub(crate) fn add_signed_mul_chunked(
         // twist and forward scratch (butterfly output and unit stand-in)
         let (scratch, _) = mem.allocate_slice_fill::<Word>(2 * stride, 0);
         let (tmp, unit) = scratch.split_at_mut(stride);
-        load_twisted(b_t, b, &p, unit);
+        load_twisted(b_t, b, &p, tmp, unit);
         transform::forward_transform(b_t, &p, tmp, unit);
     }
 
@@ -594,7 +615,7 @@ impl PackedOperand {
         let mut mem = allocation.memory();
         let (scratch, _) = mem.allocate_slice_fill::<Word>(2 * stride, 0);
         let (tmp, unit) = scratch.split_at_mut(stride);
-        load_twisted(&mut spectrum, b, &p, unit);
+        load_twisted(&mut spectrum, b, &p, tmp, unit);
         transform::forward_transform(&mut spectrum, &p, tmp, unit);
         Self {
             spectrum,
@@ -676,9 +697,13 @@ pub(crate) fn add_signed_mul_same_len_with_prepared(
 /// a zero-extended canonical residue (top word 0 ⇒ value `< 2^N`), applying
 /// the SS input twist `block_j ← θ^j·block_j (mod 2^N+1)` so the wrapped
 /// convolution terms acquire the negacyclic sign (`θ^K ≡ −1`).
-fn load_twisted(spec: &mut [Word], x: &[Word], p: &Params, unit: &mut [Word]) {
+///
+/// `θ = ρ^e` with `e = 2N/K` and `ρ² ≡ 2`: for a twist exponent `t = j·e`,
+/// even `t` gives `2^(t/2)` and odd `t` gives `ρ·2^((t−1)/2)` (passed as the
+/// integer quotient `t/2`), the latter via [`residue::sqrt2_mul_pow2`].
+fn load_twisted(spec: &mut [Word], x: &[Word], p: &Params, aux: &mut [Word], unit: &mut [Word]) {
     let stride = p.s + 1;
-    let theta_step = p.modulus_bits() / p.k as u64;
+    let theta_step = p.twist_step();
     for (j, slot) in spec.chunks_exact_mut(stride).enumerate() {
         let start = j * p.m;
         if start >= x.len() {
@@ -691,7 +716,11 @@ fn load_twisted(spec: &mut [Word], x: &[Word], p: &Params, unit: &mut [Word]) {
             slot.fill(0);
             slot[..block.len()].copy_from_slice(block);
         } else {
-            residue::mul_pow2(slot, block, (j as u64) * theta_step, unit);
+            let t = (j as u64) * theta_step;
+            match t % 2 {
+                0 => residue::mul_pow2(slot, block, t / 2, unit),
+                _ => residue::sqrt2_mul_pow2(slot, block, t / 2, aux, unit),
+            }
         }
     }
 }
@@ -937,8 +966,12 @@ fn fold_product(r: &mut [Word], product: &[Word], s: usize) {
 /// Recovers the signed negacyclic coefficients from the inverse-transformed
 /// residues and accumulates them into the two's-complement product.
 ///
-/// Each coefficient is `e_j·θ^(−j)/K = e_j·2^(−(j·N/K + k_log))`, i.e. one
-/// rotation by `2N − (j·N/K + k_log)`. The true coefficient `v_j` (bounded by
+/// Each coefficient is `e_j·θ^(−j)/K`. With `ρ² = 2`, `θ = ρ^(2N/K)` and
+/// `θ^K = −1`, the multiplier is `θ^(2K−j)·2^(2N−k_log) = ρ^t` where
+/// `t = (2K − j)·(2N/K) + 2·(2N − k_log)` reduced modulo `4N` (the period
+/// of `ρ`): `2^(t/2)` for even `t` and `ρ·2^((t−1)/2)` for odd `t` (passed
+/// as the integer quotient `t/2`).
+/// The true coefficient `v_j` (bounded by
 /// `(j+1)·2^(2mW)`) satisfies `v_j ≡ r_j (mod 2^N+1)`; the representative is
 /// `r_j` when the words at and above bit position `2mW` are `< j+1`, and
 /// `r_j − (2^N+1)` (negative, two's complement) otherwise.
@@ -947,17 +980,24 @@ fn unwrap_and_accumulate(
     p: &Params,
     prod: &mut [Word],
     scaled: &mut [Word],
+    aux: &mut [Word],
     unit: &mut [Word],
 ) {
     let stride = p.s + 1;
     let s = p.s;
     let two_m = 2 * p.m;
     let n = p.modulus_bits();
+    let theta_step = p.twist_step();
     debug_assert!(two_m <= s);
     for j in 0..p.k {
-        // coeff_j = e_j·2^(−(j·N/K + k_log)): a rotation by 2N − (j·N/K + k_log)
-        let e = ((j as u64) * n) / (p.k as u64) + p.k_log as u64;
-        residue::mul_pow2(scaled, &spec[j * stride..(j + 1) * stride], 2 * n - e, unit);
+        // coeff_j = e_j·θ^(−j)/K: a ρ-rotation by t (see above)
+        let period = 4 * n;
+        let t = ((2 * p.k as u64 - j as u64) * theta_step + 2 * (2 * n - p.k_log as u64)) % period;
+        let spec_j = &spec[j * stride..(j + 1) * stride];
+        match t % 2 {
+            0 => residue::mul_pow2(scaled, spec_j, t / 2, unit),
+            _ => residue::sqrt2_mul_pow2(scaled, spec_j, t / 2, aux, unit),
+        }
         let need_sub = hi_nonzero_ge(&scaled[two_m..s + 1], (j + 1) as Word);
 
         let top: SignedWord = if need_sub {
@@ -1133,8 +1173,8 @@ pub(crate) mod tuning {
             let ms = |t: std::time::Duration| t.as_secs_f64() * 1e3;
 
             let t0 = now();
-            load_twisted(&mut a_t, &a, &p, &mut unit);
-            load_twisted(&mut b_t, &b, &p, &mut unit);
+            load_twisted(&mut a_t, &a, &p, &mut tmp, &mut unit);
+            load_twisted(&mut b_t, &b, &p, &mut tmp, &mut unit);
             let load = ms(t0.elapsed());
 
             let t1 = now();
@@ -1152,7 +1192,7 @@ pub(crate) mod tuning {
             let pw_time = ms(t2.elapsed());
 
             let mut a_sq = vec![0 as Word; k * stride];
-            load_twisted(&mut a_sq, &a, &p, &mut unit);
+            load_twisted(&mut a_sq, &a, &p, &mut tmp, &mut unit);
             transform::forward_transform(&mut a_sq, &p, &mut tmp, &mut unit);
             let t3 = now();
             pointwise_mul(&mut a_sq, None, &p, &mut pw, &mut pw_mem);
@@ -1164,7 +1204,7 @@ pub(crate) mod tuning {
 
             let mut prod = vec![0 as Word; k * m + s + 8];
             let t5 = now();
-            unwrap_and_accumulate(&mut a_t, &p, &mut prod, &mut scaled, &mut unit);
+            unwrap_and_accumulate(&mut a_t, &p, &mut prod, &mut scaled, &mut tmp, &mut unit);
             let unw = ms(t5.elapsed());
 
             println!(

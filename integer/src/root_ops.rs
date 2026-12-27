@@ -1,10 +1,29 @@
-use dashu_base::{CubicRoot, CubicRootRem, Sign, SquareRoot, SquareRootRem};
+use dashu_base::{CubicRoot, CubicRootRem, NthRoot, NthRootRem, Sign, SquareRoot, SquareRootRem};
 
 use crate::{
     error::{panic_root_negative, panic_root_zeroth},
     ibig::IBig,
     ubig::UBig,
 };
+
+impl NthRoot for UBig {
+    type Output = UBig;
+
+    #[inline]
+    fn nth_root(&self, n: usize) -> Self::Output {
+        UBig(self.repr().nth_root(n))
+    }
+}
+
+impl NthRootRem for UBig {
+    type Output = UBig;
+
+    #[inline]
+    fn nth_root_rem(&self, n: usize) -> (Self::Output, Self) {
+        let (root, rem) = self.repr().nth_root_rem(n);
+        (UBig(root), UBig(rem))
+    }
+}
 
 impl UBig {
     /// Calculate the nth-root of the integer rounding towards zero.
@@ -14,18 +33,51 @@ impl UBig {
     /// # Examples
     ///
     /// ```
+    /// # use dashu_base::NthRoot;
     /// # use dashu_int::UBig;
-    /// assert_eq!(UBig::from(4u8).nth_root(2), UBig::from(2u8));
-    /// assert_eq!(UBig::from(4u8).nth_root(3), UBig::from(1u8));
-    /// assert_eq!(UBig::from(1024u16).nth_root(5), UBig::from(4u8));
+    /// assert_eq!(NthRoot::nth_root(&UBig::from(4u8), 2), UBig::from(2u8));
+    /// assert_eq!(NthRoot::nth_root(&UBig::from(4u8), 3), UBig::from(1u8));
+    /// assert_eq!(NthRoot::nth_root(&UBig::from(1024u16), 5), UBig::from(4u8));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If `n` is zero
+    #[deprecated(note = "use the `NthRoot` trait from `dashu_base` instead")]
+    #[inline]
+    pub fn nth_root(&self, n: usize) -> UBig {
+        <Self as NthRoot>::nth_root(self, n)
+    }
+
+    /// Calculate the nth-root together with whether it is exact.
+    ///
+    /// Returns `(r, exact)` where `r` is the floor nth root, and `exact` is
+    /// `true` exactly when `r`<sup>`n`</sup> = `self`. Unlike
+    /// [`NthRootRem::nth_root_rem`], this does not materialize the remainder for
+    /// composite orders, so it avoids an extra power when the caller only needs
+    /// the exactness flag.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_int::UBig;
+    /// assert_eq!(
+    ///     UBig::from(1024u16).nth_root_with_exact(5),
+    ///     (UBig::from(4u8), true)
+    /// );
+    /// assert_eq!(
+    ///     UBig::from(1001u16).nth_root_with_exact(3),
+    ///     (UBig::from(10u8), false)
+    /// );
     /// ```
     ///
     /// # Panics
     ///
     /// If `n` is zero
     #[inline]
-    pub fn nth_root(&self, n: usize) -> UBig {
-        UBig(self.repr().nth_root(n))
+    pub fn nth_root_with_exact(&self, n: usize) -> (UBig, bool) {
+        let (root, exact) = self.repr().nth_root_with_exact(n);
+        (UBig(root), exact)
     }
 }
 
@@ -50,7 +102,7 @@ impl CubicRoot for UBig {
     type Output = UBig;
     #[inline]
     fn cbrt(&self) -> Self::Output {
-        self.nth_root(3)
+        NthRoot::nth_root(self, 3)
     }
 }
 
@@ -58,29 +110,17 @@ impl CubicRootRem for UBig {
     type Output = UBig;
     #[inline]
     fn cbrt_rem(&self) -> (Self::Output, Self) {
-        let c = self.nth_root(3);
+        let c = NthRoot::nth_root(self, 3);
         let r = self - c.cubic();
         (c, r)
     }
 }
 
-impl IBig {
-    /// Calculate the nth-root of the integer rounding towards zero
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use dashu_int::IBig;
-    /// assert_eq!(IBig::from(4).nth_root(2), IBig::from(2));
-    /// assert_eq!(IBig::from(-4).nth_root(3), IBig::from(-1));
-    /// assert_eq!(IBig::from(-1024).nth_root(5), IBig::from(-4));
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// If `n` is zero, or if `n` is even when the integer is negative.
+impl NthRoot for IBig {
+    type Output = IBig;
+
     #[inline]
-    pub fn nth_root(&self, n: usize) -> IBig {
+    fn nth_root(&self, n: usize) -> Self::Output {
         if n == 0 {
             panic_root_zeroth()
         }
@@ -91,6 +131,29 @@ impl IBig {
         }
 
         IBig(mag.nth_root(n).with_sign(sign))
+    }
+}
+
+impl IBig {
+    /// Calculate the nth-root of the integer rounding towards zero
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use dashu_base::NthRoot;
+    /// # use dashu_int::IBig;
+    /// assert_eq!(NthRoot::nth_root(&IBig::from(4), 2), IBig::from(2));
+    /// assert_eq!(NthRoot::nth_root(&IBig::from(-4), 3), IBig::from(-1));
+    /// assert_eq!(NthRoot::nth_root(&IBig::from(-1024), 5), IBig::from(-4));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If `n` is zero, or if `n` is even when the integer is negative.
+    #[deprecated(note = "use the `NthRoot` trait from `dashu_base` instead")]
+    #[inline]
+    pub fn nth_root(&self, n: usize) -> IBig {
+        <Self as NthRoot>::nth_root(self, n)
     }
 }
 
@@ -111,7 +174,7 @@ impl CubicRoot for IBig {
     #[inline]
     fn cbrt(&self) -> IBig {
         // an odd root of a negative number is real
-        self.nth_root(3)
+        NthRoot::nth_root(self, 3)
     }
 }
 
@@ -216,70 +279,102 @@ mod repr {
     }
 
     impl<'a> TypedReprRef<'a> {
-        pub fn nth_root(self, n: usize) -> Repr {
+        pub fn nth_root_with_exact(self, n: usize) -> (Repr, bool) {
             match n {
                 0 => panic_root_zeroth(),
-                1 => return Repr::from_ref(self),
-                2 => return self.sqrt(),
+                1 => return (Repr::from_ref(self), true),
+                2 => {
+                    let (root, rem) = self.sqrt_rem();
+                    return (root, rem.is_zero());
+                }
                 _ => {}
             }
 
             let bits = self.bit_len();
             if bits == 0 {
-                return Repr::zero(); // the nth root of 0 is 0, not 1
+                return (Repr::zero(), true);
             }
             if bits <= n {
-                return Repr::one();
+                // With `bits <= n`, a positive integer is an exact nth power
+                // only when it is 1.
+                return (Repr::one(), bits == 1);
             }
 
-            // Peel off powers of small primes (2, 3, 5, 7) to shrink the
-            // exponent.  Computing x^{n-1} in Newton is prohibitively
-            // expensive for large n, but reducing the exponent step-wise
-            // keeps the intermediate values small.
-            let (repr, remaining) = reduce_by_small_factors(self, n);
-            if remaining == 1 {
-                return repr;
+            if let RefSmall(_) = self {
+                let result =
+                    root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::ExactOnly);
+                return (result.root, result.exact);
             }
-            let typed = repr.as_typed();
-            if remaining == 2 {
-                return typed.sqrt();
-            }
-            root::nth_root_newton(typed, remaining)
-        }
-    }
 
-    /// Strip powers of 2, 3, 5, and 7 from `n`, applying the corresponding
-    /// root operation at each step.  Returns `(intermediate_root, remaining_n)`.
-    fn reduce_by_small_factors(num: TypedReprRef<'_>, mut n: usize) -> (Repr, usize) {
-        // Factor 2 (specialized sqrt)
-        let twos = n.trailing_zeros() as usize;
-        n >>= twos;
-        let mut repr = if twos == 0 {
-            Repr::from_ref(num)
-        } else {
-            let mut r = num.sqrt();
-            for _ in 1..twos {
-                r = r.as_typed().sqrt();
+            // Use the same automatic decomposition as `nth_root`, accumulating the
+            // exactness flag of every stage so composite orders avoid a final power.
+            let (repr, remaining, exact) =
+                root::reduce_by_small_factors_exact(self, n, root::DecompMode::Auto);
+            match remaining {
+                1 => (repr, exact),
+                2 => {
+                    let (root, rem) = repr.as_typed().sqrt_rem();
+                    (root, exact && rem.is_zero())
+                }
+                _ => {
+                    let result = root::nth_root_newton_with_rem(
+                        repr.as_typed(),
+                        remaining,
+                        root::NthRootRemMode::ExactOnly,
+                    );
+                    (result.root, exact && result.exact)
+                }
             }
-            r
-        };
-
-        // Factor 3
-        while n % 3 == 0 {
-            repr = root::nth_root_newton(repr.as_typed(), 3);
-            n /= 3;
-        }
-        // Factor 5
-        while n % 5 == 0 {
-            repr = root::nth_root_newton(repr.as_typed(), 5);
-            n /= 5;
-        }
-        // Factor 7
-        while n % 7 == 0 {
-            repr = root::nth_root_newton(repr.as_typed(), 7);
-            n /= 7;
         }
 
-        (repr, n)
+        pub fn nth_root_rem(self, n: usize) -> (Repr, Repr) {
+            match n {
+                0 => panic_root_zeroth(),
+                1 => return (Repr::from_ref(self), Repr::zero()),
+                2 => return self.sqrt_rem(),
+                _ => {}
+            }
+
+            let bits = self.bit_len();
+            if bits == 0 {
+                return (Repr::zero(), Repr::zero());
+            }
+            if bits <= n {
+                return (Repr::one(), self.sub_one());
+            }
+
+            // Inline numbers take the allocation-free double-word kernel for every
+            // order; it returns the remainder directly.
+            if let RefSmall(_) = self {
+                let result = root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::FullRem);
+                return (result.root, result.rem.unwrap());
+            }
+
+            // The cube root is a single kernel stage: take its remainder directly
+            // instead of letting the 3 stage run root-only and then powering it.
+            if n == 3 {
+                let result = root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::FullRem);
+                return (result.root, result.rem.unwrap());
+            }
+
+            // Use the same automatic decomposition as `nth_root`. When no factor is
+            // peeled off, call the kernel directly: its final stage already forms
+            // `root^n`, so the remainder is free there. Chained plans pay one power
+            // for the remainder.
+            let (repr, remaining) = root::reduce_by_small_factors(self, n, root::DecompMode::Auto);
+            if remaining == n {
+                let result = root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::FullRem);
+                return (result.root, result.rem.unwrap());
+            }
+
+            let root = root::finish_reduced_root(repr, remaining);
+            let power = root.as_typed().pow(n);
+            let rem = self - power.into_typed();
+            (root, rem)
+        }
+
+        pub fn nth_root(self, n: usize) -> Repr {
+            root::nth_root_with_policy(self, n, root::DecompMode::Auto)
+        }
     }
 }

@@ -24,7 +24,8 @@ pub const fn is_radix_valid(radix: Digit) -> bool {
     MIN_RADIX <= radix && radix <= MAX_RADIX
 }
 
-const_assert!(b'a' > b'0' + 10 && b'A' > b'0' + 10);
+const_assert!(b'a' > b'0' + 10);
+const_assert!(b'A' > b'0' + 10);
 
 /// u8 representation is: how much digits >= 10 should be offset by in ASCII.
 #[derive(Clone, Copy, Eq, PartialEq)]

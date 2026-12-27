@@ -1,7 +1,7 @@
 //! Implement num-integer traits.
 
 use crate::{ibig::IBig, ubig::UBig};
-use dashu_base::{Abs, BitTest, CubicRoot, DivRem, ExtendedGcd, Gcd, Sign, SquareRoot};
+use dashu_base::{Abs, BitTest, CubicRoot, DivRem, ExtendedGcd, Gcd, NthRoot, Sign, SquareRoot};
 use num_integer_v01 as num_integer;
 
 impl num_integer::Integer for UBig {
@@ -87,7 +87,7 @@ impl num_integer::Roots for UBig {
     }
     #[inline]
     fn nth_root(&self, n: u32) -> Self {
-        self.nth_root(n as usize)
+        NthRoot::nth_root(self, n as usize)
     }
 }
 
@@ -185,6 +185,6 @@ impl num_integer::Roots for IBig {
     }
     #[inline]
     fn nth_root(&self, n: u32) -> Self {
-        self.nth_root(n as usize)
+        NthRoot::nth_root(self, n as usize)
     }
 }
