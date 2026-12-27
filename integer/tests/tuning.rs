@@ -355,7 +355,7 @@ fn test_threshold_overrides_never_fail() {
                     assert_eq!(r, root);
                     assert_eq!(&rn + &rem, x);
                     assert!(rem < (&r + UBig::ONE).pow(n) - rn.clone());
-                    let (exact_root, exact) = x.nth_root_with_exact(n);
+                    let (exact_root, exact) = x.nth_root(n);
                     assert_eq!(exact_root, root);
                     assert_eq!(exact, rn == x);
                 }

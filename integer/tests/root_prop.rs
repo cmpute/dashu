@@ -60,7 +60,7 @@ proptest! {
         let (r, rem) = NthRootRem::nth_root_rem(&x, n);
         let rn = r.pow(n);
         let root = helpers::check_nth_root(&x, n);
-        let (r_exact, exact) = x.nth_root_with_exact(n);
+        let (r_exact, exact) = x.nth_root(n);
         prop_assert_eq!(&rn + &rem, x.clone());
         prop_assert!(rem < (&r + UBig::ONE).pow(n) - rn.clone());
         prop_assert_eq!(r.clone(), root);

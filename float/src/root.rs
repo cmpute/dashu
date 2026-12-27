@@ -175,7 +175,7 @@ impl<R: Round> Context<R> {
         };
 
         let mag: UBig = signif.unsigned_abs();
-        let (root, exact_mag) = mag.nth_root_with_exact(n);
+        let (root, exact_mag) = mag.nth_root(n);
         let exp = (x.exponent - shift) / n as isize;
 
         if use_extra_digit {

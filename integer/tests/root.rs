@@ -400,7 +400,7 @@ fn test_zeroth_root_rem_panic() {
 }
 
 #[test]
-fn test_nth_root_with_exact() {
+fn test_nth_root_exact() {
     use helpers::check_nth_root;
 
     let cases = [
@@ -419,7 +419,7 @@ fn test_nth_root_with_exact() {
         (&ubig!(3).pow(70) + ubig!(1), 70),
     ];
     for (x, n) in cases {
-        let (root, exact) = x.nth_root_with_exact(n);
+        let (root, exact) = x.nth_root(n);
         assert_eq!(root, check_nth_root(&x, n));
         assert_eq!(exact, root.pow(n) == x, "x={x:?} n={n}");
         let (root_rem, rem) = x.nth_root_rem(n);
@@ -431,13 +431,32 @@ fn test_nth_root_with_exact() {
     let base = (ubig!(1) << 200) + ubig!(12345);
     for &n in &[11usize, 49, 70, 105] {
         let power = base.pow(n);
-        assert_eq!(power.nth_root_with_exact(n), (base.clone(), true));
-        assert_eq!((&power + ubig!(1)).nth_root_with_exact(n), (base.clone(), false));
+        assert_eq!(power.nth_root(n), (base.clone(), true));
+        assert_eq!((&power + ubig!(1)).nth_root(n), (base.clone(), false));
+    }
+
+    // Signed inputs: odd roots of negatives are exact iff the magnitude is.
+    let signed_cases = [
+        (ibig!(-1024), 5usize),
+        (ibig!(-1001), 3),
+        (ibig!(-32), 5),
+        (ibig!(1024), 5),
+    ];
+    for (x, n) in signed_cases {
+        let (root, exact) = x.nth_root(n);
+        assert_eq!(root, NthRoot::nth_root(&x, n));
+        assert_eq!(exact, root.pow(n) == x, "x={x:?} n={n}");
     }
 }
 
 #[test]
 #[should_panic]
-fn test_zeroth_root_with_exact_panic() {
-    let _ = ubig!(2).nth_root_with_exact(0);
+fn test_zeroth_nth_root_panic() {
+    let _ = ubig!(2).nth_root(0);
+}
+
+#[test]
+#[should_panic]
+fn test_negative_even_nth_root_panic() {
+    let _ = ibig!(-4).nth_root(2);
 }

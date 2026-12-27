@@ -26,56 +26,40 @@ impl NthRootRem for UBig {
 }
 
 impl UBig {
-    /// Calculate the nth-root of the integer rounding towards zero.
+    /// Calculate the nth-root of the integer together with whether it is exact.
     ///
-    /// The result `r` is tight: `r`<sup>`n`</sup> ≤ `self` < `(r + 1)`<sup>`n`</sup>.
+    /// Returns `(r, exact)` where `r` is the floor nth root (`r`<sup>`n`</sup> ≤ `self`
+    /// < `(r + 1)`<sup>`n`</sup>), and `exact` is `true` exactly when
+    /// `r`<sup>`n`</sup> = `self`. Unlike [`NthRootRem::nth_root_rem`], this does not
+    /// materialize the remainder for composite orders, so it avoids an extra power
+    /// when the caller only needs the exactness flag.
+    ///
+    /// This inherent method shadows [`NthRoot::nth_root`] (which returns the root
+    /// without the exactness flag) in method-call position; call the trait explicitly
+    /// when only the root is needed, or take `.0` of the tuple.
     ///
     /// # Examples
     ///
     /// ```
     /// # use dashu_base::NthRoot;
     /// # use dashu_int::UBig;
-    /// assert_eq!(NthRoot::nth_root(&UBig::from(4u8), 2), UBig::from(2u8));
-    /// assert_eq!(NthRoot::nth_root(&UBig::from(4u8), 3), UBig::from(1u8));
+    /// assert_eq!(
+    ///     UBig::from(1024u16).nth_root(5),
+    ///     (UBig::from(4u8), true)
+    /// );
+    /// assert_eq!(
+    ///     UBig::from(1001u16).nth_root(3),
+    ///     (UBig::from(10u8), false)
+    /// );
+    /// // the `NthRoot` trait returns the root without the exactness flag
     /// assert_eq!(NthRoot::nth_root(&UBig::from(1024u16), 5), UBig::from(4u8));
     /// ```
     ///
     /// # Panics
     ///
     /// If `n` is zero
-    #[deprecated(note = "use the `NthRoot` trait from `dashu_base` instead")]
     #[inline]
-    pub fn nth_root(&self, n: usize) -> UBig {
-        <Self as NthRoot>::nth_root(self, n)
-    }
-
-    /// Calculate the nth-root together with whether it is exact.
-    ///
-    /// Returns `(r, exact)` where `r` is the floor nth root, and `exact` is
-    /// `true` exactly when `r`<sup>`n`</sup> = `self`. Unlike
-    /// [`NthRootRem::nth_root_rem`], this does not materialize the remainder for
-    /// composite orders, so it avoids an extra power when the caller only needs
-    /// the exactness flag.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use dashu_int::UBig;
-    /// assert_eq!(
-    ///     UBig::from(1024u16).nth_root_with_exact(5),
-    ///     (UBig::from(4u8), true)
-    /// );
-    /// assert_eq!(
-    ///     UBig::from(1001u16).nth_root_with_exact(3),
-    ///     (UBig::from(10u8), false)
-    /// );
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// If `n` is zero
-    #[inline]
-    pub fn nth_root_with_exact(&self, n: usize) -> (UBig, bool) {
+    pub fn nth_root(&self, n: usize) -> (UBig, bool) {
         let (root, exact) = self.repr().nth_root_with_exact(n);
         (UBig(root), exact)
     }
@@ -135,25 +119,52 @@ impl NthRoot for IBig {
 }
 
 impl IBig {
-    /// Calculate the nth-root of the integer rounding towards zero
+    /// Calculate the nth-root of the integer together with whether it is exact.
+    ///
+    /// Returns `(r, exact)` where `r` is the nth root truncated toward zero (for a
+    /// negative integer with an odd `n`, `|r|`<sup>`n`</sup> ≤ |`self`| <
+    /// (|`r`| + 1)<sup>`n`</sup>), and `exact` is `true` exactly when
+    /// `r`<sup>`n`</sup> = `self`. Unlike [`NthRootRem::nth_root_rem`], this does not
+    /// materialize the remainder for composite orders, so it avoids an extra power
+    /// when the caller only needs the exactness flag.
+    ///
+    /// This inherent method shadows [`NthRoot::nth_root`] (which returns the root
+    /// without the exactness flag) in method-call position; call the trait explicitly
+    /// when only the root is needed, or take `.0` of the tuple.
     ///
     /// # Examples
     ///
     /// ```
     /// # use dashu_base::NthRoot;
     /// # use dashu_int::IBig;
-    /// assert_eq!(NthRoot::nth_root(&IBig::from(4), 2), IBig::from(2));
-    /// assert_eq!(NthRoot::nth_root(&IBig::from(-4), 3), IBig::from(-1));
+    /// assert_eq!(
+    ///     IBig::from(-1024).nth_root(5),
+    ///     (IBig::from(-4), true)
+    /// );
+    /// assert_eq!(
+    ///     IBig::from(-1001).nth_root(3),
+    ///     (IBig::from(-10), false)
+    /// );
+    /// // the `NthRoot` trait returns the root without the exactness flag
     /// assert_eq!(NthRoot::nth_root(&IBig::from(-1024), 5), IBig::from(-4));
     /// ```
     ///
     /// # Panics
     ///
     /// If `n` is zero, or if `n` is even when the integer is negative.
-    #[deprecated(note = "use the `NthRoot` trait from `dashu_base` instead")]
     #[inline]
-    pub fn nth_root(&self, n: usize) -> IBig {
-        <Self as NthRoot>::nth_root(self, n)
+    pub fn nth_root(&self, n: usize) -> (IBig, bool) {
+        if n == 0 {
+            panic_root_zeroth()
+        }
+
+        let (sign, mag) = self.as_sign_repr();
+        if sign == Sign::Negative && n % 2 == 0 {
+            panic_root_negative()
+        }
+
+        let (root, exact) = mag.nth_root_with_exact(n);
+        (IBig(root.with_sign(sign)), exact)
     }
 }
 

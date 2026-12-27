@@ -7,14 +7,16 @@
 - `pow(exp)` — 幂运算（`exp` 为 `usize`）。
 - `sqr()` / `cubic()` — 平方 / 立方，比显式书写 `x * x` / `x * x * x` 更快。
 - `sqrt()` / `sqrt_rem()`、`cbrt()` / `cbrt_rem()` — 平方 / 立方根，余数变体一次返回 `(根, 余数)`（对 `sqrt_rem`，`root² ≤ self < (root+1)²`）。
-- `nth_root(n)` / `nth_root_rem(n)` — n 次方根，向零取整；余数变体一次返回 `(根, 余数)`（对非负输入，`root^n ≤ self < (root+1)^n`）。
+- `nth_root_rem(n)` — n 次方根连同余数，一次返回 `(根, 余数)`（对非负输入，`root^n ≤ self < (root+1)^n`）。
 - `ilog(&base)` — 以 `base` 为底的对数（截断）。
+
+`UBig` 和 `IBig` 还有一个固有方法 `nth_root(n)`，返回 `(根, exact)`——向零取整的下取整 n 次方根以及 `根^n == self` 是否成立；对复合次数，它既不物化余数也不多算一次幂。与所有固有方法一样，它在方法调用位置遮蔽 `NthRoot::nth_root`，只需要根时请显式调用 trait。对负的 `IBig`，固有 `nth_root` 与 trait 一样在偶数 `n` 时 panic。
 
 `IBig::sqrt` 返回 `UBig`，对负值会 panic；对负的 `IBig` 取偶次 `nth_root` 也会 panic。`NthRoot` 为 `UBig` 和 `IBig` 实现，`NthRootRem` 为 `UBig` 和原始无符号整数实现。`ilog` 对零或以 0 或 1 为底会 panic。
 
 ```rust
 use dashu::base::{CubicRoot, NthRoot, NthRootRem, SquareRoot, SquareRootRem};
-use dashu::integer::UBig;
+use dashu::integer::{IBig, UBig};
 
 let n = UBig::from(10u32);
 assert_eq!(n.pow(3), UBig::from(1000u32));
@@ -22,6 +24,8 @@ assert_eq!(n.sqr(), UBig::from(100u32));
 assert_eq!(n.cubic(), UBig::from(1000u32));
 assert_eq!(UBig::from(1000u32).sqrt_rem(), (UBig::from(31u8), UBig::from(39u8)));
 assert_eq!(UBig::from(27u8).cbrt(), UBig::from(3u8));
+assert_eq!(UBig::from(1001u16).nth_root(3), (UBig::from(10u8), false));
+assert_eq!(IBig::from(-1024).nth_root(5), (IBig::from(-4), true));
 assert_eq!(NthRoot::nth_root(&UBig::from(1024u16), 5), UBig::from(4u8));
 assert_eq!(
     NthRootRem::nth_root_rem(&UBig::from(1024u16), 5),

@@ -7,6 +7,16 @@
   counterpart can not be `const`). `dashu-float` uses the bit length for the const digit-count
   check of `FBig::from_repr_const`.
 
+### Change
+- **(breaking)** Remove the deprecated inherent `UBig::nth_root` / `IBig::nth_root`
+  (deprecated in 0.6.5); use the `NthRoot` trait from `dashu_base`.
+- **(breaking)** `UBig::nth_root_with_exact` is renamed to `nth_root`, and `IBig` gains the
+  same inherent `nth_root(n) -> (Self, bool)`: the floor root (truncating toward zero)
+  together with whether `root^n == self`. The inherent methods shadow `NthRoot::nth_root`
+  (which returns the root only) in method-call position; call the trait explicitly for the
+  plain root. `NthRootRem::nth_root_rem` is unchanged, and the rule is documented in the
+  guide.
+
 ## 0.6.5
 
 ### Add

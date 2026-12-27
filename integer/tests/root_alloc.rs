@@ -2,7 +2,7 @@
 //!
 //! This test installs a global allocator, so it lives in its own test binary.
 
-use dashu_base::{BitTest, NthRoot, NthRootRem};
+use dashu_base::{NthRoot, NthRootRem};
 use dashu_int::{UBig, Word};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -53,10 +53,10 @@ fn check_root_rem_alloc(x: &UBig, n: usize) {
 /// The exactness-only variant must not allocate for inline numbers either.
 fn check_root_exact_alloc(x: &UBig, n: usize) {
     COUNT.store(0, SeqCst);
-    let (root, exact) = x.nth_root_with_exact(n);
+    let (root, exact) = x.nth_root(n);
     let count = COUNT.load(SeqCst);
     assert_eq!(root.pow(n) == *x, exact);
-    assert_eq!(count, 0, "allocations for nth_root_with_exact({n}) of {x:?}");
+    assert_eq!(count, 0, "allocations for nth_root({n}) of {x:?}");
 }
 
 // a single test in this binary, so that no other thread allocates concurrently
