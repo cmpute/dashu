@@ -10,6 +10,12 @@ rand = "0.10.1"
 rug = "1.24"
 proptest = "~1.7"
 
+[features]
+# Opt-in: the half reduction of the GCD family against the Lehmer rounds alone,
+# which needs the runtime threshold override of `dashu-int`'s `tuning` feature
+# (it slows every other multiplication dispatch, so it stays off by default).
+half-gcd-baseline = ["dashu/tuning"]
+
 # This package is excluded from the root workspace; declare its own workspace so it builds
 # standalone (`cargo test --manifest-path fuzz/Cargo.toml`).
 [workspace]

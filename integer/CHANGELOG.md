@@ -6,8 +6,30 @@
 - `UBig::bit_len()` / `IBig::bit_len()` as inherent `const` methods (the `BitTest` trait
   counterpart can not be `const`). `dashu-float` uses the bit length for the const digit-count
   check of `FBig::from_repr_const`.
+- A criterion bench for the GCD family (`cargo bench -p dashu-int --features rand --bench gcd`):
+  `gcd`, `gcd_ext` and `partial_euclid` (half-size bound and Cornacchia shape) on random,
+  Fibonacci and unbalanced operands from 256 bits to 256k bits.
+- (tuning feature) The `crossover_half_gcd` entry of the tuning bench times the Lehmer
+  rounds against the recursive half reduction of the GCD family and checks that their
+  results agree; `DASHU_THRESHOLD_HALF_GCD` overrides the recursion threshold in words
+  (default 64, clamped up to 2).
 
 ### Change
+- The three multi-word GCD kernels — `gcd`, `gcd_ext` and the
+  bound-stopping `partial_euclid` — advance the Euclid sequence with a recursive half
+  reduction once the larger operand has at least 128 words: a child level reduces the top
+  half of the pair to a 2x2 matrix, which is applied to the full pair through the
+  multiplication kernels, so the sequence costs O(M(n) log n) instead of quadratic time.
+  Below the threshold nothing changes. Every level carries a certified stop rule (`floor`,
+  `mult`) that keeps the composed remainders above the bound of `partial_euclid`, so the
+  exact first crossing pair and the Bézout conventions of `gcd_ext` are preserved; the
+  results are identical to the Lehmer rounds bit for bit. The scratch block grows from a
+  single division's budget to about 10 words per operand word plus the multiplication
+  budget (allocation counts are unchanged). Measured crossover with the Lehmer rounds on
+  a Ryzen 5 7535U: 128k–256k bits (the Lehmer rounds stay ahead below, by up to 1.6x in
+  the 16k–64k bit range); at 256k bits `gcd` 19.6 ms → 16.6 ms, `gcd_ext` 37.5 ms →
+  29.4 ms and the Cornacchia-shaped `partial_euclid` 14.2 ms → 10.6 ms; at one million
+  bits 293 ms → 119 ms, 517 ms → 220 ms and 216 ms → 75 ms (2.4–2.9x). Resolves [#213].
 - **(breaking)** Remove the deprecated inherent `UBig::nth_root` / `IBig::nth_root`
   (deprecated in 0.6.5); use the `NthRoot` trait from `dashu_base`.
 - **(breaking)** `UBig::nth_root_with_exact` is renamed to `nth_root`, and `IBig` gains the
@@ -25,6 +47,8 @@
   checked separately), but the composed pair was then not an adjacent pair of the Euclid
   sequence; a brute force over 6-bit truncated operands with 3-bit errors finds 652 such
   cases out of 182,784, none with the corrected bound.
+
+[#213]: https://github.com/cmpute/dashu/issues/213
 
 ## 0.6.5
 

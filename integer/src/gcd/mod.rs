@@ -11,6 +11,7 @@ use crate::{
 use alloc::alloc::Layout;
 use dashu_base::ExtendedGcd;
 
+pub(crate) mod half;
 mod lehmer;
 
 /// Greatest common divisor for two multi-digit integers

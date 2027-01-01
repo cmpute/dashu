@@ -13,6 +13,18 @@ let b = UBig::from(8u8);
 assert_eq!((&a).gcd(&b), UBig::from(4u8));
 ```
 
+Both run the Euclidean algorithm with Lehmer's rounds: each round reads the top words of
+the two operands, simulates several Euclid steps on them, and applies the resulting small
+matrix to the full operands, so a round costs linear time and shrinks the smaller operand
+by about one word. Once the larger operand has at least 128 words (8k bits with 64-bit
+words) the rounds hand the work over to a recursive *half reduction*: the top half of the
+pair is reduced on its own, down to half its size, and the matrix of that reduction — applied through the multiplication kernels —
+advances the full pair by the same amount. Each level of the recursion only trusts the
+quotients of the truncated pair as long as its remainders stay above a certified multiple
+of its matrix, so every composed step is a true step of the sequence. The Lehmer rounds
+are still faster below roughly 256k bits; above, the recursion pulls ahead (about 2.5x at
+one million bits).
+
 ## Partial Euclid
 
 The `PartialEuclid` trait (from `dashu-base`, implemented for `UBig` and `IBig`) runs the
@@ -36,10 +48,11 @@ assert_eq!(prev, UBig::from(237u32));
 assert_eq!(curr, UBig::from(64u32));
 ```
 
-The multi-word kernel shares the Lehmer machinery with `gcd`. Because one Lehmer step composes
-several Euclid sub-steps, the composed guesses abort with a certified margin before the true
-remainder can reach the bound, so the returned pair is the exact crossing pair even when a
-single step would otherwise jump over it.
+The multi-word kernel shares the Lehmer machinery with `gcd`, and takes the recursive half
+reduction on large operands as well. Because one composed step covers several Euclid
+sub-steps, the guesses abort with a certified margin before the true remainder can reach the
+bound, and every level of the recursion is floored at the bound, so the returned pair is the
+exact crossing pair even when a single step would otherwise jump over it.
 
 [Cornacchia's method]: https://en.wikipedia.org/wiki/Cornacchia%27s_algorithm
 

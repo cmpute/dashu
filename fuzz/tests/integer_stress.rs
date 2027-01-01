@@ -14,6 +14,10 @@ use dashu::integer::{UBig, fast_div::ConstDivisor};
 use proptest::prelude::*;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
+fn u_to_rug(x: &UBig) -> rug::Integer {
+    x.to_string().parse::<rug::Integer>().unwrap()
+}
+
 proptest! {
     #![proptest_config(fuzz::fuzz_config())]
 
@@ -80,6 +84,160 @@ proptest! {
     }
 }
 
+
+// The bound-stopping partial Euclid algorithm on large operands against an exact
+// reference: the sequence is walked with `rug` down to the bound, which costs
+// quadratic time and keeps the sizes at 16k and 64k bits. The bounds sit at the
+// square root of the larger operand (the shape Cornacchia's method inspects) and
+// at a half, a quarter and an eighth of it.
+proptest! {
+    #![proptest_config(fuzz::fuzz_config())]
+
+    #[test]
+    #[ignore]
+    fn large_partial_euclid(seed in any::<u64>()) {
+        use dashu::base::{PartialEuclid, SquareRoot};
+
+        let mut rng = StdRng::seed_from_u64(seed);
+        for bits in [16_000usize, 64_000] {
+            let mut pairs = Vec::new();
+            let a = fuzz::random_ubig_bits(&mut rng, bits);
+            let b = fuzz::random_ubig_bits(&mut rng, bits) % &a;
+            pairs.push((a, b));
+            let g = fuzz::random_ubig_bits(&mut rng, bits / 16) | UBig::ONE;
+            let (u, v) = (
+                fuzz::random_ubig_bits(&mut rng, bits - bits / 16),
+                fuzz::random_ubig_bits(&mut rng, bits - bits / 16),
+            );
+            let (a, b) = (&g * &u, &g * &v);
+            pairs.push(if a > b { (a, b) } else { (b, a) });
+            let (mut fa, mut fb) = (UBig::from(2u8), UBig::ONE);
+            while fa.bit_len() < bits {
+                let next = &fa + &fb;
+                fb = fa.clone();
+                fa = next;
+            }
+            pairs.push((fa, fb));
+
+            for (a, b) in pairs {
+                let a = a.clone();
+                let b = b.clone();
+                let half = &a >> (bits / 2);
+                let bounds = [
+                    half.clone(),
+                    &half + UBig::ONE,
+                    &half - UBig::ONE,
+                    &a >> (bits / 4),
+                    &a >> (bits / 8),
+                    a.sqrt(),
+                ];
+                for bound in bounds {
+                    // the reference walk
+                    let (mut prev, mut curr, mut next) =
+                        (u_to_rug(&a), u_to_rug(&b), rug::Integer::new());
+                    let bound_rug = u_to_rug(&bound);
+                    while curr > bound_rug {
+                        rug::Assign::assign(&mut next, &prev % &curr);
+                        std::mem::swap(&mut prev, &mut curr);
+                        std::mem::swap(&mut curr, &mut next);
+                    }
+                    let (d_prev, d_curr) = (&a).partial_euclid(&b, &bound);
+                    assert_eq!(d_prev.to_string(), prev.to_string(), "{bits} bits, bound {bound:?}");
+                    assert_eq!(d_curr.to_string(), curr.to_string(), "{bits} bits, bound {bound:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The half reduction of the GCD family against the Lehmer rounds alone (the
+/// recursion switched off through the runtime threshold override): the gcd, the
+/// Bezout coefficients and the first crossing pairs must agree bit for bit up
+/// to a million bits. The threshold variable is process-wide, so run with
+/// `--test-threads=1`:
+///
+/// ```text
+/// cargo test --release --manifest-path fuzz/Cargo.toml --features half-gcd-baseline \
+///     --test integer_stress -- half_gcd_matches_lehmer_rounds --ignored --test-threads=1
+/// ```
+#[cfg(feature = "half-gcd-baseline")]
+mod half_gcd_baseline {
+    use super::*;
+    use dashu::base::PartialEuclid;
+    use dashu::integer::IBig;
+
+    fn results(a: &UBig, b: &UBig, bits: usize) -> Vec<String> {
+        let mut out = vec![a.gcd(b).to_string()];
+        for (x, y) in [(a, b), (b, a)] {
+            let (g, p, q) = x.gcd_ext(y);
+            out.push(format!("{g}|{p}|{q}"));
+        }
+        for shift in [bits / 2, bits / 3, bits - 1] {
+            let (prev, curr) = a.partial_euclid(b, &(a >> shift));
+            out.push(format!("{prev}|{curr}"));
+        }
+        out
+    }
+
+    fn with_lehmer_only<T>(f: impl FnOnce() -> T) -> T {
+        // the campaign runs with `--test-threads=1` (see the module documentation),
+        // so no other thread reads or writes the environment concurrently
+        unsafe {
+            std::env::set_var("DASHU_THRESHOLD_HALF_GCD", "18446744073709551615");
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        unsafe {
+            std::env::remove_var("DASHU_THRESHOLD_HALF_GCD");
+        }
+        match result {
+            Ok(v) => v,
+            Err(e) => std::panic::resume_unwind(e),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(fuzz::fuzz_config())]
+
+        #[test]
+        #[ignore]
+        fn half_gcd_matches_lehmer_rounds(seed in any::<u64>()) {
+            let mut rng = StdRng::seed_from_u64(seed);
+            for bits in [16_000usize, 100_000, 1_000_000] {
+                let mut pairs = Vec::new();
+                let a = fuzz::random_ubig_bits(&mut rng, bits);
+                let b = fuzz::random_ubig_bits(&mut rng, bits) % &a;
+                pairs.push((a, b));
+                let (a, b) = (
+                    fuzz::random_ubig_bits(&mut rng, bits),
+                    fuzz::random_ubig_bits(&mut rng, bits / 8),
+                );
+                pairs.push((a, b));
+                let g = fuzz::random_ubig_bits(&mut rng, bits / 16) | UBig::ONE;
+                let (u, v) = (
+                    fuzz::random_ubig_bits(&mut rng, bits - bits / 16),
+                    fuzz::random_ubig_bits(&mut rng, bits - bits / 16),
+                );
+                let (a, b) = (&g * &u, &g * &v);
+                pairs.push(if a > b { (a, b) } else { (b, a) });
+                let (mut fa, mut fb) = (UBig::from(2u8), UBig::ONE);
+                while fa.bit_len() < bits {
+                    let next = &fa + &fb;
+                    fb = fa.clone();
+                    fa = next;
+                }
+                pairs.push((fa, fb));
+
+                for (a, b) in pairs {
+                    let kernel = results(&a, &b, bits);
+                    let lehmer = with_lehmer_only(|| results(&a, &b, bits));
+                    assert_eq!(kernel, lehmer, "{bits} bits, operands {a:?} {b:?}");
+                    let (g, x, y) = (&a).gcd_ext(&b);
+                    assert_eq!(x * IBig::from(a.clone()) + y * IBig::from(b.clone()), IBig::from(g));
+                }
+            }
+        }
+    }
+}
 
 /// Operands beyond the largest transform of the word size: with 32-bit words a single
 /// convolution takes operands of at most 2^26 + 1 words in total, so two operands of

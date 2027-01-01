@@ -133,6 +133,85 @@ pub fn check_partial_euclid(a: &UBig, b: &UBig, bound: &UBig) {
     );
 }
 
+/// A number of `words` words from a deterministic walk seeded with `seed`, with
+/// a nonzero top word: an arbitrary limb pattern for the large fixed cases.
+pub fn pattern_number(words: usize, seed: u64) -> UBig {
+    let mut x = seed | 1;
+    let limbs: Vec<Word> = (0..words)
+        .map(|i| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            if i + 1 == words {
+                x as Word | (1 << (Word::BITS - 1))
+            } else {
+                x as Word
+            }
+        })
+        .collect();
+    UBig::from_words(&limbs)
+}
+
+/// The consecutive Fibonacci pair `(F(n+1), F(n))` by fast doubling.
+pub fn fib_pair(n: usize) -> (UBig, UBig) {
+    let (mut fa, mut fb) = (UBig::ZERO, UBig::ONE); // F(0), F(1)
+    for bit in (0..usize::BITS - n.leading_zeros()).rev() {
+        // (F(2k), F(2k+1)) = (F(k)*(2*F(k+1) - F(k)), F(k)^2 + F(k+1)^2)
+        let t = &fb * 2u8 - &fa;
+        let c = &fa * &t;
+        let d = fa.sqr() + fb.sqr();
+        if (n >> bit) & 1 == 0 {
+            fa = c;
+            fb = d;
+        } else {
+            fa = d.clone();
+            fb = c + d;
+        }
+    }
+    (fb, fa)
+}
+
+/// A Euclid sequence built backwards from its last pair `last = (p, q)` with
+/// `p > q > 0`: the quotients are listed in the order the sequence divides
+/// with them, and every one is at least 1. The result holds the remainders
+/// `r_0 > r_1 > ... > r_k > r_{k+1}` with `(r_0, r_1)` the operands of the
+/// sequence, `(r_k, r_{k+1}) = (p, q)`, and `r_(i-1) = qs[i-1] * r_i + r_(i+1)`
+/// throughout; in particular the forward Euclid sequence of `(r_0, r_1)`
+/// reproduces the remainders and quotients exactly, and
+/// `gcd(r_0, r_1) = gcd(p, q)`.
+pub fn euclid_backwards(quotients: &[u64], last: (u64, u64)) -> Vec<UBig> {
+    assert!(last.0 > last.1 && last.1 > 0);
+    // the remainders from the last pair up to the first
+    let mut reversed = vec![UBig::from(last.1), UBig::from(last.0)];
+    for &q in quotients.iter().rev() {
+        assert!(q > 0, "a zero quotient does not give a Euclid sequence");
+        let next = &reversed[reversed.len() - 1] * q + &reversed[reversed.len() - 2];
+        reversed.push(next);
+    }
+    reversed.reverse();
+    reversed
+}
+
+/// The first adjacent pair `(prev, curr)` of the Euclid sequence of
+/// `sequence[0], sequence[1]` with `curr <= bound`, knowing the remainders
+/// already listed and continuing the sequence with exact steps when the pair
+/// lies beyond them. `sequence` is a prefix of the sequence, strictly
+/// decreasing, with at least two positive entries.
+pub fn first_crossing(sequence: &[UBig], bound: &UBig) -> (UBig, UBig) {
+    let mut seq: Vec<UBig> = sequence.to_vec();
+    let mut i = 0;
+    loop {
+        if &seq[i + 1] <= bound {
+            return (seq[i].clone(), seq[i + 1].clone());
+        }
+        i += 1;
+        if i + 1 == seq.len() {
+            let next = &seq[i - 1] % &seq[i];
+            seq.push(next);
+        }
+    }
+}
+
 /// Shared proptest configuration: `base_cases` is calibrated per block;
 /// `DASHU_PROPTEST_SCALE` scales every block by
 /// the same factor (default 1.0). Do not set `PROPTEST_CASES` in CI: the

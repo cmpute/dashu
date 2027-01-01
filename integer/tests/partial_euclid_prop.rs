@@ -8,16 +8,63 @@
 //! quotients, so the Lehmer guess composes many sub-steps per iteration and
 //! the bound-aware margin inside the guess is stressed the most.
 //!
-//! Operand sizes are bounded to 24 words to keep the shrinking reference walk
-//! fast; the double word guess path (operands of 300+ words) is exercised by
-//! the stress tests in `gcd.rs`.
+//! The blocks on uniform operands are bounded to 24 words to keep the
+//! shrinking reference walk fast. Larger operands (up to the recursion of the
+//! half reduction) are covered against an oracle that knows the sequence by
+//! construction: a Euclid sequence built backwards from generated quotients
+//! crosses a bound at a known pair. The double word guess path (operands of
+//! 300+ words) is exercised by the fixed tests in `gcd.rs`.
 
 mod helpers;
 
 use dashu_int::ops::PartialEuclid;
 use dashu_int::{IBig, UBig, Word};
-use helpers::{check_partial_euclid, partial_euclid_ref};
+use helpers::{check_partial_euclid, euclid_backwards, first_crossing, partial_euclid_ref};
 use proptest::prelude::*;
+
+/// The bounds a generated sequence is tested against: the pair of the half
+/// size (the shape of Cornacchia's method), the last pairs (the word-sized
+/// steps), one unit around each, and a value between two consecutive
+/// remainders (crossed one pair later).
+fn oracle_bounds(sequence: &[UBig]) -> Vec<UBig> {
+    let bits = sequence[0].bit_len();
+    let half = sequence
+        .iter()
+        .position(|r| r.bit_len() <= bits / 2)
+        .unwrap();
+    let last = sequence.len() - 1;
+    vec![
+        UBig::ZERO,
+        sequence[half].clone(),
+        &sequence[half] + UBig::ONE,
+        &sequence[half] - UBig::ONE,
+        &sequence[half - 1] - UBig::ONE,
+        (&sequence[half] + &sequence[half + 1]) >> 1,
+        sequence[last].clone(),
+        sequence[last - 1].clone(),
+        &sequence[last - 2] - UBig::ONE,
+    ]
+}
+
+/// Check `partial_euclid` on an ordered pair whose remainders are listed
+/// against the first crossing of every bound.
+fn check_against_sequence(sequence: &[UBig], bounds: &[UBig]) {
+    let (a, b) = (&sequence[0], &sequence[1]);
+    for bound in bounds {
+        let (prev, curr) = (&a.clone()).partial_euclid(&b.clone(), bound);
+        let (expected_prev, expected_curr) = first_crossing(sequence, bound);
+        assert_eq!(
+            (&prev, &curr),
+            (&expected_prev, &expected_curr),
+            "partial_euclid with bound {bound:?} for sequence {:?}",
+            &sequence[..4]
+        );
+        assert!(prev > *bound && curr <= *bound);
+        let (ia, ib) = (IBig::from(a.clone()), IBig::from(b.clone()));
+        let (signed_prev, signed_curr) = (&ia).partial_euclid(&ib, bound);
+        assert_eq!((&signed_prev, &signed_curr), (&prev, &curr));
+    }
+}
 
 /// Bounds covering the interesting crossing points of the sequence.
 fn bounds_for(a: &UBig, b: &UBig) -> Vec<UBig> {
@@ -31,6 +78,8 @@ fn bounds_for(a: &UBig, b: &UBig) -> Vec<UBig> {
 }
 
 const BASE_CASES: u32 = 4096;
+/// The large blocks run a few partial Euclid walks of thousands of bits each.
+const LARGE_BASE_CASES: u32 = 256;
 
 proptest! {
     #![proptest_config(helpers::proptest_config(BASE_CASES))]
@@ -94,5 +143,58 @@ proptest! {
         for bound in bounds_for(&a, &b) {
             check_partial_euclid(&a, &b, &bound);
         }
+    }
+}
+
+proptest! {
+    #![proptest_config(helpers::proptest_config(LARGE_BASE_CASES))]
+
+    /// Uniform operands of 40 to 80 words against the naive walk: the sizes
+    /// stay below the recursion of the half reduction (128 words), and extend
+    /// the shrinking-walk coverage of the double word guess of the Lehmer
+    /// rounds well past the 24 words of the blocks above.
+    #[test]
+    fn partial_euclid_large_uniform(
+        a_words in prop::collection::vec(any::<Word>(), 40..=80),
+        b_words in prop::collection::vec(any::<Word>(), 40..=80),
+        c_words in prop::collection::vec(any::<Word>(), 40..=80),
+    ) {
+        let mut a_words = a_words;
+        *a_words.last_mut().unwrap() |= 1;
+        let a = UBig::from_words(&a_words);
+        let b = UBig::from_words(&b_words) % &a;
+        prop_assume!(b > UBig::ZERO);
+        let bound = UBig::from_words(&c_words) % &a;
+
+        for bound in bounds_for(&a, &b) {
+            check_partial_euclid(&a, &b, &bound);
+        }
+        check_partial_euclid(&a, &b, &bound);
+    }
+
+    /// Generated quotient patterns against the backward-built oracle: the
+    /// quotients alternate between small ones (long chains of unit steps,
+    /// like the Fibonacci pair) and wide ones (few, huge steps).
+    #[test]
+    fn partial_euclid_large_quotient_patterns(
+        width in 1u32..=60,
+        small_mod in 0u64..=3,
+        quotients in prop::collection::vec(any::<u64>(), 60..=220),
+    ) {
+        let quotients: Vec<u64> = quotients
+            .iter()
+            .enumerate()
+            .map(|(i, &q)| {
+                if small_mod > 0 && i % small_mod as usize == 0 {
+                    1 + q % 3
+                } else {
+                    1 + q % (1 << width)
+                }
+            })
+            .collect();
+        let sequence = euclid_backwards(&quotients, (2, 1));
+        // the narrow widths give short sequences on their own
+        prop_assume!(sequence[0].bit_len() > 2000);
+        check_against_sequence(&sequence, &oracle_bounds(&sequence));
     }
 }
