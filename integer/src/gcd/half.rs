@@ -1921,4 +1921,315 @@ fn level_requirement(n: usize, threshold: usize) -> Layout {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    use crate::{ibig::IBig, memory::MemoryAllocation, ubig::UBig};
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    /// A tiny threshold, so that the recursion runs on operands of a few words.
+    const TINY: usize = MIN_THRESHOLD_HALF_GCD;
+
+    fn to_ubig(words: &[Word]) -> UBig {
+        UBig::from_words(&words[..locate_top_word_plus_one(words)])
+    }
+
+    /// The adjacent pairs of the Euclid sequence of `(x, y)`, down to `(gcd, 0)`.
+    fn euclid_pairs(x: &UBig, y: &UBig) -> Vec<(UBig, UBig)> {
+        let (mut prev, mut curr) = (x.clone(), y.clone());
+        let mut pairs = Vec::new();
+        while curr != UBig::ZERO {
+            pairs.push((prev.clone(), curr.clone()));
+            let next = &prev % &curr;
+            prev = curr;
+            curr = next;
+        }
+        pairs.push((prev, curr));
+        pairs
+    }
+
+    /// The pair whose Euclid sequence has the given quotients, ending at `(2, 1)`.
+    fn from_quotients(quotients: &[UBig]) -> (UBig, UBig) {
+        let (mut a, mut b) = (UBig::from(2u8), UBig::ONE);
+        for q in quotients.iter().rev() {
+            let next = &a * q + &b;
+            b = a;
+            a = next;
+        }
+        (a, b)
+    }
+
+    /// Run a level on `(x, y)` and check the pair and the matrix against the
+    /// naive Euclid sequence: the pair must be adjacent in the sequence, and
+    /// the matrix must map the initial pair to it.
+    fn check_level(
+        x: &[Word],
+        y: &[Word],
+        target: usize,
+        rule: Rule<'_>,
+        threshold: usize,
+        pairs: &[(UBig, UBig)],
+    ) {
+        let (x0, y0) = (to_ubig(x), to_ubig(y));
+        let cap = cap_for(x.len());
+        let layout = memory::add_layout(
+            memory::array_layout::<Word>(4 * cap),
+            level_requirement(x.len(), threshold),
+        );
+        let allocation = &mut MemoryAllocation::new(layout);
+        let mut mem = allocation.memory();
+        let (mcols, mut memory) = mem.allocate_slice_fill::<Word>(4 * cap, 0);
+        let mut m = Matrix::new(mcols);
+        let (mut cx, mut cy) = (x.to_vec(), y.to_vec());
+        let (lx, ly, swapped) =
+            reduce(&mut cx, &mut cy, target, rule, Some(&mut m), None, threshold, &mut memory);
+        // after an exchange the larger operand lives in the second buffer
+        let (x1, y1) = if swapped {
+            (to_ubig(&cy[..lx]), to_ubig(&cx[..ly]))
+        } else {
+            (to_ubig(&cx[..lx]), to_ubig(&cy[..ly]))
+        };
+        assert!(y1 == UBig::ZERO || x1 > y1, "the pair is out of order: {:?} {:?}", x1, y1);
+        assert!(
+            pairs.contains(&(x1.clone(), y1.clone())),
+            "the pair is not in the Euclid sequence"
+        );
+        // the matrix maps the initial pair to the final one, both in order
+        let big = |v: &[Word]| IBig::from(to_ubig(v));
+        let (a, b, c, d) = (
+            big(m.a.as_slice()),
+            big(m.b.as_slice()),
+            big(m.c.as_slice()),
+            big(m.d.as_slice()),
+        );
+        let (x0, y0) = (IBig::from(x0), IBig::from(y0));
+        let (mx, my) = if m.odd {
+            (&a * &y0 - &b * &x0, &d * &x0 - &c * &y0)
+        } else {
+            (&a * &x0 - &b * &y0, &d * &y0 - &c * &x0)
+        };
+        assert_eq!((mx, my), (IBig::from(x1), IBig::from(y1)));
+    }
+
+    /// Levels against the naive Euclid sequence on fixed pairs of a few words,
+    /// with the recursion at a tiny threshold and with Lehmer rounds only (the
+    /// threshold at the size of the operands).
+    #[test]
+    fn test_reduce_matches_euclid() {
+        // the quotient pattern of the undone division step regression of `gcd.rs`:
+        // the many small quotients fill the pending matrix several times, and the
+        // huge ones fail the guess into exact steps
+        let one = UBig::ONE;
+        let mut quotients: Vec<UBig> = (0..150u64)
+            .map(|i| UBig::from(1 + i * 7919 % 300))
+            .collect();
+        quotients.push(&one << 128);
+        quotients.push(&one << (WORD_BITS_USIZE * 112));
+        quotients.extend((0..60u64).map(|i| UBig::from(1 + i * 3 % 5)));
+        // a balanced pair, an exact multiple (one huge quotient), a Fibonacci pair
+        // of 300 unit quotients (the slowest descent) and the pattern above
+        let y = UBig::from(0x0f1e_2d3c_4b5a_6978_9abc_def0u128);
+        let pairs = [
+            (UBig::from(0x1234_5678_9abc_def0_0fed_cba9_8765_4321u128), y.clone()),
+            (&y * UBig::from(0x1234_5678_9abc_def0_0001u128), y),
+            from_quotients(&vec![UBig::ONE; 300]),
+            from_quotients(&quotients),
+        ];
+        for (a, b) in pairs {
+            let (x, y) = (a.as_words().to_vec(), b.as_words().to_vec());
+            let pairs = euclid_pairs(&a, &b);
+            for threshold in [TINY, x.len()] {
+                for target in [1, 2, 3, x.len() / 2, x.len() - 1] {
+                    for mult in [Scaled::ZERO, Scaled::from_word(4)] {
+                        check_level(&x, &y, target, Rule { floor: &[], mult }, threshold, &pairs);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A pair of about `words` words from a quotient pattern: quotients of at
+    /// most 256 throughout, plus one near `1 << 60` every seventh step when
+    /// `wide` (the shape that leaves little room to a rule).
+    fn pattern_pair(words: usize, wide: bool) -> (UBig, UBig) {
+        let mut quotients = Vec::new();
+        let mut total = 3;
+        let mut i = 0u64;
+        while total < words * WORD_BITS_USIZE {
+            let q = if wide && i % 7 == 0 {
+                (UBig::ONE << 59) + UBig::from(i.wrapping_mul(0x9E37_79B9) >> 5)
+            } else {
+                UBig::from(1 + (i.wrapping_mul(7919) % 255))
+            };
+            total += q.bit_len();
+            i += 1;
+            quotients.push(q);
+        }
+        from_quotients(&quotients)
+    }
+
+    /// `2^k` as a [`Scaled`] multiplier.
+    fn pow2(k: usize) -> Scaled {
+        Scaled {
+            mant: HALF,
+            exp: 1 - WORD_BITS as isize + k as isize,
+        }
+    }
+
+    /// Levels whose Lehmer rounds guess on double words (operands of `240 + 5`
+    /// words per bit of the word size, which every word size reaches at about
+    /// the same cost). The certified margin spans all of its regimes: multipliers
+    /// far below one, of a few units, beyond a word (kept with their exponent),
+    /// above every simulated value, and tight within the first rounds; floors at
+    /// zero, one unit, and within a few words of the operands (where the floor's
+    /// share of the simulated double word does not fit a word, so the margin has
+    /// to keep the remainder above the floor itself). With the threshold at a
+    /// quarter of the operands the rounds run below two levels of recursion, under
+    /// rules derived by the parents. The probe of [reduce] checks the rule after
+    /// every step.
+    #[test]
+    fn test_reduce_dword_margins() {
+        let small = 240 + 5 * WORD_BITS_USIZE;
+        let (mut fa, mut fb) = (UBig::ONE, UBig::from(2u8));
+        for _ in 2..small * WORD_BITS_USIZE * 10_000 / 6942 {
+            let next = &fa + &fb;
+            fa = fb;
+            fb = next;
+        }
+        let pairs = [
+            pattern_pair(small, false),
+            pattern_pair(small, true),
+            pattern_pair(2 * small, true),
+            (fb, fa),
+        ];
+        for (a, b) in pairs {
+            let (x, y) = (a.as_words().to_vec(), b.as_words().to_vec());
+            let sequence = euclid_pairs(&a, &b);
+            let floors = [
+                Vec::new(),
+                vec![1],
+                (&b - (UBig::ONE << 100)).as_words().to_vec(),
+                (&b - (UBig::ONE << (b.bit_len() / 2))).as_words().to_vec(),
+            ];
+            // multipliers that make the rule tight within the first rounds
+            let tight = |shift| Scaled::ratio_up(&x, shift).mul_up(Scaled::from_word(2));
+            for threshold in [x.len(), x.len() / 4] {
+                for mult in [
+                    Scaled::ZERO,
+                    pow2(2),
+                    pow2(20),
+                    pow2(80),
+                    pow2(105),
+                    pow2(90),
+                    tight(3),
+                    tight(40),
+                    tight(100),
+                    tight(200),
+                ] {
+                    for floor in &floors {
+                        for target in [1, x.len() / 2] {
+                            check_level(&x, &y, target, Rule { floor, mult }, threshold, &sequence);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Check that `value` is at least `num / 2^shift`, and less than one unit of the
+    /// last place above it.
+    fn check_rounded_up(value: Scaled, num: &IBig, shift: usize) {
+        let m = IBig::from(value.mant);
+        let e = value.exp + shift as isize;
+        // `m / 2^e` against `num / 2^shift`, as integers
+        let (scaled, exact) = if e >= 0 {
+            (&m << e as usize, num.clone())
+        } else {
+            (m.clone(), num << (-e) as usize)
+        };
+        let shown = (value.mant, value.exp);
+        assert!(scaled >= exact, "{shown:?} is below {num} / 2^{shift}");
+        let below = if e >= 0 {
+            (&m - IBig::ONE) << e as usize
+        } else {
+            m - IBig::ONE
+        };
+        assert!(below < exact, "{shown:?} is loose against {num} / 2^{shift}");
+    }
+
+    /// The certified multipliers are rounded up at every operation.
+    #[test]
+    fn test_scaled_rounds_up() {
+        // the exact value of a multiplier as `(numerator, shift)`
+        let exact = |v: Scaled| {
+            if v.exp >= 0 {
+                (IBig::from(v.mant) << v.exp as usize, 0)
+            } else {
+                (IBig::from(v.mant), (-v.exp) as usize)
+            }
+        };
+        // (value, numerator, shift): the exact value is `numerator / 2^shift`
+        let mut values: Vec<(Scaled, IBig, usize)> = Vec::new();
+        // numbers of one to three words, with lost bits at every shift
+        for v in [
+            7u128,
+            u64::MAX as u128,
+            0x1357_9bdf_2468_ace0_0f1e_2d3c_4b5a_6978,
+        ] {
+            let n = UBig::from(v);
+            for shift in [0, 1, WORD_BITS_USIZE - 1, WORD_BITS_USIZE, 400] {
+                let value = Scaled::ratio_up(n.as_words(), shift);
+                check_rounded_up(value, &IBig::from(n.clone()), shift);
+                // the rounded value is the exact input of the products and sums below
+                let (num, sh) = exact(value);
+                values.push((value, num, sh));
+            }
+        }
+        // addends that overflow the mantissa (with and without a dropped bit), or
+        // sit below the resolution of the others
+        for (mant, exp) in [
+            (HALF + HALF / 2 + 1, -5),
+            (HALF / 2 + 2, -5),
+            (HALF / 2 + 1, -5),
+            (HALF, -(WORD_BITS as isize + 35)),
+            (HALF + 1, -(WORD_BITS as isize - 1)),
+        ] {
+            let value = Scaled { mant, exp };
+            let (num, sh) = exact(value);
+            values.push((value, num, sh));
+        }
+        for (a, na, sa) in &values {
+            for (b, nb, sb) in &values {
+                check_rounded_up(a.mul_up(*b), &(na * nb), sa + sb);
+                check_rounded_up(a.add_up(*b), &((na << sb) + (nb << sa)), sa + sb);
+            }
+        }
+    }
+
+    /// The drivers take a half reduction step only when the larger operand has
+    /// twice the threshold words and the smaller one is not confined to the low
+    /// half; otherwise the drivers run their own rounds.
+    #[test]
+    fn test_step_dispatch() {
+        // operands of exactly `words` words
+        let pattern = |words: usize, tag: Word| -> Vec<Word> {
+            let mut v = vec![tag; words];
+            *v.last_mut().unwrap() |= 1 << (WORD_BITS_USIZE - 1);
+            v
+        };
+        let threshold = THRESHOLD_HALF_GCD_DEFAULT;
+        let (x, y) = (pattern(2 * threshold + 4, 0x1234), pattern(2 * threshold, 0x9abc));
+        let allocation = &mut MemoryAllocation::new(memory_requirement(x.len(), threshold));
+        let (mut cx, mut cy) = (x, y);
+        assert!(step(&mut cx, &mut cy, None, None, threshold, &mut allocation.memory()).is_some());
+        // below twice the threshold
+        let (mut sx, mut sy) = (pattern(3, 7), pattern(2, 9));
+        if to_ubig(&sy) >= to_ubig(&sx) {
+            mem::swap(&mut sx, &mut sy);
+        }
+        assert!(step(&mut sx, &mut sy, None, None, threshold, &mut allocation.memory()).is_none());
+        // the smaller operand in the low half
+        let (mut ux, mut uy) = (pattern(2 * threshold, 5), pattern(threshold, 11));
+        assert!(step(&mut ux, &mut uy, None, None, threshold, &mut allocation.memory()).is_none());
+    }
+}
