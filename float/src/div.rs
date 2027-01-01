@@ -558,11 +558,12 @@ impl<R: Round> Context<R> {
         // it can lie outside the range near the limits although the result fits (see the end of
         // this function). Fail before any work is done when the result certainly cannot fit — its
         // final exponent can only be larger, by one for the digit that may be dropped and by at
-        // most `precision` when the trailing zero digits of the significand are folded into it.
+        // most `precision` when the trailing zero digits of the significand are folded into it
+        // (a finite exponent lies strictly inside the range).
         if exponent >= isize::MAX as i128 {
             return Err(FpError::Overflow(sign));
         }
-        if exponent + precision as i128 <= isize::MIN as i128 {
+        if exponent + (precision as i128 + 1) <= isize::MIN as i128 {
             return Err(FpError::Underflow(sign));
         }
 

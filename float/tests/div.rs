@@ -707,6 +707,64 @@ fn test_div_exponent_difference_overflows_range() {
     assert_eq!(got.map(FBig::into_repr), Inexact(Repr::new(IBig::ONE, isize::MIN + 1), AddOne));
 }
 
+// The early underflow check of the exact kernel used to be one exponent unit too strict: it
+// accounted for the trailing zeros folded into the exponent of the result, but not for the
+// digit dropped from the padded quotient, so a quotient whose padded exponent sat exactly
+// `precision` below the bottom of the range was rejected although rounding it up to a power of
+// the base lifts it back into the range. (Found by the extreme-exponent proptests.)
+#[test]
+fn test_div_rounds_up_from_precision_below_the_range() {
+    use dashu_float::{round::Round, FpResult, Word};
+    // the quotient as a `Repr`, whichever the mode
+    fn repr<R: Round, const B: Word>(got: FpResult<FBig<R, B>>) -> FpResult<Repr<B>> {
+        got.map(|a| a.map(FBig::into_repr))
+    }
+
+    // 235·3^(MIN+1) / (10·3^3) = 2.12111…₃·3^MIN at precision 1: the padded quotient 21₃ has
+    // its digit dropped, and the fraction rounds up to 3 = 1·3^(MIN+1), which fits
+    let lhs = Repr::<3>::new(ibig!(235), isize::MIN + 1);
+    let rhs = Repr::<3>::new(ibig!(10), 3);
+    let expected = Ok(Inexact(Repr::new(IBig::ONE, isize::MIN + 1), AddOne));
+    assert_eq!(repr(Context::<mode::Away>::new(1).div(&lhs, &rhs)), expected);
+    assert_eq!(repr(Context::<mode::Up>::new(1).div(&lhs, &rhs)), expected);
+    assert_eq!(repr(Context::<mode::HalfEven>::new(1).div(&lhs, &rhs)), expected);
+    assert_eq!(repr(Context::<mode::HalfAway>::new(1).div(&lhs, &rhs)), expected);
+    // toward zero the quotient is 2·3^MIN, whose exponent is the −inf sentinel: an underflow
+    assert_eq!(
+        Context::<mode::Zero>::new(1).div(&lhs, &rhs),
+        Err(FpError::Underflow(Sign::Positive))
+    );
+    assert_eq!(
+        Context::<mode::Down>::new(1).div(&lhs, &rhs),
+        Err(FpError::Underflow(Sign::Positive))
+    );
+
+    // the negative mirror: Down rounds away from zero here and Up toward it
+    let lhs = Repr::<3>::new(-ibig!(235), isize::MIN + 1);
+    let expected = Ok(Inexact(Repr::new(-IBig::ONE, isize::MIN + 1), SubOne));
+    assert_eq!(repr(Context::<mode::Away>::new(1).div(&lhs, &rhs)), expected);
+    assert_eq!(repr(Context::<mode::Down>::new(1).div(&lhs, &rhs)), expected);
+    assert_eq!(
+        Context::<mode::Up>::new(1).div(&lhs, &rhs),
+        Err(FpError::Underflow(Sign::Negative))
+    );
+    assert_eq!(
+        Context::<mode::Zero>::new(1).div(&lhs, &rhs),
+        Err(FpError::Underflow(Sign::Negative))
+    );
+
+    // 9996·10^(MIN+1) / (10·10^3) = 9.996·10^MIN at precision 2: the padded quotient 999 has
+    // its digit dropped, and 99.96·10^(MIN−1) rounds up to 100·10^(MIN−1) = 10^(MIN+1)
+    let lhs = Repr::<10>::new(ibig!(9996), isize::MIN + 1);
+    let rhs = Repr::<10>::new(ibig!(10), 3);
+    let got = repr(Context::<mode::HalfEven>::new(2).div(&lhs, &rhs));
+    assert_eq!(got, Ok(Inexact(Repr::new(IBig::ONE, isize::MIN + 1), AddOne)));
+    assert_eq!(
+        Context::<mode::Zero>::new(2).div(&lhs, &rhs),
+        Err(FpError::Underflow(Sign::Positive))
+    );
+}
+
 #[test]
 fn test_div_operand_on_the_sentinel() {
     // An operand sitting on the `+inf` sentinel exponent is not a canonical finite number,

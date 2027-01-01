@@ -24,6 +24,12 @@
   magnitude guard: the alignment kernel's sticky collapse alone handles astronomically wide
   exponent gaps. No result changes.
 
+### Fix
+- `Context::div` / `Context::div_int` returned `Underflow` for a quotient that rounds up to a
+  power of the base right above the bottom of the exponent range (its padded exponent sat
+  `precision` below the limit, so only the dropped digit and the folded zeros lifted it back
+  into the range); the early range check was one exponent unit too strict.
+
 ## 0.6.4
 
 ### Add
