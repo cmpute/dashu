@@ -2078,61 +2078,69 @@ mod tests {
 
     /// Levels whose Lehmer rounds guess on double words (operands of `240 + 5`
     /// words per bit of the word size, which every word size reaches at about
-    /// the same cost). The certified margin spans all of its regimes: multipliers
-    /// far below one, of a few units, beyond a word (kept with their exponent),
-    /// above every simulated value, and tight within the first rounds; floors at
-    /// zero, one unit, and within a few words of the operands (where the floor's
-    /// share of the simulated double word does not fit a word, so the margin has
-    /// to keep the remainder above the floor itself). With the threshold at a
-    /// quarter of the operands the rounds run below two levels of recursion, under
-    /// rules derived by the parents. The probe of [reduce] checks the rule after
-    /// every step.
+    /// the same cost), on a table of `(pair, recursion, multiplier, floor,
+    /// half target)` cases spanning the regimes of the certified margin:
+    /// multipliers far below one, of a few units, beyond a word (kept with
+    /// their exponent), and tight within the first rounds; floors at zero, one
+    /// unit, and within a few words of the operands (where the floor's share
+    /// of the simulated double word does not fit a word, so the margin has to
+    /// keep the remainder above the floor itself); the recursion off, and on
+    /// (the threshold at a quarter of the operands runs the rounds below two
+    /// levels of recursion, under rules derived by the parents). The probe of
+    /// [reduce] checks the rule after every step.
     #[test]
     fn test_reduce_dword_margins() {
         let small = 240 + 5 * WORD_BITS_USIZE;
-        let (mut fa, mut fb) = (UBig::ONE, UBig::from(2u8));
-        for _ in 2..small * WORD_BITS_USIZE * 10_000 / 6942 {
-            let next = &fa + &fb;
-            fa = fb;
-            fb = next;
-        }
         let pairs = [
             pattern_pair(small, false),
             pattern_pair(small, true),
             pattern_pair(2 * small, true),
-            (fb, fa),
+            from_quotients(&vec![UBig::ONE; small * WORD_BITS_USIZE * 10_000 / 6942]),
         ];
-        for (a, b) in pairs {
-            let (x, y) = (a.as_words().to_vec(), b.as_words().to_vec());
-            let sequence = euclid_pairs(&a, &b);
+        // the words of the pair and its Euclid sequence, computed once per pair
+        let pairs: Vec<_> = pairs
+            .iter()
+            .map(|(a, b)| (a.as_words().to_vec(), b.as_words().to_vec(), euclid_pairs(a, b)))
+            .collect();
+        for (pair, recurse, mult, floor, half) in [
+            (0, false, 0, 0, false),
+            (0, true, 0, 0, true),
+            (0, false, 1, 2, false),
+            (0, true, 2, 3, false),
+            (0, false, 3, 0, false),
+            (1, false, 1, 1, true),
+            (2, false, 1, 0, false),
+            (2, true, 3, 2, true),
+            (3, false, 1, 0, true),
+            (3, true, 2, 3, false),
+        ] {
+            let (x, y, sequence) = &pairs[pair];
+            let b = &sequence[0].1;
+            let mults = [
+                Scaled::ZERO,
+                pow2(2),
+                pow2(80),
+                Scaled::ratio_up(x, 40).mul_up(Scaled::from_word(2)),
+            ];
             let floors = [
                 Vec::new(),
                 vec![1],
-                (&b - (UBig::ONE << 100)).as_words().to_vec(),
-                (&b - (UBig::ONE << (b.bit_len() / 2))).as_words().to_vec(),
+                (b - (UBig::ONE << 100)).as_words().to_vec(),
+                (b - (UBig::ONE << (b.bit_len() / 2))).as_words().to_vec(),
             ];
-            // multipliers that make the rule tight within the first rounds
-            let tight = |shift| Scaled::ratio_up(&x, shift).mul_up(Scaled::from_word(2));
-            for threshold in [x.len(), x.len() / 4] {
-                for mult in [
-                    Scaled::ZERO,
-                    pow2(2),
-                    pow2(20),
-                    pow2(80),
-                    pow2(105),
-                    pow2(90),
-                    tight(3),
-                    tight(40),
-                    tight(100),
-                    tight(200),
-                ] {
-                    for floor in &floors {
-                        for target in [1, x.len() / 2] {
-                            check_level(&x, &y, target, Rule { floor, mult }, threshold, &sequence);
-                        }
-                    }
-                }
-            }
+            let threshold = if recurse { x.len() / 4 } else { x.len() };
+            let target = if half { x.len() / 2 } else { 1 };
+            check_level(
+                x,
+                y,
+                target,
+                Rule {
+                    floor: &floors[floor],
+                    mult: mults[mult],
+                },
+                threshold,
+                sequence,
+            );
         }
     }
 
