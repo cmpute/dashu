@@ -140,12 +140,6 @@ const TOP_MARGIN: Word = 2;
 /// matrix of the level.
 const PENDING_CAP: usize = 4;
 
-/// Column indices of the matrix entries.
-const A: usize = 0;
-const B: usize = 1;
-const C: usize = 2;
-const D: usize = 3;
-
 /// The smallest normalized mantissa of a [`Scaled`] number.
 const HALF: Word = 1 << (WORD_BITS - 1);
 
@@ -330,105 +324,115 @@ struct Rule<'a> {
     mult: Scaled,
 }
 
-/// A 2x2 transformation in the matrix convention of the module: four columns of
-/// `cap` words holding the non-negative entries, their significant lengths, and the
+/// One non-negative entry of a [`Matrix`]: a column of words and the count of its
+/// significant words. A zero entry keeps one (zero) word so that it can be
+/// multiplied with.
+struct Entry<'m> {
+    words: &'m mut [Word],
+    len: usize,
+}
+
+impl<'m> Entry<'m> {
+    /// The entry in a zeroed column.
+    fn zero(words: &'m mut [Word]) -> Self {
+        Entry { words, len: 1 }
+    }
+
+    /// The significant words of the entry.
+    #[inline]
+    fn as_slice(&self) -> &[Word] {
+        &self.words[..self.len]
+    }
+
+    /// Replace the entry by `src`, which must fit the column.
+    fn write(&mut self, src: &[Word]) {
+        let extent = self.len.max(src.len()).max(1);
+        debug_assert!(extent <= self.words.len());
+        self.words[..extent].fill(0);
+        self.words[..src.len()].copy_from_slice(src);
+        self.len = src.len().max(1);
+    }
+}
+
+/// A 2x2 transformation in the matrix convention of the module: the four
+/// non-negative entries, each in a column of `cap` words ([Entry]), and the
 /// parity of the composed step count.
 struct Matrix<'m> {
-    words: &'m mut [Word],
-    len: [usize; 4],
+    a: Entry<'m>,
+    b: Entry<'m>,
+    c: Entry<'m>,
+    d: Entry<'m>,
     odd: bool,
 }
 
 impl<'m> Matrix<'m> {
-    /// The identity matrix in `words`, four zeroed columns of `words.len() / 4`
-    /// words.
+    /// The identity matrix in `words`: four zeroed columns of `words.len() / 4`
+    /// words each.
     fn new(words: &'m mut [Word]) -> Self {
         let cap = words.len() / 4;
         debug_assert!(words.iter().all(|&w| w == 0));
-        words[A * cap] = 1;
-        words[D * cap] = 1;
-        Matrix {
-            words,
-            len: [1, 1, 1, 1],
+        let (a, rest) = words.split_at_mut(cap);
+        let (b, rest) = rest.split_at_mut(cap);
+        let (c, d) = rest.split_at_mut(cap);
+        let mx = Matrix {
+            a: Entry::zero(a),
+            b: Entry::zero(b),
+            c: Entry::zero(c),
+            d: Entry::zero(d),
             odd: false,
-        }
+        };
+        mx.a.words[0] = 1;
+        mx.d.words[0] = 1;
+        mx
     }
 
+    /// Words per column.
     #[inline]
     fn cap(&self) -> usize {
-        self.words.len() / 4
-    }
-
-    /// The significant words of entry `i`.
-    #[inline]
-    fn entry(&self, i: usize) -> &[Word] {
-        let start = i * self.cap();
-        &self.words[start..start + self.len[i]]
-    }
-
-    /// Replace entry `i` by `src`, which must fit the column. A zero entry keeps
-    /// one (zero) word so that it can be multiplied with.
-    fn write(&mut self, i: usize, src: &[Word]) {
-        let start = i * self.cap();
-        let extent = self.len[i].max(src.len()).max(1);
-        debug_assert!(extent <= self.cap());
-        self.words[start..start + extent].fill(0);
-        self.words[start..start + src.len()].copy_from_slice(src);
-        self.len[i] = src.len().max(1);
-    }
-
-    /// Copy entry `src` over entry `dst` through the scratch column `tmp`.
-    fn copy_col(&mut self, dst: usize, src: usize, tmp: &mut [Word]) {
-        let len = self.len[src];
-        tmp[..len].copy_from_slice(self.entry(src));
-        self.write(dst, &tmp[..len]);
+        self.a.words.len()
     }
 
     /// Reset to the identity matrix.
     fn reset(&mut self) {
-        let cap = self.cap();
-        self.words.fill(0);
-        self.words[A * cap] = 1;
-        self.words[D * cap] = 1;
-        self.len = [1; 4];
+        for e in [&mut self.a, &mut self.b, &mut self.c, &mut self.d] {
+            e.words.fill(0);
+            e.len = 1;
+        }
+        self.a.words[0] = 1;
+        self.d.words[0] = 1;
         self.odd = false;
     }
 
-    /// Exchange entries `i` and `j` (`i < j`) through the scratch column `tmp`.
-    fn exchange_cols(&mut self, i: usize, j: usize, tmp: &mut [Word]) {
-        debug_assert!(i < j && tmp.len() >= self.cap());
-        let cap = self.cap();
-        let (li, lj) = (self.len[i], self.len[j]);
-        tmp[..li].copy_from_slice(self.entry(i));
-        let (left, right) = self.words.split_at_mut(j * cap);
-        let col_i = &mut left[i * cap..i * cap + li.max(lj)];
-        let col_j = &mut right[..li.max(lj)];
-        col_i[..lj].copy_from_slice(&col_j[..lj]);
-        col_i[lj..].fill(0);
-        col_j[..li].copy_from_slice(&tmp[..li]);
-        col_j[li..].fill(0);
-        self.len[i] = lj;
-        self.len[j] = li;
+    /// Exchange the entries for an odd step: the formulas of the even step are
+    /// those of the odd one on the exchanged pair, so the columns simply trade
+    /// places.
+    fn exchange_pair(&mut self) {
+        mem::swap(&mut self.a, &mut self.d);
+        mem::swap(&mut self.b, &mut self.c);
     }
 
     fn is_identity(&self) -> bool {
         !self.odd
-            && self.len == [1, 1, 1, 1]
-            && self.entry(A) == [1]
-            && self.entry(B) == [0]
-            && self.entry(C) == [0]
-            && self.entry(D) == [1]
+            && self.a.as_slice() == [1]
+            && self.b.as_slice() == [0]
+            && self.c.as_slice() == [0]
+            && self.d.as_slice() == [1]
     }
 
-    /// The largest entry: its index and significant length.
-    fn max_entry(&self) -> (usize, usize) {
-        let mut best = A;
-        for i in [B, C, D] {
-            if cmp_entry(self.entry(i), self.entry(best)).is_gt() {
-                best = i;
+    /// The significant words of the entries, in the order `(a, b, c, d)`.
+    fn entries(&self) -> (&[Word], &[Word], &[Word], &[Word]) {
+        (self.a.as_slice(), self.b.as_slice(), self.c.as_slice(), self.d.as_slice())
+    }
+
+    /// The largest entry.
+    fn largest(&self) -> &Entry<'m> {
+        let mut best = &self.a;
+        for e in [&self.b, &self.c, &self.d] {
+            if cmp_entry(e.as_slice(), best.as_slice()).is_gt() {
+                best = e;
             }
         }
-        (best, self.len[best])
+        best
     }
 }
 
@@ -604,8 +608,9 @@ fn scale_up(dst: &mut [Word], x: &[Word], mult: Scaled) -> Option<usize> {
 /// Twice the largest entry of the matrix into `buf`, the bound on its row sums
 /// the rules and the margins work with. Returns the length.
 fn row_sum_bound(mx: &Matrix, buf: &mut [Word]) -> usize {
-    let (i, len) = mx.max_entry();
-    buf[..len].copy_from_slice(mx.entry(i));
+    let entry = mx.largest();
+    let len = entry.len;
+    buf[..len].copy_from_slice(entry.as_slice());
     let carry = mul::mul_word_in_place(&mut buf[..len], 2);
     buf[len] = carry;
     locate_top_word_plus_one(&buf[..len + 1])
@@ -799,21 +804,20 @@ fn compose_quotient(
     memory: &mut Memory,
 ) {
     // new c = b + q*d
-    let lp = q_len + mx.len[D];
+    let lp = q_len + mx.d.len;
     prod[..lp].fill(0);
-    mul::multiply(&mut prod[..lp], &qbuf[..q_len], mx.entry(D), memory);
-    let lc = add_assign(acc, mx.entry(B), &prod[..lp]);
+    mul::multiply(&mut prod[..lp], &qbuf[..q_len], mx.d.as_slice(), memory);
+    let lc = add_assign(acc, mx.b.as_slice(), &prod[..lp]);
     // new d = a + q*c
-    let lp = q_len + mx.len[C];
+    let lp = q_len + mx.c.len;
     prod[..lp].fill(0);
-    mul::multiply(&mut prod[..lp], &qbuf[..q_len], mx.entry(C), memory);
-    let ld = add_assign(qbuf, mx.entry(A), &prod[..lp]);
+    mul::multiply(&mut prod[..lp], &qbuf[..q_len], mx.c.as_slice(), memory);
+    let ld = add_assign(qbuf, mx.a.as_slice(), &prod[..lp]);
 
-    // new a = d, new b = c
-    mx.copy_col(A, D, prod);
-    mx.copy_col(B, C, prod);
-    mx.write(C, &acc[..lc]);
-    mx.write(D, &qbuf[..ld]);
+    // new a = d, new b = c: the old columns of a and b take the new entries
+    mx.exchange_pair();
+    mx.c.write(&acc[..lc]);
+    mx.d.write(&qbuf[..ld]);
     mx.odd ^= true;
 }
 
@@ -840,9 +844,9 @@ fn compose_round(
     debug_assert!(tx.len() >= mx.cap() + 2 && ty.len() >= mx.cap() + 2);
     // the odd round acts on the exchanged pair: swap what it reads
     let (ea, eb, ec, ed): (&[Word], &[Word], &[Word], &[Word]) = if exchanged {
-        (mx.entry(D), mx.entry(C), mx.entry(B), mx.entry(A))
+        (mx.d.as_slice(), mx.c.as_slice(), mx.b.as_slice(), mx.a.as_slice())
     } else {
-        (mx.entry(A), mx.entry(B), mx.entry(C), mx.entry(D))
+        (mx.a.as_slice(), mx.b.as_slice(), mx.c.as_slice(), mx.d.as_slice())
     };
     let (ra, rb, rc, rd) = if exchanged {
         (d, c, b, a)
@@ -861,10 +865,10 @@ fn compose_round(
         return false;
     }
     mx.odd ^= exchanged;
-    mx.write(A, &ty[..la]);
-    mx.write(B, &t1[..lb]);
-    mx.write(C, &tx[..lc]);
-    mx.write(D, &t0[..ld]);
+    mx.a.write(&ty[..la]);
+    mx.b.write(&t1[..lb]);
+    mx.c.write(&tx[..lc]);
+    mx.d.write(&t0[..ld]);
     true
 }
 
@@ -886,6 +890,9 @@ fn flush_pending(
 }
 
 /// `M <- m * M` with a matrix of multi-word entries.
+///
+/// For an odd `m` the formulas of the even step are those of the odd step on the
+/// matrix of the exchanged pair: the columns of `M` trade places first.
 fn compose(
     mx: &mut Matrix,
     m: &Matrix,
@@ -896,31 +903,36 @@ fn compose(
 ) {
     if mx.is_identity() {
         // the first step of the level: its matrix is the matrix of the child
-        for i in [A, B, C, D] {
-            mx.write(i, m.entry(i));
-        }
+        mx.a.write(m.a.as_slice());
+        mx.b.write(m.b.as_slice());
+        mx.c.write(m.c.as_slice());
+        mx.d.write(m.d.as_slice());
         mx.odd = m.odd;
         return;
     }
     if m.odd {
-        // the odd-step formulas are the even ones on the matrix of the exchanged pair
-        mx.exchange_cols(A, D, tm);
-        mx.exchange_cols(B, C, tm);
+        mx.exchange_pair();
     }
-    let sum = product_sum(tx, ty, mx.entry(A), m.entry(C), mx.entry(C), m.entry(D), memory);
+    let (ma, mb, mc, md) = m.entries();
+    // new c = a*mc + c*md and new a = a*ma + c*mb: c is parked until both are
+    // computed, since each reads the old a and c
+    let (a, c) = (mx.a.as_slice(), mx.c.as_slice());
+    let sum = product_sum(tx, ty, a, mc, c, md, memory);
     let lc = locate_top_word_plus_one(sum);
     tm[..lc].copy_from_slice(&sum[..lc]);
-    let sum = product_sum(tx, ty, mx.entry(A), m.entry(A), mx.entry(C), m.entry(B), memory);
+    let sum = product_sum(tx, ty, a, ma, c, mb, memory);
     let la = locate_top_word_plus_one(sum);
-    mx.write(A, &sum[..la]);
-    mx.write(C, &tm[..lc]);
-    let sum = product_sum(tx, ty, mx.entry(B), m.entry(C), mx.entry(D), m.entry(D), memory);
+    mx.a.write(&sum[..la]);
+    mx.c.write(&tm[..lc]);
+    // new d = b*mc + d*md, then new b = b*ma + d*mb
+    let (b, d) = (mx.b.as_slice(), mx.d.as_slice());
+    let sum = product_sum(tx, ty, b, mc, d, md, memory);
     let ld = locate_top_word_plus_one(sum);
     tm[..ld].copy_from_slice(&sum[..ld]);
-    let sum = product_sum(tx, ty, mx.entry(B), m.entry(A), mx.entry(D), m.entry(B), memory);
+    let sum = product_sum(tx, ty, b, ma, d, mb, memory);
     let lb = locate_top_word_plus_one(sum);
-    mx.write(D, &tm[..ld]);
-    mx.write(B, &sum[..lb]);
+    mx.d.write(&tm[..ld]);
+    mx.b.write(&sum[..lb]);
     mx.odd ^= m.odd;
 }
 
@@ -1017,11 +1029,10 @@ fn apply_matrix(
     let (negative1, l1, negative2, l2) = {
         let (u, v): (&[Word], &[Word]) = if m.odd { (y, x) } else { (x, y) };
         // low1 = a*lo(u) - b*lo(v), parked in tm; low2 = d*lo(v) - c*lo(u) in tx
-        let (negative1, l1) =
-            signed_product_difference(tx, ty, m.entry(A), &u[..k], m.entry(B), &v[..k], memory);
+        let (ma, mb, mc, md) = m.entries();
+        let (negative1, l1) = signed_product_difference(tx, ty, ma, &u[..k], mb, &v[..k], memory);
         tm[..l1].copy_from_slice(&tx[..l1]);
-        let (negative2, l2) =
-            signed_product_difference(tx, ty, m.entry(D), &v[..k], m.entry(C), &u[..k], memory);
+        let (negative2, l2) = signed_product_difference(tx, ty, md, &v[..k], mc, &u[..k], memory);
         (negative1, l1, negative2, l2)
     };
     let (dst1, dst2): (&mut [Word], &mut [Word]) = if m.odd { (y, x) } else { (x, y) };
@@ -1047,10 +1058,11 @@ fn apply_coefficients(
     } else {
         (&*co.t0, &*co.t1, co.t0_len, co.t1_len)
     };
-    let sum = product_sum(tx, ty, m.entry(A), &tu[..lu], m.entry(B), &tv[..lv], memory);
+    let (ma, mb, mc, md) = m.entries();
+    let sum = product_sum(tx, ty, ma, &tu[..lu], mb, &tv[..lv], memory);
     let l1 = locate_top_word_plus_one(sum);
     tm[..l1].copy_from_slice(&sum[..l1]);
-    let sum = product_sum(tx, ty, m.entry(D), &tv[..lv], m.entry(C), &tu[..lu], memory);
+    let sum = product_sum(tx, ty, md, &tv[..lv], mc, &tu[..lu], memory);
     let l2 = locate_top_word_plus_one(sum);
     let (dst1, dst2): (&mut [Word], &mut [Word]) = if m.odd {
         (&mut *co.t1, &mut *co.t0)

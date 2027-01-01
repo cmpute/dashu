@@ -26,10 +26,10 @@ fn euclid_pairs(x: &UBig, y: &UBig) -> Vec<(UBig, UBig)> {
 /// The matrix image of `(x, y)`, as the parent of the level would apply it.
 fn image(m: &Matrix, x: &UBig, y: &UBig) -> (IBig, IBig) {
     let (a, b, c, d) = (
-        IBig::from(to_ubig(m.entry(A))),
-        IBig::from(to_ubig(m.entry(B))),
-        IBig::from(to_ubig(m.entry(C))),
-        IBig::from(to_ubig(m.entry(D))),
+        IBig::from(to_ubig(m.a.as_slice())),
+        IBig::from(to_ubig(m.b.as_slice())),
+        IBig::from(to_ubig(m.c.as_slice())),
+        IBig::from(to_ubig(m.d.as_slice())),
     );
     let (x, y) = (IBig::from(x.clone()), IBig::from(y.clone()));
     if m.odd {
