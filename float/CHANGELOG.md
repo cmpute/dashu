@@ -11,10 +11,11 @@
   rounding (retrying with a larger guard or falling back to the exact aligned integer-root path
   when the rounding interval is not certified). Small precisions and orders (notably `n = 3/4`,
   where the exact path's cube/square-root decomposition is faster) stay on the exact path,
-  avoiding the regressions the fast path showed in a precision × order sweep. On binary
-  `nth_root(1.37)`, p=30720 bits drops from ~21.5 ms to ~0.82 ms at n=70 (and from ~1.1 ms to
-  ~0.59 ms at n=7); p=3840 bits at n=7 drops from ~0.040 ms to ~0.030 ms and at n=70 from
-  ~1.0 ms to ~0.05 ms.
+  avoiding the regressions the fast path showed in a precision × order sweep. The residual
+  denominator bound uses `Mag::from_int` so the fast path stays effective on narrow-word
+  targets where `usize` is wider than `Word`. On binary `nth_root(1.37)`, p=30720 bits drops
+  from ~21.5 ms to ~0.82 ms at n=70 (and from ~1.1 ms to ~0.59 ms at n=7); p=3840 bits at n=7
+  drops from ~0.040 ms to ~0.030 ms and at n=70 from ~1.0 ms to ~0.05 ms.
 - **(breaking) `from_repr_const` takes the precision as a parameter**:
   `from_repr_const(repr, precision)` builds the float at the given precision (`0` means
   unlimited) instead of always setting unlimited precision. The digit count of the `Repr` is

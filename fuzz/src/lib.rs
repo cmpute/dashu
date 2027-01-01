@@ -237,6 +237,25 @@ pub fn pos_dbig_strategy(
     })
 }
 
+/// A positive base-2 `FBig` at unlimited precision (significand ≥ 1), for binary
+/// `nth_root` fast-path domains.
+pub fn pos_fbig_strategy(
+    exp_range: std::ops::RangeInclusive<isize>,
+) -> impl Strategy<Value = FBig<HalfAway, 2>> {
+    (prop::collection::vec(any::<Word>(), 1..5), exp_range).prop_map(|(mut words, exp)| {
+        while words.last() == Some(&0) {
+            words.pop();
+        }
+        if words.is_empty() {
+            words.push(1);
+        }
+        FBig::from_repr(
+            Repr::<2>::new(IBig::from(UBig::from_words(&words)), exp),
+            Context::<HalfAway>::new(0),
+        )
+    })
+}
+
 /// A base-10 `DBig` in `[-1, 1]` (as `n/1000`), for the real `asin`/`acos`/`atanh`/`ln_1p` domains.
 /// Shrinks toward 0.
 pub fn unit_dbig() -> impl Strategy<Value = FBig<HalfAway, 10>> {
@@ -286,7 +305,7 @@ pub mod cmplx {
     /// `significand × 2^exponent`, so build the significand (IBig → decimal string → `rug::Integer`,
     /// sign preserved) and scale by `2^exp`. Exact because `cmp_bits` exceeds the significand's
     /// bit length (which is ≤ the working precision + 1 guard).
-    fn fbig2_to_rug<R: Round>(f: &FBig<R, 2>, cmp_bits: u32) -> rug::Float {
+    pub fn fbig2_to_rug<R: Round>(f: &FBig<R, 2>, cmp_bits: u32) -> rug::Float {
         let repr = f.repr();
         let sig = repr.significand();
         let exp = repr.exponent();

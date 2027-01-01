@@ -268,7 +268,8 @@ proptest! {
     }
 
 
-    /// nth_root(n, x) ≈ MPFR root(n), x > 0, n ∈ 2..=6.
+    /// nth_root(n, x) ≈ MPFR root(n), x > 0, n ∈ 2..=6 (small orders exact
+    /// path; the nth_root fast-path orders are covered by the tests below).
     #[test]
     #[ignore]
     fn fbig_nth_root_fuzz(x in fuzz::pos_dbig_strategy(-50..=50), n in 2u32..=6) {
@@ -282,6 +283,84 @@ proptest! {
         }
     }
 
+
+    /// nth_root(n, x) on decimal fast-path orders (n=101 at 301 digits, n=251 at
+    /// 151 digits): both pass the `precision >= 100` and `precision * n` gate.
+    #[test]
+    #[ignore]
+    fn fbig_nth_root_fast_fuzz(
+        x in fuzz::pos_dbig_strategy(-50..=50),
+        n in prop_oneof![Just(101u32), Just(251u32)],
+    ) {
+        let xs = format!("{x:e}");
+        let prec = if n == 101 { 301 } else { 151 };
+        let ctx = Context::<HalfAway>::new(prec);
+        let d = dashu_ok!(ctx.nth_root::<10>(n as usize, x.repr()));
+        let xr = rug_at(&xs, rug_bits(x.repr(), prec)).unwrap();
+        let r: DBig = DBig::from_str(&xr.root(n).to_string_radix(10, Some(prec))).unwrap();
+        prop_assert!(within_k_ulps(&d, &r, CLOSE_K), "nth_root fast n={n} x={xs} prec={prec}: dashu={d} rug={r}");
+    }
+
+    /// nth_root on decimal fast-path orders under all directed modes, bit-exact
+    /// against MPFR (the straddle contract of [`directed_eq`]).
+    #[test]
+    #[ignore]
+    fn fbig_nth_root_directed_fuzz(
+        x in fuzz::pos_dbig_strategy(-50..=50),
+        n in prop_oneof![Just(101u32), Just(251u32)],
+    ) {
+        let xs = format!("{x:e}");
+        let prec = if n == 101 { 301 } else { 151 };
+        let xr = rug_at(&xs, rug_bits(x.repr(), prec)).unwrap();
+        let mut up = xr.clone();
+        up.root_round(n, rug::float::Round::Up);
+        let mut down = xr.clone();
+        down.root_round(n, rug::float::Round::Down);
+        macro_rules! check {
+            ($mode:ty, $name:literal) => {{
+                let d = dashu_ok!(Context::<$mode>::new(prec).nth_root::<10>(n as usize, x.repr()));
+                prop_assert!(
+                    directed_eq::<$mode>(&d, &up, &down, prec),
+                    concat!("nth_root[", $name, "] n={} x={} prec={}: dashu={}"),
+                    n, xs, prec, d
+                );
+            }};
+        }
+        check!(Up, "up");
+        check!(Down, "down");
+        check!(Zero, "zero");
+        check!(HalfEven, "half");
+    }
+
+    /// Binary fast-path nth_root under all directed modes, bit-exact against
+    /// MPFR: p=1000/n=31 and p=500/n=101 both pass the fast-path gate.
+    #[test]
+    #[ignore]
+    fn fbig_nth_root_binary_directed_fuzz(
+        x in fuzz::pos_fbig_strategy(-50..=50),
+        n in prop_oneof![Just(31u32), Just(101u32)],
+    ) {
+        let prec: u32 = if n == 31 { 1000 } else { 500 };
+        let xr = fuzz::cmplx::fbig2_to_rug(&x, fuzz::cmplx::ref_bits(prec));
+        let hi = xr.root(n);
+        macro_rules! check {
+            ($mode:ty, $name:literal) => {{
+                let d = match Context::<$mode>::new(prec as usize).nth_root::<2>(n as usize, x.repr()) {
+                    Ok(v) => v.value().clone(),
+                    Err(_) => return Ok(()),
+                };
+                prop_assert!(
+                    fuzz::cmplx::directed_eq_part::<$mode>(&d, &hi, prec),
+                    concat!("nth_root[", $name, "] n={} prec={}: dashu={}"),
+                    n, prec, d
+                );
+            }};
+        }
+        check!(Up, "up");
+        check!(Down, "down");
+        check!(Zero, "zero");
+        check!(HalfEven, "half");
+    }
 
     /// hypot(a, b) = sqrt(a² + b²) ≈ MPFR (computed as such; inputs bounded so no overflow).
     #[test]

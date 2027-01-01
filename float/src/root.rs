@@ -407,7 +407,7 @@ impl<R: Round> Context<R> {
         // Fast path supports the two normalized bases used by the public float types:
         // for base 2 and 10, an exact nth root requires the normalized exponent to be
         // divisible by n and the significand to be a perfect nth power.
-        if n < 3 || n >= isize::MAX as usize || !(B == 2 || B == 10) {
+        if n >= isize::MAX as usize || !(B == 2 || B == 10) {
             return None;
         }
         if !nth_root_fast_eligible::<B>(self.precision, n) {
@@ -477,6 +477,11 @@ impl<R: Round> Context<R> {
         let initial_guard = self.base_guard_digits::<B>() + log_b_n_upper + 8;
         let mut guard = initial_guard;
 
+        // The retry loop mirrors the Ziv guard growth but cannot reuse the shared
+        // `ziv` driver: `nth_root` keeps `R: Round` (not `R: ErrorBounds`), so the
+        // custom `round_root_interval` classifier below decides containment with
+        // `R::round_low_part`. It therefore intentionally does not update the Ziv
+        // retry/trace hooks.
         for _ in 0..4 {
             let target = self.precision.saturating_add(guard);
             let computed = (|| -> Result<(Repr<B>, Mag), FpError> {
@@ -516,7 +521,7 @@ impl<R: Round> Context<R> {
                     return Err(FpError::ZivRetryLimitExceeded);
                 }
                 let xi_low = y_low.mul_down(&one_minus_delta);
-                let denom = mag_lower_pow(xi_low, n - 1).mul_down(&Mag::from_word(n as Word));
+                let denom = mag_lower_pow(xi_low, n - 1).mul_down(&Mag::from_int(&IBig::from(n)));
                 if denom.is_zero() {
                     return Err(FpError::ZivRetryLimitExceeded);
                 }
