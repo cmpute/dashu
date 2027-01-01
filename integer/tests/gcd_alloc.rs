@@ -7,7 +7,9 @@
 mod helpers;
 
 use dashu_int::ops::{ExtendedGcd, Gcd, PartialEuclid};
+
 use dashu_int::{UBig, Word};
+use helpers::pattern_number;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
@@ -66,28 +68,9 @@ fn min_measure<T>(mut f: impl FnMut() -> T, reps: usize) -> (usize, usize) {
     (count, peak)
 }
 
-/// A deterministic operand pattern with a nonzero top word: the walk of
-/// `x ^= x << 13; x ^= x >> 7; x ^= x << 17` over the words.
-fn pattern(words: usize, seed: u64) -> UBig {
-    let mut x = seed | 1;
-    let limbs: Vec<Word> = (0..words)
-        .map(|i| {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            if i + 1 == words {
-                x as Word | (1 << (Word::BITS - 1))
-            } else {
-                x as Word
-            }
-        })
-        .collect();
-    UBig::from_words(&limbs)
-}
-
 /// An ordered pair `(a, b)` of `words` words each.
 fn operands(words: usize) -> (UBig, UBig) {
-    let (a, b) = (pattern(words, 0x1234_5678), pattern(words, 0x9abc_def0));
+    let (a, b) = (pattern_number(words, 0x1234_5678), pattern_number(words, 0x9abc_def0));
     if a > b {
         (a, b)
     } else {

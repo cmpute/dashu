@@ -5,8 +5,8 @@ use dashu_int::{IBig, UBig};
 mod helpers;
 
 use helpers::{
-    check_partial_euclid, euclid_backwards, euclid_sequence, fib_pair, first_crossing,
-    pattern_number, WORD_BITS,
+    check_against_sequence, check_partial_euclid, euclid_backwards, euclid_sequence, fib_pair,
+    first_crossing, oracle_bounds, pattern_number, WORD_BITS,
 };
 
 #[test]
@@ -691,12 +691,10 @@ fn check_gcd_family(a: &UBig, b: &UBig, g: &UBig, sequence: &[UBig]) {
 #[test]
 fn test_gcd_undone_division_step() {
     let one = UBig::ONE;
-    let mut quotients: Vec<UBig> = (0..150u64)
-        .map(|i| UBig::from(1 + i * 7919 % 300))
-        .collect();
-    quotients.push(&one << 128);
-    quotients.push(&one << (64 * 112));
-    quotients.extend((0..60u64).map(|i| UBig::from(1 + i * 3 % 5)));
+    let mut quotients: Vec<UBig> = (0..150u64).map(|i| ubig!(1) + i * 7919 % 300).collect();
+    quotients.push(&one << (2 * WORD_BITS));
+    quotients.push(&one << (WORD_BITS * 112));
+    quotients.extend((0..60u64).map(|i| ubig!(1) + i * 3 % 5));
     let sequence = euclid_backwards(&quotients, (2, 1));
     let (a, b) = (&sequence[0], &sequence[1]);
     // well above the recursion threshold at every word size
@@ -829,15 +827,15 @@ fn test_gcd_half_reduction_boundary() {
 }
 
 /// `partial_euclid` on large operands against the backward-built oracle:
-/// the bound at a half-size remainder (the shape Cornacchia's method
-/// inspects), one unit above and below it, between two consecutive
-/// remainders, at the last remainders, and at zero. The crossing is pinned
-/// down exactly through the recursive half reduction and the certified
-/// margins of the Lehmer rounds alike.
+/// the bounds of [`helpers::oracle_bounds`], at a half-size remainder (the
+/// shape Cornacchia's method inspects), between consecutive remainders, at
+/// the last remainders, and at zero. The crossing is pinned down exactly
+/// through the recursive half reduction and the certified margins of the
+/// Lehmer rounds alike.
 #[test]
 fn test_partial_euclid_large_backward_oracle() {
+    let one = UBig::ONE;
     for bits in [4096usize, 16384, 32768].map(|bits| bits.min(1024 * WORD_BITS)) {
-        let one = UBig::ONE;
         let full = [
             mixed_sequence(bits, 32, 5, 0x1234_5678, &one),
             mixed_sequence(bits, 60, 7, 0x0f1e_2d3c, &one),
@@ -845,36 +843,8 @@ fn test_partial_euclid_large_backward_oracle() {
         ];
         for full in &full {
             let sequence = suffix_from(full, bits, None);
-            let (a, b) = (&sequence[0], &sequence[1]);
-            assert!(a.bit_len() > bits / 2, "{} bits", a.bit_len());
-            // the first remainder of about half the size
-            let half = sequence
-                .iter()
-                .position(|r| r.bit_len() <= bits / 2)
-                .unwrap();
-            let last = sequence.len() - 1;
-            let bounds = [
-                UBig::ZERO,
-                sequence[last].clone(),
-                sequence[last - 1].clone(),
-                &sequence[last - 1] - UBig::ONE,
-                &sequence[last - 2] - UBig::ONE,
-                sequence[half].clone(),
-                &sequence[half] + UBig::ONE,
-                &sequence[half] - UBig::ONE,
-                &sequence[half - 1] - UBig::ONE,
-                (&sequence[half] + &sequence[half + 1]) >> 1,
-            ];
-            for bound in &bounds {
-                let (prev, curr) = (&a.clone()).partial_euclid(&b.clone(), bound);
-                let (expected_prev, expected_curr) = first_crossing(sequence, bound);
-                assert_eq!(
-                    (&prev, &curr),
-                    (&expected_prev, &expected_curr),
-                    "partial_euclid with bound {bound:?} at {bits} bits"
-                );
-                assert!(prev > *bound && curr <= *bound);
-            }
+            assert!(sequence[0].bit_len() > bits / 2, "{} bits", sequence[0].bit_len());
+            check_against_sequence(sequence, &oracle_bounds(sequence));
         }
     }
     // the Cornacchia shape on pseudo-random operands: the bound sits at the

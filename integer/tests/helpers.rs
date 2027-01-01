@@ -8,7 +8,7 @@ use dashu_base::{Abs, BitTest, NthRoot};
 use dashu_int::fast_div::ConstDivisor;
 use dashu_int::monty::{Montgomery, MontgomeryRepr};
 use dashu_int::ops::PartialEuclid;
-use dashu_int::{UBig, Word};
+use dashu_int::{IBig, UBig, Word};
 use proptest::prelude::*;
 
 pub const WORD_BITS: usize = Word::BITS as usize;
@@ -209,6 +209,50 @@ pub fn first_crossing(sequence: &[UBig], bound: &UBig) -> (UBig, UBig) {
             let next = &seq[i - 1] % &seq[i];
             seq.push(next);
         }
+    }
+}
+
+/// The bounds a generated sequence is tested against: the pair of the half size (the shape
+/// of Cornacchia's method), the last pairs (the word-sized steps), one unit around each, and
+/// a value between two consecutive remainders (crossed one pair later).
+pub fn oracle_bounds(sequence: &[UBig]) -> Vec<UBig> {
+    let bits = sequence[0].bit_len();
+    let half = sequence
+        .iter()
+        .position(|r| r.bit_len() <= bits / 2)
+        .unwrap();
+    let last = sequence.len() - 1;
+    vec![
+        UBig::ZERO,
+        sequence[half].clone(),
+        &sequence[half] + UBig::ONE,
+        &sequence[half] - UBig::ONE,
+        &sequence[half - 1] - UBig::ONE,
+        (&sequence[half] + &sequence[half + 1]) >> 1,
+        sequence[last].clone(),
+        sequence[last - 1].clone(),
+        &sequence[last - 1] - UBig::ONE,
+        &sequence[last - 2] - UBig::ONE,
+    ]
+}
+
+/// Check `partial_euclid` on an ordered pair whose remainders are listed (a prefix of its
+/// sequence) against the first crossing of every bound, through `UBig` and `IBig`.
+pub fn check_against_sequence(sequence: &[UBig], bounds: &[UBig]) {
+    let (a, b) = (&sequence[0], &sequence[1]);
+    for bound in bounds {
+        let (prev, curr) = (&a.clone()).partial_euclid(&b.clone(), bound);
+        let (expected_prev, expected_curr) = first_crossing(sequence, bound);
+        assert_eq!(
+            (&prev, &curr),
+            (&expected_prev, &expected_curr),
+            "partial_euclid with bound {bound:?} for sequence {:?}",
+            &sequence[..4]
+        );
+        assert!(prev > *bound && curr <= *bound);
+        let (ia, ib) = (IBig::from(a.clone()), IBig::from(b.clone()));
+        let (signed_prev, signed_curr) = (&ia).partial_euclid(&ib, bound);
+        assert_eq!((&signed_prev, &signed_curr), (&prev, &curr));
     }
 }
 

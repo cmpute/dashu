@@ -19,52 +19,11 @@ mod helpers;
 
 use dashu_int::ops::PartialEuclid;
 use dashu_int::{IBig, UBig, Word};
-use helpers::{check_partial_euclid, euclid_backwards, first_crossing, partial_euclid_ref};
+use helpers::{
+    check_against_sequence, check_partial_euclid, euclid_backwards, oracle_bounds,
+    partial_euclid_ref,
+};
 use proptest::prelude::*;
-
-/// The bounds a generated sequence is tested against: the pair of the half
-/// size (the shape of Cornacchia's method), the last pairs (the word-sized
-/// steps), one unit around each, and a value between two consecutive
-/// remainders (crossed one pair later).
-fn oracle_bounds(sequence: &[UBig]) -> Vec<UBig> {
-    let bits = sequence[0].bit_len();
-    let half = sequence
-        .iter()
-        .position(|r| r.bit_len() <= bits / 2)
-        .unwrap();
-    let last = sequence.len() - 1;
-    vec![
-        UBig::ZERO,
-        sequence[half].clone(),
-        &sequence[half] + UBig::ONE,
-        &sequence[half] - UBig::ONE,
-        &sequence[half - 1] - UBig::ONE,
-        (&sequence[half] + &sequence[half + 1]) >> 1,
-        sequence[last].clone(),
-        sequence[last - 1].clone(),
-        &sequence[last - 2] - UBig::ONE,
-    ]
-}
-
-/// Check `partial_euclid` on an ordered pair whose remainders are listed
-/// against the first crossing of every bound.
-fn check_against_sequence(sequence: &[UBig], bounds: &[UBig]) {
-    let (a, b) = (&sequence[0], &sequence[1]);
-    for bound in bounds {
-        let (prev, curr) = (&a.clone()).partial_euclid(&b.clone(), bound);
-        let (expected_prev, expected_curr) = first_crossing(sequence, bound);
-        assert_eq!(
-            (&prev, &curr),
-            (&expected_prev, &expected_curr),
-            "partial_euclid with bound {bound:?} for sequence {:?}",
-            &sequence[..4]
-        );
-        assert!(prev > *bound && curr <= *bound);
-        let (ia, ib) = (IBig::from(a.clone()), IBig::from(b.clone()));
-        let (signed_prev, signed_curr) = (&ia).partial_euclid(&ib, bound);
-        assert_eq!((&signed_prev, &signed_curr), (&prev, &curr));
-    }
-}
 
 /// Bounds covering the interesting crossing points of the sequence.
 fn bounds_for(a: &UBig, b: &UBig) -> Vec<UBig> {

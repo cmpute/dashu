@@ -94,7 +94,7 @@ fn small_gcd_cases() -> Vec<(UBig, UBig, Vec<UBig>)> {
         let q = pattern_number(1 + x_len % 2, 0x9abc_def0_1357) % &x;
         cases.push((&q * &y, y, Vec::new()));
     }
-    let (mut fa, mut fb) = (UBig::ONE, UBig::from(2u8));
+    let (mut fa, mut fb) = (UBig::ONE, ubig!(2));
     for _ in 0..90 {
         if fa.as_words().len() >= 3 {
             cases.push((fb.clone(), fa.clone(), Vec::new()));
