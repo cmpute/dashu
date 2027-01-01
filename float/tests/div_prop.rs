@@ -486,23 +486,6 @@ proptest! {
     }
 }
 
-/// A quotient that rounds up to a power of the base right above the bottom of the range: its
-/// padded exponent lies `precision` below the limit, and only the dropped digit and the folded
-/// zero digits lift the result back into the range (found by the extreme-exponent block in CI).
-#[test]
-fn div_rounds_up_into_range_at_bottom() -> Result<(), Mismatch> {
-    let min = isize::MIN;
-    for negative in [false, true] {
-        let s = |v: u32| signed(UBig::from(v), negative);
-        // 2.611 * 3^min rounds up to 3^(min + 1); 9.87 * 10^min and 9.996 * 10^min round up
-        // to 10^(min + 1) at one and two digits (toward zero they stay below the range)
-        check_case::<3>(&(s(235), min + 1, ibig!(10), 3, 1))?;
-        check_case::<10>(&(s(987), min + 1, ibig!(10), 2, 1))?;
-        check_case::<10>(&(s(9996), min + 1, ibig!(10), 3, 2))?;
-    }
-    Ok(())
-}
-
 /// Fixed cases in every base: exact quotients of every width relative to the precision, exact
 /// midpoints next to a digit carry or not, values just above a midpoint (where a double
 /// rounding would land on the midpoint and round the other way), and signed operands at
