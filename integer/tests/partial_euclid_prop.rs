@@ -179,21 +179,31 @@ proptest! {
     fn partial_euclid_large_quotient_patterns(
         width in 1u32..=60,
         small_mod in 0u64..=3,
-        quotients in prop::collection::vec(any::<u64>(), 60..=220),
+        raw in prop::collection::vec(any::<u64>(), 3600),
     ) {
-        let quotients: Vec<u64> = quotients
+        // Enough quotients for the sequence to exceed 2000 bits (in expectation):
+        // a wide quotient contributes at least `width - 2` bits, a small one
+        // (1 to 3) about 0.86, and the small ones take every `small_mod`-th place.
+        let wide_bits = if width == 1 { 500 } else { (1000 * width as usize - 2000).max(1000) };
+        let (wide, small) = match small_mod {
+            0 => (1000, 0),
+            s => (1000 - 1000 / s as usize, 1000 / s as usize),
+        };
+        let bits_per_quotient = (wide * wide_bits + small * 861) / 1000;
+        let count = (2_600_000 / bits_per_quotient).clamp(60, raw.len());
+        let quotients: Vec<UBig> = raw[..count]
             .iter()
             .enumerate()
             .map(|(i, &q)| {
                 if small_mod > 0 && i % small_mod as usize == 0 {
-                    1 + q % 3
+                    UBig::from(1 + q % 3)
                 } else {
-                    1 + q % (1 << width)
+                    UBig::from(1 + q % (1 << width))
                 }
             })
             .collect();
         let sequence = euclid_backwards(&quotients, (2, 1));
-        // the narrow widths give short sequences on their own
+        // only the unit-quotient chains can still fall short
         prop_assume!(sequence[0].bit_len() > 2000);
         check_against_sequence(&sequence, &oracle_bounds(&sequence));
     }

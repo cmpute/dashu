@@ -5,7 +5,8 @@ use dashu_int::{IBig, UBig};
 mod helpers;
 
 use helpers::{
-    check_partial_euclid, euclid_sequence, fib_pair, first_crossing, pattern_number, WORD_BITS,
+    check_partial_euclid, euclid_backwards, euclid_sequence, fib_pair, first_crossing,
+    pattern_number, WORD_BITS,
 };
 
 #[test]
@@ -676,6 +677,37 @@ fn check_gcd_family(a: &UBig, b: &UBig, g: &UBig, sequence: &[UBig]) {
         let (ia, ib) = (IBig::from(a.clone()), IBig::from(b.clone()));
         let (signed_prev, signed_curr) = (&ia).partial_euclid(&ib, bound);
         assert_eq!((&signed_prev, &signed_curr), (&prev, &curr), "partial_euclid through IBig");
+    }
+}
+
+/// Regression: a level of the half reduction undoes a division step whose
+/// outcome crosses its rule, restoring `x = q * y + r` exactly. The sequence
+/// places a two-word quotient right before the target of a child of the top
+/// level, where the rule leaves no room for it: the child divides exactly, the
+/// remainder falls below the rule, and the step is undone. The quotient after
+/// a big one is big as well (the pair is then `(y, tiny)`), so the sequence
+/// continues with a huge one. All three drivers pass through the level; the
+/// bounds below the big quotients are the ones the undone step used to spoil.
+#[test]
+fn test_gcd_undone_division_step() {
+    let one = UBig::ONE;
+    let mut quotients: Vec<UBig> = (0..150u64)
+        .map(|i| UBig::from(1 + i * 7919 % 300))
+        .collect();
+    quotients.push(&one << 128);
+    quotients.push(&one << (64 * 112));
+    quotients.extend((0..60u64).map(|i| UBig::from(1 + i * 3 % 5)));
+    let sequence = euclid_backwards(&quotients, (2, 1));
+    let (a, b) = (&sequence[0], &sequence[1]);
+    // well above the recursion threshold at every word size
+    assert!(a.as_words().len() >= 2 * 128 / 2);
+    check_gcd_family(a, b, &UBig::ONE, &sequence);
+    // the bounds right after the big quotients
+    let big = 150 + 2;
+    for bound in &sequence[big..big + 4] {
+        let (prev, curr) = (&a.clone()).partial_euclid(&b.clone(), bound);
+        let (expected_prev, expected_curr) = first_crossing(&sequence, bound);
+        assert_eq!((&prev, &curr), (&expected_prev, &expected_curr));
     }
 }
 

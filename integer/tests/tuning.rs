@@ -510,20 +510,22 @@ fn test_threshold_overrides_never_fail() {
     }
 
     // the recursion threshold of the half reduction: with the recursion off
-    // (the Lehmer rounds alone), at the default, and at the minimum (the
-    // recursion on operands of four words), the three drivers of the GCD
-    // family must agree bit for bit, around the recursion boundary of the
-    // default (twice 64 words) and above, and on the small cases of every
-    // balance and quotient pattern, where the minimum setting drives the
-    // recursion down to pairs of four words
+    // (the Lehmer rounds alone), at the default, at the minimum (the
+    // recursion on operands of four words), and at 200 words (whose levels of
+    // 300 to 400 words run the double-word Lehmer rounds under a certified
+    // margin), the three drivers of the GCD family must agree bit for bit,
+    // around the recursion boundary of the default (twice 64 words) and
+    // above, and on the small cases of every balance and quotient pattern,
+    // where the minimum setting drives the recursion down to pairs of four
+    // words
     let small_lehmer_only =
         with_env(&[("DASHU_THRESHOLD_HALF_GCD", "18446744073709551615")], small_gcd_results);
     check_small_gcd_cases();
-    let sizes = [40usize, 127, 128, 129, 200, 255, 256, 257, 400];
+    let sizes = [40usize, 127, 128, 129, 200, 255, 256, 257, 400, 600, 1000];
     let lehmer_only = with_env(&[("DASHU_THRESHOLD_HALF_GCD", "18446744073709551615")], || {
         gcd_family_results(&sizes)
     });
-    for value in ["64", "2"] {
+    for value in ["64", "2", "200"] {
         let recursive =
             with_env(&[("DASHU_THRESHOLD_HALF_GCD", value)], || gcd_family_results(&sizes));
         assert_eq!(

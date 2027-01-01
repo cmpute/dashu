@@ -23,13 +23,16 @@
   Below the threshold nothing changes. Every level carries a certified stop rule (`floor`,
   `mult`) that keeps the composed remainders above the bound of `partial_euclid`, so the
   exact first crossing pair and the Bézout conventions of `gcd_ext` are preserved; the
-  results are identical to the Lehmer rounds bit for bit. The scratch block grows from a
-  single division's budget to about 10 words per operand word plus the multiplication
-  budget (allocation counts are unchanged). Measured crossover with the Lehmer rounds on
-  a Ryzen 5 7535U: 128k–256k bits (the Lehmer rounds stay ahead below, by up to 1.6x in
-  the 16k–64k bit range); at 256k bits `gcd` 19.6 ms → 16.6 ms, `gcd_ext` 37.5 ms →
-  29.4 ms and the Cornacchia-shaped `partial_euclid` 14.2 ms → 10.6 ms; at one million
-  bits 293 ms → 119 ms, 517 ms → 220 ms and 216 ms → 75 ms (2.4–2.9x). Resolves [#213].
+  results are identical to the Lehmer rounds bit for bit. The word-sized matrices of the
+  Lehmer rounds of a level accumulate in a small pending matrix and are composed into the
+  matrix of the level in bulk, so a round costs about its own step again. The scratch
+  block grows from a single division's budget to about 10 words per operand word plus the
+  multiplication budget (allocation counts are unchanged). Measured crossover with the
+  Lehmer rounds on a Ryzen 5 7535U: around 128k bits for random operands (the Lehmer
+  rounds stay ahead below, by up to 1.2x); at 256k bits `gcd` 19.8 ms → 15.0 ms,
+  `gcd_ext` 41.4 ms → 27.5 ms and the Cornacchia-shaped `partial_euclid` 14.2 ms →
+  9.7 ms; at one million bits 260 ms → 123 ms, 589 ms → 231 ms and 228 ms → 78 ms
+  (2.1–2.9x). Resolves [#213].
 - **(breaking)** Remove the deprecated inherent `UBig::nth_root` / `IBig::nth_root`
   (deprecated in 0.6.5); use the `NthRoot` trait from `dashu_base`.
 - **(breaking)** `UBig::nth_root_with_exact` is renamed to `nth_root`, and `IBig` gains the

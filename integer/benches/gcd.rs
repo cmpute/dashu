@@ -12,10 +12,10 @@
 //! larger operand (the remainder pair Cornacchia's method inspects).
 //!
 //! Above the recursion threshold of the half reduction the Lehmer rounds of the
-//! drivers give way to the recursive kernel; the crossover with the Lehmer
-//! implementation sits in the 128k to 256k bit range for random operands
-//! (the kernel wins by a factor of about 2.5 at one million bits, growing with
-//! the size), so the sizes run up to 256k bits.
+//! drivers give way to the recursive kernel; for random operands the crossover
+//! with the Lehmer rounds sits around 128k bits (below it the Lehmer rounds are
+//! ahead by up to 20%; at 256k bits the kernel is 1.3 to 1.5 times faster, and
+//! at one million bits 2 to 3 times), so the sizes run up to 256k bits.
 //!
 //! Run (full):  `cargo bench -p dashu-int --bench gcd --features rand`
 //! Run (quick): `cargo bench -p dashu-int --bench gcd --features rand -- --quick`

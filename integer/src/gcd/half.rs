@@ -64,6 +64,19 @@
 //! would saturate, and a saturated level falls back to one exact division step per
 //! Euclid step, which costs quadratic time); rounding up can only stop a level
 //! one sub-step earlier than necessary.
+//!
+//! # Composing the Lehmer rounds
+//!
+//! Every Lehmer round of a level composes its word-sized matrix into the matrix
+//! of the level. Composing each round into that matrix directly costs a pass over
+//! its entries per round, as much as the round itself: the rounds therefore
+//! accumulate in a *pending* matrix with a few words per entry, which is composed
+//! into the matrix of the level when one of its entries would outgrow it, before
+//! an exact step, and when the level ends. The certified margin of the rounds
+//! accounts for the pending matrix by multiplying the bounds: the largest
+//! entry of a product of matrices is at most the largest row sum of the first
+//! factor times the largest entry of the second, and every bound here is twice
+//! the largest entry.
 
 use alloc::alloc::Layout;
 use core::{cmp, mem};
@@ -81,7 +94,7 @@ use crate::{
 
 use super::lehmer::{
     cmp_zero_ok, highest_dword_normalized, highest_word_normalized, lehmer_ext_step, lehmer_guess,
-    lehmer_guess_dword, lehmer_step, settle_coeff_carry, trim_leading_zeros, Margin,
+    lehmer_guess_dword, lehmer_step, settle_coeff_carry, trim_leading_zeros, Fix, Margin,
     MIN_DWORD_GUESS_LEN,
 };
 
@@ -121,6 +134,12 @@ pub(super) mod threshold {
 /// remainder above `TOP_MARGIN` row sums for the top level's pair to be valid.
 const TOP_MARGIN: Word = 2;
 
+/// Words per entry of the pending matrix of a level's Lehmer rounds (see the
+/// module documentation). The entries grow by about half a word per round, so a
+/// pending matrix collects some eight rounds before it is composed into the
+/// matrix of the level.
+const PENDING_CAP: usize = 4;
+
 /// Column indices of the matrix entries.
 const A: usize = 0;
 const B: usize = 1;
@@ -132,7 +151,7 @@ const HALF: Word = 1 << (WORD_BITS - 1);
 
 /// A positive number `mant * 2^exp` with a mantissa of a full word (see the
 /// module documentation): the derived multipliers are always rounded up.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Scaled {
     /// Zero, or at least [`HALF`].
     mant: Word,
@@ -191,6 +210,19 @@ impl Scaled {
     /// The binary exponent: the value is below `2^(exp + WORD_BITS)`.
     pub(super) fn exp(self) -> isize {
         self.exp
+    }
+
+    /// `self * 2^shift`, an exact scaling of the bound.
+    pub(super) fn shifted(self, shift: isize) -> Scaled {
+        Scaled {
+            mant: self.mant,
+            exp: self.exp + shift,
+        }
+    }
+
+    /// The mantissa: the value is `mant * 2^exp`, with `mant` normalized.
+    pub(super) fn mant(self) -> Word {
+        self.mant
     }
 
     /// `x / 2^shift` rounded up.
@@ -352,6 +384,16 @@ impl<'m> Matrix<'m> {
         self.write(dst, &tmp[..len]);
     }
 
+    /// Reset to the identity matrix.
+    fn reset(&mut self) {
+        let cap = self.cap();
+        self.words.fill(0);
+        self.words[A * cap] = 1;
+        self.words[D * cap] = 1;
+        self.len = [1; 4];
+        self.odd = false;
+    }
+
     /// Exchange entries `i` and `j` (`i < j`) through the scratch column `tmp`.
     fn exchange_cols(&mut self, i: usize, j: usize, tmp: &mut [Word]) {
         debug_assert!(i < j && tmp.len() >= self.cap());
@@ -441,16 +483,19 @@ enum Step {
 
 /// The outcome of a Lehmer round for the level.
 enum Round {
-    /// The guess composed sub-steps; the operands are in order unless `exchanged`.
+    /// The guess composed sub-steps, whose matrix `(a, b, c, d)` the level
+    /// composes into its own; the operands are in order unless `exchanged`.
     Composed {
+        a: Word,
+        b: Word,
+        c: Word,
+        d: Word,
         exchanged: bool,
     },
-    /// An exact step was taken instead: the new larger operand is `y` and the
-    /// remainder is in the low `r_len` words of `x`.
-    Divided {
-        r_len: usize,
-    },
-    Blocked,
+    /// The guess composed nothing (the operands are unbalanced, the simulated
+    /// remainder is too small to certify, or the certified margin refuses the
+    /// sub-step): the level takes an exact step, which the rule checks exactly.
+    GuessFailed,
 }
 
 /// The room for one matrix entry of a level whose larger operand has `n` words
@@ -483,16 +528,19 @@ fn scratch_len(n: usize, cap: usize) -> usize {
     3 * (n + cap + 1)
 }
 
-/// `ceil(x / 2^shift)` as a word, saturating when it does not fit.
-fn ceil_shift(x: &[Word], shift: usize) -> Word {
+/// `ceil(x / 2^shift)` as a double word, saturating when it does not fit: the
+/// simulated remainders of a round are a word or a double word, and the floor
+/// of the margin must be exact up to their width.
+fn ceil_shift(x: &[Word], shift: usize) -> DoubleWord {
     let (word_idx, bit_idx) = (shift / WORD_BITS_USIZE, (shift % WORD_BITS_USIZE) as u32);
-    // the quotient exceeds a word when some bit of x sits at or above shift + WORD_BITS
-    let overflow = x.get(word_idx + 1).map_or(false, |&w| w >> bit_idx != 0)
-        || x.iter().skip(word_idx + 2).any(|&w| w != 0);
+    // the quotient exceeds a double word when some bit of x sits at or above
+    // shift + 2 * WORD_BITS
+    let overflow = x.get(word_idx + 2).map_or(false, |&w| w >> bit_idx != 0)
+        || x.iter().skip(word_idx + 3).any(|&w| w != 0);
     if overflow {
-        return Word::MAX;
+        return DoubleWord::MAX;
     }
-    let q = shift::shr_to_word(x, shift);
+    let q = shift::shr_to_dword(x, shift);
     // the bits below the window decide the rounding
     let one: Word = 1;
     let low_mask = (one << bit_idx).wrapping_sub(one);
@@ -545,15 +593,16 @@ fn scale_up(dst: &mut [Word], x: &[Word], mult: Scaled) -> Option<usize> {
         let body = raw - word_shift;
         let lost = lost || shift::shr_in_place(&mut dst[..body], bit_shift as u32) != 0;
         if lost {
-            // the shifted value is below 2^(body * WORD_BITS - 1)
-            debug_assert!(!add::add_one_in_place(&mut dst[..body]));
+            // round up; the shifted value is below 2^(body * WORD_BITS - 1)
+            let carry = add::add_one_in_place(&mut dst[..body]);
+            debug_assert!(!carry);
         }
         Some(locate_top_word_plus_one(&dst[..body]))
     }
 }
 
-/// Twice the largest entry of the matrix into `buf`, a bound on its row sums;
-/// returns the length.
+/// Twice the largest entry of the matrix into `buf`, the bound on its row sums
+/// the rules and the margins work with. Returns the length.
 fn row_sum_bound(mx: &Matrix, buf: &mut [Word]) -> usize {
     let (i, len) = mx.max_entry();
     buf[..len].copy_from_slice(mx.entry(i));
@@ -714,7 +763,8 @@ fn step_keeps_rule(
     // the gap after the step is y - r: it must stay above (mult + 1) * bound
     let gap = &mut qbuf[q_len..q_len + y.len()];
     gap.copy_from_slice(y);
-    debug_assert!(!add::sub_in_place(gap, r));
+    let borrow = add::sub_in_place(gap, r);
+    debug_assert!(!borrow);
     let gap = &gap[..locate_top_word_plus_one(gap)];
     let bl = match scale_up(acc, bound, rule.mult.add_up(Scaled::ONE)) {
         Some(bl) => bl,
@@ -767,30 +817,72 @@ fn compose_quotient(
     mx.odd ^= true;
 }
 
-/// `M <- R * M` with the word-sized matrix `R = (ra, rb, rc, rd)` of a round that
-/// composed two sub-steps.
+/// `mx <- R * mx` with the word-sized matrix `R = (a, b, c, d)` of a Lehmer round
+/// that composed an even number of sub-steps (`exchanged` is false) or an odd one
+/// (the odd matrix is stored as the even one on the exchanged pair, as for the
+/// level matrix in [lehmer_round]). The entries are computed into scratch before
+/// anything is written: the function returns false, leaving `mx` alone, when an
+/// entry would outgrow the columns of `mx` — the pending matrix of a level is
+/// then composed into the matrix of the level first, which leaves room for the
+/// round. `tx` and `ty` need `cap + 2` words.
 #[allow(clippy::too_many_arguments)] // the scratch of a level travels in separate buffers
-fn compose_words(
+fn compose_round(
     mx: &mut Matrix,
-    ra: Word,
-    rb: Word,
-    rc: Word,
-    rd: Word,
+    a: Word,
+    b: Word,
+    c: Word,
+    d: Word,
+    exchanged: bool,
+    tx: &mut [Word],
+    ty: &mut [Word],
+) -> bool {
+    debug_assert!(mx.cap() <= PENDING_CAP);
+    debug_assert!(tx.len() >= mx.cap() + 2 && ty.len() >= mx.cap() + 2);
+    // the odd round acts on the exchanged pair: swap what it reads
+    let (ea, eb, ec, ed): (&[Word], &[Word], &[Word], &[Word]) = if exchanged {
+        (mx.entry(D), mx.entry(C), mx.entry(B), mx.entry(A))
+    } else {
+        (mx.entry(A), mx.entry(B), mx.entry(C), mx.entry(D))
+    };
+    let (ra, rb, rc, rd) = if exchanged {
+        (d, c, b, a)
+    } else {
+        (a, b, c, d)
+    };
+    // the new entries are the sums of products of an entry and a multiplier
+    let mut t0 = [0; PENDING_CAP + 2];
+    let mut t1 = [0; PENDING_CAP + 2];
+    let lc = scaled_sum(tx, ea, rc, ec, rd);
+    let la = scaled_sum(ty, ea, ra, ec, rb);
+    let ld = scaled_sum(&mut t0, eb, rc, ed, rd);
+    let lb = scaled_sum(&mut t1, eb, ra, ed, rb);
+    let cap = mx.cap();
+    if lc > cap || la > cap || ld > cap || lb > cap {
+        return false;
+    }
+    mx.odd ^= exchanged;
+    mx.write(A, &ty[..la]);
+    mx.write(B, &t1[..lb]);
+    mx.write(C, &tx[..lc]);
+    mx.write(D, &t0[..ld]);
+    true
+}
+
+/// Compose the pending matrix of a level's Lehmer rounds into the matrix of the
+/// level and reset it to the identity.
+#[allow(clippy::too_many_arguments)] // the scratch of a level travels in separate buffers
+fn flush_pending(
+    pending: &mut Matrix,
+    mx: &mut Matrix,
     tx: &mut [Word],
     ty: &mut [Word],
     tm: &mut [Word],
+    memory: &mut Memory,
 ) {
-    // the new a and c share the old a and c, the new b and d the old b and d
-    let lc = scaled_sum(tx, mx.entry(A), rc, mx.entry(C), rd);
-    tm[..lc].copy_from_slice(&tx[..lc]);
-    let la = scaled_sum(ty, mx.entry(A), ra, mx.entry(C), rb);
-    mx.write(A, &ty[..la]);
-    mx.write(C, &tm[..lc]);
-    let ld = scaled_sum(tx, mx.entry(B), rc, mx.entry(D), rd);
-    tm[..ld].copy_from_slice(&tx[..ld]);
-    let lb = scaled_sum(ty, mx.entry(B), ra, mx.entry(D), rb);
-    mx.write(D, &tm[..ld]);
-    mx.write(B, &ty[..lb]);
+    if !pending.is_identity() {
+        compose(mx, pending, tx, ty, tm, memory);
+        pending.reset();
+    }
 }
 
 /// `M <- m * M` with a matrix of multi-word entries.
@@ -980,9 +1072,15 @@ fn apply_coefficients(
     }
 }
 
-/// Whether the level's pair crossed its rule.
+/// Whether the level's pair crossed its rule. `pending` is the bound of the
+/// matrix of the Lehmer rounds not yet composed into `mx` ([`Scaled::ONE`] when
+/// there are none): the bound of the composed matrix is at most the product of
+/// the two bounds, so the bound of `mx` is scaled by it before the rule is
+/// checked against it.
+#[allow(clippy::too_many_arguments)] // the scratch of a level travels in separate buffers
 fn rule_fired(
     mx: &Matrix,
+    pending: Scaled,
     x: &[Word],
     y: &[Word],
     rule: &Rule<'_>,
@@ -993,7 +1091,15 @@ fn rule_fired(
     if rule.mult.is_zero() {
         return false;
     }
-    let rl = row_sum_bound(mx, tm);
+    let mut rl = row_sum_bound(mx, tm);
+    if pending != Scaled::ONE {
+        let l = match scale_up(ty, &tm[..rl], pending) {
+            Some(l) => l,
+            None => return true,
+        };
+        tm[..l].copy_from_slice(&ty[..l]);
+        rl = l;
+    }
     let bl = match scale_up(tx, &tm[..rl], rule.mult) {
         Some(bl) => bl,
         None => return true,
@@ -1038,7 +1144,8 @@ fn child_rule<'a>(
     debug_assert!(src.len() < floor_buf.len());
     floor_buf[..src.len()].copy_from_slice(src);
     floor_buf[src.len()..].fill(0);
-    debug_assert!(!add::add_one_in_place(&mut floor_buf[..src.len() + 1]));
+    let carry = add::add_one_in_place(&mut floor_buf[..src.len() + 1]);
+    debug_assert!(!carry);
     let len = locate_top_word_plus_one(floor_buf);
     Rule {
         floor: &floor_buf[..len],
@@ -1046,14 +1153,44 @@ fn child_rule<'a>(
     }
 }
 
-/// The certified margin of the Lehmer rounds at an inner level; `tm` is scratch.
-fn level_margin(mx: &Matrix, rule: &Rule<'_>, alignment: usize, tm: &mut [Word]) -> Margin {
+/// The bound on the row and column sums of the matrix of a level (see
+/// [row_sum_bound]) as a [`Scaled`] number.
+fn scaled_row_bound(mx: &Matrix, tm: &mut [Word]) -> Scaled {
     let rl = row_sum_bound(mx, tm);
-    let ratio = Scaled::ratio_up(&tm[..rl], alignment);
+    Scaled::ratio_up(&tm[..rl], 0)
+}
+
+/// The factor the pending matrix of a level's Lehmer rounds contributes to the
+/// bound on the row sums of its matrix: its own row sums, or one for the identity
+/// (whose row sums are one, not the two that [row_sum_bound] would report).
+fn pending_bound(pending: &Matrix, tm: &mut [Word]) -> Scaled {
+    if pending.is_identity() {
+        Scaled::ONE
+    } else {
+        scaled_row_bound(pending, tm)
+    }
+}
+
+/// The certified margin of the Lehmer rounds at an inner level: `row` is the
+/// bound of the matrix of the level as composed so far, `pending` that of the
+/// rounds still pending (see [pending_bound]), both as [`Scaled`] numbers so
+/// that the margin costs a constant time per round whatever the size of the
+/// entries; the bounds of the margin are rounded up to words for the same
+/// reason. The product of the two bounds is what the matrix of the level may
+/// have grown to once the round is composed (see [`Margin`]).
+fn level_margin(rule: &Rule<'_>, row: Scaled, pending: Scaled, alignment: usize) -> Margin {
+    // (row * pending) / 2^alignment: an exact scaling of two rounded-up bounds
+    let ratio = Scaled {
+        mant: row.mant,
+        exp: row.exp - alignment as isize,
+    };
+    let pending_row = rule.mult.mul_up(pending);
+    let row = pending_row.mul_up(ratio);
+    let row1 = pending_row.add_up(pending).mul_up(ratio);
     Margin {
         floor: ceil_shift(rule.floor, alignment),
-        row: rule.mult.mul_up(ratio),
-        row1: rule.mult.add_up(Scaled::ONE).mul_up(ratio),
+        row: Fix::new(row.mant(), row.exp()),
+        row1: Fix::new(row1.mant(), row1.exp()),
     }
 }
 
@@ -1084,7 +1221,8 @@ fn division_step(
             let lp = q_len + y.len();
             prod[..lp].fill(0);
             mul::multiply(&mut prod[..lp], &qbuf[..q_len], y, memory);
-            debug_assert!(!add::add_in_place(&mut prod[..lp], &x[..r_len]));
+            let carry = add::add_in_place(&mut prod[..lp], &x[..r_len]);
+            debug_assert!(!carry);
             debug_assert!(locate_top_word_plus_one(&prod[..lp]) <= x_len);
             x.copy_from_slice(&prod[..x_len]);
             return (Step::RolledBack, r_len);
@@ -1112,73 +1250,47 @@ fn division_step(
     (Step::Kept, r_len)
 }
 
-/// One Lehmer round for the level, or an exact step when the guess composes nothing.
-#[allow(clippy::too_many_arguments)] // the scratch of a level travels in separate buffers
+/// One Lehmer round for the level.
+///
+/// `bounds` carries, for an inner level, the two bounds the certified margin of
+/// its rounds needs: the row sums of the matrix of the level as composed so far,
+/// and the factor of its pending matrix (see [level_margin]). The top level has
+/// none and keeps the tight margin of the parent module instead.
 fn lehmer_round(
     mut x: &mut [Word],
     mut y: &mut [Word],
-    matrix: Option<&mut Matrix<'_>>,
     coeff: Option<&mut Coefficients<'_>>,
     rule: &Rule<'_>,
-    tx: &mut [Word],
-    ty: &mut [Word],
-    tm: &mut [Word],
-    memory: &mut Memory,
+    bounds: Option<(Scaled, Scaled)>,
 ) -> Round {
-    let top = matrix.is_none();
     // The top level of the partial gcd keeps the tight margin of the parent module;
     // inner levels use the certified margin of their rule.
-    let bound_stop = top && !rule.floor.is_empty();
+    let bound_stop = bounds.is_none() && !rule.floor.is_empty();
 
-    let (abcd, blocked) = if x.len() < MIN_DWORD_GUESS_LEN {
+    let (a, b, c, d) = if x.len() < MIN_DWORD_GUESS_LEN {
         let (x_hi, y_hi, alignment) = highest_word_normalized(x, y);
-        let margin = matrix
-            .as_deref()
-            .map(|mx| level_margin(mx, rule, alignment, tm));
+        let margin = bounds.map(|(row, pending)| level_margin(rule, row, pending, alignment));
         let stop = if bound_stop {
             Some(shift::shr_to_word(rule.floor, alignment))
         } else {
             None
         };
-        let abcd = lehmer_guess(x_hi, y_hi, stop, margin);
-        (abcd, margin.map_or(false, |mg| mg.blocks_word(x_hi, y_hi)))
+        lehmer_guess(x_hi, y_hi, stop, margin)
     } else {
         let (x_hi, y_hi, alignment) = highest_dword_normalized(x, y);
-        let margin = matrix
-            .as_deref()
-            .map(|mx| level_margin(mx, rule, alignment, tm));
+        let margin = bounds.map(|(row, pending)| level_margin(rule, row, pending, alignment));
         let stop = if bound_stop {
             Some(shift::shr_to_dword(rule.floor, alignment))
         } else {
             None
         };
-        let abcd = lehmer_guess_dword(x_hi, y_hi, stop, margin);
-        (abcd, margin.map_or(false, |mg| mg.blocks_dword(x_hi, y_hi)))
+        lehmer_guess_dword(x_hi, y_hi, stop, margin)
     };
-    let (a, b, c, d) = abcd;
 
     if b == 0 {
-        // The guess composed nothing. At the top level the operands are unbalanced (or
-        // the bound is within reach of the next sub-steps): take an exact step. At
-        // inner levels the certified margin may be the cause, and then no step can be
-        // composed at all.
-        if blocked {
-            return Round::Blocked;
-        }
-        return match division_step(
-            x,
-            y,
-            matrix,
-            coeff,
-            if top { None } else { Some(rule) },
-            tx,
-            ty,
-            tm,
-            memory,
-        ) {
-            (Step::RolledBack, _) => Round::Blocked,
-            (Step::Kept, r_len) => Round::Divided { r_len },
-        };
+        // The guess composed nothing: the level takes an exact step instead, which
+        // is checked against the rule exactly (and undone when it crosses it).
+        return Round::GuessFailed;
     }
 
     // The guess may stop after any number of sub-steps. With an odd count the
@@ -1190,17 +1302,6 @@ fn lehmer_round(
     y = trim_leading_zeros(y);
     let exchanged = cmp_zero_ok(x, y).is_le();
 
-    if let Some(mx) = matrix {
-        if exchanged {
-            // the odd matrix is stored as the even one on the exchanged pair
-            mx.exchange_cols(A, D, tm);
-            mx.exchange_cols(B, C, tm);
-            compose_words(mx, d, c, b, a, tx, ty, tm);
-            mx.odd ^= true;
-        } else {
-            compose_words(mx, a, b, c, d, tx, ty, tm);
-        }
-    }
     if let Some(co) = coeff {
         // (t0, t1) = (a*t0 + b*t1, c*t0 + d*t1)
         let tmax = co.t0_len.max(co.t1_len);
@@ -1222,7 +1323,13 @@ fn lehmer_round(
         }
     }
 
-    Round::Composed { exchanged }
+    Round::Composed {
+        a,
+        b,
+        c,
+        d,
+        exchanged,
+    }
 }
 
 /// Crossover calibration of the recursion threshold: the Lehmer rounds of the
@@ -1460,6 +1567,7 @@ pub(crate) mod tuning {
 fn probe_step(
     kind: &str,
     matrix: Option<&Matrix<'_>>,
+    pending: &Matrix,
     x: &[Word],
     y: &[Word],
     rule: &Rule<'_>,
@@ -1470,18 +1578,39 @@ fn probe_step(
     if !y.is_empty() && cmp_zero_ok(x, y).is_lt() {
         panic!("PROBE {} out of order: x {:?} y {:?}", kind, x, y);
     }
+
     if let Some(mx) = matrix {
-        if rule_fired(mx, x, y, rule, tx, ty, tm) {
+        use crate::ibig::IBig;
+        let pb = pending_bound(pending, tm);
+        if rule_fired(mx, pb, x, y, rule, tx, ty, tm) {
             let rl = row_sum_bound(mx, tm);
+            let (xb, yb, rb, fb) = (
+                crate::ubig::UBig::from_words(x),
+                crate::ubig::UBig::from_words(y),
+                crate::ubig::UBig::from_words(&tm[..rl]),
+                crate::ubig::UBig::from_words(rule.floor),
+            );
+            // value(s) = mant * 2^exp: keep the negative exponents as shifts
+            let scaled = |mant: Word, exp: isize| -> IBig {
+                let v = IBig::from(mant);
+                if exp >= 0 {
+                    v << exp as usize
+                } else {
+                    v
+                }
+            };
+            let shift = (-rule.mult.exp.min(0) - pb.exp.min(0)) as usize;
+            let prod = scaled(rule.mult.mant, rule.mult.exp)
+                * scaled(pb.mant, pb.exp)
+                * IBig::from(rb.clone());
+            let m = (&prod >> shift).clone();
+            let m1 =
+                (&prod + scaled(rule.mult.mant, rule.mult.exp) * IBig::from(rb.clone())) >> shift;
+            let c1 = IBig::from(yb.clone()) - IBig::from(fb.clone()) - &m;
+            let c2 = IBig::from(&xb - &yb) - &m1;
             panic!(
-                "PROBE {} rule violated: x {:?} y {:?} R {:?} mult {}:{} floor {:?}",
-                kind,
-                x,
-                y,
-                &tm[..rl],
-                rule.mult.mant,
-                rule.mult.exp,
-                rule.floor
+                "PROBE {} rule violated: lens {} {} bits {} {} ; mult {}:{} pb {}:{} R bits {} ; m bits {} ; c1 {:?} c2 {:?}",
+                kind, x.len(), y.len(), xb.bit_len(), yb.bit_len(), rule.mult.mant, rule.mult.exp, pb.mant, pb.exp, rb.bit_len(), m.bit_len(), c1, c2
             );
         }
     }
@@ -1513,6 +1642,14 @@ fn reduce(
     // Lehmer rounds, the undo of a crossing division step, the rule derived for
     // a child), and the level stops when its child can no longer reduce.
     let mut check_rule = true;
+    // The word-sized matrices of the Lehmer rounds of the level accumulate here
+    // and are composed into the matrix of the level in bulk (see the module
+    // documentation). `row_bound` caches the bound of the matrix of the level
+    // while only Lehmer rounds run, and is dropped whenever the matrix changes
+    // another way (the operands only shrink, so no child call follows a round).
+    let mut pending_words = [0; 4 * PENDING_CAP];
+    let mut pending = Matrix::new(&mut pending_words);
+    let mut row_bound: Option<Scaled> = None;
 
     let n0 = x.len();
     // The top level of the extended gcd also multiplies the entries by the
@@ -1528,7 +1665,7 @@ fn reduce(
     let (ty, buf) = buf.split_at_mut(size + cap + 1);
     let (tm, _) = buf.split_at_mut(size + cap + 1);
 
-    loop {
+    'level: loop {
         // a truncated pair may be equal: the gap condition of the rule then fires
         debug_assert!(y.is_empty() || cmp_zero_ok(x, y).is_ge());
         if y.is_empty() || y.len() <= target {
@@ -1536,7 +1673,7 @@ fn reduce(
         }
         match matrix.as_deref() {
             Some(mx) => {
-                if check_rule && rule_fired(mx, x, y, &rule, tx, ty, tm) {
+                if check_rule && rule_fired(mx, Scaled::ONE, x, y, &rule, tx, ty, tm) {
                     break;
                 }
             }
@@ -1551,116 +1688,135 @@ fn reduce(
 
         // A level below twice the threshold runs the Lehmer rounds of the parent
         // module, whose certified margin keeps the rule.
-        if !recurses(x.len(), threshold) {
-            match lehmer_round(
-                x,
-                y,
-                matrix.as_deref_mut(),
-                coeff.as_deref_mut(),
-                &rule,
-                tx,
-                ty,
-                tm,
-                &mut memory,
-            ) {
-                Round::Blocked => break,
-                Round::Divided { r_len } => {
-                    let r = &mut x[..r_len];
-                    x = mem::replace(&mut y, r);
-                    swapped = !swapped;
+        'advance: {
+            if !recurses(x.len(), threshold) {
+                // The bounds the certified margin of the rounds is computed from
+                let bounds = match matrix.as_deref() {
+                    Some(mx) => {
+                        let row = *row_bound.get_or_insert_with(|| scaled_row_bound(mx, tm));
+                        Some((row, pending_bound(&pending, tm)))
+                    }
+                    None => None,
+                };
+                match lehmer_round(x, y, coeff.as_deref_mut(), &rule, bounds) {
+                    Round::GuessFailed => break 'advance,
+                    Round::Composed {
+                        a,
+                        b,
+                        c,
+                        d,
+                        exchanged,
+                    } => {
+                        if let Some(mx) = matrix.as_deref_mut() {
+                            if !compose_round(&mut pending, a, b, c, d, exchanged, tx, ty) {
+                                // the pending matrix is full: compose it into the
+                                // matrix of the level, then the round fits again
+                                flush_pending(&mut pending, mx, tx, ty, tm, &mut memory);
+                                row_bound = Some(scaled_row_bound(mx, tm));
+                                compose_round(&mut pending, a, b, c, d, exchanged, tx, ty);
+                            }
+                        }
+                        if exchanged {
+                            mem::swap(&mut x, &mut y);
+                            swapped = !swapped;
+                        }
+                        x = trim_leading_zeros(x);
+                        y = trim_leading_zeros(y);
+                        #[cfg(test)]
+                        probe_step("lehmer", matrix.as_deref(), &pending, x, y, &rule, tx, ty, tm);
+                        continue 'level;
+                    }
                 }
-                Round::Composed { exchanged } => {
-                    if exchanged {
+            }
+
+            let n = x.len();
+            let k = (n + 1) / 2;
+            let s = n - k;
+            // A child works on the top `s` words down to half of them; it can only
+            // make progress when the truncated smaller operand is longer than that.
+            let recursive = y.len() > k + child_target(s);
+            let reduced = if recursive {
+                // Reduce the truncated pair (the top `s` words) by a child level,
+                // whose matrix is applied to the full operands below.
+                let (cols, mut rest) = memory.allocate_slice_fill::<Word>(3 * s + 1, 0);
+                let (operands, floor_buf) = cols.split_at_mut(2 * s);
+                let (cx, cy) = operands.split_at_mut(s);
+                cx.copy_from_slice(&x[k..]);
+                let cy_len = y.len() - k;
+                cy[..cy_len].copy_from_slice(&y[k..]);
+                let child = child_rule(matrix.as_deref(), &rule, k, floor_buf, tm);
+                // the bound the child's rule is derived from is that of this matrix
+                // alone: the rounds of the level all follow its child calls
+                debug_assert!(pending.is_identity());
+
+                let (mcols, mut rest) = rest.allocate_slice_fill::<Word>(4 * cap_for(s), 0);
+                let mut m = Matrix::new(mcols);
+                let (len1, len2, exchanged) = reduce(
+                    cx,
+                    &mut cy[..cy_len],
+                    child_target(s),
+                    child,
+                    Some(&mut m),
+                    None,
+                    threshold,
+                    &mut rest,
+                );
+                // the reduced top words: the larger one lives in `cy` when exchanged
+                let (out1, out2): (&[Word], &[Word]) = if exchanged {
+                    (&cy[..len1], &cx[..len2])
+                } else {
+                    (&cx[..len1], &cy[..len2])
+                };
+
+                if m.is_identity() {
+                    // The child could not compose a step within its rule: the slack
+                    // left to the rule of this level is a few bits at most. An inner
+                    // level leaves them to its parent (which carries on with its own
+                    // slack); the top level takes exact steps instead.
+                    false
+                } else {
+                    apply_matrix(&m, x, y, k, out1, out2, tx, ty, tm, &mut rest);
+                    if let Some(co) = coeff.as_deref_mut() {
+                        apply_coefficients(&m, co, tx, ty, tm, &mut rest);
+                    }
+                    // an odd matrix leaves the new remainder in `y`: restore the order,
+                    // the coefficients following their operands
+                    if m.odd {
                         mem::swap(&mut x, &mut y);
+                        if let Some(co) = coeff.as_deref_mut() {
+                            co.swap();
+                        }
                         swapped = !swapped;
                     }
                     x = trim_leading_zeros(x);
                     y = trim_leading_zeros(y);
-                }
-            }
-            #[cfg(test)]
-            probe_step("lehmer", matrix.as_deref(), x, y, &rule, tx, ty, tm);
-            continue;
-        }
-
-        let n = x.len();
-        let k = (n + 1) / 2;
-        let s = n - k;
-        // A child works on the top `s` words down to half of them; it can only
-        // make progress when the truncated smaller operand is longer than that.
-        let recursive = y.len() > k + child_target(s);
-        let reduced = if recursive {
-            // Reduce the truncated pair (the top `s` words) by a child level,
-            // whose matrix is applied to the full operands below.
-            let (cols, mut rest) = memory.allocate_slice_fill::<Word>(3 * s + 1, 0);
-            let (operands, floor_buf) = cols.split_at_mut(2 * s);
-            let (cx, cy) = operands.split_at_mut(s);
-            cx.copy_from_slice(&x[k..]);
-            let cy_len = y.len() - k;
-            cy[..cy_len].copy_from_slice(&y[k..]);
-            let child = child_rule(matrix.as_deref(), &rule, k, floor_buf, tm);
-
-            let (mcols, mut rest) = rest.allocate_slice_fill::<Word>(4 * cap_for(s), 0);
-            let mut m = Matrix::new(mcols);
-            let (len1, len2, exchanged) = reduce(
-                cx,
-                &mut cy[..cy_len],
-                child_target(s),
-                child,
-                Some(&mut m),
-                None,
-                threshold,
-                &mut rest,
-            );
-            // the reduced top words: the larger one lives in `cy` when exchanged
-            let (out1, out2): (&[Word], &[Word]) = if exchanged {
-                (&cy[..len1], &cx[..len2])
-            } else {
-                (&cx[..len1], &cy[..len2])
-            };
-
-            if m.is_identity() {
-                // The child could not compose a step within its rule: the slack
-                // left to the rule of this level is a few bits at most. An inner
-                // level leaves them to its parent (which carries on with its own
-                // slack); the top level takes exact steps instead.
-                false
-            } else {
-                apply_matrix(&m, x, y, k, out1, out2, tx, ty, tm, &mut rest);
-                if let Some(co) = coeff.as_deref_mut() {
-                    apply_coefficients(&m, co, tx, ty, tm, &mut rest);
-                }
-                // an odd matrix leaves the new remainder in `y`: restore the order,
-                // the coefficients following their operands
-                if m.odd {
-                    mem::swap(&mut x, &mut y);
-                    if let Some(co) = coeff.as_deref_mut() {
-                        co.swap();
+                    if let Some(mx) = matrix.as_deref_mut() {
+                        compose(mx, &m, tx, ty, tm, &mut rest);
+                        row_bound = None;
                     }
-                    swapped = !swapped;
+                    #[cfg(test)]
+                    probe_step("child", matrix.as_deref(), &pending, x, y, &rule, tx, ty, tm);
+                    true
                 }
-                x = trim_leading_zeros(x);
-                y = trim_leading_zeros(y);
-                if let Some(mx) = matrix.as_deref_mut() {
-                    compose(mx, &m, tx, ty, tm, &mut rest);
-                }
-                #[cfg(test)]
-                probe_step("child", matrix.as_deref(), x, y, &rule, tx, ty, tm);
-                true
+            } else {
+                false
+            };
+            if reduced {
+                // the rule of the child kept this level above its own rule
+                continue 'level;
             }
-        } else {
-            false
-        };
-        if reduced {
-            // the rule of the child kept this level above its own rule
-            continue;
-        }
-        if matrix.is_some() && recursive {
-            break;
+            if matrix.is_some() && recursive {
+                break 'level;
+            }
         }
 
-        // the smaller operand lives in the low half, or this is the top level
-        // whose child gave up: one exact step
+        // the smaller operand lives in the low half, this is the top level whose
+        // child gave up, or a Lehmer round composed nothing: one exact step,
+        // which composes into the matrix of the level directly
+        if let Some(mx) = matrix.as_deref_mut() {
+            flush_pending(&mut pending, mx, tx, ty, tm, &mut memory);
+            row_bound = None;
+        }
         let (step, r_len) = division_step(
             x,
             y,
@@ -1682,7 +1838,11 @@ fn reduce(
         }
         // the step was checked against the rule (or is exact at the top level)
         #[cfg(test)]
-        probe_step("division", matrix.as_deref(), x, y, &rule, tx, ty, tm);
+        probe_step("division", matrix.as_deref(), &pending, x, y, &rule, tx, ty, tm);
+    }
+    // the rounds of a level that ended with Lehmer rounds compose into its matrix
+    if let Some(mx) = matrix {
+        flush_pending(&mut pending, mx, tx, ty, tm, &mut memory);
     }
     (x.len(), y.len(), swapped)
 }
@@ -1749,308 +1909,4 @@ fn level_requirement(n: usize, threshold: usize) -> Layout {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{ibig::IBig, memory::MemoryAllocation, ubig::UBig};
-    use alloc::vec::Vec;
-
-    /// A tiny threshold, so that the recursion runs on operands of a few words.
-    const TINY: usize = MIN_THRESHOLD_HALF_GCD;
-
-    fn to_ubig(words: &[Word]) -> UBig {
-        UBig::from_words(&words[..locate_top_word_plus_one(words)])
-    }
-
-    /// The adjacent pairs of the Euclid sequence of `(x, y)`, down to `(gcd, 0)`.
-    fn euclid_pairs(x: &UBig, y: &UBig) -> Vec<(UBig, UBig)> {
-        let (mut prev, mut curr) = (x.clone(), y.clone());
-        let mut pairs = Vec::new();
-        while curr != UBig::ZERO {
-            pairs.push((prev.clone(), curr.clone()));
-            let next = &prev % &curr;
-            prev = curr;
-            curr = next;
-        }
-        pairs.push((prev, curr));
-        pairs
-    }
-
-    /// The matrix image of `(x, y)`, as the parent of the level would apply it.
-    fn image(m: &Matrix, x: &UBig, y: &UBig) -> (IBig, IBig) {
-        let (a, b, c, d) = (
-            IBig::from(to_ubig(m.entry(A))),
-            IBig::from(to_ubig(m.entry(B))),
-            IBig::from(to_ubig(m.entry(C))),
-            IBig::from(to_ubig(m.entry(D))),
-        );
-        let (x, y) = (IBig::from(x.clone()), IBig::from(y.clone()));
-        if m.odd {
-            (&a * &y - &b * &x, &d * &x - &c * &y)
-        } else {
-            (&a * &x - &b * &y, &d * &y - &c * &x)
-        }
-    }
-
-    /// Run a level on `(x, y)` and check the pair and the matrix against the
-    /// naive Euclid sequence: the pair must be adjacent in the sequence, and
-    /// the matrix must map the initial pair to it.
-    fn check_level(x: &[Word], y: &[Word], target: usize, rule: Rule<'_>) {
-        let (x0, y0) = (to_ubig(x), to_ubig(y));
-        let cap = cap_for(x.len());
-        let layout = memory::add_layout(
-            memory::array_layout::<Word>(4 * cap),
-            level_requirement(x.len(), TINY),
-        );
-        let allocation = &mut MemoryAllocation::new(layout);
-        let mut mem = allocation.memory();
-        let (mcols, mut memory) = mem.allocate_slice_fill::<Word>(4 * cap, 0);
-        let mut m = Matrix::new(mcols);
-        let (mut cx, mut cy) = (x.to_vec(), y.to_vec());
-        let (lx, ly, swapped) =
-            reduce(&mut cx, &mut cy, target, rule, Some(&mut m), None, TINY, &mut memory);
-        // after an exchange the larger operand lives in the second buffer
-        let (x1, y1) = if swapped {
-            (&to_ubig(&cy[..lx]), &to_ubig(&cx[..ly]))
-        } else {
-            (&to_ubig(&cx[..lx]), &to_ubig(&cy[..ly]))
-        };
-        assert!(y1 == &UBig::ZERO || x1 > y1, "the pair is out of order: {:?} {:?}", x1, y1);
-        assert!(
-            euclid_pairs(&x0, &y0).contains(&(x1.clone(), y1.clone())),
-            "the pair is not in the Euclid sequence"
-        );
-        // the matrix maps the initial pair to the final one, both in order
-        let (mx, my) = image(&m, &x0, &y0);
-        assert_eq!((mx, my), (IBig::from(x1.clone()), IBig::from(y1.clone())));
-    }
-
-    /// Fixed operand pairs of a few words: a balanced pair, operands of very
-    /// different sizes, near-equal operands (long runs of unit quotients), an
-    /// exact multiple (the sequence ends after one huge quotient), and the
-    /// consecutive Fibonacci numbers F(300), F(299) (the slowest descent).
-    fn fixed_pairs() -> Vec<(UBig, UBig)> {
-        let mut pairs = vec![
-            (
-                UBig::from(0x1234_5678_9abc_def0_0fed_cba9_8765_4321u128),
-                UBig::from(0x55aa_66bb_9abc_def0u128),
-            ),
-            (
-                ((UBig::ONE << 190) - UBig::ONE) + (UBig::from(0x1234u32) << 128),
-                ((UBig::ONE << 190) - UBig::from(2u8)) + (UBig::from(0x1234u32) << 128),
-            ),
-            (
-                UBig::from(0xdead_beef_cafe_babe_0123_4567_89ab_cdefu128) * 2u8 + UBig::ONE,
-                UBig::from(0x1234_5678_9abc_def0_0fed_cba9_8765_4321u128),
-            ),
-        ];
-        let (y, q) = (
-            UBig::from(0x0f1e_2d3c_4b5a_6978_9abc_def0u128),
-            UBig::from(0x1234_5678_9abc_def0_0001u128),
-        );
-        pairs.push((&q * &y, y));
-        let (mut fa, mut fb) = (UBig::ONE, UBig::from(2u8));
-        for _ in 2..300 {
-            let next = &fa + &fb;
-            fa = fb;
-            fb = next;
-        }
-        pairs.push((fb, fa));
-        pairs
-    }
-
-    #[test]
-    fn test_ceil_shift() {
-        let w = WORD_BITS_USIZE;
-        assert_eq!(ceil_shift(&[5], 0), 5);
-        assert_eq!(ceil_shift(&[5], 1), 3);
-        assert_eq!(ceil_shift(&[5], 2), 2);
-        assert_eq!(ceil_shift(&[5], 3), 1);
-        assert_eq!(ceil_shift(&[0, 1], w), 1);
-        assert_eq!(ceil_shift(&[1, 1], w), 2);
-        assert_eq!(ceil_shift(&[1, 1], w - 1), 3);
-        assert_eq!(ceil_shift(&[1, 0, 1], 2 * w), 2);
-        // a quotient at or beyond 2^WORD_BITS saturates
-        assert_eq!(ceil_shift(&[0, 1, 1], w), Word::MAX);
-        assert_eq!(ceil_shift(&[0, 3, 1], w + 1), (Word::MAX >> 1) + 3);
-        assert_eq!(ceil_shift(&[1, 0, 1, 1], 2 * w), Word::MAX);
-        assert_eq!(ceil_shift(&[], 0), 0);
-    }
-
-    /// Check that `value` is `num / 2^shift` rounded up at the resolution of its
-    /// mantissa: an upper bound that is less than one unit of the last place
-    /// above the exact value.
-    fn check_rounded_up(value: Scaled, num: &IBig, shift: usize) {
-        let m = IBig::from(value.mant);
-        let e = value.exp + shift as isize;
-        let (lower, exact) = if e >= 0 {
-            (&m << e as usize, num.clone())
-        } else {
-            (m.clone(), num << (-e) as usize)
-        };
-        assert!(lower >= exact, "{:?} < {} / 2^{}", (value.mant, value.exp), num, shift);
-        let below = &m - IBig::ONE;
-        let below = if e >= 0 { below << e as usize } else { below };
-        assert!(
-            below < exact,
-            "{:?} is loose against {} / 2^{}",
-            (value.mant, value.exp),
-            num,
-            shift
-        );
-    }
-
-    /// The exact value as `(numerator, shift)` with `value = numerator / 2^shift`.
-    fn exact(value: Scaled) -> (IBig, usize) {
-        if value.exp >= 0 {
-            (IBig::from(value.mant) << value.exp as usize, 0)
-        } else {
-            (IBig::from(value.mant), (-value.exp) as usize)
-        }
-    }
-
-    #[test]
-    fn test_scaled_rounds_up() {
-        let numbers: [u128; 7] = [
-            0,
-            7,
-            u64::MAX as u128,
-            0xffff_ffff_ffff_ffff_0fed_cba9_8765_4321,
-            0x1234_5678_9abc_def0_0fed_cba9_8765_4321,
-            0x1357_9bdf_2468_ace0_0f1e_2d3c_4b5a_6978,
-            (1u128 << 127) + 0x0102_0300 + 3,
-        ];
-        let numbers: Vec<Vec<Word>> = numbers
-            .iter()
-            .map(|&v| UBig::from(v).as_words().to_vec())
-            .collect();
-        for n in &numbers {
-            for shift in [
-                0usize,
-                1,
-                WORD_BITS_USIZE - 1,
-                WORD_BITS_USIZE,
-                WORD_BITS_USIZE + 1,
-                400,
-            ] {
-                check_rounded_up(
-                    Scaled::ratio_up(n, shift),
-                    &IBig::from(UBig::from_words(n)),
-                    shift,
-                );
-            }
-        }
-        // products and sums of the same numbers at another shift
-        let scaled: Vec<Scaled> = numbers.iter().map(|n| Scaled::ratio_up(n, 70)).collect();
-        for a in &scaled {
-            let (na, sa) = exact(*a);
-            for b in &scaled {
-                let (nb, sb) = exact(*b);
-                check_rounded_up(a.mul_up(*b), &(na.clone() * &nb), sa + sb);
-                check_rounded_up(a.add_up(*b), &((na.clone() << sb) + (nb.clone() << sa)), sa + sb);
-            }
-            check_rounded_up(a.add_up(Scaled::ONE), &(na + (IBig::ONE << sa)), sa);
-        }
-        // the mantissa overflows: the sum is halved with the dropped bit rounded up
-        let e = 1 - WORD_BITS as isize;
-        let (hi, lo) = (
-            Scaled {
-                mant: HALF + HALF / 2 + 1,
-                exp: e,
-            },
-            Scaled {
-                mant: HALF / 2 + 2,
-                exp: e,
-            },
-        );
-        let sum = hi.add_up(lo);
-        assert_eq!((sum.mant, sum.exp), (HALF + 2, e + 1));
-        let (hi, lo) = (
-            Scaled {
-                mant: HALF + HALF / 2 + 1,
-                exp: e,
-            },
-            Scaled {
-                mant: HALF / 2 + 1,
-                exp: e,
-            },
-        );
-        let sum = hi.add_up(lo);
-        assert_eq!((sum.mant, sum.exp), (HALF + 1, e + 1));
-        // an addend below the resolution of the larger one only rounds it up
-        let (hi, lo) = (
-            Scaled {
-                mant: HALF + 1,
-                exp: 0,
-            },
-            Scaled {
-                mant: HALF,
-                exp: -(WORD_BITS as isize + 30),
-            },
-        );
-        let sum = hi.add_up(lo);
-        assert_eq!((sum.mant, sum.exp), (HALF + 2, 0));
-        // a mantissa of all ones carries into the exponent
-        let hi = Scaled {
-            mant: Word::MAX,
-            exp: 5,
-        };
-        let sum = hi.add_up(Scaled {
-            mant: HALF,
-            exp: 5 - WORD_BITS as isize,
-        });
-        assert_eq!((sum.mant, sum.exp), (HALF, 6));
-
-        assert!(Scaled::from_word(0).is_zero());
-        assert!(Scaled::ZERO.mul_up(Scaled::ONE).is_zero());
-        assert_eq!(Scaled::from_word(1).exp(), Scaled::ONE.exp());
-    }
-
-    #[test]
-    fn test_reduce_matches_euclid() {
-        for (x, y) in fixed_pairs() {
-            let (x, y) = (x.as_words().to_vec(), y.as_words().to_vec());
-            for target in [1, 2, 3, x.len() / 2, x.len() - 1] {
-                for mult in [Scaled::ZERO, Scaled::from_word(4)] {
-                    check_level(&x, &y, target, Rule { floor: &[], mult });
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn test_step_dispatch() {
-        // operands of exactly `words` words from a fixed pattern
-        let pattern = |words: usize, seed: u64| -> Vec<Word> {
-            let mut x = seed | 1;
-            let mut v: Vec<Word> = (0..words)
-                .map(|i| {
-                    x ^= x << 13;
-                    x ^= x >> 7;
-                    x ^= x << 17;
-                    if i + 1 == words {
-                        x as Word | (1 << (WORD_BITS_USIZE - 1))
-                    } else {
-                        x as Word
-                    }
-                })
-                .collect();
-            v.reverse();
-            v
-        };
-        let threshold = THRESHOLD_HALF_GCD_DEFAULT;
-        let (x, y) = (pattern(2 * threshold + 4, 0x1234_5678), pattern(2 * threshold, 0x9abc_def0));
-        let layout = memory_requirement(x.len(), threshold);
-        let allocation = &mut MemoryAllocation::new(layout);
-        let (mut cx, mut cy) = (x, y);
-        assert!(step(&mut cx, &mut cy, None, None, threshold, &mut allocation.memory()).is_some());
-        // below twice the threshold, or with the smaller operand in the low half, the
-        // drivers take their own rounds
-        let (mut sx, mut sy) = (pattern(3, 7), pattern(2, 9));
-        if to_ubig(&sy) >= to_ubig(&sx) {
-            mem::swap(&mut sx, &mut sy);
-        }
-        assert!(step(&mut sx, &mut sy, None, None, threshold, &mut allocation.memory()).is_none());
-        let (mut ux, mut uy) = (pattern(2 * threshold, 5), pattern(threshold, 11));
-        assert!(step(&mut ux, &mut uy, None, None, threshold, &mut allocation.memory()).is_none());
-    }
-}
+mod tests;

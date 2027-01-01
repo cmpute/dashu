@@ -160,6 +160,10 @@ proptest! {
 /// cargo test --release --manifest-path fuzz/Cargo.toml --features half-gcd-baseline \
 ///     --test integer_stress -- half_gcd_matches_lehmer_rounds --ignored --test-threads=1
 /// ```
+///
+/// The kernel runs use the default threshold unless `DASHU_THRESHOLD_HALF_GCD`
+/// is set in the environment, which selects the threshold of the campaign (the
+/// double-word Lehmer rounds of the levels only run above about 150 words).
 #[cfg(feature = "half-gcd-baseline")]
 mod half_gcd_baseline {
     use super::*;
@@ -182,12 +186,18 @@ mod half_gcd_baseline {
     fn with_lehmer_only<T>(f: impl FnOnce() -> T) -> T {
         // the campaign runs with `--test-threads=1` (see the module documentation),
         // so no other thread reads or writes the environment concurrently
+        let previous = unsafe { std::env::var_os("DASHU_THRESHOLD_HALF_GCD") };
         unsafe {
             std::env::set_var("DASHU_THRESHOLD_HALF_GCD", "18446744073709551615");
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        // restore what the kernel runs of the campaign use (see the module
+        // documentation)
         unsafe {
-            std::env::remove_var("DASHU_THRESHOLD_HALF_GCD");
+            match previous {
+                Some(value) => std::env::set_var("DASHU_THRESHOLD_HALF_GCD", value),
+                None => std::env::remove_var("DASHU_THRESHOLD_HALF_GCD"),
+            }
         }
         match result {
             Ok(v) => v,

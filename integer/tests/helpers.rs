@@ -179,12 +179,12 @@ pub fn fib_pair(n: usize) -> (UBig, UBig) {
 /// throughout; in particular the forward Euclid sequence of `(r_0, r_1)`
 /// reproduces the remainders and quotients exactly, and
 /// `gcd(r_0, r_1) = gcd(p, q)`.
-pub fn euclid_backwards(quotients: &[u64], last: (u64, u64)) -> Vec<UBig> {
+pub fn euclid_backwards(quotients: &[UBig], last: (u64, u64)) -> Vec<UBig> {
     assert!(last.0 > last.1 && last.1 > 0);
     // the remainders from the last pair up to the first
     let mut reversed = vec![UBig::from(last.1), UBig::from(last.0)];
-    for &q in quotients.iter().rev() {
-        assert!(q > 0, "a zero quotient does not give a Euclid sequence");
+    for q in quotients.iter().rev() {
+        assert!(*q > UBig::ZERO, "a zero quotient does not give a Euclid sequence");
         let next = &reversed[reversed.len() - 1] * q + &reversed[reversed.len() - 2];
         reversed.push(next);
     }

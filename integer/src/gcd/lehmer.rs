@@ -36,110 +36,137 @@ pub const MIN_DWORD_GUESS_LEN: usize = 300;
 ///
 /// A sub-step is only composed when the pair it produces keeps the level's
 /// smaller remainder above `floor + cap * row` and the gap between the
-/// remainders above `2 * cap + cap * row1`, where `cap` bounds the growth of
-/// the level's row sums by the sub-step, `row` is the stop multiplier of the
-/// level applied to the row sums before it, and `row1` the multiplier plus one
-/// applied to them (all aligned to the same shift as the simulated remainders).
-/// After a composed sub-step both bounds are scaled by the growth factor, so
-/// that a guess composing several sub-steps accounts for their accumulation.
+/// remainders above `2 * cap + cap * row1`, all aligned to the shift of the
+/// simulated remainders. Here `cap` is twice the largest entry of the round's
+/// matrix after the sub-step, `row` the stop multiplier of the level applied to
+/// the bound of the matrix of the level before the round (twice its largest
+/// entry, like every bound here), `row1` that multiplier plus one applied to
+/// it, and `2 * cap` the error of the simulated gap. The bound of the matrix
+/// of the level after the sub-step grows to at most `cap` times its value
+/// before: the largest entry of a product of two matrices is at most the
+/// largest entry of the second factor times the largest row sum of the first,
+/// which is below twice its largest entry. The bounds are rounded up and the
+/// simulated values down (`c_new` is subtracted from the new remainder first).
 #[derive(Clone, Copy)]
 pub(super) struct Margin {
-    pub(super) floor: Word,
-    pub(super) row: Scaled,
-    pub(super) row1: Scaled,
+    /// The floor of the level in units of the simulated remainders.
+    pub(super) floor: DoubleWord,
+    pub(super) row: Fix,
+    /// The multiplier plus one applied to the row sums before the round.
+    pub(super) row1: Fix,
+}
+
+/// A bound of the margin, constant over a round, kept as a word so that the
+/// comparison against it is a single product: a bound below one is rounded up
+/// in units of `2^-WORD_BITS`, a bound from one up to `2^WORD_BITS` is rounded
+/// up to an integer, and a larger one keeps its mantissa and exponent (the
+/// simulated values of the double-word guess reach `2^(2 * WORD_BITS)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Fix {
+    value: Word,
+    /// The binary exponent of the unit of `value`.
+    shift: isize,
+}
+
+impl Fix {
+    /// The bound `mant * 2^exp` rounded up.
+    pub(super) fn new(mant: Word, exp: isize) -> Fix {
+        let bits = WORD_BITS as isize;
+        let one: Word = 1;
+        // the value shifted down, rounded up to the next integer
+        let round = |shift: usize| (mant >> shift) + Word::from(mant & ((one << shift) - 1) != 0);
+        if exp <= -bits {
+            // units of 2^-WORD_BITS: the mantissa fits, unless the shift
+            // exceeds a word and the bound rounds up to one unit
+            let shift = (-exp - bits) as usize;
+            Fix {
+                value: if shift >= WORD_BITS_USIZE {
+                    one
+                } else {
+                    round(shift)
+                },
+                shift: -bits,
+            }
+        } else if exp >= 1 {
+            Fix {
+                value: mant,
+                shift: exp,
+            }
+        } else {
+            Fix {
+                value: round((-exp) as usize),
+                shift: 0,
+            }
+        }
+    }
+
+    /// The bound as a [`Scaled`] number, exactly.
+    fn scaled(self) -> Scaled {
+        Scaled::from_word(self.value).shifted(self.shift)
+    }
+}
+
+/// Whether `t > cap * bound` for a word-sized simulated value.
+#[inline]
+fn above(t: Word, cap: Word, bound: Fix) -> bool {
+    if bound.shift > 0 {
+        // the bound is at least 2^WORD_BITS: above any simulated value
+        return false;
+    }
+    let p = extend_word(cap) * extend_word(bound.value);
+    if bound.shift < 0 {
+        // t * 2^WORD_BITS > p
+        extend_word(t) > p >> WORD_BITS
+    } else {
+        extend_word(t) > p
+    }
 }
 
 impl Margin {
-    /// Account for a composed sub-step that grows the row sums by at most `cap`.
-    fn grow(&mut self, cap: Word) {
-        let cap = Scaled::from_word(cap);
-        self.row = self.row.mul_up(cap);
-        self.row1 = self.row1.mul_up(cap);
-    }
-
     /// Whether the sub-step leading to the simulated pair `(prev, t)` (with `gap`
     /// the simulated distance between them) must be refused; `c_new` is the
-    /// coefficient of the discarded low words in the new remainder.
+    /// coefficient of the discarded low words in the new remainder, `cap` the
+    /// bound of the round's matrix after it (twice its largest entry).
     #[inline]
     fn breaks_word(&self, t: Word, gap: Word, cap: Word, c_new: Word) -> bool {
         let t = match t.checked_sub(c_new) {
             Some(t) => t,
             None => return true,
         };
-        if self.negligible(cap) {
-            // the row bounds are below one: the bounds are the floor and 2 * cap
-            return t <= self.floor || cap.checked_mul(2).map_or(true, |v| gap <= v);
-        }
-        self.breaks_scaled(
-            Scaled::from_word(t),
-            Scaled::from_word(gap),
-            cap,
-            Scaled::from_word(self.floor),
-        )
+        let t = match extend_word(t).checked_sub(self.floor) {
+            Some(t) => t as Word,
+            None => return true,
+        };
+        // t > cap * row and gap > 2 * cap + cap * row1, the bounds rounded up
+        let twice = match cap.checked_mul(2) {
+            Some(twice) => twice,
+            // the simulated gap is below the error of the sub-step
+            None => return true,
+        };
+        !above(t, cap, self.row) || gap <= twice || !above(gap - twice, cap, self.row1)
     }
 
-    /// [`Margin::breaks_word`] on double-word simulated values.
+    /// [`Margin::breaks_word`] on double-word simulated values, where the
+    /// products do not fit a double word.
     #[inline]
     fn breaks_dword(&self, t: DoubleWord, gap: DoubleWord, cap: Word, c_new: Word) -> bool {
-        let ext = |w: Word| w as DoubleWord;
-        let t = match t.checked_sub(ext(c_new)) {
+        let t = match t.checked_sub(c_new as DoubleWord) {
             Some(t) => t,
             None => return true,
         };
-        if self.negligible(cap) {
-            return t <= ext(self.floor) || gap <= 2 * ext(cap);
-        }
-        self.breaks_scaled(
-            Scaled::from_double(t),
-            Scaled::from_double(gap),
-            cap,
-            Scaled::from_double(ext(self.floor)),
-        )
-    }
-
-    /// Whether `cap * row` and `cap * row1` are provably below one, so that the
-    /// bounds round to the floor and to `2 * cap`.
-    #[inline]
-    fn negligible(&self, cap: Word) -> bool {
-        let cap_bits = (WORD_BITS - cap.leading_zeros()) as isize;
-        let limit = -(WORD_BITS as isize) - cap_bits;
-        self.row.exp() <= limit && self.row1.exp() <= limit
-    }
-
-    /// The pair `(t, gap)` after the sub-step keeps the remainder above
-    /// `floor + cap * row` and the gap above `cap * (row1 + 2)`; the bounds are
-    /// rounded up, the simulated values down.
-    #[inline]
-    fn breaks_scaled(&self, t: Scaled, gap: Scaled, cap: Word, floor: Scaled) -> bool {
+        let t = match t.checked_sub(self.floor) {
+            Some(t) => t,
+            None => return true,
+        };
+        let twice = 2 * cap as DoubleWord;
         let cap = Scaled::from_word(cap);
-        // t - c_new > floor + cap * row
-        let too_small =
-            Scaled::cmp(&t, &floor.add_up(cap.mul_up(self.row))) != core::cmp::Ordering::Greater;
-        // gap > cap * (row1 + 2)
-        let too_narrow = Scaled::cmp(&gap, &cap.mul_up(self.row1.add_up(Scaled::from_word(2))))
-            != core::cmp::Ordering::Greater;
-        too_small || too_narrow
-    }
-
-    /// Whether the margin refuses the very first sub-step of a round on the
-    /// aligned words `(xbar, ybar)`.
-    pub(super) fn blocks_word(&self, xbar: Word, ybar: Word) -> bool {
-        if ybar == 0 {
-            return false;
-        }
-        let q = xbar / ybar;
-        let t = xbar - q * ybar;
-        self.breaks_word(t, ybar - t, q.saturating_add(1), q)
-    }
-
-    /// [`Margin::blocks_word`] on double-word aligned values.
-    pub(super) fn blocks_dword(&self, xbar: DoubleWord, ybar: DoubleWord) -> bool {
-        if ybar == 0 {
-            return false;
-        }
-        let q = xbar / ybar;
-        let t = xbar - q * ybar;
-        self.breaks_dword(t, ybar - t, q.saturating_add(1) as Word, q as Word)
+        let greater = |lhs: DoubleWord, rhs: Scaled| {
+            Scaled::cmp(&Scaled::from_double(lhs), &rhs) == core::cmp::Ordering::Greater
+        };
+        // the same two conditions, the products through `Scaled`
+        !greater(t, cap.mul_up(self.row.scaled()))
+            || gap <= twice
+            || !greater(gap - twice, cap.mul_up(self.row1.scaled()))
     }
 }
 
@@ -175,7 +202,7 @@ pub(super) fn lehmer_guess(
     mut xbar: Word,
     mut ybar: Word,
     stop: Option<Word>,
-    mut margin: Option<Margin>,
+    margin: Option<Margin>,
 ) -> (Word, Word, Word, Word) {
     debug_assert!(xbar >= ybar);
     const COEFF_LIMIT: Word = SignedWord::MAX as Word;
@@ -199,11 +226,10 @@ pub(super) fn lehmer_guess(
         }
         // Certified margin of an inner level: the pair after this sub-step is
         // (ybar, t) once the operands exchange their roles.
-        if let Some(margin) = margin.as_mut() {
-            if margin.breaks_word(t, ybar - t, r + s, s) {
+        if let Some(margin) = margin.as_ref() {
+            if margin.breaks_word(t, ybar - t, 2 * r.max(s).max(c).max(d), s) {
                 break;
             }
-            margin.grow(r + s);
         }
 
         a = r;
@@ -239,11 +265,10 @@ pub(super) fn lehmer_guess(
         }
         // Certified margin of an inner level: the pair after this sub-step is
         // (xbar, t).
-        if let Some(margin) = margin.as_mut() {
-            if margin.breaks_word(t, xbar - t, (a + b).max(r + s), s) {
+        if let Some(margin) = margin.as_ref() {
+            if margin.breaks_word(t, xbar - t, 2 * a.max(b).max(r).max(s), s) {
                 break;
             }
-            margin.grow((a + b).max(r + s));
         }
 
         d = r;
@@ -282,7 +307,7 @@ pub(super) fn lehmer_guess_dword(
     mut xbar: DoubleWord,
     mut ybar: DoubleWord,
     stop: Option<DoubleWord>,
-    mut margin: Option<Margin>,
+    margin: Option<Margin>,
 ) -> (Word, Word, Word, Word) {
     debug_assert!(xbar >= ybar);
     const COEFF_LIMIT: DoubleWord = SignedWord::MAX as DoubleWord;
@@ -307,11 +332,10 @@ pub(super) fn lehmer_guess_dword(
         }
         // Certified margin of an inner level: the pair after this sub-step is
         // (ybar, t) once the operands exchange their roles.
-        if let Some(margin) = margin.as_mut() {
-            if margin.breaks_dword(t, ybar - t, (r + s) as Word, s as Word) {
+        if let Some(margin) = margin.as_ref() {
+            if margin.breaks_dword(t, ybar - t, (2 * r.max(s).max(c).max(d)) as Word, s as Word) {
                 break;
             }
-            margin.grow((r + s) as Word);
         }
 
         a = r;
@@ -345,11 +369,10 @@ pub(super) fn lehmer_guess_dword(
         }
         // Certified margin of an inner level: the pair after this sub-step is
         // (xbar, t).
-        if let Some(margin) = margin.as_mut() {
-            if margin.breaks_dword(t, xbar - t, (a + b).max(r + s) as Word, s as Word) {
+        if let Some(margin) = margin.as_ref() {
+            if margin.breaks_dword(t, xbar - t, (2 * a.max(b).max(r).max(s)) as Word, s as Word) {
                 break;
             }
-            margin.grow((a + b).max(r + s) as Word);
         }
 
         d = r;
@@ -1044,6 +1067,62 @@ mod tests {
         assert_eq!(lehmer_guess_dword(144, 89, Some(80), None), (1, 1, 0, 1));
         assert_eq!(lehmer_guess_dword(144, 89, Some(33), None), (1, 1, 0, 1));
         assert_eq!(lehmer_guess_dword(144, 89, Some(32), None), (2, 3, 1, 2));
+    }
+
+    /// The fixed-point bounds of the margin are rounded up to a word in units of
+    /// `2^shift` (`shift` below zero for bounds under one, above zero for bounds
+    /// beyond a word), and the comparison against them is exact for the rounded
+    /// bound.
+    #[test]
+    fn test_fix_rounds_up() {
+        use crate::ibig::IBig;
+        let w = WORD_BITS_USIZE;
+        let half: Word = 1 << (WORD_BITS - 1);
+        // (mantissa, exponent, the rounded bound, the exponent of its unit)
+        let cases = [
+            (half, 1 - w as isize, 1, 0),
+            (half + 1, 1 - w as isize, 2, 0),
+            (half, 0, half, 0),
+            // beyond a word the mantissa is kept exact
+            (half, 1, half, 1),
+            (half + 1, 3, half + 1, 3),
+            (half, -(w as isize), half, -(w as isize)),
+            (half + 1, -(w as isize), half + 1, -(w as isize)),
+            (Word::MAX, -(w as isize), Word::MAX, -(w as isize)),
+            // below the resolution of the scaled word
+            (half, -2 * w as isize, 1, -(w as isize)),
+        ];
+        for &(mant, exp, value, shift) in &cases {
+            let bound = Fix::new(mant, exp);
+            assert_eq!(bound, Fix { value, shift });
+            // the rounded bound is never below the exact one, compared at the
+            // resolution of the mantissa
+            let up = (shift - exp) as usize;
+            assert!(up <= w && (value as u128) << up >= mant as u128);
+
+            for cap in [1, 2, half, Word::MAX] {
+                for t in [0, 1, half - 1, half, half + 1, Word::MAX - 1, Word::MAX] {
+                    // t > cap * value * 2^shift, in integers
+                    let expected = if shift > 0 {
+                        false
+                    } else {
+                        let product = cap as u128 * value as u128;
+                        if shift < 0 {
+                            t as u128 > product >> w
+                        } else {
+                            t as u128 > product
+                        }
+                    };
+                    assert_eq!(above(t, cap, bound), expected, "t {t}, cap {cap}, bound {bound:?}");
+                }
+            }
+            // as a scaled number the bound is still value * 2^shift (the
+            // mantissa is normalized, so it holds the top bits of the value)
+            let exact = bound.scaled();
+            let e = exact.exp() - shift;
+            assert!(e <= 0);
+            assert_eq!(IBig::from(value) << (-e) as usize, IBig::from(exact.mant()));
+        }
     }
 
     #[test]

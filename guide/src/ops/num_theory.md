@@ -21,9 +21,9 @@ words) the rounds hand the work over to a recursive *half reduction*: the top ha
 pair is reduced on its own, down to half its size, and the matrix of that reduction — applied through the multiplication kernels —
 advances the full pair by the same amount. Each level of the recursion only trusts the
 quotients of the truncated pair as long as its remainders stay above a certified multiple
-of its matrix, so every composed step is a true step of the sequence. The Lehmer rounds
-are still faster below roughly 256k bits; above, the recursion pulls ahead (about 2.5x at
-one million bits).
+of its matrix, so every composed step is a true step of the sequence. For random operands
+the Lehmer rounds are still faster below about 128k bits (by up to 1.2x); above, the
+recursion pulls ahead (1.3–1.5x at 256k bits, 2.1–2.9x at one million bits).
 
 ## Partial Euclid
 
