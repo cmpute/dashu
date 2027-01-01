@@ -855,3 +855,43 @@ fn test_ln_1p_endpoint_compare_exactly() {
         assert!(at_pole.repr().is_infinite() && at_pole.repr().sign() == Sign::Negative);
     }
 }
+
+// Correct rounding in an odd base under the round-to-nearest modes. The certification of a
+// rounded result relied on a "half ulp" that was rounded up to 2/3 of an ulp in base 3, so a
+// result up to 1/6 of an ulp on the wrong side of a midpoint was accepted: ln(1296) =
+// 7.16703787... lies above the midpoint 43/6 of 7 and 22/3, yet came out as 7.
+#[test]
+fn test_ln_odd_base_nearest() {
+    use dashu_float::round::mode::{HalfAway, HalfEven};
+    use dashu_int::IBig;
+
+    let x = FBig::<HalfAway, 3>::from_parts(IBig::from(1296), 0)
+        .with_precision(3)
+        .value();
+    assert_eq!(x.ln(), FBig::<HalfAway, 3>::from_parts(IBig::from(22), -1));
+    let x = FBig::<HalfEven, 3>::from_parts(IBig::from(1296), 0)
+        .with_precision(3)
+        .value();
+    assert_eq!(x.ln(), FBig::<HalfEven, 3>::from_parts(IBig::from(22), -1));
+}
+
+/// The `Exact`/`Inexact` flag of a logarithm describes the *true* value, not the working
+/// approximation: an irrational logarithm is never `Exact`, and the rounding direction matches
+/// the side of the result the true value is on.
+///
+/// Regression: `ln(55)` and `log10(31)` at 2 bits came back `Exact`, and `ln(2764)` at 24 bits
+/// was rounded up but flagged `NoOp`.
+#[test]
+fn test_log_rounding_flag() {
+    use dashu_float::{round::mode::HalfEven, Context, Repr};
+    type F = FBig<HalfEven, 2>;
+
+    // the reported cases
+    let ctx = Context::<HalfEven>::new(2);
+    let r = ctx.ln(&Repr::<2>::new(55.into(), 0), None).unwrap();
+    assert_eq!(r, Inexact(F::from(4u8), NoOp));
+    let r = ctx.log10(&Repr::<2>::new(31.into(), 0), None).unwrap();
+    assert_eq!(r, Inexact(F::from_parts(3.into(), -1), AddOne));
+    let r = Context::<HalfEven>::new(24).ln(&Repr::<2>::new(2764.into(), 0), None);
+    assert!(matches!(r, Ok(Inexact(_, AddOne))));
+}

@@ -675,6 +675,13 @@ impl<R: Round> Context<R> {
             );
         }
 
+        // A zero is a zero in every base, and keeps its sign. (This must come before the
+        // exponent arithmetic below: the sign of `-0` lives in a `-1` exponent sentinel, and
+        // `Repr::new(0, e)` is `+0` at every exponent since F9.)
+        if repr.significand.is_zero() {
+            return Exact(Repr::<NewB>::zero_with_sign(repr.sign()));
+        }
+
         if NewB > B {
             // shortcut if NewB is a power of B
             let n = ilog_exact(NewB, B);

@@ -158,12 +158,25 @@ impl<const B: Word> Ball<B> {
         Ok(Self { mid, rad })
     }
 
-    /// `√self`: `rad_a/(2·LB(|mid_r|)) + ε` — the ε term here is a **full** ulp
-    /// (the crate-internal `finish_mid_full`), because it pays two terms: the ½-ulp kernel rounding plus
-    /// the ≤ ¼-ulp slack of bounding the true decrement with the `LB(|mid|)` denominator
-    /// (valid for `rad_a ≤ |mid_a|`, which every caller guarantees and the assertion
-    /// below enforces) — `½ + ¼ ≤ 1`, where a half-ulp ε would leave the last quarter
+    /// `√self`: `rad_a/LB(|mid_r|) + ε`, for `2·rad_a ≤ |mid_a|`.
+    ///
+    /// The root is concave, so the far end of the ball is the *lower* one:
+    /// `√m − √(m − r) = r/(√m + √(m − r)) ≤ r/√m` (the upper end moves by less,
+    /// `≤ r/(2√m)`). The slope at the midpoint, `r/(2√m)`, under-covers that lower end — by a
+    /// factor of two as `r → m`. With `r ≤ m/2` the denominator `√m + √(m − r) ≥ 1.7·√m` also
+    /// absorbs the rounding of the midpoint (`√m ≥ 0.75·mid_r` at any precision), so
+    /// `r/LB(|mid_r|)` bounds the propagated error and `ε` the root's own rounding.
+    ///
+    /// The ε term here is a **full** ulp (the crate-internal `finish_mid_full`): it pays the
+    /// ½-ulp kernel rounding plus the ≤ ¼-ulp slack of bounding the true decrement with the
+    /// `LB(|mid|)` denominator — `½ + ¼ ≤ 1`, where a half-ulp ε would leave the last quarter
     /// uncovered.
+    ///
+    /// A wider ball (`2·rad_a > |mid_a|`) reaches towards the branch point, where no multiple
+    /// of the input radius bounds the root: like a midpoint that rounded onto zero (below) it
+    /// gets the whole-line radius, which sends the Ziv loop to a higher guard. `acos`/`asin`
+    /// next to `±1` and `acosh` next to `1` reach this when the argument is wider than the
+    /// first working precision, so `1 − x²` (or `x − 1`) is all rounding error.
     ///
     /// The zero-midpoint special case: an **exact** zero (`rad == 0`) stays exact, which is what
     /// lets `asin`'s `1−x²` at `|x| = 1` resolve to `±π/2` outside the Ziv loop. A ball whose mid
@@ -182,17 +195,14 @@ impl<const B: Word> Ball<B> {
                 Self::with_error(mid, Mag::INFINITY)
             });
         }
-        // The denominator below is the derivative at the ball's *lower* endpoint `mid − rad`, so
-        // the bound needs that endpoint to stay clear of the root's pole: every caller keeps
-        // `rad ≤ |mid|` (the radius of a computed ball is a few ulps of its midpoint).
-        debug_assert!(
-            self.rad <= Mag::from_repr_lower(&self.mid),
-            "Ball::sqrt requires rad <= |mid| (rad {:?}, mid {:?})",
-            self.rad,
-            self.mid,
-        );
-        let denom = Mag::from_repr_lower(&mid).mul2(); // 2·LB(|mid_r|)
-        let rad = self.rad.div(&denom).add(&eps);
+        if self.rad.is_zero() {
+            return Ok(Self { mid, rad: eps });
+        }
+        // `2·rad ≤ LB(|mid|)` keeps the lower endpoint `mid − rad` at or above `mid/2`.
+        if self.rad.mul2() > Mag::from_repr_lower(&self.mid) {
+            return Ok(Self::with_error(mid, Mag::INFINITY));
+        }
+        let rad = self.rad.div(&Mag::from_repr_lower(&mid)).add(&eps);
         Ok(Self { mid, rad })
     }
 
@@ -364,174 +374,4 @@ pub(crate) fn ulps<const B: Word>(mid: &Repr<B>, prec: usize, k: usize) -> Mag {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::round::mode;
-    use dashu_base::Sign;
-
-    type B2 = Ball<2>;
-
-    fn exact(sig: i64, exp: isize) -> B2 {
-        Ball::exact(Repr::new(IBig::from(sig), exp))
-    }
-
-    fn assert_covers(ball: &B2, true_repr: &Repr<2>) {
-        let rad = ball.rad.to_repr::<2>();
-        let hi = &ball.mid + &rad;
-        let lo = &ball.mid - &rad;
-        assert!(
-            hi.cmp(true_repr) != core::cmp::Ordering::Less
-                && lo.cmp(true_repr) != core::cmp::Ordering::Greater
-        );
-    }
-
-    #[test]
-    fn add_covers_exact_and_cancellation() {
-        let p = 10;
-        let sum = exact(1049, -3).add(&exact(-1000, -3), p).unwrap();
-        assert_covers(&sum, &Repr::new(IBig::from(49), -3));
-        assert!(sum.is_exact());
-        let sum = exact(3, 0).add(&exact(4, 0), p).unwrap();
-        assert_eq!(sum.mid, Repr::new(IBig::from(7), 0));
-        assert!(sum.is_exact());
-    }
-
-    #[test]
-    fn mul_covers_exact_product() {
-        let p = 10;
-        let a = exact(12345, -4);
-        let b = exact(6789, -4);
-        assert_covers(&a.mul(&b, p).unwrap(), &(&a.mid * &b.mid));
-        let exact_prod = exact(3, 0).mul(&exact(4, 0), p).unwrap();
-        assert!(exact_prod.is_exact());
-        assert_eq!(exact_prod.mid, Repr::new(IBig::from(12), 0));
-        let x = Ball::from_rounded(
-            Context::<mode::HalfEven>::new(p).repr_round(exact(1234567, 0).mid),
-            p,
-        );
-        let prod = x.mul(&exact(1, 0), p).unwrap();
-        assert_covers(&prod, &exact(1234567, 0).mid);
-    }
-
-    #[test]
-    fn div_covers_and_zero_numerator() {
-        let p = 10;
-        let q = exact(1, 0).div(&exact(3, 0), p).unwrap();
-        let three = Repr::new(IBig::from(3), 0);
-        let rad3 = &q.rad.to_repr::<2>() * &three;
-        let mid3 = &q.mid * &three;
-        let one = Repr::new(IBig::ONE, 0);
-        assert!((&mid3 - &rad3).cmp(&one) != core::cmp::Ordering::Greater);
-        assert!((&mid3 + &rad3).cmp(&one) != core::cmp::Ordering::Less);
-        let z = Ball {
-            mid: Repr::zero(),
-            rad: crate::mag::Mag::ONE.mul_pow2(-20),
-        };
-        let q = z.div(&exact(3, 0), p).unwrap();
-        assert!(!q.rad.is_infinite());
-        assert_covers(&q, &Repr::zero());
-    }
-
-    #[test]
-    fn sqr_covers_both_corners() {
-        let p = 20;
-        let ball = Ball {
-            mid: Repr::new(IBig::ONE, 0),
-            rad: crate::mag::Mag::ONE.mul_pow2(-10),
-        };
-        let sq = ball.sqr(p).unwrap();
-        let hi_corner = Repr::new((IBig::ONE << 20) + (IBig::ONE << 11) + IBig::ONE, -20);
-        let lo_corner = Repr::new((IBig::ONE << 20) - (IBig::ONE << 11) + IBig::ONE, -20);
-        assert_covers(&sq, &hi_corner);
-        assert_covers(&sq, &lo_corner);
-        assert_eq!(sq.mid, Repr::new(IBig::ONE, 0));
-    }
-
-    #[test]
-    fn sqrt_bounds_error() {
-        let p = 10;
-        let two = exact(2, 0);
-        let r = two.sqrt(p).unwrap();
-        let rad = r.rad.to_repr::<2>();
-        let lo = &r.mid - &rad;
-        let hi = &r.mid + &rad;
-        assert!((&lo * &lo).cmp(&two.mid) != core::cmp::Ordering::Greater);
-        assert!((&hi * &hi).cmp(&two.mid) != core::cmp::Ordering::Less);
-        let r = exact(4, 0).sqrt(p).unwrap();
-        assert!(r.is_exact());
-        assert_eq!(r.mid, Repr::new(IBig::from(2), 0));
-    }
-
-    #[test]
-    fn scale_int_exact_and_inexact() {
-        let p = 10;
-        let s = exact(3, 0).scale_int(&IBig::from(5), p).unwrap();
-        assert!(s.is_exact());
-        assert_eq!(s.mid, Repr::new(IBig::from(15), 0));
-        let x = Ball::from_rounded(
-            Context::<mode::HalfEven>::new(p).repr_round(Repr::<2>::new(IBig::from(1234567), 0)),
-            p,
-        );
-        let s = x.scale_int(&IBig::from(-4), p).unwrap();
-        assert_covers(&s, &Repr::new(IBig::from(-4938268), 0));
-    }
-
-    #[test]
-    fn shift_preserves_radius_and_zero_mid_sentinel() {
-        let p = 10;
-        let x = Ball::from_rounded(
-            Context::<mode::HalfEven>::new(p).repr_round(Repr::<2>::new(IBig::from(1234567), 3)),
-            p,
-        );
-        let s = x.shift(-5);
-        assert_eq!(s.rad, x.rad.mul_pow2(-5));
-        assert_eq!(&s.mid, &(&x.mid * &Repr::<2>::new(IBig::ONE, -5)));
-        let z = Ball::exact(Repr::<2>::zero()).shift(7);
-        assert_eq!(z.mid, Repr::zero());
-    }
-
-    #[test]
-    fn pow_tracks_chain() {
-        let p = 20;
-        let r = exact(5, 0).pow(&UBig::from(4u8), p).unwrap();
-        assert!(r.is_exact());
-        assert_eq!(r.mid, Repr::new(IBig::from(625), 0));
-        let base = Ball::from_rounded(
-            Context::<mode::HalfEven>::new(p).repr_round(Repr::<2>::new(IBig::from(257), -8)),
-            p,
-        );
-        let r = base.pow(&UBig::from(1024u32), p + 8).unwrap();
-        let hi = &r.mid + &r.rad.to_repr::<2>();
-        assert!(hi.cmp(&Repr::new(IBig::from(128), 0)) == core::cmp::Ordering::Less);
-        assert!(hi.cmp(&Repr::new(IBig::from(32), 0)) == core::cmp::Ordering::Greater);
-    }
-
-    #[test]
-    fn to_value_radius_returns_sound_bounds() {
-        let p = 10;
-        let ctx = Context::<mode::HalfEven>::new(p);
-        let x = Ball::from_rounded(ctx.repr_round(Repr::<2>::new(IBig::from(1), -3)), p);
-        let sq = x.mul(&x, p).unwrap();
-        let (value, radius) = sq.to_value_radius::<mode::HalfEven>(&ctx);
-        assert_eq!(value.context.precision, p);
-        assert_eq!(radius.context.precision, 0);
-        let rad = radius.repr.clone();
-        let hi = &value.repr + &rad;
-        let lo = &value.repr - &rad;
-        let true_v = Repr::new(IBig::ONE, -3) * Repr::new(IBig::ONE, -3);
-        assert!(hi.cmp(&true_v) != core::cmp::Ordering::Less);
-        assert!(lo.cmp(&true_v) != core::cmp::Ordering::Greater);
-        let (v, r) = exact(2, 0).to_value_radius::<mode::HalfEven>(&ctx);
-        assert!(r.repr.significand().is_zero() && r.repr.exponent == 0);
-        assert!(v.repr.sign() == Sign::Positive);
-    }
-
-    #[test]
-    fn mid_le_ulp_lb_matches_ulp_scale() {
-        let p = 10;
-        let ctx = Context::<mode::HalfEven>::new(p);
-        let sum = Ball::from_rounded(ctx.repr_round(Repr::new(IBig::from(1023), -1)), p);
-        assert!(exact(1, -13).mid_le_ulp_lb(&sum, p));
-        assert!(!exact(1, -1).mid_le_ulp_lb(&sum, p));
-    }
-}
+mod tests;
