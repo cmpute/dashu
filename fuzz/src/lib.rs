@@ -167,6 +167,12 @@ pub fn sampled_precisions_bits(key: u64) -> impl Iterator<Item = u32> {
     sampled_precisions(key, fuzz_precisions_bits())
 }
 
+/// A `UBig` as a `rug::Integer`: integers are exact, so the comparison of a differential is
+/// an equality (through a decimal-string round trip).
+pub fn u_to_rug(x: &UBig) -> rug::Integer {
+    x.to_string().parse().unwrap()
+}
+
 /// A random `IBig` of bounded magnitude (up to `max_words · 64` bits) with a random sign. Zero-padded
 /// words are normalized by [`IBig::from_sign_words`] so that proptest shrinking can reduce the
 /// magnitude to a minimal failing case rather than getting stuck on a large zero-padded significand.
