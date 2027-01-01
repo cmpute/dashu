@@ -17,6 +17,15 @@
   plain root. `NthRootRem::nth_root_rem` is unchanged, and the rule is documented in the
   guide.
 
+### Fix
+- The Lehmer rounds certified the second sub-step of a round against the error bound of
+  the wrong remainder (`xbar - c` instead of `xbar - b`), which admitted a sub-step whose
+  true quotient differed from the simulated one whenever `c < b`. The gcd results were
+  not affected (the drivers re-order the pair and the stop margin of the partial gcd was
+  checked separately), but the composed pair was then not an adjacent pair of the Euclid
+  sequence; a brute force over 6-bit truncated operands with 3-bit errors finds 652 such
+  cases out of 182,784, none with the corrected bound.
+
 ## 0.6.5
 
 ### Add

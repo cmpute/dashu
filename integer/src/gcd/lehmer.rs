@@ -34,6 +34,17 @@ pub const MIN_DWORD_GUESS_LEN: usize = 300;
 ///
 /// If the guess has completely failed, then (b and c will be zero.)
 ///
+/// The composed sub-steps are exact steps of the Euclid sequence of the true
+/// operands: writing `x = xbar * 2^s + ex` and `y = ybar * 2^s + ey` with
+/// `0 <= ex, ey < 2^s`, the matrix `(a, b, c, d)` composed so far maps the
+/// true remainders to `xbar * 2^s + (-b, a) * 2^s` and
+/// `ybar * 2^s + (-c, d) * 2^s`. A sub-step with the simulated quotient `q` is
+/// only composed when the quotient of the true remainders is `q` as well: the
+/// first sub-step needs `t >= b + q * d` and `t + a + q * c <= ybar - c`, and
+/// the second one (whose dividend is the first remainder and whose divisor is
+/// bounded below by `(xbar - b) * 2^s`) needs `t >= c + q * a` and
+/// `t + d + q * b <= xbar - b`.
+///
 /// `stop` is the optional stopping threshold for the partial Euclidean
 /// algorithm: it is the bound on the (true) smaller remainder `y`, shifted
 /// down to the same alignment as `ybar`. A round's second sub-step is only
@@ -84,7 +95,7 @@ fn lehmer_guess(mut xbar: Word, mut ybar: Word, stop: Option<Word>) -> (Word, Wo
         if r > COEFF_LIMIT || s > COEFF_LIMIT {
             break;
         }
-        if t < s || t + r > xbar - c {
+        if t < s || t + r > xbar - b {
             break;
         }
         // Partial gcd stop: the pair produced by this sub-step is only
@@ -175,7 +186,7 @@ fn lehmer_guess_dword(
         if r > COEFF_LIMIT || s > COEFF_LIMIT {
             break;
         }
-        if t < s || t + r > xbar - c {
+        if t < s || t + r > xbar - b {
             break;
         }
         // Partial gcd stop: same single check as in [lehmer_guess].
