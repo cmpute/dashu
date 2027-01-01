@@ -7,9 +7,9 @@
 //!   algorithm (every quotient is 1, the slowest possible descent)
 //! * `unbalanced`: the smaller operand has half the bit length
 //!
-//! `partial_euclid` is benchmarked with a half-size bound and in the
-//! Cornacchia shape, where the bound sits at the square root of twice the
-//! larger operand (the remainder pair Cornacchia's method inspects).
+//! `partial_euclid` is benchmarked in the Cornacchia shape, where the bound
+//! sits at the square root of twice the larger operand (the remainder pair
+//! Cornacchia's method inspects).
 //!
 //! Above the recursion threshold of the half reduction the Lehmer rounds of the
 //! drivers give way to the recursive kernel; for random operands the crossover
@@ -38,7 +38,7 @@ const BITS: &[usize] = &[
 
 /// The operand shapes benchmarked for `gcd`.
 const GCD_SHAPES: &[&str] = &["random", "fib", "unbalanced"];
-/// The operand shapes benchmarked for `extended_gcd` and the half-size bound.
+/// The operand shapes benchmarked for `extended_gcd`.
 const PAIR_SHAPES: &[&str] = &["random", "fib"];
 
 fn random_ubig<R: Rng + ?Sized>(bits: usize, rng: &mut R) -> UBig {
@@ -115,32 +115,11 @@ fn gcd_ext_bench(c: &mut Criterion) {
     group.finish();
 }
 
+/// Cornacchia's method reduces `(m, r)` with the bound `sqrt(m)`; here the
+/// larger operand plays the role of `2m`, so the bound is `sqrt(2 * a)`.
 fn partial_euclid_bench(c: &mut Criterion) {
     let mut rng = StdRng::seed_from_u64(SEED);
     let mut group = c.benchmark_group("ubig_partial_euclid");
-    group.plot_config(PlotConfiguration::default().summary_scale(AxisScale::Logarithmic));
-
-    // the bound sits at half the size of the larger operand, so the walk
-    // stops after reducing the operands to a half
-    for shape in PAIR_SHAPES {
-        for &bits in BITS {
-            let (a, b) = operands(shape, bits, &mut rng);
-            let bound = &a >> (bits / 2);
-            group.bench_with_input(
-                BenchmarkId::new(*shape, bits),
-                &(a, b, bound),
-                |bencher, (a, b, bound)| bencher.iter(|| a.partial_euclid(b, bound)),
-            );
-        }
-    }
-    group.finish();
-}
-
-/// Cornacchia's method reduces `(m, r)` with the bound `sqrt(m)`; here the
-/// larger operand plays the role of `2m`, so the bound is `sqrt(2 * a)`.
-fn partial_euclid_cornacchia_bench(c: &mut Criterion) {
-    let mut rng = StdRng::seed_from_u64(SEED);
-    let mut group = c.benchmark_group("ubig_partial_euclid_cornacchia");
     group.plot_config(PlotConfiguration::default().summary_scale(AxisScale::Logarithmic));
 
     for &bits in BITS {
@@ -156,11 +135,5 @@ fn partial_euclid_cornacchia_bench(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(
-    benches,
-    gcd_bench,
-    gcd_ext_bench,
-    partial_euclid_bench,
-    partial_euclid_cornacchia_bench
-);
+criterion_group!(benches, gcd_bench, gcd_ext_bench, partial_euclid_bench);
 criterion_main!(benches);

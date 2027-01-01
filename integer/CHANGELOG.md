@@ -7,8 +7,8 @@
   counterpart can not be `const`). `dashu-float` uses the bit length for the const digit-count
   check of `FBig::from_repr_const`.
 - A criterion bench for the GCD family (`cargo bench -p dashu-int --features rand --bench gcd`):
-  `gcd`, `gcd_ext` and `partial_euclid` (half-size bound and Cornacchia shape) on random,
-  Fibonacci and unbalanced operands from 256 bits to 256k bits.
+  `gcd` and `gcd_ext` on random, Fibonacci and unbalanced operands, and `partial_euclid`
+  in the Cornacchia shape, from 256 bits to 256k bits.
 - (tuning feature) The `crossover_half_gcd` entry of the tuning bench times the Lehmer
   rounds against the recursive half reduction of the GCD family and checks that their
   results agree; `DASHU_THRESHOLD_HALF_GCD` overrides the recursion threshold in words
