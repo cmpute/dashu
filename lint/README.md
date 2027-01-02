@@ -23,6 +23,7 @@ The workflow also supports manual dispatch and does not run on push events.
 | `manual_div_rem` | warn | Adjacent quotient/remainder calculations, including a nonzero-remainder early-return guard → `DivRem` or checked `DivExact` |
 | `redundant_abs` | warn | Absolute-value temporaries before `abs_cmp`, integer `log2_bounds`, or comparisons of two absolute values |
 | `redundant_big_conversion` | warn | A computed primitive integer converted to a Dashu integer only as the right operand of `+`, `-`, `*` or `/` → pass the primitive directly |
+| `redundant_signed_conversion` | warn | A `UBig` converted to an `IBig` only as an operand of `+`, `-`, `*`, `/`, the bit operators, `%` (with the `IBig` on the left) or a compound assignment of an `IBig` → pass the `UBig` directly |
 | `prefer_sqr_cubic` | warn | Repeated products or integer `pow(2)` / `pow(3)` → dedicated `sqr` / `cubic` methods |
 | `unfused_mul_add` | allow | Optional advice for floating `(a * b) + c` when a single rounding via `fma` is intended |
 
@@ -48,6 +49,13 @@ right-hand `Mul<Sign>`, avoiding unsupported internal interval types.
   right. Literals are left alone, since the operators cannot infer the type of a bare one
   (`IBig::from(2)` is clearer than `2u8`), and so are `%` and the bit operators, which return
   the primitive.
+- `redundant_signed_conversion` relies on the operators `dashu-int` defines between a `UBig`
+  and an `IBig`: it fires where the result stays an `IBig` — the mixing operators with the
+  `IBig` on the other side, `%` with the `IBig` on the left, and the compound assignments of
+  an `IBig` — and only when the other operand is an `IBig` that is not itself a converted
+  `UBig` (one of two conversions is needed). Comparisons do not mix the types, shifts do not
+  take a big integer, and a chain that starts at a primitive belongs to
+  `redundant_big_conversion`. Like that lint, it skips tests and const contexts.
 - `IBig::sqr()` returns `UBig`; its diagnostic explicitly asks the caller to preserve the
   required signed result type. Complex multiplication/squaring is not diagnosed.
 - Floating `x * x * x` rounds twice; `cubic()` rounds the exact cube once. Similarly, `fma`

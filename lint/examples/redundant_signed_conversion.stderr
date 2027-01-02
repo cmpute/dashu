@@ -1,0 +1,132 @@
+warning: this unsigned integer is converted to a signed one only for the operator
+  --> $DIR/redundant_signed_conversion.rs:10:21
+   |
+LL |     let _ = value * IBig::from(other.clone());
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the unsigned integer directly
+   = note: `#[warn(redundant_signed_conversion)]` on by default
+
+warning: this unsigned integer is converted to a signed one only for the operator
+  --> $DIR/redundant_signed_conversion.rs:11:13
+   |
+LL |     let _ = IBig::from(owned.clone()) * value;
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the unsigned integer directly
+
+warning: this unsigned integer is converted to a signed one only for the operator
+  --> $DIR/redundant_signed_conversion.rs:12:21
+   |
+LL |     let _ = value - IBig::from(other.clone());
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the unsigned integer directly
+
+warning: this unsigned integer is converted to a signed one only for the operator
+  --> $DIR/redundant_signed_conversion.rs:13:13
+   |
+LL |     let _ = IBig::from(other.clone()) - value;
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the unsigned integer directly
+
+warning: this unsigned integer is converted to a signed one only for the operator
+  --> $DIR/redundant_signed_conversion.rs:14:21
+   |
+LL |     let _ = value / IBig::from(other.clone());
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the unsigned integer directly
+
+warning: this unsigned integer is converted to a signed one only for the operator
+  --> $DIR/redundant_signed_conversion.rs:15:21
+   |
+LL |     let _ = value + IBig::from(other.clone());
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the unsigned integer directly
+
+warning: this unsigned integer is converted to a signed one only for the operator
+  --> $DIR/redundant_signed_conversion.rs:16:21
+   |
+LL |     let _ = value & IBig::from(other.clone());
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the unsigned integer directly
+
+warning: this unsigned integer is converted to a signed one only for the operator
+  --> $DIR/redundant_signed_conversion.rs:17:13
+   |
+LL |     let _ = IBig::from(other.clone()) | value;
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the unsigned integer directly
+
+warning: this unsigned integer is converted to a signed one only for the operator
+  --> $DIR/redundant_signed_conversion.rs:18:13
+   |
+LL |     let _ = IBig::from(other.clone()) ^ value;
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the unsigned integer directly
+
+warning: this unsigned integer is converted to a signed one only for the operator
+  --> $DIR/redundant_signed_conversion.rs:20:21
+   |
+LL |     let _ = value % IBig::from(other.clone());
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the unsigned integer directly
+
+warning: this unsigned integer is converted to a signed one only for the operator
+  --> $DIR/redundant_signed_conversion.rs:23:10
+   |
+LL |     a += IBig::from(other.clone());
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the unsigned integer directly
+
+warning: this unsigned integer is converted to a signed one only for the operator
+  --> $DIR/redundant_signed_conversion.rs:24:10
+   |
+LL |     a %= IBig::from(other.clone());
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the unsigned integer directly
+
+warning: this unsigned integer is converted to a signed one only for the operator
+  --> $DIR/redundant_signed_conversion.rs:25:10
+   |
+LL |     a /= IBig::from(other.clone());
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the unsigned integer directly
+
+warning: this unsigned integer is converted to a signed one only for the operator
+  --> $DIR/redundant_signed_conversion.rs:26:10
+   |
+LL |     a ^= IBig::from(other.clone());
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the unsigned integer directly
+
+warning: this primitive integer is converted to a Dashu integer only for the operator
+  --> $DIR/redundant_signed_conversion.rs:38:21
+   |
+LL |     let _ = value * IBig::from(n);
+   |                     ^^^^^^^^^^^^^
+   |
+   = help: the operator takes the primitive integer directly
+   = note: `#[warn(redundant_big_conversion)]` on by default
+
+warning: this primitive integer is converted to a Dashu integer only for the operator
+  --> $DIR/redundant_signed_conversion.rs:39:21
+   |
+LL |     let _ = value * IBig::from(UBig::from_word(n));
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: the operator takes the primitive integer directly
+
+warning: 16 warnings emitted
+

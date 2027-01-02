@@ -1,5 +1,5 @@
 // compile-flags: --test
-use dashu_int::UBig;
+use dashu_int::{IBig, UBig};
 
 fn main() {}
 
@@ -14,6 +14,13 @@ fn independent_operator_checks() {
     assert_eq!((&n % &d).is_zero(), n.is_multiple_of(&d));
     assert_eq!((&n & UBig::ONE).is_zero(), true);
     let _ = &n * UBig::from(2u8);
+}
+
+#[test]
+fn converted_operands() {
+    let (value, other) = (IBig::from(3), UBig::from(4u8));
+    let _ = &value * IBig::from(other.clone());
+    let _ = IBig::from(other) - &value;
 }
 
 #[cfg(test)]

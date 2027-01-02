@@ -13,6 +13,10 @@
 - Add `redundant_big_conversion`: a computed primitive integer that is converted to a Dashu
   integer only to be the right operand of `+`, `-`, `*` or `/`. Literals, tests, and the
   operators whose result is the primitive are excluded.
+- Add `redundant_signed_conversion`: a `UBig` that is converted to an `IBig` only to be an
+  operand of an operator taking the `UBig` directly (the mixing `+`, `-`, `*`, `/` and bit
+  operators, `%` with the `IBig` on the left, and the compound assignments of an `IBig`).
+  Operators whose both operands are converted, comparisons, and tests are excluded.
 - Add UI snapshots and negative cases for type matching, const contexts, side effects,
   shadowing, and independent arithmetic tests; run UI tests in CI.
 - Initial `dashu-lints` crate (not a workspace member; builds against a pinned nightly, see
