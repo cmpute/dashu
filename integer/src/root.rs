@@ -4,22 +4,22 @@ use crate::{
     buffer::Buffer,
     cmp, div,
     error::panic_root_zeroth,
-    math::{bit_len, FastDivideNormalized2},
+    math::{bit_len, ceil_div_usize, ones_dword, FastDivideNormalized2},
     memory::{self, Memory},
     mul::add_mul_word_in_place,
     primitive::{
-        double_word, extend_word, highest_dword, locate_top_word_plus_one, split_dword, WORD_BITS,
-        WORD_BITS_USIZE,
+        double_word, extend_word, highest_dword, locate_top_word_plus_one, lowest_dword,
+        split_dword, WORD_BITS, WORD_BITS_USIZE,
     },
     repr::{
         Repr,
         TypedReprRef::{self, RefLarge, RefSmall},
     },
     shift::{self, shr_in_place_with_carry},
-    shift_ops, sqr,
+    shift_ops, sqr, UBig,
 };
 use alloc::alloc::Layout;
-use dashu_base::{utils::nth_root_approx, DivRem, SquareRootRem};
+use dashu_base::{utils::nth_root_approx, CubicRootRem, DivRem, SquareRootRem};
 
 // n is the size of the output, or half the size of the input
 pub fn memory_requirement_sqrt_rem(n: usize) -> Layout {
@@ -184,6 +184,69 @@ fn sqrt_rem_42(b: &mut [Word], a: &mut [Word]) -> bool {
     b[0] = s_lo;
     b[1] = s_hi;
     c > 0
+}
+
+/// Floor cube root of a multi-word input. Only the outermost call can skip
+/// the remainder, since every lift uses the remainder of its high part.
+pub(crate) fn cbrt_rem_large(words: &[Word], root_only: bool) -> (Repr, Repr) {
+    // Split N = A B³ + b2 B² + low, B = 2^k. With this choice of k,
+    // N >= 2^(6k+3), so s = floor(cbrt(A)) >= 2B without normalizing N.
+    let bits = RefLarge(words).bit_len();
+    let k = (bits - 4) / 6;
+    let high = if bits - 3 * k <= 2 * WORD_BITS_USIZE {
+        Repr::from_dword(shift::shr_to_dword(words, 3 * k))
+    } else {
+        shift_ops::repr::shr_large_ref(words, 3 * k)
+    };
+    let (s, r) = UBig(high).cbrt_rem();
+
+    // Read b2 first. A root-only call can often skip the low 2k bits.
+    let b2 = cbrt_block(words, 2 * k, k);
+
+    // Write the real cube root as sB + d, 0 <= d < B. The division gives
+    // q = floor(d + d²/(sB) + d³/(3s²B²)). The extra terms sum to less
+    // than 1/2 + 1/(12B), so q is exact or one too large and can equal B.
+    let (q, u) = ((r << k) + b2).div_rem(s.sqr() * 3u8);
+    let prefix = s << k;
+    let mut c = &prefix + &q;
+
+    // N - c³ = u B² + low - q² (3sB + q). Compare before subtracting
+    // so even a negative residual only needs unsigned arithmetic.
+    let factor = prefix * 3u8 + &q;
+    if root_only && u >= factor {
+        // q <= B, so u B² alone covers the entire subtrahend.
+        return (c.0, Repr::zero());
+    }
+    let low = cbrt_block(words, 0, 2 * k);
+    let mut lhs = (u << (2 * k)) + low;
+    let rhs = q.sqr() * factor;
+    if lhs < rhs {
+        if !root_only {
+            // c³ - (c-1)³ = 3c(c-1) + 1
+            lhs += (c.sqr() - &c) * 3u8 + 1u8;
+        }
+        c -= 1u8;
+    }
+    let rem = if root_only {
+        Repr::zero()
+    } else {
+        (lhs - rhs).0
+    };
+    (c.0, rem)
+}
+
+/// Extract a block of the input at a bit offset, keeping short suffixes inline.
+fn cbrt_block(words: &[Word], offset: usize, width: usize) -> UBig {
+    let end = offset + width;
+    if end <= 2 * WORD_BITS_USIZE {
+        let block = (lowest_dword(words) >> offset) & ones_dword(width as u32);
+        UBig(Repr::from_dword(block))
+    } else {
+        let suffix = &words[..ceil_div_usize(end, WORD_BITS_USIZE)];
+        let mut block = UBig(shift_ops::repr::shr_large_ref(suffix, offset));
+        block.clear_high_bits(width);
+        block
+    }
 }
 
 /// Number of significant bits produced by the binary-float seed estimator.
@@ -718,6 +781,7 @@ pub(crate) fn nth_root_with_policy(num: TypedReprRef<'_>, n: usize, mode: Decomp
         0 => panic_root_zeroth(),
         1 => return Repr::from_ref(num),
         2 => return num.sqrt(),
+        3 => return num.cbrt(),
         _ => {}
     }
 
@@ -773,7 +837,7 @@ pub(crate) fn reduce_by_small_factors(
 
     // Factor 3
     while n % 3 == 0 {
-        repr = nth_root_newton(repr.as_typed(), 3);
+        repr = repr.as_typed().cbrt();
         cur_bits = (cur_bits + 2) / 3;
         n /= 3;
     }
@@ -838,9 +902,9 @@ pub(crate) fn reduce_by_small_factors_exact(
 
     // Factor 3
     while n % 3 == 0 {
-        let result = nth_root_newton_with_rem(repr.as_typed(), 3, NthRootRemMode::ExactOnly);
-        exact &= result.exact;
-        repr = result.root;
+        let (root, rem) = repr.as_typed().cbrt_rem();
+        exact &= rem.is_zero();
+        repr = root;
         cur_bits = (cur_bits + 2) / 3;
         n /= 3;
     }
@@ -868,7 +932,6 @@ pub(crate) fn reduce_by_small_factors_exact(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ubig::UBig;
 
     const MIN_BITS: u64 = THRESHOLD_NTH_ROOT_DECOMPOSE_5_7_DEFAULT;
     const PROFILE_NUM: u128 = THRESHOLD_NTH_ROOT_PROFILE_NUM_DEFAULT;
@@ -880,6 +943,15 @@ mod tests {
 
     fn should_reduce_5_7(orig_n: usize, remaining: usize, cur_bits: u64) -> bool {
         should_reduce_5_7_with(orig_n, remaining, cur_bits, MIN_BITS, PROFILE_NUM, PROFILE_DEN)
+    }
+
+    #[test]
+    fn test_cbrt_block_crosses_word_boundary() {
+        let words = [0, Word::MAX, 5];
+        let w = WORD_BITS_USIZE;
+        // The same two low bits followed by the bits of the next word.
+        assert_eq!(cbrt_block(&words, 2 * w - 2, 2), UBig::from(3u8));
+        assert_eq!(cbrt_block(&words, 2 * w - 2, 4), UBig::from(7u8));
     }
 
     #[test]
@@ -964,7 +1036,6 @@ mod tests {
 #[cfg(feature = "tuning")]
 pub(crate) mod tuning {
     use super::*;
-    use crate::ubig::UBig;
     use std::time::{Duration, Instant};
 
     #[derive(Clone, Copy)]

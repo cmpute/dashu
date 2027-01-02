@@ -86,7 +86,7 @@ impl CubicRoot for UBig {
     type Output = UBig;
     #[inline]
     fn cbrt(&self) -> Self::Output {
-        NthRoot::nth_root(self, 3)
+        UBig(self.repr().cbrt())
     }
 }
 
@@ -94,9 +94,8 @@ impl CubicRootRem for UBig {
     type Output = UBig;
     #[inline]
     fn cbrt_rem(&self) -> (Self::Output, Self) {
-        let c = NthRoot::nth_root(self, 3);
-        let r = self - c.cubic();
-        (c, r)
+        let (root, rem) = self.repr().cbrt_rem();
+        (UBig(root), UBig(rem))
     }
 }
 
@@ -290,12 +289,43 @@ mod repr {
     }
 
     impl<'a> TypedReprRef<'a> {
+        #[inline]
+        pub fn cbrt(self) -> Repr {
+            match self {
+                RefSmall(dw) => match shrink_dword(dw) {
+                    Some(w) => Repr::from_word(w.cbrt() as Word),
+                    None => Repr::from_word(dw.cbrt()),
+                },
+                RefLarge(words) => root::cbrt_rem_large(words, true).0,
+            }
+        }
+
+        #[inline]
+        pub fn cbrt_rem(self) -> (Repr, Repr) {
+            match self {
+                RefSmall(dw) => {
+                    if let Some(w) = shrink_dword(dw) {
+                        let (root, rem) = w.cbrt_rem();
+                        (Repr::from_word(root as Word), Repr::from_word(rem))
+                    } else {
+                        let (root, rem) = dw.cbrt_rem();
+                        (Repr::from_word(root), Repr::from_dword(rem))
+                    }
+                }
+                RefLarge(words) => root::cbrt_rem_large(words, false),
+            }
+        }
+
         pub fn nth_root_with_exact(self, n: usize) -> (Repr, bool) {
             match n {
                 0 => panic_root_zeroth(),
                 1 => return (Repr::from_ref(self), true),
                 2 => {
                     let (root, rem) = self.sqrt_rem();
+                    return (root, rem.is_zero());
+                }
+                3 => {
+                    let (root, rem) = self.cbrt_rem();
                     return (root, rem.is_zero());
                 }
                 _ => {}
@@ -343,6 +373,7 @@ mod repr {
                 0 => panic_root_zeroth(),
                 1 => return (Repr::from_ref(self), Repr::zero()),
                 2 => return self.sqrt_rem(),
+                3 => return self.cbrt_rem(),
                 _ => {}
             }
 
@@ -357,13 +388,6 @@ mod repr {
             // Inline numbers take the allocation-free double-word kernel for every
             // order; it returns the remainder directly.
             if let RefSmall(_) = self {
-                let result = root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::FullRem);
-                return (result.root, result.rem.unwrap());
-            }
-
-            // The cube root is a single kernel stage: take its remainder directly
-            // instead of letting the 3 stage run root-only and then powering it.
-            if n == 3 {
                 let result = root::nth_root_newton_with_rem(self, n, root::NthRootRemMode::FullRem);
                 return (result.root, result.rem.unwrap());
             }
