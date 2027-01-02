@@ -268,7 +268,8 @@ proptest! {
     }
 
 
-    /// nth_root(n, x) ≈ MPFR root(n), x > 0, n ∈ 2..=6.
+    /// nth_root(n, x) ≈ MPFR root(n), x > 0, n ∈ 2..=6 (small orders exact
+    /// path; the nth_root fast-path orders are covered by the tests below).
     #[test]
     #[ignore]
     fn fbig_nth_root_fuzz(x in fuzz::pos_dbig_strategy(-50..=50), n in 2u32..=6) {
@@ -282,6 +283,60 @@ proptest! {
         }
     }
 
+
+    /// Decimal fast path, nearest and directed rounding against MPFR.
+    #[test]
+    #[ignore]
+    fn fbig_nth_root_directed_fuzz(
+        x in fuzz::pos_dbig_strategy(-50..=50),
+        (n, prec) in prop_oneof![Just((101u32, 301usize)), Just((251, 151))],
+    ) {
+        let xs = format!("{x:e}");
+        let xr = rug_at(&xs, rug_bits(x.repr(), prec)).unwrap();
+        let d = Context::<HalfAway>::new(prec).nth_root(n as usize, x.repr()).unwrap().value();
+        let r = DBig::from_str(&xr.clone().root(n).to_string_radix(10, Some(prec))).unwrap();
+        prop_assert!(within_k_ulps(&d, &r, CLOSE_K), "n={n} x={xs} prec={prec}: dashu={d:?} rug={r:?}");
+
+        let (up, _) = Float::with_val_round(xr.prec(), xr.root_ref(n), rug::float::Round::Up);
+        let (down, _) = Float::with_val_round(xr.prec(), xr.root_ref(n), rug::float::Round::Down);
+        macro_rules! check {
+            ($mode:ident) => {{
+                let d = Context::<$mode>::new(prec).nth_root(n as usize, x.repr()).unwrap().value();
+                prop_assert!(directed_eq::<$mode>(&d, &up, &down, prec),
+                    "{} n={} x={} prec={}: dashu={:?}", stringify!($mode), n, xs, prec, d);
+            }};
+        }
+        check!(Up);
+        check!(Down);
+        check!(Zero);
+        check!(HalfEven);
+    }
+
+    /// The binary inputs fit exactly in prec bits. Request the target mode
+    /// directly from MPFR so the wrong adjacent value fails the check.
+    #[test]
+    #[ignore]
+    fn fbig_nth_root_binary_directed_fuzz(
+        x in fuzz::pos_fbig_strategy::<2>(-50..=50),
+        (n, prec) in prop_oneof![Just((31u32, 1000u32)), Just((101, 500))],
+        negative in any::<bool>(),
+    ) {
+        use fuzz::cmplx::fbig2_to_rug;
+        let x = if negative { -x } else { x };
+        let xr = fbig2_to_rug(&x, prec);
+        macro_rules! check {
+            ($mode:ident, $round:ident) => {{
+                let d = Context::<$mode>::new(prec as usize).nth_root(n as usize, x.repr()).unwrap().value();
+                let (expected, _) = Float::with_val_round(prec, xr.root_ref(n), rug::float::Round::$round);
+                prop_assert_eq!(fbig2_to_rug(&d, prec), expected,
+                    "{} n={} x={:?} prec={}", stringify!($mode), n, x, prec);
+            }};
+        }
+        check!(Up, Up);
+        check!(Down, Down);
+        check!(Zero, Zero);
+        check!(HalfEven, Nearest);
+    }
 
     /// hypot(a, b) = sqrt(a² + b²) ≈ MPFR (computed as such; inputs bounded so no overflow).
     #[test]

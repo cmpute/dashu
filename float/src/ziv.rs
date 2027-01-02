@@ -43,15 +43,6 @@ thread_local! {
     pub(crate) static LAST_ZIV_RETRIES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-// Reset/bump the retry counter, with no-op fallbacks when the `tuning` feature (or test mode)
-// is absent — the Ziv loop body stays clean and ungated.
-#[cfg(any(all(test, feature = "std"), feature = "tuning"))]
-fn ziv_retries_reset_impl() {
-    LAST_ZIV_RETRIES.with(|c| c.set(0));
-}
-#[cfg(not(any(all(test, feature = "std"), feature = "tuning")))]
-fn ziv_retries_reset_impl() {}
-
 #[cfg(any(all(test, feature = "std"), feature = "tuning"))]
 fn ziv_retries_bump() {
     LAST_ZIV_RETRIES.with(|c| c.set(c.get().saturating_add(1)));
@@ -68,8 +59,8 @@ pub fn ziv_retries() -> usize {
 
 /// Reset the retry counter to 0 (before a measurement, so exact short-circuits that never enter a
 /// Ziv loop report 0 rather than the previous call's count).
-#[cfg(any(all(test, feature = "std"), feature = "tuning"))]
 pub fn ziv_retries_reset() {
+    #[cfg(any(all(test, feature = "std"), feature = "tuning"))]
     LAST_ZIV_RETRIES.with(|c| c.set(0));
 }
 
@@ -133,20 +124,9 @@ impl<R: ErrorBounds> Context<R> {
         }
 
         let mut guard = initial_guard;
-        ziv_retries_reset_impl();
+        ziv_retries_reset();
         for _ in 0..MAX_ZIV_RETRIES {
-            let (a, e) = approx(guard)?;
-            // Per-attempt trace hook — the diagnostic that pairs with `ziv_retries()` when
-            // profiling why a function retries. `None` (the default) reads one `Cell`; install
-            // a printer with `ziv_set_trace_hook` (see its docs).
-            #[cfg(any(all(test, feature = "std"), feature = "tuning"))]
-            if let Some(hook) = ZIV_TRACE_HOOK.with(|h| h.get()) {
-                hook(guard, &e);
-            }
-            // `with_precision` consumes `a`, but the containment test still needs it, so round a
-            // clone and keep the original for the interval check.
-            let candidate = a.clone().with_precision(self.precision);
-            if Self::contained::<B>(&a.repr, &e.repr, candidate.value_ref()) {
+            if let Some(candidate) = self.ziv_once(guard, approx(guard)?) {
                 return Ok(candidate);
             }
 
@@ -162,6 +142,21 @@ impl<R: ErrorBounds> Context<R> {
         // Unreachable in practice: a radius-bound bug would otherwise loop forever. Report it
         // instead of silently returning a possibly-1-ULP-wrong best-effort candidate.
         Err(FpError::ZivRetryLimitExceeded)
+    }
+
+    /// Certify one approximation. A caller with an exact fallback can use
+    /// this step directly instead of growing the guard in [`Self::ziv`].
+    pub(crate) fn ziv_once<const B: Word>(
+        &self,
+        _guard: usize,
+        (a, e): (FBig<R, B>, FBig<R, B>),
+    ) -> Option<Rounded<FBig<R, B>>> {
+        #[cfg(any(all(test, feature = "std"), feature = "tuning"))]
+        if let Some(hook) = ZIV_TRACE_HOOK.with(|h| h.get()) {
+            hook(_guard, &e);
+        }
+        let candidate = a.clone().with_precision(self.precision);
+        Self::contained(&a.repr, &e.repr, candidate.value_ref()).then_some(candidate)
     }
 
     /// Directed-rounded endpoint for a value that equals `sign·(1 − δ)` with `0 < δ` below half an
@@ -246,7 +241,7 @@ impl<R: ErrorBounds> Context<R> {
         }
 
         let mut guard = initial_guard;
-        ziv_retries_reset_impl();
+        ziv_retries_reset();
         for _ in 0..MAX_ZIV_RETRIES {
             let ((a1, e1), (a2, e2)) = match approx(guard) {
                 Ok(v) => v,

@@ -8,11 +8,36 @@ use crate::{
     ball::Ball,
     error::{assert_limited_precision, panic_root_zeroth, FpError, FpResult},
     fbig::FBig,
+    mag::Mag,
     repr::{Context, Repr, Word},
-    round::{mode, ErrorBounds, Round, Rounding},
+    round::{mode, ErrorBounds, Rounded, Rounding},
     utils::{digit_len, shl_digits, split_digits_ref},
 };
 use core::cmp::Ordering;
+
+/// The aligned kernel is cheaper for small orders and for orders with
+/// small factors. These cutoffs include the corresponding work discounts.
+fn nth_root_fast_eligible<const B: Word>(precision: usize, n: usize) -> bool {
+    let min_precision = match B {
+        2 => 128,
+        10 => 100,
+        _ => return false,
+    };
+    if n < 5 || n >= isize::MAX as usize || precision < min_precision {
+        return false;
+    }
+    // Weight the work in tenths of a generic order.
+    let weight = if n % 2 == 0 {
+        5
+    } else if n % 3 == 0 {
+        7
+    } else if n % 5 == 0 {
+        8
+    } else {
+        10
+    };
+    precision.saturating_mul(n).saturating_mul(weight) >= 25_000 * 10
+}
 
 impl<R: ErrorBounds, const B: Word> SquareRoot for FBig<R, B> {
     type Output = Self;
@@ -22,7 +47,7 @@ impl<R: ErrorBounds, const B: Word> SquareRoot for FBig<R, B> {
     }
 }
 
-impl<R: Round, const B: Word> CubicRoot for FBig<R, B> {
+impl<R: ErrorBounds, const B: Word> CubicRoot for FBig<R, B> {
     type Output = Self;
     #[inline]
     fn cbrt(&self) -> Self {
@@ -30,23 +55,20 @@ impl<R: Round, const B: Word> CubicRoot for FBig<R, B> {
     }
 }
 
-impl<R: Round, const B: Word> NthRoot for FBig<R, B> {
+impl<R: ErrorBounds, const B: Word> NthRoot for FBig<R, B> {
     type Output = Self;
     #[inline]
     fn nth_root(&self, n: usize) -> Self::Output {
-        self.context
-            .unwrap_fp(self.context.nth_root(n, self.repr()))
+        FBig::nth_root(self, n)
     }
 }
 
-impl<R: Round, const B: Word> FBig<R, B> {
+impl<R: ErrorBounds, const B: Word> FBig<R, B> {
     /// Calculate the nth root of the floating point number.
     ///
-    /// When `n` is large the computation can be expensive — the significand is
-    /// aligned to up to `n · (precision + 1)` digits and the integer nth root is
-    /// computed on an integer of that size. For large `n` consider
-    /// [`powf`][`FBig::powf`] with a rational exponent `1 / n` as a faster
-    /// approximate alternative.
+    /// For large binary and decimal roots, Newton iteration with a residual
+    /// bound certifies the rounding. Otherwise the exact integer root may
+    /// require aligning the significand to `n · (precision + 1)` digits.
     ///
     /// # Examples
     ///
@@ -69,7 +91,7 @@ impl<R: Round, const B: Word> FBig<R, B> {
     }
 }
 
-impl<R: Round> Context<R> {
+impl<R: ErrorBounds> Context<R> {
     /// Calculate the cubic root of the floating point number.
     ///
     /// # Examples
@@ -137,6 +159,15 @@ impl<R: Round> Context<R> {
             return Ok(Approximation::Exact(FBig::new(x.clone(), *self)));
         }
 
+        if let Some(res) = self.nth_root_ziv(n, x) {
+            return Ok(res);
+        }
+        self.nth_root_exact::<B>(n, x)
+    }
+
+    /// The exact integer-root path for [`Self::nth_root`].
+    fn nth_root_exact<const B: Word>(&self, n: usize, x: &Repr<B>) -> FpResult<FBig<R, B>> {
+        let sign = x.sign();
         // operate on the magnitude so that shifting/splitting keep a clean sign;
         // the original sign is re-applied to the result at the end.
         let xmag: IBig = x.significand.clone() * sign;
@@ -236,9 +267,93 @@ impl<R: Round> Context<R> {
             .map(|signif| Repr::new(signif, exp))
             .map(|v| FBig::new(v, *self)))
     }
-}
 
-impl<R: ErrorBounds> Context<R> {
+    /// Try one residual certificate after Newton lifting. An ambiguous
+    /// result falls back to the aligned integer root without a Ziv retry.
+    fn nth_root_ziv<const B: Word>(&self, n: usize, x: &Repr<B>) -> Option<Rounded<FBig<R, B>>> {
+        if !nth_root_fast_eligible::<B>(self.precision, n) {
+            return None;
+        }
+
+        // In base 2 or 10 a normalized perfect power has exponent divisible
+        // by n. Round the signed integer root once, including exact ties.
+        if x.exponent % (n as isize) == 0 {
+            let (root, exact) = x.significand.nth_root(n);
+            if exact {
+                let repr = Repr::new(root, x.exponent / n as isize);
+                return self.finish_rounded(self.repr_round(repr)).ok();
+            }
+        }
+
+        // Use a seed large enough to absorb the order-dependent loss
+        // in each precision-doubling step.
+        let bits = n.ilog2() as usize + 1;
+        let seed_bits = 2 * bits + 32;
+        let (seed_prec, loss) = if B == 2 {
+            (seed_bits, bits + 8)
+        } else {
+            ((seed_bits + 3) / 4, (bits + 2) / 3 + 9)
+        };
+        if seed_prec >= self.precision {
+            return None;
+        }
+        let guard = self.base_guard_digits::<B>() + loss;
+        let target = self.precision.checked_add(guard)?;
+        let seed_ctx = Context::<mode::HalfEven>::new(seed_prec);
+        let mut y = seed_ctx.nth_root_exact(n, x).ok()?.value().into_repr();
+        let order = Repr::<B>::new(n.into(), 0);
+        let prev = Repr::<B>::new((n - 1).into(), 0);
+        let mut prec = seed_prec;
+        while prec < target {
+            prec = prec
+                .saturating_mul(2)
+                .saturating_sub(loss)
+                .max(prec + 1)
+                .min(target);
+            let ctx = Context::<mode::HalfEven>::new(prec);
+            // Compute y^(n-1) without tracking an unused radius.
+            let mut power = y.clone();
+            for bit in (0..(n - 1).ilog2()).rev() {
+                power = ctx.sqr(&power).ok()?.value().into_repr();
+                if (n - 1) >> bit & 1 != 0 {
+                    power = ctx.mul(&power, &y).ok()?.value().into_repr();
+                }
+            }
+            let quotient = ctx.repr_div(x.clone(), power).ok()?.value();
+            let sum = ctx.fma(&y, &prev, &quotient, Sign::Positive).ok()?.value();
+            y = ctx.repr_div(sum.into_repr(), order.clone()).ok()?.value();
+        }
+
+        // For magnitudes r = |x|^(1/n), t = |y|, each of the n terms
+        // in t * (t^n - r^n) / (t - r) is at least min(t^n, |x|).
+        // Hence for E >= |y^n - x|, |y - root| <= t E / (n (|x| - E)).
+        // A nonpositive lower bound gives an infinite radius and a fallback.
+        let mut y = Ball::exact(y);
+        let power = y.pow(&UBig::from(n), target).ok()?;
+        let residual = power.sub(&Ball::exact(x.clone()), target).ok()?.mag();
+        let lower = Mag::from_repr_lower(x).sub_down(&residual);
+        let denom = lower.mul_down(&Mag::from_repr_lower(&order));
+        y.rad = y.mag().mul(&residual).div(&denom);
+
+        // TODO: Near a rounding boundary, retrying at higher precision can be
+        // cheaper than taking an exact root of an n * (p + 1) digit integer.
+        // Benchmark a retry policy based on n and the estimated cost of both paths.
+        crate::ziv::ziv_retries_reset();
+        let result = self.ziv_once(guard, y.to_value_radius(&Context::new(target)))?;
+
+        // Ziv certifies the value. To certify the adjustment too, the interval
+        // must stay on one side of that value. At a carry to a power of B the
+        // spacing below it is smaller than its ulp, so resolve that case exactly.
+        let candidate = result.value_ref().repr();
+        if y.rad >= Mag::from_repr_lower(&(&y.mid - candidate))
+            || (candidate.significand.bit_len() == 1
+                && !matches!(result, Approximation::Inexact(_, Rounding::NoOp)))
+        {
+            return None;
+        }
+        Some(result)
+    }
+
     /// Calculate the square root of the floating point number (correctly rounded).
     ///
     /// The integer square root of the exponent-aligned significand (which carries ~2·p digits) is
@@ -493,5 +608,25 @@ impl<R: ErrorBounds, const B: Word> FBig<R, B> {
     pub fn hypot(&self, other: &Self) -> Self {
         let context = Context::max(self.context, other.context);
         context.unwrap_fp(context.hypot(&self.repr, &other.repr))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nth_root_single_attempt() {
+        let ctx = Context::<mode::Down>::new(500);
+        assert!(ctx
+            .nth_root_ziv(101, &Repr::<2>::new(3.into(), 0))
+            .is_some());
+
+        // The first estimate rounds to 1. A second attempt would resolve
+        // the directed rounding, but the exact kernel should take over.
+        let near_one = Repr::<2>::new((IBig::ONE << 600) + IBig::ONE, -600);
+        assert!(ctx.nth_root_ziv(101, &near_one).is_none());
+        #[cfg(feature = "std")]
+        assert_eq!(crate::ziv_retries(), 0);
     }
 }
