@@ -11,11 +11,13 @@
 //! sits at the square root of twice the larger operand (the remainder pair
 //! Cornacchia's method inspects).
 //!
-//! Above the recursion threshold of the half reduction the Lehmer rounds of the
-//! drivers give way to the recursive kernel; for random operands the crossover
-//! with the Lehmer rounds sits around 128k bits (below it the Lehmer rounds are
-//! ahead by up to 20%; at 256k bits the kernel is 1.3 to 1.5 times faster, and
-//! at one million bits 2 to 3 times), so the sizes run up to 256k bits.
+//! The drivers give way to the recursive half reduction at 8,192 words
+//! (512k bits on a 64-bit target). On a Zen 3 core the recursion already runs
+//! 1.2 to 1.5 times faster than the Lehmer rounds at 256k bits, but on an
+//! Apple Silicon machine it still lost there, so the entry sits one doubling
+//! above; from 512k bits it is 1.4 to 3 times faster (1.4 times for
+//! unbalanced operands at one million bits). The sizes run from the Lehmer
+//! base case up to one million bits, twice the entry size.
 //!
 //! Run (full):  `cargo bench -p dashu-int --bench gcd --features rand`
 //! Run (quick): `cargo bench -p dashu-int --bench gcd --features rand -- --quick`
@@ -29,11 +31,11 @@ use rand_v010::prelude::*;
 
 const SEED: u64 = 1;
 
-/// Bit lengths of the larger operand. On a 64-bit target they span 4 to 4096
-/// words, from the Lehmer base case to the crossover with the recursion and
-/// beyond.
+/// Bit lengths of the larger operand. On a 64-bit target they span 4 to
+/// 16,384 words, from the Lehmer base case to twice the entry size of the
+/// recursion.
 const BITS: &[usize] = &[
-    256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
+    256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576,
 ];
 
 /// The operand shapes benchmarked for `gcd`.

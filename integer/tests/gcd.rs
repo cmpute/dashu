@@ -779,12 +779,14 @@ fn test_gcd_large_operands() {
     }
 }
 
-/// Around the recursion boundary of the half reduction (the larger operand
-/// has at least twice the default threshold of 64 words): with 127 words the
-/// Lehmer rounds run alone, from 128 words on the first level recurses, from
-/// 256 words on its child does too.
+/// Around the leaf cutoff of the half reduction (a level recurses when the
+/// larger operand has at least twice the default cutoff of 64 words). At the
+/// default thresholds these sizes stay below the entry size and run the
+/// Lehmer rounds; `tuning.rs` lowers the entry size so that the recursion
+/// runs here, from 128 words on in the first level and from 256 words on in
+/// its child. The sequences pin the results either way.
 #[test]
-fn test_gcd_half_reduction_boundary() {
+fn test_gcd_half_reduction_leaf_boundary() {
     let g = pattern_number(3, 0x1234);
     let full = mixed_sequence(300 * WORD_BITS, 32, 5, 0x9abc_def0, &g);
     for words in [126usize, 127, 128, 129, 130, 254, 255, 256, 257, 258] {
@@ -804,6 +806,53 @@ fn test_gcd_half_reduction_boundary() {
         check_gcd_and_ext(&fa, &fb, &UBig::ONE);
         check_partial_euclid_fibonacci(n, &[n - 1, n - 2, n / 2, 4]);
     }
+}
+
+/// The GCD family at the entry size of the half reduction (8,192 words at
+/// the default thresholds, `DASHU_THRESHOLD_HALF_GCD_ENTRY`), where the
+/// recursion runs. Operands of twice the entry size share a planted gcd of
+/// nearly their size, so their sequence is the gcd times a backward-built
+/// sequence of small coprime operands, exact at every remainder: the
+/// recursion runs twice (the second step follows the first one that halved
+/// the operands) and meets full-size balanced pairs whose remainders keep
+/// their size through every small quotient and drop abruptly at the end of
+/// the sequence, the step that crosses the rule of every level. A consecutive
+/// Fibonacci pair just above the entry size (every quotient is 1, so the
+/// matrices of every level grow as large as the operands) is then checked
+/// against its closed form.
+#[test]
+fn test_gcd_half_reduction_entry() {
+    let one = UBig::ONE;
+    let words = 2 * 8_192 + 52;
+    // the planted gcd sets the size of the operands; the recursion needs the
+    // smaller operand above the low half of the larger one
+    let g = pattern_number(words, 0x1234_5678);
+    let full = mixed_sequence(512, 32, 5, 0x9abc_def0, &one);
+    let coprime = suffix_from(&full, 512, None);
+    let planted: Vec<UBig> = coprime.iter().map(|r| r * &g).collect();
+    let (a, b) = (&planted[0], &planted[1]);
+    assert!(a.as_words().len() > 2 * 8_192);
+    assert!(b.as_words().len() > a.as_words().len() / 2);
+    check_gcd_family(a, b, &g, &planted);
+    // a bound below the gcd: the sequence runs to its end
+    let (prev, curr) = a.partial_euclid(b, &(&g - &one));
+    assert_eq!((&prev, &curr), (&g, &UBig::ZERO));
+
+    // The Fibonacci pair: every quotient is 1, so the matrices of every level
+    // grow as large as the operands, and the coefficient updates of the
+    // extended gcd multiply full-size columns. One call per driver (one step
+    // of the recursion, then the Lehmer rounds down from half size).
+    let n = (8_192 + 52) * WORD_BITS * 10_000 / 6942;
+    let (fa, fb) = fib_pair(n);
+    assert!(fa.as_words().len() > 8_192 && fb.as_words().len() > fa.as_words().len() / 2);
+    assert_eq!(&(&fa).gcd(&fb), &one);
+    let (g, x, y) = (&fa).gcd_ext(&fb);
+    assert_eq!(g, one, "gcd_ext of the Fibonacci pair");
+    assert_eq!(x * &fa + y * &fb, IBig::from(one), "Bezout identity of the Fibonacci pair");
+    // the bound at the remainder of half size
+    let (fk1, fk) = fib_pair(n / 2);
+    let (prev, curr) = (&fa).partial_euclid(&fb, &fk);
+    assert_eq!((&prev, &curr), (&fk1, &fk), "bound F({})", n / 2);
 }
 
 /// `partial_euclid` on large operands against the backward-built oracle:

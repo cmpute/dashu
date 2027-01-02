@@ -102,11 +102,12 @@ fn test_gcd_family_allocations() {
     }
 
     // Multi-word operands: the family allocates its result buffers and one
-    // scratch block, whatever the size. The recursive half reduction draws
-    // its working space from that block only, so turning it on must not
-    // change the allocation count: `mid` stays on the Lehmer rounds (below
-    // twice the default recursion threshold in words), `large` and `huge`
-    // recurse.
+    // scratch block, whatever the size. At the default thresholds the
+    // recursion enters at 8,192 words (512k bits), too slow for this debug
+    // suite on every driver, so `mid`, `large` and `huge` (up to 2,500 words)
+    // all stay on the Lehmer rounds here; the block still has to hold the
+    // budget of every division the loop can meet, so the counts do not grow
+    // with the size.
     let unit = 100usize;
     let (mid_a, mid_b) = operands(unit);
     let (large_a, large_b) = operands(10 * unit);
@@ -125,13 +126,13 @@ fn test_gcd_family_allocations() {
     for (label, (gcd, ext, partial)) in [("large", counts[1]), ("huge", counts[2])] {
         assert!(
             gcd <= base.0 && ext <= base.1 && partial <= base.2,
-            "{label} operands allocated more than Lehmer-only ones: {gcd}/{ext}/{partial} vs {base:?}"
+            "{label} operands allocated more than small ones: {gcd}/{ext}/{partial} vs {base:?}"
         );
     }
 
-    // The working space of the recursion is proportional to the operands: on
-    // `huge`, the peak stays within a generous multiple of the two operands
-    // and the result buffers of the extended gcd.
+    // The working space is proportional to the operands: on `huge`, the peak
+    // stays within a generous multiple of the two operands and the result
+    // buffers of the extended gcd.
     let bytes_per_word = core::mem::size_of::<Word>();
     let words = huge_a.as_words().len();
     let operand_bytes = 2 * words * bytes_per_word;
@@ -139,9 +140,7 @@ fn test_gcd_family_allocations() {
     let (_, peak_gcd) = min_measure(|| (&huge_a).gcd(&huge_b), 3);
     let (_, peak_partial) = min_measure(|| (&huge_a).partial_euclid(&huge_b, &bound), 3);
     let (_, peak_ext) = min_measure(|| (&huge_a).gcd_ext(&huge_b), 3);
-    // two operand clones plus one scratch block: the recursion's own working
-    // space is a constant number of words per operand word, and the
-    // multiplication and division kernels take the rest
+    // two operand clones plus one scratch block
     assert!(
         peak_gcd <= 64 * operand_bytes,
         "gcd peaked at {peak_gcd} bytes for {words} words"
@@ -156,4 +155,85 @@ fn test_gcd_family_allocations() {
         peak_ext <= 128 * operand_bytes,
         "gcd_ext peaked at {peak_ext} bytes for {words} words"
     );
+
+    // A highly unbalanced pair never reaches the recursion: the smaller
+    // operand only shrinks, and the recursion needs it above the low half of
+    // the larger one. Such a pair must not reserve the scratch of the
+    // recursion either: the peak of a 16,384-word operand by a 3-word one is
+    // the two operands (and, for the extended gcd, the coefficient envelope
+    // it reserves whatever the balance), not the megabytes the recursion
+    // would ask for.
+    let (wide_a, wide_b) = (operands(16_384).0, pattern_number(3, 0x0f1e_2d3c));
+    let words = wide_a.as_words().len();
+    let operand_bytes = (words + 3) * bytes_per_word;
+    let bound = &wide_a >> (Word::BITS as usize * words / 2);
+    let (n_gcd, peak_gcd) = min_measure(|| (&wide_a).gcd(&wide_b), 3);
+    let (n_partial, peak_partial) = min_measure(|| (&wide_a).partial_euclid(&wide_b, &bound), 3);
+    let (n_ext, peak_ext) = min_measure(|| (&wide_a).gcd_ext(&wide_b), 3);
+    assert!(n_gcd <= base.0 && n_partial <= base.2 && n_ext <= base.1);
+    assert!(
+        peak_gcd <= 4 * operand_bytes,
+        "gcd peaked at {peak_gcd} bytes for {words} words by 3"
+    );
+    assert!(
+        peak_partial <= 4 * operand_bytes,
+        "partial_euclid peaked at {peak_partial} bytes for {words} words by 3"
+    );
+    assert!(
+        peak_ext <= 32 * operand_bytes,
+        "gcd_ext peaked at {peak_ext} bytes for {words} words by 3"
+    );
+
+    // With the recursion entered on `huge` (the entry size lowered through the
+    // `tuning` feature), its working space still comes from the one scratch
+    // block: on the same operands it allocates no more often than the Lehmer
+    // rounds, and its peak stays within a multiple of the operands. The
+    // baseline is taken with the variable set too, because the `tuning` build
+    // reads it (and allocates for its value) on every call.
+    #[cfg(feature = "tuning")]
+    {
+        let huge_words = huge_a.as_words().len();
+        let operand_bytes = 2 * huge_words * bytes_per_word;
+        let huge_bound = &huge_a >> (Word::BITS as usize * huge_words / 2);
+        let run = || {
+            let gcd = min_measure(|| (&huge_a).gcd(&huge_b), 3);
+            let ext = min_measure(|| (&huge_a).gcd_ext(&huge_b), 3);
+            let partial = min_measure(|| (&huge_a).partial_euclid(&huge_b, &huge_bound), 3);
+            (gcd, ext, partial)
+        };
+        std::env::set_var("DASHU_THRESHOLD_HALF_GCD_ENTRY", usize::MAX.to_string());
+        let lehmer = run();
+        std::env::set_var("DASHU_THRESHOLD_HALF_GCD_ENTRY", "512");
+        let recursion = run();
+        std::env::remove_var("DASHU_THRESHOLD_HALF_GCD_ENTRY");
+        for (op, (lehmer, recursion)) in [
+            ("gcd", (lehmer.0, recursion.0)),
+            ("gcd_ext", (lehmer.1, recursion.1)),
+            ("partial_euclid", (lehmer.2, recursion.2)),
+        ] {
+            assert!(
+                recursion.0 <= lehmer.0,
+                "{op} allocated {} times under the recursion vs {} on the Lehmer rounds",
+                recursion.0,
+                lehmer.0
+            );
+        }
+        // the scratch of the recursion is about thirteen times the operands
+        // at this size
+        assert!(
+            recursion.0 .1 <= 32 * operand_bytes,
+            "gcd peaked at {} bytes for {huge_words} words under the recursion",
+            recursion.0 .1
+        );
+        assert!(
+            recursion.2 .1 <= 32 * operand_bytes,
+            "partial_euclid peaked at {} bytes for {huge_words} words under the recursion",
+            recursion.2 .1
+        );
+        assert!(
+            recursion.1 .1 <= 32 * operand_bytes,
+            "gcd_ext peaked at {} bytes for {huge_words} words under the recursion",
+            recursion.1 .1
+        );
+    }
 }

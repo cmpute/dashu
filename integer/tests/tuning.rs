@@ -21,11 +21,12 @@ use helpers::{
 };
 
 /// Every threshold variable read by the multiplication, squaring, short product,
-/// Montgomery reduction, constant-divisor preparation and half-reduction kernels.
+/// Montgomery reduction, constant-divisor preparation and half-reduction kernels
+/// (the leaf cutoff and the entry size of the recursion).
 /// The FMA-NTT variables are only read with the `fma-ntt` feature on a target with a
 /// fused `mul_add`, and `DASHU_THRESHOLD_SS_NTT` only where the SS engine is the transform
 /// tier's; setting a variable is harmless (it goes unread) when its engine is not built.
-const VARS: [&str; 27] = [
+const VARS: [&str; 28] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
@@ -53,6 +54,7 @@ const VARS: [&str; 27] = [
     "DASHU_THRESHOLD_NTH_ROOT_PROFILE_NUM",
     "DASHU_THRESHOLD_NTH_ROOT_PROFILE_DEN",
     "DASHU_THRESHOLD_HALF_GCD",
+    "DASHU_THRESHOLD_HALF_GCD_ENTRY",
 ];
 
 /// Operand pairs of `words` words for the GCD family: two independent
@@ -513,15 +515,16 @@ fn test_threshold_overrides_never_fail() {
         );
     }
 
-    // the recursion threshold of the half reduction: with the recursion off
-    // (the Lehmer rounds alone), at the default, at the minimum (the
+    // the thresholds of the half reduction: with the recursion off (the
+    // Lehmer rounds alone), at the default leaf cutoff, at the minimum (the
     // recursion on operands of four words), and at 200 words (whose levels of
     // 300 to 400 words run the double-word Lehmer rounds under a certified
-    // margin), the three drivers of the GCD family must agree bit for bit,
-    // around the recursion boundary of the default (twice 64 words) and
-    // above, and on the small cases of every balance and quotient pattern,
-    // where the minimum setting drives the recursion down to pairs of four
-    // words
+    // margin), the entry size at its minimum so that the recursion starts
+    // wherever the leaf cutoff lets it, the three drivers of the GCD family
+    // must agree bit for bit: around the recursion boundary of the default
+    // (twice 64 words) and above, and on the small cases of every balance and
+    // quotient pattern, where the minimum setting drives the recursion down
+    // to pairs of four words
     // (parsing the baseline as `usize` fails on 32-bit targets, where it would
     // silently fall back to the default: the value is spelled for the target)
     let disabled = usize::MAX.to_string();
@@ -535,14 +538,24 @@ fn test_threshold_overrides_never_fail() {
         gcd_family_results(&sizes)
     });
     for value in ["64", "2", "200"] {
-        let recursive =
-            with_env(&[("DASHU_THRESHOLD_HALF_GCD", value)], || gcd_family_results(&sizes));
+        let recursive = with_env(
+            &[
+                ("DASHU_THRESHOLD_HALF_GCD", value),
+                ("DASHU_THRESHOLD_HALF_GCD_ENTRY", "0"),
+            ],
+            || gcd_family_results(&sizes),
+        );
         assert_eq!(
             recursive, lehmer_only,
             "the GCD family differs from the Lehmer rounds at DASHU_THRESHOLD_HALF_GCD={value}"
         );
-        let small_recursive =
-            with_env(&[("DASHU_THRESHOLD_HALF_GCD", value)], || small_gcd_results(&small_cases));
+        let small_recursive = with_env(
+            &[
+                ("DASHU_THRESHOLD_HALF_GCD", value),
+                ("DASHU_THRESHOLD_HALF_GCD_ENTRY", "0"),
+            ],
+            || small_gcd_results(&small_cases),
+        );
         assert_eq!(
             small_recursive, small_lehmer_only,
             "the GCD family differs from the Lehmer rounds on the small cases at DASHU_THRESHOLD_HALF_GCD={value}"
