@@ -197,7 +197,7 @@ pub fn check_div_high_case(
     let sigma = n as isize * (Word::BITS as usize) as isize + denom.bit_len() as isize
         - numer.bit_len() as isize;
     let (up, down) = (sigma.max(0) as usize, (-sigma).max(0) as usize);
-    let bound = IBig::from(2 * n as u64 + 2) * IBig::from(&denom << down);
+    let bound = IBig::from(2 * n as u64 + 2) * (&denom << down);
     let diff = (IBig::from((&q * &denom) << down) - IBig::from(&numer << up)).abs();
     assert!(diff <= bound, "error bound violated: |diff|={diff:?} n={n} sigma={sigma}");
     (diff, bound)

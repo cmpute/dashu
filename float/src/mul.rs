@@ -114,7 +114,7 @@ fn round_high_product<R: Round, const B: Word>(
             // base power to classify against the rounding midpoint (and
             // against a carry into the kept digits) without constructing the
             // midpoint itself.
-            let tail = &lo + IBig::from(err_abs.clone());
+            let tail = &lo + err_abs;
             if (&tail << 1) <= base_pow {
                 // Below the midpoint even at the worst shortfall.
                 Ordering::Less

@@ -90,8 +90,7 @@ fn unit_residue<const B: Word>(x: &Repr<B>, u: usize, k: usize) -> Option<i8> {
         // astronomically large B^e is reduced by binary exponentiation instead of being
         // materialized.
         let km = &k_ibig * m;
-        let n = IBig::from(km.rem_euclid(modulus.clone()))
-            * digits_powmod::<B>(e.unsigned_abs(), &modulus);
+        let n = km.rem_euclid(modulus.clone()) * digits_powmod::<B>(e.unsigned_abs(), &modulus);
         let n = IBig::from(n.rem_euclid(modulus));
         let (j, rem) = n.div_rem(&u_ibig); // j is in [0, 2k) when rem == 0
         if !rem.is_zero() {
@@ -170,8 +169,7 @@ fn reduce_unit_argument<const B: Word>(x: &Repr<B>, u: usize) -> UnitReduced<B> 
     let (b_lb, _) = B.log2_bounds();
     let (sig0, e0) = if e >= 0 {
         // Integer argument: m·B^e mod u by modular exponentiation — B^e is never materialized.
-        let r = IBig::from(m.rem_euclid(u_ibig.clone()))
-            * digits_powmod::<B>(e.unsigned_abs(), &u_ibig);
+        let r = m.rem_euclid(u_ibig.clone()) * digits_powmod::<B>(e.unsigned_abs(), &u_ibig);
         (IBig::from(r.rem_euclid(u_ibig.clone())), 0isize)
     } else {
         // |x| = m/B^s < u ⟺ m < u·B^s (checked by bounds, no materialization): r0 = |x| itself.
