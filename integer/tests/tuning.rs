@@ -126,23 +126,28 @@ fn small_gcd_cases() -> Vec<(UBig, UBig, Vec<UBig>)> {
     cases
 }
 
-/// The results of the GCD family on the small cases as text: the gcd, the
-/// gcd with both Bezout coefficients in both operand orders, and the first
-/// crossing pair of every bound.
-fn small_gcd_results() -> Vec<String> {
-    let mut out = Vec::new();
-    for (a, b, bounds) in small_gcd_cases() {
-        out.push((&a).gcd(&b).to_string());
-        for (x, y) in [(&a, &b), (&b, &a)] {
-            let (g, p, q) = x.gcd_ext(y);
-            out.push(format!("{g}|{p}|{q}"));
-        }
-        for bound in &bounds {
-            let (prev, curr) = (&a).partial_euclid(&b, bound);
-            out.push(format!("{prev}|{curr}"));
-        }
-    }
-    out
+/// The results of the GCD family on one operand pair: the gcd, the extended
+/// gcd in both operand orders, and the first crossing pair of every bound.
+#[derive(Debug, PartialEq, Eq)]
+struct FamilyResults {
+    gcd: UBig,
+    ext: [(UBig, IBig, IBig); 2],
+    partial: Vec<(UBig, UBig)>,
+}
+
+/// The results of the GCD family on the small cases.
+fn small_gcd_results(cases: &[(UBig, UBig, Vec<UBig>)]) -> Vec<FamilyResults> {
+    cases
+        .iter()
+        .map(|(a, b, bounds)| FamilyResults {
+            gcd: a.gcd(b),
+            ext: [a.gcd_ext(b), b.gcd_ext(a)],
+            partial: bounds
+                .iter()
+                .map(|bound| a.partial_euclid(b, bound))
+                .collect(),
+        })
+        .collect()
 }
 
 /// The small cases against their exact sequences: the gcd is the last
@@ -165,25 +170,27 @@ fn check_small_gcd_cases() {
     }
 }
 
-/// The results of the GCD family on the pairs of the listed sizes, as text:
-/// the gcd, the gcd with both Bezout coefficients, and the first crossing
-/// pair of `partial_euclid` for bounds at an eighth, a half and two thirds of
-/// the way down.
-fn gcd_family_results(words_list: &[usize]) -> Vec<String> {
+/// The results of the GCD family on the pairs of the listed sizes, with the
+/// bounds of `partial_euclid` at an eighth, a half and two thirds of the way
+/// down, and one above the last remainder.
+fn gcd_family_results(words_list: &[usize]) -> Vec<FamilyResults> {
     let mut out = Vec::new();
     for &words in words_list {
         for (a, b) in gcd_pairs(words) {
             let bits = a.bit_len();
-            out.push((&a).gcd(&b).to_string());
-            let (g, x, y) = (&a).gcd_ext(&b);
-            out.push(format!("{g}|{x}|{y}"));
-            let (g, y, x) = (&b).gcd_ext(&a);
-            out.push(format!("{g}|{x}|{y}"));
-            for shift in [bits / 8, bits / 2, bits * 2 / 3, bits - 1] {
-                let bound = &a >> shift;
-                let (prev, curr) = (&a).partial_euclid(&b, &bound);
-                out.push(format!("{prev}|{curr}"));
-            }
+            let bounds: Vec<UBig> = [bits / 8, bits / 2, bits * 2 / 3, bits - 1]
+                .iter()
+                .map(|&shift| &a >> shift)
+                .collect();
+            // the receivers borrow: the pair serves every operation
+            out.push(FamilyResults {
+                gcd: (&a).gcd(&b),
+                ext: [(&a).gcd_ext(&b), (&b).gcd_ext(&a)],
+                partial: bounds
+                    .iter()
+                    .map(|bound| (&a).partial_euclid(&b, bound))
+                    .collect(),
+            });
         }
     }
     out
@@ -201,10 +208,7 @@ fn check_gcd_family(words_list: &[usize]) {
             assert_eq!(&b % &g, UBig::ZERO);
             let (g_ext, x, y) = (&a).gcd_ext(&b);
             assert_eq!(g_ext, g);
-            assert_eq!(
-                x * IBig::from(a.clone()) + y * IBig::from(b.clone()),
-                IBig::from(g.clone())
-            );
+            assert_eq!(x * &a + y * &b, IBig::from(g.clone()));
             let bits = a.bit_len();
             for shift in [bits / 8, bits / 2, bits * 2 / 3, bits - 1] {
                 let bound = &a >> shift;
@@ -518,11 +522,16 @@ fn test_threshold_overrides_never_fail() {
     // above, and on the small cases of every balance and quotient pattern,
     // where the minimum setting drives the recursion down to pairs of four
     // words
-    let small_lehmer_only =
-        with_env(&[("DASHU_THRESHOLD_HALF_GCD", "18446744073709551615")], small_gcd_results);
+    // (parsing the baseline as `usize` fails on 32-bit targets, where it would
+    // silently fall back to the default: the value is spelled for the target)
+    let disabled = usize::MAX.to_string();
+    let small_cases = small_gcd_cases();
+    let small_lehmer_only = with_env(&[("DASHU_THRESHOLD_HALF_GCD", disabled.as_str())], || {
+        small_gcd_results(&small_cases)
+    });
     check_small_gcd_cases();
     let sizes = [40usize, 127, 128, 129, 200, 255, 256, 257, 400, 600, 1000];
-    let lehmer_only = with_env(&[("DASHU_THRESHOLD_HALF_GCD", "18446744073709551615")], || {
+    let lehmer_only = with_env(&[("DASHU_THRESHOLD_HALF_GCD", disabled.as_str())], || {
         gcd_family_results(&sizes)
     });
     for value in ["64", "2", "200"] {
@@ -532,7 +541,8 @@ fn test_threshold_overrides_never_fail() {
             recursive, lehmer_only,
             "the GCD family differs from the Lehmer rounds at DASHU_THRESHOLD_HALF_GCD={value}"
         );
-        let small_recursive = with_env(&[("DASHU_THRESHOLD_HALF_GCD", value)], small_gcd_results);
+        let small_recursive =
+            with_env(&[("DASHU_THRESHOLD_HALF_GCD", value)], || small_gcd_results(&small_cases));
         assert_eq!(
             small_recursive, small_lehmer_only,
             "the GCD family differs from the Lehmer rounds on the small cases at DASHU_THRESHOLD_HALF_GCD={value}"

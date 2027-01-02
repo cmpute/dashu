@@ -11,10 +11,12 @@ use dashu::base::ring::{DivRem, Gcd};
 use dashu::base::{NthRoot, SquareRoot};
 use dashu::integer::ops::ExtendedGcd;
 use dashu::integer::{IBig, UBig, Word};
-use fuzz::u_to_rug;
 use proptest::prelude::*;
 use rug::ops::Pow;
 
+fn u_to_rug(x: &UBig) -> rug::Integer {
+    x.to_string().parse::<rug::Integer>().unwrap()
+}
 fn i_to_rug(x: &IBig) -> rug::Integer {
     x.to_string().parse::<rug::Integer>().unwrap()
 }

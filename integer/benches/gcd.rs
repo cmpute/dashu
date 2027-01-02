@@ -68,7 +68,7 @@ fn fib_pair(n: usize) -> (UBig, UBig) {
 fn operands<R: Rng + ?Sized>(shape: &str, bits: usize, rng: &mut R) -> (UBig, UBig) {
     match shape {
         // F(n) has n * log2(phi) ~ 0.6942 * n bits
-        "fib" => fib_pair(bits * 6942 / 10_000),
+        "fib" => fib_pair(bits * 10_000 / 6942),
         "unbalanced" => (random_ubig(bits, rng), random_ubig(bits / 2, rng)),
         _ => {
             let (a, b) = (random_ubig(bits, rng), random_ubig(bits, rng));

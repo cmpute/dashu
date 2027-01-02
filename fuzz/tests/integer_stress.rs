@@ -11,9 +11,12 @@
 
 use dashu::base::{DivRem, ExtendedGcd, Gcd};
 use dashu::integer::{UBig, fast_div::ConstDivisor};
-use fuzz::u_to_rug;
 use proptest::prelude::*;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
+
+fn u_to_rug(x: &UBig) -> rug::Integer {
+    x.to_string().parse::<rug::Integer>().unwrap()
+}
 
 proptest! {
     #![proptest_config(fuzz::fuzz_config())]

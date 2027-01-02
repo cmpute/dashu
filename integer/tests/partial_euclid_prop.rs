@@ -109,9 +109,11 @@ proptest! {
     #![proptest_config(helpers::proptest_config(LARGE_BASE_CASES))]
 
     /// Uniform operands of 40 to 80 words against the naive walk: the sizes
-    /// stay below the recursion of the half reduction (128 words), and extend
-    /// the shrinking-walk coverage of the double word guess of the Lehmer
-    /// rounds well past the 24 words of the blocks above.
+    /// stay below the double word guess of the Lehmer rounds (300 words) and
+    /// the recursion of the half reduction, and extend the shrinking-walk
+    /// coverage of the word guess well past the 24 words of the blocks above.
+    /// The double word rounds under a certified margin are covered by the
+    /// 200-word threshold case of `tuning.rs`.
     #[test]
     fn partial_euclid_large_uniform(
         a_words in prop::collection::vec(any::<Word>(), 40..=80),

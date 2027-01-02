@@ -385,26 +385,6 @@ fn test_partial_euclid_dword_guess_stress() {
         UBig::from_le_bytes(&bytes)
     }
 
-    // (F(n+1), F(n)) by fast doubling: every quotient of the Euclid sequence
-    // of a consecutive Fibonacci pair is 1, the slowest possible descent.
-    fn fib_pair(n: usize) -> (UBig, UBig) {
-        let (mut fa, mut fb) = (UBig::ZERO, UBig::ONE); // F(0), F(1)
-        for bit in (0..usize::BITS - n.leading_zeros()).rev() {
-            // (F(2k), F(2k+1)) = (F(k)*(2*F(k+1) - F(k)), F(k)^2 + F(k+1)^2)
-            let t = &fb * ubig!(2) - &fa;
-            let c = &fa * &t;
-            let d = fa.sqr() + fb.sqr();
-            if (n >> bit) & 1 == 0 {
-                fa = c;
-                fb = d;
-            } else {
-                fa = d.clone();
-                fb = c + d;
-            }
-        }
-        (fb, fa)
-    }
-
     let w = Word::BITS as usize;
     let cases = [
         (words(0xABCD, 320), words(0x1234, 300)),

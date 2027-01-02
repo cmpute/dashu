@@ -198,18 +198,13 @@ pub fn euclid_backwards(quotients: &[UBig], last: (u64, u64)) -> Vec<UBig> {
 /// lies beyond them. `sequence` is a prefix of the sequence, strictly
 /// decreasing, with at least two positive entries.
 pub fn first_crossing(sequence: &[UBig], bound: &UBig) -> (UBig, UBig) {
-    let mut seq: Vec<UBig> = sequence.to_vec();
-    let mut i = 0;
-    loop {
-        if &seq[i + 1] <= bound {
-            return (seq[i].clone(), seq[i + 1].clone());
-        }
-        i += 1;
-        if i + 1 == seq.len() {
-            let next = &seq[i - 1] % &seq[i];
-            seq.push(next);
-        }
+    // the listed prefix is searched by reference: only the matching pair is cloned
+    if let Some(pair) = sequence.windows(2).find(|pair| &pair[1] <= bound) {
+        return (pair[0].clone(), pair[1].clone());
     }
+    // beyond the prefix, the walk continues from its last two remainders
+    let last = sequence.len() - 1;
+    partial_euclid_ref(&sequence[last - 1], &sequence[last], bound)
 }
 
 /// The bounds a generated sequence is tested against: the pair of the half size (the shape
@@ -240,8 +235,9 @@ pub fn oracle_bounds(sequence: &[UBig]) -> Vec<UBig> {
 /// sequence) against the first crossing of every bound, through `UBig` and `IBig`.
 pub fn check_against_sequence(sequence: &[UBig], bounds: &[UBig]) {
     let (a, b) = (&sequence[0], &sequence[1]);
+    let (ia, ib) = (IBig::from(a.clone()), IBig::from(b.clone()));
     for bound in bounds {
-        let (prev, curr) = (&a.clone()).partial_euclid(&b.clone(), bound);
+        let (prev, curr) = a.clone().partial_euclid(b.clone(), bound);
         let (expected_prev, expected_curr) = first_crossing(sequence, bound);
         assert_eq!(
             (&prev, &curr),
@@ -250,7 +246,6 @@ pub fn check_against_sequence(sequence: &[UBig], bounds: &[UBig]) {
             &sequence[..4]
         );
         assert!(prev > *bound && curr <= *bound);
-        let (ia, ib) = (IBig::from(a.clone()), IBig::from(b.clone()));
         let (signed_prev, signed_curr) = (&ia).partial_euclid(&ib, bound);
         assert_eq!((&signed_prev, &signed_curr), (&prev, &curr));
     }
