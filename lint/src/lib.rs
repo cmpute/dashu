@@ -32,6 +32,7 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
         abs_ops::REDUNDANT_ABS,
         redundant_clone::REDUNDANT_CLONE_BEFORE_UNSIGNED_ABS,
         conversion::REDUNDANT_BIG_CONVERSION,
+        conversion::REDUNDANT_SIGNED_CONVERSION,
         powers::PREFER_SQR_CUBIC,
         powers::UNFUSED_MUL_ADD,
     ]);
@@ -63,6 +64,7 @@ mod tests {
         powers,
         redundant_clone,
         redundant_big_conversion,
+        redundant_signed_conversion,
         test_exemptions,
         default_levels
     );

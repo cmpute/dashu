@@ -124,7 +124,7 @@ impl ConstCache {
         // avoiding any cross-base conversion of √10005 (convert_int is the fast path,
         // the same one used for Q and T).
         let (isqrt_val, isqrt_bits) = self.sqrt_10005(work_bits);
-        let num = IBig::from(426_880) * IBig::from(isqrt_val) * IBig::from(q);
+        let num = IBig::from(426_880) * isqrt_val * q;
         let den = t << isqrt_bits;
         let num_f = work.convert_int::<B>(num).value();
         let den_f = work.convert_int::<B>(den).value();

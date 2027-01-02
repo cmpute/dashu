@@ -210,7 +210,7 @@ impl UniformIBig {
     /// Draw a random [IBig] from this sampler's `[low, high)` range.
     #[inline]
     pub fn sample<R: BitRng + ?Sized>(&self, rng: &mut R) -> IBig {
-        IBig::from(uniform(&self.range, rng)) + &self.offset
+        uniform(&self.range, rng) + &self.offset
     }
 }
 

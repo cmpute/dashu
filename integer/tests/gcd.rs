@@ -222,11 +222,7 @@ fn check_gcd_ext(a: &dashu_int::UBig, b: &dashu_int::UBig) {
         let g = x.gcd(y);
         let (g_ext, s, t) = x.gcd_ext(y);
         assert_eq!(g_ext, g, "gcd of {x:?} and {y:?}");
-        assert_eq!(
-            s * IBig::from(x.clone()) + t * IBig::from(y.clone()),
-            IBig::from(g),
-            "Bezout identity for {x:?} and {y:?}"
-        );
+        assert_eq!(s * x + t * y, IBig::from(g), "Bezout identity for {x:?} and {y:?}");
     }
 }
 
