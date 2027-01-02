@@ -3,7 +3,8 @@ use core::borrow::BorrowMut as _;
 use core::mem;
 use dashu_base::{ExtendedGcd, Gcd};
 
-use super::half::Scaled;
+use super::bound::Margin;
+use super::half::{self, Thresholds};
 
 use crate::{
     add,
@@ -30,145 +31,6 @@ pub(super) fn trim_leading_zeros(words: &mut [Word]) -> &mut [Word] {
 
 /// Minimum length of words for using double word guessing on lehmer step
 pub const MIN_DWORD_GUESS_LEN: usize = 300;
-
-/// Certified margin of the Lehmer rounds at an inner level of the half
-/// reduction (see `super::half`).
-///
-/// A sub-step is only composed when the pair it produces keeps the level's
-/// smaller remainder above `floor + cap * row` and the gap between the
-/// remainders above `2 * cap + cap * row1`, all aligned to the shift of the
-/// simulated remainders. Here `cap` is twice the largest entry of the round's
-/// matrix after the sub-step, `row` the stop multiplier of the level applied to
-/// the bound of the matrix of the level before the round (twice its largest
-/// entry, like every bound here), `row1` that multiplier plus one applied to
-/// it, and `2 * cap` the error of the simulated gap. The bound of the matrix
-/// of the level after the sub-step grows to at most `cap` times its value
-/// before: the largest entry of a product of two matrices is at most the
-/// largest entry of the second factor times the largest row sum of the first,
-/// which is below twice its largest entry. The bounds are rounded up and the
-/// simulated values down (`c_new` is subtracted from the new remainder first).
-#[derive(Clone, Copy)]
-pub(super) struct Margin {
-    /// The floor of the level in units of the simulated remainders.
-    pub(super) floor: DoubleWord,
-    pub(super) row: Fix,
-    /// The multiplier plus one applied to the row sums before the round.
-    pub(super) row1: Fix,
-}
-
-/// A bound of the margin, constant over a round, kept as a word so that the
-/// comparison against it is a single product: a bound below one is rounded up
-/// in units of `2^-WORD_BITS`, a bound from one up to `2^WORD_BITS` is rounded
-/// up to an integer, and a larger one keeps its mantissa and exponent (the
-/// simulated values of the double-word guess reach `2^(2 * WORD_BITS)`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Fix {
-    value: Word,
-    /// The binary exponent of the unit of `value`.
-    shift: isize,
-}
-
-impl Fix {
-    /// The bound `mant * 2^exp` rounded up.
-    pub(super) fn new(mant: Word, exp: isize) -> Fix {
-        let bits = WORD_BITS as isize;
-        let one: Word = 1;
-        // the value shifted down, rounded up to the next integer
-        let round = |shift: usize| (mant >> shift) + Word::from(mant & ((one << shift) - 1) != 0);
-        if exp <= -bits {
-            // units of 2^-WORD_BITS: the mantissa fits, unless the shift
-            // exceeds a word and the bound rounds up to one unit
-            let shift = (-exp - bits) as usize;
-            Fix {
-                value: if shift >= WORD_BITS_USIZE {
-                    one
-                } else {
-                    round(shift)
-                },
-                shift: -bits,
-            }
-        } else if exp >= 1 {
-            Fix {
-                value: mant,
-                shift: exp,
-            }
-        } else {
-            Fix {
-                value: round((-exp) as usize),
-                shift: 0,
-            }
-        }
-    }
-
-    /// The bound as a [`Scaled`] number, exactly.
-    fn scaled(self) -> Scaled {
-        Scaled::from_word(self.value).shifted(self.shift)
-    }
-}
-
-/// Whether `t > cap * bound` for a word-sized simulated value.
-#[inline]
-fn above(t: Word, cap: Word, bound: Fix) -> bool {
-    if bound.shift > 0 {
-        // the bound is at least 2^WORD_BITS: above any simulated value
-        return false;
-    }
-    let p = extend_word(cap) * extend_word(bound.value);
-    if bound.shift < 0 {
-        // t * 2^WORD_BITS > p
-        extend_word(t) > p >> WORD_BITS
-    } else {
-        extend_word(t) > p
-    }
-}
-
-impl Margin {
-    /// Whether the sub-step leading to the simulated pair `(prev, t)` (with `gap`
-    /// the simulated distance between them) must be refused; `c_new` is the
-    /// coefficient of the discarded low words in the new remainder, `cap` the
-    /// bound of the round's matrix after it (twice its largest entry).
-    #[inline]
-    fn breaks_word(&self, t: Word, gap: Word, cap: Word, c_new: Word) -> bool {
-        let t = match t.checked_sub(c_new) {
-            Some(t) => t,
-            None => return true,
-        };
-        let t = match extend_word(t).checked_sub(self.floor) {
-            Some(t) => t as Word,
-            None => return true,
-        };
-        // t > cap * row and gap > 2 * cap + cap * row1, the bounds rounded up
-        let twice = match cap.checked_mul(2) {
-            Some(twice) => twice,
-            // the simulated gap is below the error of the sub-step
-            None => return true,
-        };
-        !above(t, cap, self.row) || gap <= twice || !above(gap - twice, cap, self.row1)
-    }
-
-    /// [`Margin::breaks_word`] on double-word simulated values, where the
-    /// products do not fit a double word.
-    #[inline]
-    fn breaks_dword(&self, t: DoubleWord, gap: DoubleWord, cap: Word, c_new: Word) -> bool {
-        let t = match t.checked_sub(c_new as DoubleWord) {
-            Some(t) => t,
-            None => return true,
-        };
-        let t = match t.checked_sub(self.floor) {
-            Some(t) => t,
-            None => return true,
-        };
-        let twice = 2 * cap as DoubleWord;
-        let cap = Scaled::from_word(cap);
-        let greater = |lhs: DoubleWord, rhs: Scaled| {
-            Scaled::cmp(&Scaled::from_double(lhs), &rhs) == core::cmp::Ordering::Greater
-        };
-        // the same two conditions, the products through `Scaled`
-        !greater(t, cap.mul_up(self.row.scaled()))
-            || gap <= twice
-            || !greater(gap - twice, cap.mul_up(self.row1.scaled()))
-    }
-}
 
 /// Estimate the bezout coefficients using the highest word,
 /// return the coefficients (a, b, c, d) such that gcd(x, y) = gcd(ax - by, dy - cx)
@@ -281,6 +143,101 @@ pub(super) fn lehmer_guess(
     }
 
     (a, b, c, d)
+}
+
+/// The Bézout coefficients of the extended gcd, transformed in lockstep with
+/// the operands: the coefficient of the larger operand in `t0`, the other one
+/// in `t1`, both with their count of significant words (the words above being
+/// zero). A zero coefficient keeps one (zero) word.
+pub(super) struct Coefficients<'a> {
+    pub(super) t0: &'a mut [Word],
+    pub(super) t0_len: usize,
+    pub(super) t1: &'a mut [Word],
+    pub(super) t1_len: usize,
+}
+
+impl Coefficients<'_> {
+    /// Exchange the coefficients with their operands.
+    pub(super) fn swap(&mut self) {
+        mem::swap(&mut self.t0, &mut self.t1);
+        mem::swap(&mut self.t0_len, &mut self.t1_len);
+    }
+}
+
+/// One exact Euclid step `(x, y) <- (y, x mod y)` on multi-word operands: the
+/// remainder is left in the low `y.len()` words of `x` and the quotient in the
+/// words above it, unnormalized (the drivers trim them as they need). Returns
+/// the significant length of the remainder and the top word of the quotient,
+/// which sits above the quotient's `x.len() - y.len()` low words.
+pub(super) fn euclid_div(x: &mut [Word], y: &mut [Word], memory: &mut Memory) -> (usize, Word) {
+    let (shift, fast_div_top) = div::normalize(y);
+    let q_top = div::div_rem_unshifted_in_place(x, y, shift, fast_div_top, memory);
+    let r = &mut x[..y.len()];
+    debug_assert_zero!(shift::shr_in_place(y, shift));
+    debug_assert_zero!(shift::shr_in_place(r, shift));
+    (locate_top_word_plus_one(r), q_top)
+}
+
+/// `t0 += q * t1` for the quotient `q = q_top * B^q_lo.len() + q_lo` of a Euclid
+/// step (`q_lo` its low words in place, `q_top` the word above them), where `t0`
+/// had `t0_len` significant words and the words above them are zero. Returns the
+/// new number of significant words of `t0`.
+pub(super) fn accumulate_quotient(
+    t0: &mut [Word],
+    t0_len: usize,
+    q_lo: &[Word],
+    q_top: Word,
+    t1: &[Word],
+    t1_len: usize,
+    memory: &mut Memory,
+) -> usize {
+    let q_lo = &q_lo[..if q_top == 0 {
+        locate_top_word_plus_one(q_lo)
+    } else {
+        q_lo.len()
+    }];
+    let qt1_len = q_lo.len() + t1_len;
+    let mut carry =
+        mul::add_signed_mul(&mut t0[..qt1_len], Sign::Positive, q_lo, &t1[..t1_len], memory)
+            as Word;
+    if q_top > 0 {
+        // the product of the top word lands over the whole coefficient
+        let top = qt1_len.min(t0.len() - 1);
+        carry += mul::add_mul_word_in_place(&mut t0[q_lo.len()..top], q_top, &t1[..t1_len]);
+    }
+    settle_coeff_carry(t0, qt1_len, t0_len, carry)
+}
+
+/// `(t0, t1) <- (a*t0 + b*t1, c*t0 + d*t1)` with the word-sized matrix of a
+/// Lehmer round, over the longer significant length of the two coefficients;
+/// returns their new significant lengths.
+pub(super) fn lehmer_ext_round(
+    t0: &mut [Word],
+    t1: &mut [Word],
+    lens: (usize, usize),
+    a: Word,
+    b: Word,
+    c: Word,
+    d: Word,
+) -> (usize, usize) {
+    let (t0_len, t1_len) = lens;
+    let len = t0_len.max(t1_len);
+    let (carry0, carry1) = lehmer_ext_step(t0, t1, len, a, b, c, d);
+    // a carry out of the longer length is its own new top word
+    (
+        if carry0 > 0 {
+            t0[len] = carry0;
+            len + 1
+        } else {
+            locate_top_word_plus_one(&t0[..len])
+        },
+        if carry1 > 0 {
+            t1[len] = carry1;
+            len + 1
+        } else {
+            locate_top_word_plus_one(&t1[..len])
+        },
+    )
 }
 
 /// Get the (aligned) highest bits of x and y with the width of a Word.
@@ -461,15 +418,14 @@ pub(crate) fn lehmer_step(x: &mut [Word], y: &mut [Word], a: Word, b: Word, c: W
 /// Temporary memory required for gcd.
 #[inline]
 pub fn memory_requirement_up_to(lhs_len: usize, rhs_len: usize) -> Layout {
-    memory_requirement_up_to_with(lhs_len, rhs_len, super::half::threshold::half_gcd())
+    memory_requirement_up_to_with(lhs_len, rhs_len, half::thresholds())
 }
 
-/// [memory_requirement_up_to] with an explicit recursion threshold of the half
-/// reduction (in words).
+/// [memory_requirement_up_to] with explicit thresholds of the half reduction.
 pub(super) fn memory_requirement_up_to_with(
     lhs_len: usize,
     rhs_len: usize,
-    threshold: usize,
+    thresholds: Thresholds,
 ) -> Layout {
     // The scratchpad is reserved ONCE from the initial operand lengths, but each
     // euclidean step's division dispatches on the *current* lengths. As Lehmer shrinks
@@ -484,11 +440,13 @@ pub(super) fn memory_requirement_up_to_with(
     // band), so the split-range envelope at total rhs_len bounds them all
     // (independent of lhs_len). It returns zero_layout for small operands
     // automatically, since mul's own schoolbook threshold gates it.
-    let _ = lhs_len;
+    // The recursion also reserves its own budget, but only for a pair that can
+    // reach it: the smaller operand only shrinks, so one of at most the leaf
+    // cutoff in words never leaves the Lehmer rounds (a 16,384-word operand by a
+    // 3-word one would otherwise reserve megabytes of scratch for nothing).
     let lehmer = mul::memory_chain_budget_envelope(rhs_len, rhs_len / 2);
-    // operands large enough for the recursive half reduction also need its budget
-    if super::half::recurses(lhs_len, threshold) {
-        memory::max_layout(lehmer, super::half::memory_requirement(lhs_len, threshold))
+    if thresholds.entry <= lhs_len && rhs_len > thresholds.leaf {
+        memory::max_layout(lehmer, half::memory_requirement(lhs_len, thresholds))
     } else {
         lehmer
     }
@@ -499,15 +457,15 @@ pub(crate) fn gcd_in_place(
     rhs: &mut [Word],
     memory: &mut Memory,
 ) -> (usize, bool) {
-    gcd_in_place_with(lhs, rhs, memory, super::half::threshold::half_gcd())
+    gcd_in_place_with(lhs, rhs, memory, half::thresholds())
 }
 
-/// [gcd_in_place] with an explicit recursion threshold of the half reduction.
+/// [gcd_in_place] with explicit thresholds of the half reduction.
 pub(super) fn gcd_in_place_with(
     lhs: &mut [Word],
     rhs: &mut [Word],
     memory: &mut Memory,
-    threshold: usize,
+    thresholds: Thresholds,
 ) -> (usize, bool) {
     // keep x >= y though the algorithm, and track the source of x and y
     debug_assert!(cmp_in_place(lhs, rhs).is_ge());
@@ -515,7 +473,7 @@ pub(super) fn gcd_in_place_with(
 
     while y.len() > 2 {
         // large operands: advance the sequence with the recursive half reduction
-        if let Some(exchanged) = super::half::step(x, y, None, None, threshold, memory) {
+        if let Some(exchanged) = half::step(x, y, None, None, thresholds, memory) {
             if exchanged {
                 mem::swap(&mut x, &mut y);
                 swapped = !swapped;
@@ -536,12 +494,8 @@ pub(super) fn gcd_in_place_with(
 
         if b == 0 {
             // The guess has failed, do a euclidean step (x, y) = (y, x % y)
-            let (shift, fast_div_top) = div::normalize(y);
-            let _rem = div::div_rem_unshifted_in_place(x, y, shift, fast_div_top, memory);
-            let mut r = &mut x[..y.len()];
-            debug_assert_zero!(shift::shr_in_place(y, shift));
-            debug_assert_zero!(shift::shr_in_place(r, shift));
-            r = trim_leading_zeros(r);
+            let (r_len, _) = euclid_div(x, y, memory);
+            let r = &mut x[..r_len];
 
             // swap: (x, y) = (y, r)
             x = mem::replace(&mut y, r);
@@ -628,16 +582,16 @@ pub(crate) fn partial_gcd_in_place(
     bound: &[Word],
     memory: &mut Memory,
 ) -> (usize, usize, bool) {
-    partial_gcd_in_place_with(lhs, rhs, bound, memory, super::half::threshold::half_gcd())
+    partial_gcd_in_place_with(lhs, rhs, bound, memory, half::thresholds())
 }
 
-/// [partial_gcd_in_place] with an explicit recursion threshold of the half reduction.
+/// [partial_gcd_in_place] with explicit thresholds of the half reduction.
 pub(super) fn partial_gcd_in_place_with(
     lhs: &mut [Word],
     rhs: &mut [Word],
     bound: &[Word],
     memory: &mut Memory,
-    threshold: usize,
+    thresholds: Thresholds,
 ) -> (usize, usize, bool) {
     // keep x >= y though the algorithm, and track the source of x and y
     debug_assert!(cmp_in_place(lhs, rhs).is_ge());
@@ -653,7 +607,7 @@ pub(super) fn partial_gcd_in_place_with(
         // large operands: advance the sequence with the recursive half reduction. Its
         // child levels are floored by the bound, so no composed step crosses it and
         // the exact comparison still pins down the first crossing pair.
-        if let Some(exchanged) = super::half::step(x, y, Some(bound), None, threshold, memory) {
+        if let Some(exchanged) = half::step(x, y, Some(bound), None, thresholds, memory) {
             if exchanged {
                 mem::swap(&mut x, &mut y);
                 swapped = !swapped;
@@ -682,12 +636,8 @@ pub(super) fn partial_gcd_in_place_with(
             // The guess has failed (or the bound is within reach of the next
             // sub-steps), do a euclidean step (x, y) = (y, x % y). This is
             // a single exact step of the sequence.
-            let (shift, fast_div_top) = div::normalize(y);
-            let _rem = div::div_rem_unshifted_in_place(x, y, shift, fast_div_top, memory);
-            let mut r = &mut x[..y.len()];
-            debug_assert_zero!(shift::shr_in_place(y, shift));
-            debug_assert_zero!(shift::shr_in_place(r, shift));
-            r = trim_leading_zeros(r);
+            let (r_len, _) = euclid_div(x, y, memory);
+            let r = &mut x[..r_len];
 
             // swap: (x, y) = (y, r)
             x = mem::replace(&mut y, r);
@@ -807,15 +757,14 @@ pub(super) fn settle_coeff_carry(
 
 /// Temporary memory required for extended gcd.
 pub fn memory_requirement_ext_up_to(lhs_len: usize, rhs_len: usize) -> Layout {
-    memory_requirement_ext_up_to_with(lhs_len, rhs_len, super::half::threshold::half_gcd())
+    memory_requirement_ext_up_to_with(lhs_len, rhs_len, half::thresholds())
 }
 
-/// [memory_requirement_ext_up_to] with an explicit recursion threshold of the half
-/// reduction (in words).
+/// [memory_requirement_ext_up_to] with explicit thresholds of the half reduction.
 pub(super) fn memory_requirement_ext_up_to_with(
     lhs_len: usize,
     rhs_len: usize,
-    threshold: usize,
+    thresholds: Thresholds,
 ) -> Layout {
     // Required memory:
     // - two numbers (t0 & t1) with at most the same size as lhs, add 1 buffer word
@@ -831,9 +780,11 @@ pub(super) fn memory_requirement_ext_up_to_with(
     // (lhs_len + 1)-word coefficient buffer.
     let coefficient = mul::memory_chain_budget_envelope(lhs_len + 1, (lhs_len + 1) / 2);
     let lehmer = memory::max_layout(division, coefficient);
-    // operands large enough for the recursive half reduction also need its budget
-    let reduction = if super::half::recurses(lhs_len, threshold) {
-        super::half::memory_requirement(lhs_len, threshold)
+    // operands that can reach the recursive half reduction also need its budget
+    // (a smaller operand of at most the leaf cutoff in words never does, see
+    // [memory_requirement_up_to_with])
+    let reduction = if thresholds.entry <= lhs_len && rhs_len > thresholds.leaf {
+        half::memory_requirement(lhs_len, thresholds)
     } else {
         memory::zero_layout()
     };
@@ -845,15 +796,15 @@ pub fn gcd_ext_in_place(
     rhs: &mut [Word],
     memory: &mut Memory,
 ) -> (usize, usize, Sign) {
-    gcd_ext_in_place_with(lhs, rhs, memory, super::half::threshold::half_gcd())
+    gcd_ext_in_place_with(lhs, rhs, memory, half::thresholds())
 }
 
-/// [gcd_ext_in_place] with an explicit recursion threshold of the half reduction.
+/// [gcd_ext_in_place] with explicit thresholds of the half reduction.
 pub(super) fn gcd_ext_in_place_with(
     lhs: &mut [Word],
     rhs: &mut [Word],
     memory: &mut Memory,
-    threshold: usize,
+    thresholds: Thresholds,
 ) -> (usize, usize, Sign) {
     let lhs_len = lhs.len();
 
@@ -876,15 +827,23 @@ pub(super) fn gcd_ext_in_place_with(
         // large operands: advance the sequence with the recursive half reduction,
         // transforming the coefficients along
         {
-            let mut coefficients =
-                super::half::Coefficients::new(&mut *t0, t0_len, &mut *t1, t1_len);
+            // the coefficient buffers follow their operands: the reduction
+            // exchanges them exactly when it exchanges the operands, and its
+            // lengths already describe the exchanged buffers
+            let mut coefficients = Coefficients {
+                t0: &mut *t0,
+                t0_len,
+                t1: &mut *t1,
+                t1_len,
+            };
             if let Some(exchanged) =
-                super::half::step(x, y, None, Some(&mut coefficients), threshold, &mut memory)
+                half::step(x, y, None, Some(&mut coefficients), thresholds, &mut memory)
             {
-                // the coefficient buffers follow their operands: the reduction
-                // exchanges them exactly when it exchanges the operands, and its
-                // lengths already describe the exchanged buffers
-                let (l0, l1) = coefficients.lens();
+                let Coefficients {
+                    t0_len: l0,
+                    t1_len: l1,
+                    ..
+                } = coefficients;
                 t0_len = l0;
                 t1_len = l1;
                 if exchanged {
@@ -909,33 +868,11 @@ pub(super) fn gcd_ext_in_place_with(
 
         if b == 0 {
             // The guess has failed, do a euclidean step (x, y) = (y, x % y)
-            let (shift, fast_div_top) = div::normalize(y);
-            let q_top = div::div_rem_unshifted_in_place(x, y, shift, fast_div_top, &mut memory);
-            let (mut r, mut q_lo) = x.split_at_mut(y.len());
-            debug_assert_zero!(shift::shr_in_place(y, shift));
-            debug_assert_zero!(shift::shr_in_place(r, shift));
-            r = trim_leading_zeros(r);
-            if q_top == 0 {
-                q_lo = trim_leading_zeros(q_lo);
-            }
+            let (r_len, q_top) = euclid_div(x, y, &mut memory);
 
             // update coefficient t0 += q*t1
-            let qt1_len = q_lo.len() + t1_len;
-            let mut t_carry = mul::add_signed_mul(
-                &mut t0[..qt1_len],
-                Sign::Positive,
-                q_lo,
-                &t1[..t1_len],
-                &mut memory,
-            ) as Word;
-            if q_top > 0 {
-                t_carry += mul::add_mul_word_in_place(
-                    &mut t0[q_lo.len()..qt1_len.min(lhs_len)],
-                    q_top,
-                    &t1[..t1_len],
-                );
-            }
-            t0_len = settle_coeff_carry(t0, qt1_len, t0_len, t_carry);
+            t0_len = accumulate_quotient(t0, t0_len, &x[y.len()..], q_top, t1, t1_len, &mut memory);
+            let r = &mut x[..r_len];
 
             // swap: (x, y) = (y, r)
             x = mem::replace(&mut y, r);
@@ -949,20 +886,7 @@ pub(super) fn gcd_ext_in_place_with(
             y = trim_leading_zeros(y);
 
             // (t0, t1) = (a*t0 - b*t1, d*t1 - c*t0), here we do unsigned operations.
-            let tmax_len = t0_len.max(t1_len);
-            let (t0_carry, t1_carry) = lehmer_ext_step(t0, t1, tmax_len, a, b, c, d);
-            if t0_carry > 0 {
-                t0[tmax_len] = t0_carry;
-                t0_len = tmax_len + 1;
-            } else {
-                t0_len = locate_top_word_plus_one(&t0[..tmax_len]);
-            }
-            if t1_carry > 0 {
-                t1[tmax_len] = t1_carry;
-                t1_len = tmax_len + 1;
-            } else {
-                t1_len = locate_top_word_plus_one(&t1[..tmax_len]);
-            }
+            (t0_len, t1_len) = lehmer_ext_round(t0, t1, (t0_len, t1_len), a, b, c, d);
 
             // make sure x > y
             if cmp_in_place(x, y).is_le() {
@@ -1067,62 +991,6 @@ mod tests {
         assert_eq!(lehmer_guess_dword(144, 89, Some(80), None), (1, 1, 0, 1));
         assert_eq!(lehmer_guess_dword(144, 89, Some(33), None), (1, 1, 0, 1));
         assert_eq!(lehmer_guess_dword(144, 89, Some(32), None), (2, 3, 1, 2));
-    }
-
-    /// The fixed-point bounds of the margin are rounded up to a word in units of
-    /// `2^shift` (`shift` below zero for bounds under one, above zero for bounds
-    /// beyond a word), and the comparison against them is exact for the rounded
-    /// bound.
-    #[test]
-    fn test_fix_rounds_up() {
-        use crate::ibig::IBig;
-        let w = WORD_BITS_USIZE;
-        let half: Word = 1 << (WORD_BITS - 1);
-        // (mantissa, exponent, the rounded bound, the exponent of its unit)
-        let cases = [
-            (half, 1 - w as isize, 1, 0),
-            (half + 1, 1 - w as isize, 2, 0),
-            (half, 0, half, 0),
-            // beyond a word the mantissa is kept exact
-            (half, 1, half, 1),
-            (half + 1, 3, half + 1, 3),
-            (half, -(w as isize), half, -(w as isize)),
-            (half + 1, -(w as isize), half + 1, -(w as isize)),
-            (Word::MAX, -(w as isize), Word::MAX, -(w as isize)),
-            // below the resolution of the scaled word
-            (half, -2 * w as isize, 1, -(w as isize)),
-        ];
-        for &(mant, exp, value, shift) in &cases {
-            let bound = Fix::new(mant, exp);
-            assert_eq!(bound, Fix { value, shift });
-            // the rounded bound is never below the exact one, compared at the
-            // resolution of the mantissa
-            let up = (shift - exp) as usize;
-            assert!(up <= w && (value as u128) << up >= mant as u128);
-
-            for cap in [1, 2, half, Word::MAX] {
-                for t in [0, 1, half - 1, half, half + 1, Word::MAX - 1, Word::MAX] {
-                    // t > cap * value * 2^shift, in integers
-                    let expected = if shift > 0 {
-                        false
-                    } else {
-                        let product = cap as u128 * value as u128;
-                        if shift < 0 {
-                            t as u128 > product >> w
-                        } else {
-                            t as u128 > product
-                        }
-                    };
-                    assert_eq!(above(t, cap, bound), expected, "t {t}, cap {cap}, bound {bound:?}");
-                }
-            }
-            // as a scaled number the bound is still value * 2^shift (the
-            // mantissa is normalized, so it holds the top bits of the value)
-            let exact = bound.scaled();
-            let e = exact.exp() - shift;
-            assert!(e <= 0);
-            assert_eq!(IBig::from(value) << (-e) as usize, IBig::from(exact.mant()));
-        }
     }
 
     #[test]

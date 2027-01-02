@@ -8,31 +8,40 @@
   check of `FBig::from_repr_const`.
 - A criterion bench for the GCD family (`cargo bench -p dashu-int --features rand --bench gcd`):
   `gcd` and `gcd_ext` on random, Fibonacci and unbalanced operands, and `partial_euclid`
-  in the Cornacchia shape, from 256 bits to 256k bits.
+  in the Cornacchia shape, from 256 bits to one million bits.
 - (tuning feature) The `crossover_half_gcd` entry of the tuning bench times the Lehmer
-  rounds against the recursive half reduction of the GCD family and checks that their
-  results agree; `DASHU_THRESHOLD_HALF_GCD` overrides the recursion threshold in words
-  (default 64, clamped up to 2).
+  rounds against the recursive half reduction of the GCD family over the leaf cutoffs
+  and the entry sizes, and checks that their results agree bit for bit;
+  `DASHU_THRESHOLD_HALF_GCD` overrides the leaf cutoff of the recursion in words
+  (default 64, clamped up to 2) and `DASHU_THRESHOLD_HALF_GCD_ENTRY` its entry size
+  (default 8,192 words, clamped up to twice the leaf cutoff).
 
 ### Change
 - The three multi-word GCD kernels — `gcd`, `gcd_ext` and the
   bound-stopping `partial_euclid` — advance the Euclid sequence with a recursive half
-  reduction once the larger operand has at least 128 words: a child level reduces the top
-  half of the pair to a 2x2 matrix, which is applied to the full pair through the
-  multiplication kernels, so the sequence costs O(M(n) log n) instead of quadratic time.
-  Below the threshold nothing changes. Every level carries a certified stop rule (`floor`,
-  `mult`) that keeps the composed remainders above the bound of `partial_euclid`, so the
-  exact first crossing pair and the Bézout conventions of `gcd_ext` are preserved; the
-  results are identical to the Lehmer rounds bit for bit. The word-sized matrices of the
-  Lehmer rounds of a level accumulate in a small pending matrix and are composed into the
+  reduction once the larger operand has at least 8,192 words (512k bits on a 64-bit
+  target): a child level reduces the top half of the pair to a 2x2 matrix, which is
+  applied to the full pair through the multiplication kernels, so the descent costs
+  O(M(n) log n) instead of quadratic time. A level of the recursion runs the Lehmer
+  rounds below 128 words, and below the entry size the drivers run them as before, so
+  nothing changes for smaller operands; a pair whose smaller operand has at most half
+  the size takes one exact division step first, so unbalanced pairs enter the recursion
+  from twice the size. Every level carries a certified stop rule (`floor`, `mult`) that
+  keeps the composed remainders above the bound of `partial_euclid`, so the exact first
+  crossing pair and the Bézout conventions of `gcd_ext` are preserved; the results are
+  identical to the Lehmer rounds bit for bit. The word-sized matrices of the Lehmer
+  rounds of a level accumulate in a small pending matrix and are composed into the
   matrix of the level in bulk, so a round costs about its own step again. The scratch
-  block grows from a single division's budget to about 10 words per operand word plus the
-  multiplication budget (allocation counts are unchanged). Measured crossover with the
-  Lehmer rounds on a Ryzen 5 7535U: around 128k bits for random operands (the Lehmer
-  rounds stay ahead below, by up to 1.2x); at 256k bits `gcd` 19.8 ms → 15.0 ms,
-  `gcd_ext` 41.4 ms → 27.5 ms and the Cornacchia-shaped `partial_euclid` 14.2 ms →
-  9.7 ms; at one million bits 260 ms → 123 ms, 589 ms → 231 ms and 228 ms → 78 ms
-  (2.1–2.9x). Resolves [#213].
+  block of the drivers grows from about 9 words per operand word (22 for the extended
+  gcd) to 28 (32) when the operands reach the entry size and the pair is balanced
+  enough to recurse; the allocation counts are unchanged. Measured against the Lehmer
+  rounds on a Ryzen 5 7535U: at 512k bits `gcd` 62.6 ms → 43.1 ms, `gcd_ext` 138 ms →
+  101 ms and the Cornacchia-shaped `partial_euclid` 55.0 ms → 27.4 ms; at one million
+  bits `gcd` 243 ms → 130 ms (Fibonacci operands 246 ms → 134 ms, unbalanced
+  operands 69.5 ms → 49.9 ms), `gcd_ext` 525 ms → 329 ms and `partial_euclid`
+  216 ms → 73 ms. The recursion already wins at 256k bits on this machine, but an
+  Apple Silicon machine still measured it behind the Lehmer rounds there, so the
+  default entry sits one doubling above. Resolves [#213].
 - **(breaking)** Remove the deprecated inherent `UBig::nth_root` / `IBig::nth_root`
   (deprecated in 0.6.5); use the `NthRoot` trait from `dashu_base`.
 - **(breaking)** `UBig::nth_root_with_exact` is renamed to `nth_root`, and `IBig` gains the

@@ -5,14 +5,29 @@ use crate::{
     div,
     memory::Memory,
     mul,
-    primitive::{extend_word, shrink_dword, PrimitiveSigned},
+    primitive::{extend_word, locate_top_word_plus_one, shrink_dword, PrimitiveSigned},
     Sign,
 };
 use alloc::alloc::Layout;
 use dashu_base::ExtendedGcd;
 
+mod bound;
 pub(crate) mod half;
 mod lehmer;
+
+/// `x + y` into `dst`, which needs one word beyond the longer of the two;
+/// returns the significant length.
+///
+/// The longer one is copied first, so that the addition kernel runs on the
+/// shorter one in place.
+pub(super) fn sum_into(dst: &mut [Word], x: &[Word], y: &[Word]) -> usize {
+    let (long, short) = if x.len() >= y.len() { (x, y) } else { (y, x) };
+    let n = long.len();
+    dst[..n].copy_from_slice(long);
+    let carry = add::add_in_place(&mut dst[..n], short);
+    dst[n] = carry as Word;
+    locate_top_word_plus_one(&dst[..=n])
+}
 
 /// Greatest common divisor for two multi-digit integers
 ///
