@@ -457,6 +457,7 @@ mod tests {
     use super::*;
     use crate::ibig::IBig;
     use crate::ubig::UBig;
+    use alloc::format;
     use alloc::vec;
 
     /// The fixed-point bounds of the margin are rounded up to a word in units of

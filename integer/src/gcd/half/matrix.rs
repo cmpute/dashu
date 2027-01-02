@@ -468,6 +468,7 @@ mod tests {
     use crate::ubig::UBig;
     use alloc::alloc::Layout;
     use alloc::vec;
+    use alloc::vec::Vec;
 
     /// The entries of the matrix as one tuple of slices, for the comparisons.
     fn show(mx: &Matrix<'_>) -> (Vec<Word>, Vec<Word>, Vec<Word>, Vec<Word>) {
