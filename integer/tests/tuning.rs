@@ -105,6 +105,17 @@ fn small_gcd_cases() -> Vec<(UBig, UBig, Vec<UBig>)> {
         fa = fb;
         fb = next;
     }
+    // Regression: an exchanging Lehmer round of the half reduction swapped the
+    // lengths of the Bézout coefficients twice, so the next division step
+    // truncated the longer coefficient (`gcd_ext` then failed its identity).
+    // With 16-bit words the pair has four by three words and the first quotient
+    // and the round's matrix make the two coefficients grow by a different
+    // number of words, at the minimum leaf cutoff of the recursion.
+    cases.push((
+        UBig::from_words(&[0x1988, 0xc3bb, 0x10fc, 0xc7dd]),
+        UBig::from_words(&[0xa512, 0xfed8, 0xe125]),
+        Vec::new(),
+    ));
     // the bounds around the remainders of every sequence
     for (a, b, bounds) in &mut cases {
         // the sequence lists every remainder from `b` down to the final zero

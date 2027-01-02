@@ -490,9 +490,9 @@ fn lehmer_round(
     if let Some(co) = coeff {
         // (t0, t1) = (a*t0 + b*t1, c*t0 + d*t1), the coefficients following the
         // exchange of their operands
-        let lens =
+        (co.t0_len, co.t1_len) =
             super::lehmer::lehmer_ext_round(co.t0, co.t1, (co.t0_len, co.t1_len), a, b, c, d);
-        (co.t0_len, co.t1_len) = if exchanged { (lens.1, lens.0) } else { lens };
+        // the swap exchanges the lengths together with the buffers
         if exchanged {
             co.swap();
         }
