@@ -8,6 +8,10 @@
   check of `FBig::from_repr_const`.
 
 ### Change
+- Specialize integer cube roots and factor-of-three steps in `nth_root` (#211).
+  Inline inputs use the word or double-word kernel. Larger inputs use a
+  divide-and-conquer algorithm that returns the remainder directly for
+  `UBig::cbrt_rem` and `nth_root_rem(3)`.
 - **(breaking)** Remove the deprecated inherent `UBig::nth_root` / `IBig::nth_root`
   (deprecated in 0.6.5); use the `NthRoot` trait from `dashu_base`.
 - **(breaking)** `UBig::nth_root_with_exact` is renamed to `nth_root`, and `IBig` gains the

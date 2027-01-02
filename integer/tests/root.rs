@@ -257,6 +257,28 @@ fn test_nth_root_tight() {
 }
 
 #[test]
+fn test_cbrt_boundaries() {
+    let w = Word::BITS as usize;
+    for bits in [w, 2 * w, 3 * w, 3 * w + 1, 6 * w + 4, 9 * w + 5] {
+        let power = ubig!(1) << bits;
+        // Just below a cube with a zero low root block, the quotient
+        // reaches B and the candidate must be decremented across the split.
+        let base = (ubig!(1) << (bits / 3)) + (ubig!(1) << (bits / 4));
+        for center in [power, base.cubic()] {
+            for x in [&center - ubig!(1), center.clone(), &center + ubig!(1)] {
+                let (root, rem) = x.cbrt_rem();
+                assert_eq!(root.cubic() + &rem, x);
+                assert!(rem <= 3u8 * &root * (&root + ubig!(1)));
+                assert_eq!(x.cbrt(), root);
+                assert_eq!(NthRoot::nth_root(&x, 3), root);
+                assert_eq!(x.nth_root(3), (root.clone(), rem.is_zero()));
+                assert_eq!(x.nth_root_rem(3), (root, rem));
+            }
+        }
+    }
+}
+
+#[test]
 fn test_cbrt_rem_largest_remainder() {
     // The remainder of a floored cubic root is at most 3*root^2 + 3*root, and reaches
     // that bound right below every cube (the bound is not strict).
@@ -277,11 +299,9 @@ fn test_cbrt_rem_largest_remainder() {
 }
 
 #[test]
-fn test_nth_root_newton_transform() {
-    // The power and the division of a Newton step run on the transform-based kernels for
-    // operands beyond the multiplication thresholds, where the whole step draws its scratch
-    // from a single reservation. The sizes are in words, so the same kernels are selected
-    // at every word size that has them.
+fn test_nth_root_transform() {
+    // Exercise large products and divisions in both the cube-root lift and
+    // the general Newton kernel. Sizes are in words to cover all word widths.
     let dense = |words: usize, step: u64| -> UBig {
         let words: Vec<Word> = (0..words)
             .map(|i| ((i as u64 + 1).wrapping_mul(step) as Word) | 1 << (Word::BITS - 1))
@@ -385,7 +405,7 @@ fn test_nth_root_rem() {
 
     // Multi-limb exact powers for direct and composite orders.
     let base = (ubig!(1) << 200) + ubig!(12345);
-    for &n in &[7usize, 11, 70] {
+    for &n in &[7usize, 9, 11, 70] {
         let power = base.pow(n);
         assert_eq!(power.nth_root_rem(n), (base.clone(), ubig!(0)));
         let next = (&power + ubig!(1)).nth_root_rem(n);
@@ -429,7 +449,7 @@ fn test_nth_root_exact() {
 
     // Prime and composite orders on multi-limb inputs.
     let base = (ubig!(1) << 200) + ubig!(12345);
-    for &n in &[11usize, 49, 70, 105] {
+    for &n in &[9usize, 11, 49, 70, 105] {
         let power = base.pow(n);
         assert_eq!(power.nth_root(n), (base.clone(), true));
         assert_eq!((&power + ubig!(1)).nth_root(n), (base.clone(), false));

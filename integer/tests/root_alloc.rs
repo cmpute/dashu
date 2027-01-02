@@ -2,7 +2,7 @@
 //!
 //! This test installs a global allocator, so it lives in its own test binary.
 
-use dashu_base::{NthRoot, NthRootRem};
+use dashu_base::{CubicRoot, CubicRootRem, NthRoot, NthRootRem};
 use dashu_int::{UBig, Word};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -114,6 +114,15 @@ fn test_nth_root_of_inline_number_does_not_allocate() {
                 numbers.push(&power + &UBig::ONE);
             }
         }
+    }
+
+    for x in &numbers {
+        let (root, count) = min_allocations(|| x.cbrt());
+        assert_eq!(count, 0, "allocations for cbrt of {x:?}");
+        let ((r, rem), count) = min_allocations(|| x.cbrt_rem());
+        assert_eq!(count, 0, "allocations for cbrt_rem of {x:?}");
+        assert_eq!(root, r);
+        assert_eq!(r.cubic() + rem, *x);
     }
 
     for n in (1..=24).chain([32, 63, 64, 101, 210, 211, 1009]) {
