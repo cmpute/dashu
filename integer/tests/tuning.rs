@@ -9,20 +9,24 @@
 mod helpers;
 
 use dashu_base::NthRootRem;
+use dashu_int::ops::{ExtendedGcd, Gcd, PartialEuclid};
 use dashu_int::{
     fast_div::ConstDivisor,
     high::{mul_high, mul_low, sqr_high},
     monty::MontgomeryRepr,
-    UBig, Word,
+    IBig, UBig,
 };
-use helpers::{operands, product, square, with_env, WORD_BITS};
+use helpers::{
+    euclid_sequence, fib_pair, operands, pattern_number, product, square, with_env, WORD_BITS,
+};
 
 /// Every threshold variable read by the multiplication, squaring, short product,
-/// Montgomery reduction and constant-divisor preparation kernels.
+/// Montgomery reduction, constant-divisor preparation and half-reduction kernels
+/// (the leaf cutoff and the entry size of the recursion).
 /// The FMA-NTT variables are only read with the `fma-ntt` feature on a target with a
 /// fused `mul_add`, and `DASHU_THRESHOLD_SS_NTT` only where the SS engine is the transform
 /// tier's; setting a variable is harmless (it goes unread) when its engine is not built.
-const VARS: [&str; 26] = [
+const VARS: [&str; 28] = [
     "DASHU_THRESHOLD_SIMPLE_MUL",
     "DASHU_THRESHOLD_KARATSUBA_MUL",
     "DASHU_THRESHOLD_TOOM42_MIN",
@@ -49,7 +53,185 @@ const VARS: [&str; 26] = [
     "DASHU_THRESHOLD_NTH_ROOT_DECOMPOSE_5_7",
     "DASHU_THRESHOLD_NTH_ROOT_PROFILE_NUM",
     "DASHU_THRESHOLD_NTH_ROOT_PROFILE_DEN",
+    "DASHU_THRESHOLD_HALF_GCD",
+    "DASHU_THRESHOLD_HALF_GCD_ENTRY",
 ];
+
+/// Operand pairs of `words` words for the GCD family: two independent
+/// patterns, and a pair with a planted gcd of three words (the smaller
+/// operand an eighth of the larger, so the first quotient is huge).
+fn gcd_pairs(words: usize) -> Vec<(UBig, UBig)> {
+    let mut pairs = Vec::new();
+    let (a, b) = (pattern_number(words, 0x1234_5678), pattern_number(words, 0x9abc_def0));
+    pairs.push(if a > b { (a, b) } else { (b, a) });
+    let g = pattern_number(3, 0x0f1e_2d3c);
+    let (a, b) = (
+        &g * &pattern_number(words, 0x55aa_66bb),
+        &g * &pattern_number(words / 8 + 1, 0x77cc_88dd),
+    );
+    pairs.push((a, b));
+    let (fa, fb) = fib_pair(words * WORD_BITS * 10_000 / 6942);
+    pairs.push((fa, fb));
+    pairs
+}
+
+/// Operand pairs of 4 to 12 words for the GCD family, with the bounds their
+/// sequences cross: operands of every balance from equal sizes down to a
+/// single word, near-equal operands (long runs of unit quotients), the first
+/// consecutive Fibonacci pairs of three and more words (the slowest descent),
+/// and exact multiples (the sequence ends after one huge quotient). The bounds
+/// sit at the middle remainder of the sequence, one unit either side, at the
+/// last two remainders and at zero.
+fn small_gcd_cases() -> Vec<(UBig, UBig, Vec<UBig>)> {
+    let mut cases = Vec::new();
+    for x_len in 4..=12usize {
+        let x = pattern_number(x_len, (x_len as u64) << 48 | 0x1234_5678_9abc);
+        for y_len in [1, x_len / 3, x_len / 2, x_len - 2, x_len - 1] {
+            let y = pattern_number(y_len, (y_len as u64) << 32 | 0x0f1e_2d3c_4b5a) % &x;
+            cases.push((x.clone(), y, Vec::new()));
+        }
+        let y = &x - UBig::ONE;
+        cases.push((x.clone(), y, Vec::new()));
+        let y = pattern_number(1 + x_len % 3, 0x55aa_66bb_77cc) % &x;
+        let q = pattern_number(1 + x_len % 2, 0x9abc_def0_1357) % &x;
+        cases.push((&q * &y, y, Vec::new()));
+    }
+    let (mut fa, mut fb) = (UBig::ONE, ubig!(2));
+    for _ in 0..90 {
+        if fa.as_words().len() >= 3 {
+            cases.push((fb.clone(), fa.clone(), Vec::new()));
+        }
+        let next = &fa + &fb;
+        fa = fb;
+        fb = next;
+    }
+    // Regression: an exchanging Lehmer round of the half reduction swapped the
+    // lengths of the Bézout coefficients twice, so the next division step
+    // truncated the longer coefficient (`gcd_ext` then failed its identity).
+    // With 16-bit words the pair has four by three words and the first quotient
+    // and the round's matrix make the two coefficients grow by a different
+    // number of words, at the minimum leaf cutoff of the recursion.
+    cases.push((
+        UBig::from_words(&[0x1988, 0xc3bb, 0x10fc, 0xc7dd]),
+        UBig::from_words(&[0xa512, 0xfed8, 0xe125]),
+        Vec::new(),
+    ));
+    // the bounds around the remainders of every sequence
+    for (a, b, bounds) in &mut cases {
+        // the sequence lists every remainder from `b` down to the final zero
+        let seq = euclid_sequence(a, b);
+        let last = seq.len() - 2; // the index of the last nonzero remainder
+        let picks = [last / 2, last, last.saturating_sub(1)];
+        for i in picks {
+            let r = &seq[i];
+            bounds.push(r.clone());
+            bounds.push(if i > 0 || r > &UBig::ONE {
+                r - UBig::ONE
+            } else {
+                UBig::ZERO
+            });
+            bounds.push(r + UBig::ONE);
+        }
+        bounds.push(UBig::ZERO);
+        // the partial Euclid algorithm requires the larger operand above the bound
+        bounds.retain(|bound| bound < a);
+    }
+    cases
+}
+
+/// The results of the GCD family on one operand pair: the gcd, the extended
+/// gcd in both operand orders, and the first crossing pair of every bound.
+#[derive(Debug, PartialEq, Eq)]
+struct FamilyResults {
+    gcd: UBig,
+    ext: [(UBig, IBig, IBig); 2],
+    partial: Vec<(UBig, UBig)>,
+}
+
+/// The results of the GCD family on the small cases.
+fn small_gcd_results(cases: &[(UBig, UBig, Vec<UBig>)]) -> Vec<FamilyResults> {
+    cases
+        .iter()
+        .map(|(a, b, bounds)| FamilyResults {
+            gcd: a.gcd(b),
+            ext: [a.gcd_ext(b), b.gcd_ext(a)],
+            partial: bounds
+                .iter()
+                .map(|bound| a.partial_euclid(b, bound))
+                .collect(),
+        })
+        .collect()
+}
+
+/// The small cases against their exact sequences: the gcd is the last
+/// nonzero remainder, the first crossing pair is the one the sequence
+/// crosses the bound at.
+fn check_small_gcd_cases() {
+    for (a, b, bounds) in small_gcd_cases() {
+        let seq = euclid_sequence(&a, &b);
+        let g = (&a).gcd(&b);
+        assert_eq!(g, seq[seq.len() - 2], "({a:?}, {b:?})"); // the last nonzero remainder
+        for bound in &bounds {
+            let (prev, curr) = (&a).partial_euclid(&b, bound);
+            let i = seq.iter().position(|r| r <= bound).unwrap();
+            assert_eq!(
+                (&prev, &curr),
+                (if i == 0 { &a } else { &seq[i - 1] }, &seq[i]),
+                "bound {bound:?}"
+            );
+        }
+    }
+}
+
+/// The results of the GCD family on the pairs of the listed sizes, with the
+/// bounds of `partial_euclid` at an eighth, a half and two thirds of the way
+/// down, and one above the last remainder.
+fn gcd_family_results(words_list: &[usize]) -> Vec<FamilyResults> {
+    let mut out = Vec::new();
+    for &words in words_list {
+        for (a, b) in gcd_pairs(words) {
+            let bits = a.bit_len();
+            let bounds: Vec<UBig> = [bits / 8, bits / 2, bits * 2 / 3, bits - 1]
+                .iter()
+                .map(|&shift| &a >> shift)
+                .collect();
+            // the receivers borrow: the pair serves every operation
+            out.push(FamilyResults {
+                gcd: (&a).gcd(&b),
+                ext: [(&a).gcd_ext(&b), (&b).gcd_ext(&a)],
+                partial: bounds
+                    .iter()
+                    .map(|bound| (&a).partial_euclid(&b, bound))
+                    .collect(),
+            });
+        }
+    }
+    out
+}
+
+/// The documented contracts of the GCD family on the pairs of the listed
+/// sizes: the result divides both operands and `gcd_ext` reconstructs it,
+/// while `partial_euclid` stops at a pair around the bound whose gcd is the
+/// gcd of the operands.
+fn check_gcd_family(words_list: &[usize]) {
+    for &words in words_list {
+        for (a, b) in gcd_pairs(words) {
+            let g = (&a).gcd(&b);
+            assert_eq!(&a % &g, UBig::ZERO);
+            assert_eq!(&b % &g, UBig::ZERO);
+            let (g_ext, x, y) = (&a).gcd_ext(&b);
+            assert_eq!(g_ext, g);
+            assert_eq!(x * &a + y * &b, IBig::from(g.clone()));
+            let bits = a.bit_len();
+            for shift in [bits / 8, bits / 2, bits * 2 / 3, bits - 1] {
+                let bound = &a >> shift;
+                let (prev, curr) = (&a).partial_euclid(&b, &bound);
+                assert!(prev > bound && curr <= bound, "{words} words, shift {shift}");
+                assert_eq!((&prev).gcd(&curr), g, "{words} words, shift {shift}");
+            }
+        }
+    }
+}
 
 fn check_products(shapes: &[(usize, usize)]) {
     for &(p, q) in shapes {
@@ -95,25 +277,6 @@ fn check_high_products(lens: &[usize]) {
             }
         }
     }
-}
-
-/// A number of `words` words from a deterministic walk seeded with `seed`,
-/// with a nonzero top word: an arbitrary limb pattern for the formatter.
-fn pattern_number(words: usize, seed: u64) -> UBig {
-    let mut x = seed | 1;
-    let limbs: Vec<Word> = (0..words)
-        .map(|i| {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            if i + 1 == words && x as Word == 0 {
-                1
-            } else {
-                x as Word
-            }
-        })
-        .collect();
-    UBig::from_words(&limbs)
 }
 
 /// The radix formatter's reciprocal splits under any override: the numbers
@@ -363,6 +526,53 @@ fn test_threshold_overrides_never_fail() {
         );
     }
 
+    // the thresholds of the half reduction: with the recursion off (the
+    // Lehmer rounds alone), at the default leaf cutoff, at the minimum (the
+    // recursion on operands of four words), and at 200 words (whose levels of
+    // 300 to 400 words run the double-word Lehmer rounds under a certified
+    // margin), the entry size at its minimum so that the recursion starts
+    // wherever the leaf cutoff lets it, the three drivers of the GCD family
+    // must agree bit for bit: around the recursion boundary of the default
+    // (twice 64 words) and above, and on the small cases of every balance and
+    // quotient pattern, where the minimum setting drives the recursion down
+    // to pairs of four words
+    // (parsing the baseline as `usize` fails on 32-bit targets, where it would
+    // silently fall back to the default: the value is spelled for the target)
+    let disabled = usize::MAX.to_string();
+    let small_cases = small_gcd_cases();
+    let small_lehmer_only = with_env(&[("DASHU_THRESHOLD_HALF_GCD", disabled.as_str())], || {
+        small_gcd_results(&small_cases)
+    });
+    check_small_gcd_cases();
+    let sizes = [40usize, 127, 128, 129, 200, 255, 256, 257, 400, 600, 1000];
+    let lehmer_only = with_env(&[("DASHU_THRESHOLD_HALF_GCD", disabled.as_str())], || {
+        gcd_family_results(&sizes)
+    });
+    for value in ["64", "2", "200"] {
+        let recursive = with_env(
+            &[
+                ("DASHU_THRESHOLD_HALF_GCD", value),
+                ("DASHU_THRESHOLD_HALF_GCD_ENTRY", "0"),
+            ],
+            || gcd_family_results(&sizes),
+        );
+        assert_eq!(
+            recursive, lehmer_only,
+            "the GCD family differs from the Lehmer rounds at DASHU_THRESHOLD_HALF_GCD={value}"
+        );
+        let small_recursive = with_env(
+            &[
+                ("DASHU_THRESHOLD_HALF_GCD", value),
+                ("DASHU_THRESHOLD_HALF_GCD_ENTRY", "0"),
+            ],
+            || small_gcd_results(&small_cases),
+        );
+        assert_eq!(
+            small_recursive, small_lehmer_only,
+            "the GCD family differs from the Lehmer rounds on the small cases at DASHU_THRESHOLD_HALF_GCD={value}"
+        );
+    }
+
     // every threshold at once, over shapes around the minimum lengths of the kernels
     let lens = [
         1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 40, 63, 64, 65, 80, 130,
@@ -391,6 +601,7 @@ fn test_threshold_overrides_never_fail() {
             check_squares(&lens);
             check_high_products(&[3, 9, 17, 40]);
             check_monty_rings(&[3, 4, 12, 40]);
+            check_gcd_family(&[3, 5, 17, 40, 130]);
         });
     }
 }

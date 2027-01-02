@@ -1,9 +1,13 @@
+use dashu_base::SquareRoot;
 use dashu_int::ops::{ExtendedGcd, Gcd, PartialEuclid};
-use dashu_int::UBig;
+use dashu_int::{IBig, UBig};
 
 mod helpers;
 
-use helpers::{check_partial_euclid, euclid_sequence};
+use helpers::{
+    check_against_sequence, check_partial_euclid, euclid_backwards, euclid_sequence, fib_pair,
+    first_crossing, oracle_bounds, pattern_number, WORD_BITS,
+};
 
 #[test]
 fn test_gcd_ubig_ibig() {
@@ -377,26 +381,6 @@ fn test_partial_euclid_dword_guess_stress() {
         UBig::from_le_bytes(&bytes)
     }
 
-    // (F(n+1), F(n)) by fast doubling: every quotient of the Euclid sequence
-    // of a consecutive Fibonacci pair is 1, the slowest possible descent.
-    fn fib_pair(n: usize) -> (UBig, UBig) {
-        let (mut fa, mut fb) = (UBig::ZERO, UBig::ONE); // F(0), F(1)
-        for bit in (0..usize::BITS - n.leading_zeros()).rev() {
-            // (F(2k), F(2k+1)) = (F(k)*(2*F(k+1) - F(k)), F(k)^2 + F(k+1)^2)
-            let t = &fb * ubig!(2) - &fa;
-            let c = &fa * &t;
-            let d = &fa * &fa + &fb * &fb;
-            if (n >> bit) & 1 == 0 {
-                fa = c;
-                fb = d;
-            } else {
-                fa = d.clone();
-                fb = c + d;
-            }
-        }
-        (fb, fa)
-    }
-
     let w = Word::BITS as usize;
     let cases = [
         (words(0xABCD, 320), words(0x1234, 300)),
@@ -561,4 +545,339 @@ fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
         (a, b) = (b, a % b);
     }
     a
+}
+
+/// A pseudo-random operand of `bits` bits (a multiple of the word width):
+/// an arbitrary limb pattern from a deterministic walk.
+fn pattern_bits(bits: usize, seed: u64) -> UBig {
+    assert!(bits % WORD_BITS == 0);
+    pattern_number(bits / WORD_BITS, seed)
+}
+
+/// A Euclid sequence built backwards until its operands exceed `bits` bits:
+/// every `small_mod`-th quotient is small (1 to 3), the others spread over
+/// `width` bits (at most a word, so that the remainders pass through every
+/// word length). The sequence ends at the pair `(2g, g)` (so its gcd is `g`),
+/// and the remainders are listed from the operands down to `g`: the pair
+/// starting at any entry is an exact pair of that size with gcd `g`.
+fn mixed_sequence(bits: usize, width: u64, small_mod: u64, mut state: u64, g: &UBig) -> Vec<UBig> {
+    let width = width.min(WORD_BITS as u64);
+    // the remainders from the last pair up to the first, one quotient at a time
+    let mut reversed = vec![g.clone(), g << 1];
+    for i in 0.. {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let q = if small_mod > 0 && i % small_mod == 0 {
+            1 + state % 3
+        } else {
+            1 + (state ^ state >> 32) % (1 << width)
+        };
+        let next = &reversed[reversed.len() - 1] * q + &reversed[reversed.len() - 2];
+        reversed.push(next);
+        if reversed.last().unwrap().bit_len() > bits {
+            break;
+        }
+    }
+    reversed.reverse();
+    reversed
+}
+
+/// The suffix of `sequence` starting at its first remainder of at most `bits`
+/// bits (of exactly `words` words when `words` is set).
+fn suffix_from(sequence: &[UBig], bits: usize, words: Option<usize>) -> &[UBig] {
+    let _ = &bits;
+    let start = sequence
+        .iter()
+        .position(|r| match words {
+            Some(words) => r.as_words().len() == words,
+            None => r.bit_len() <= bits,
+        })
+        .unwrap();
+    &sequence[start..]
+}
+
+/// `gcd` through the `UBig` and `IBig` paths in both orders and all sign
+/// combinations, and `gcd_ext` through the Bezout identity.
+fn check_gcd_and_ext(a: &UBig, b: &UBig, g: &UBig) {
+    assert!(a > b);
+    for (x, y) in [(a, b), (b, a)] {
+        assert_eq!(&x.gcd(y), g, "gcd({x:?}, {y:?})");
+        assert_eq!(&(&x.clone()).gcd(&y.clone()), g);
+        let (ix, iy) = (IBig::from(x.clone()), IBig::from(y.clone()));
+        for sx in [1i8, -1i8] {
+            for sy in [1i8, -1i8] {
+                let (jx, jy) = (&ix * sx, &iy * sy);
+                assert_eq!(&(&jx).gcd(&jy), g, "gcd({jx:?}, {jy:?})");
+                assert_eq!(&jx.clone().gcd(jy.clone()), g);
+
+                let (gg, cx, cy) = jx.clone().gcd_ext(&jy);
+                assert_eq!(gg, *g, "gcd_ext({jx:?}, {jy:?})");
+                assert_eq!(
+                    cx * &jx + cy * &jy,
+                    IBig::from(gg),
+                    "Bezout identity for ({jx:?}, {jy:?})"
+                );
+            }
+        }
+    }
+}
+
+/// The three operations of the GCD family on an ordered pair with a known
+/// gcd, whose contiguous sequence of remainders `[a, b, r_2, ...]` is listed:
+/// `partial_euclid` must stop at the first pair of the sequence whose second
+/// element is at most the bound, for about eight bounds spread over the
+/// sequence and the last remainders (where the bound is crossed by the
+/// word-sized steps).
+fn check_gcd_family(a: &UBig, b: &UBig, g: &UBig, sequence: &[UBig]) {
+    check_gcd_and_ext(a, b, g);
+    assert!(sequence.len() >= 4 && sequence[0] == *a && sequence[1] == *b);
+
+    let step = (sequence.len() - 3) / 6;
+    let bounds: Vec<&UBig> = sequence[2..sequence.len() - 1]
+        .iter()
+        .step_by(step)
+        .chain(&sequence[sequence.len() - 3..sequence.len() - 1])
+        .collect();
+    assert!(bounds.len() >= 7);
+    for bound in bounds {
+        let (prev, curr) = (&a.clone()).partial_euclid(&b.clone(), bound);
+        let (expected_prev, expected_curr) = first_crossing(sequence, bound);
+        assert_eq!(
+            (&prev, &curr),
+            (&expected_prev, &expected_curr),
+            "partial_euclid with bound {bound:?} for ({a:?}, {b:?})"
+        );
+        assert!(prev > *bound && curr <= *bound);
+
+        let (ia, ib) = (IBig::from(a.clone()), IBig::from(b.clone()));
+        let (signed_prev, signed_curr) = (&ia).partial_euclid(&ib, bound);
+        assert_eq!((&signed_prev, &signed_curr), (&prev, &curr), "partial_euclid through IBig");
+    }
+}
+
+/// Regression: a level of the half reduction undoes a division step whose
+/// outcome crosses its rule, restoring `x = q * y + r` exactly. The sequence
+/// places a two-word quotient right before the target of a child of the top
+/// level, where the rule leaves no room for it: the child divides exactly, the
+/// remainder falls below the rule, and the step is undone. The quotient after
+/// a big one is big as well (the pair is then `(y, tiny)`), so the sequence
+/// continues with a huge one. All three drivers pass through the level; the
+/// bounds below the big quotients are the ones the undone step used to spoil.
+#[test]
+fn test_gcd_undone_division_step() {
+    let one = UBig::ONE;
+    let mut quotients: Vec<UBig> = (0..150u64).map(|i| ubig!(1) + i * 7919 % 300).collect();
+    quotients.push(&one << (2 * WORD_BITS));
+    quotients.push(&one << (WORD_BITS * 112));
+    quotients.extend((0..60u64).map(|i| ubig!(1) + i * 3 % 5));
+    let sequence = euclid_backwards(&quotients, (2, 1));
+    let (a, b) = (&sequence[0], &sequence[1]);
+    // well above the recursion threshold at every word size
+    assert!(a.as_words().len() >= 2 * 128 / 2);
+    check_gcd_family(a, b, &UBig::ONE, &sequence);
+    // the bounds right after the big quotients
+    let big = 150 + 2;
+    for bound in &sequence[big..big + 4] {
+        let (prev, curr) = (&a.clone()).partial_euclid(&b.clone(), bound);
+        let (expected_prev, expected_curr) = first_crossing(&sequence, bound);
+        assert_eq!((&prev, &curr), (&expected_prev, &expected_curr));
+    }
+}
+
+/// `F(k)` by fast doubling.
+fn fibonacci(k: usize) -> UBig {
+    if k == 0 {
+        UBig::ZERO
+    } else {
+        fib_pair(k - 1).0
+    }
+}
+
+/// `partial_euclid` on the consecutive Fibonacci pair `(F(n+1), F(n))`, whose
+/// sequence is `(F(k+1), F(k))` for `k = n, n-1, ...`: the bound at `F(k)`,
+/// one above it (the same crossing pair) and one below it (the next pair) for
+/// `k >= 4`, the bound at `F(3)` (one above it is `F(4)` already), and the
+/// bounds 1 and 0 at the very end of the sequence.
+fn check_partial_euclid_fibonacci(n: usize, ks: &[usize]) {
+    let (fa, fb) = fib_pair(n);
+    // (bound, expected prev, expected curr)
+    let mut cases: Vec<(UBig, UBig, UBig)> = vec![
+        (ubig!(1), ubig!(2), ubig!(1)), // (F(3), F(2))
+        (ubig!(0), ubig!(1), ubig!(0)), // (F(1), F(0))
+        (fibonacci(3), fibonacci(4), fibonacci(3)),
+        (&fibonacci(3) - UBig::ONE, fibonacci(3), fibonacci(2)),
+    ];
+    for &k in ks {
+        assert!(k >= 4 && k <= n);
+        let fk = fibonacci(k);
+        cases.push((fk.clone(), fibonacci(k + 1), fk.clone()));
+        cases.push((&fk + UBig::ONE, fibonacci(k + 1), fk.clone()));
+        cases.push((&fk - UBig::ONE, fk.clone(), fibonacci(k - 1)));
+    }
+    for (bound, expected_prev, expected_curr) in &cases {
+        assert!(expected_prev > bound && expected_curr <= bound);
+        let (prev, curr) = (&fa).partial_euclid(&fb, bound);
+        assert_eq!(
+            (&prev, &curr),
+            (expected_prev, expected_curr),
+            "partial_euclid(F({}), F({})) with bound {bound:?}",
+            n + 1,
+            n
+        );
+        let (ia, ib) = (IBig::from(fa.clone()), IBig::from(fb.clone()));
+        let (signed_prev, signed_curr) = (&ia).partial_euclid(&ib, bound);
+        assert_eq!((&signed_prev, &signed_curr), (&prev, &curr));
+    }
+}
+
+/// Large operands with an exact oracle: a planted gcd times a pair of
+/// coprime factors (a backward-built sequence), a gcd planted as the unit of
+/// the sequence, unbalanced sizes, and a consecutive Fibonacci pair. Past 128
+/// words the larger operand goes through the recursive half reduction at
+/// every level of the recursion.
+#[test]
+fn test_gcd_large_operands() {
+    // the sizes in bits, capped at 1024 words for the narrower word widths
+    for bits in [4096usize, 16384, 32768].map(|bits| bits.min(1024 * WORD_BITS)) {
+        // the planted gcd, the coprime factors from a mixed quotient pattern
+        // (the larger operand has the size, the gcd an eighth of it)
+        let g = pattern_bits(bits / 8, 0x1234_5678);
+        let one = UBig::ONE;
+        let full = mixed_sequence(bits - bits / 8, 32, 5, 0x9abc_def0, &one);
+        let sequence = suffix_from(&full, bits - bits / 8, None);
+        let planted: Vec<UBig> = sequence.iter().map(|r| r * &g).collect();
+        assert!(planted[0].bit_len() > bits / 2 && planted[0].bit_len() <= bits);
+        check_gcd_family(&planted[0], &planted[1], &g, &planted);
+
+        // the same gcd planted as the unit of the sequence itself, with a
+        // huge quotient pattern: the sequence has few, wide steps
+        let full = mixed_sequence(bits, 60, 7, 0x0f1e_2d3c, &g);
+        let wide = suffix_from(&full, bits, None);
+        check_gcd_family(&wide[0], &wide[1], &g, wide);
+
+        // unbalanced: the smaller operand is an eighth of the larger. The first
+        // quotient is huge and the sequence then goes on as the one of the
+        // smaller operand, built from its first pair
+        let full = mixed_sequence(bits / 8, 32, 5, 0x55aa_55aa, &one);
+        let small = suffix_from(&full, bits / 8, None);
+        let q = pattern_bits(bits - bits / 8, 0x1357_9bdf);
+        let mut unbalanced = vec![&q * &small[0] + &small[1]];
+        unbalanced.extend_from_slice(small);
+        let unbalanced: Vec<UBig> = unbalanced.iter().map(|r| r * &g).collect();
+        check_gcd_family(&unbalanced[0], &unbalanced[1], &g, &unbalanced);
+
+        // the worst case of the Euclidean algorithm: every quotient is 1
+        let n = bits * 10_000 / 6942;
+        let (fa, fb) = fib_pair(n);
+        check_gcd_and_ext(&fa, &fb, &UBig::ONE);
+        check_partial_euclid_fibonacci(n, &[n / 2, n / 3, n / 10, 300, 64, 4]);
+    }
+}
+
+/// Around the leaf cutoff of the half reduction (a level recurses when the
+/// larger operand has at least twice the default cutoff of 64 words). At the
+/// default thresholds these sizes stay below the entry size and run the
+/// Lehmer rounds; `tuning.rs` lowers the entry size so that the recursion
+/// runs here, from 128 words on in the first level and from 256 words on in
+/// its child. The sequences pin the results either way.
+#[test]
+fn test_gcd_half_reduction_leaf_boundary() {
+    let g = pattern_number(3, 0x1234);
+    let full = mixed_sequence(300 * WORD_BITS, 32, 5, 0x9abc_def0, &g);
+    for words in [126usize, 127, 128, 129, 130, 254, 255, 256, 257, 258] {
+        let planted = suffix_from(&full, 0, Some(words));
+        let (a, b) = (&planted[0], &planted[1]);
+        assert_eq!(a.as_words().len(), words, "{words} words");
+        check_gcd_family(a, b, &g, planted);
+
+        // the first Fibonacci number of exactly `words` words with the one
+        // before it: the slowest descent, crossing the boundary one step at
+        // a time
+        let n = (words * WORD_BITS - 1) * 10_000 / 6942;
+        let n = (n..)
+            .find(|&n| fib_pair(n).0.as_words().len() == words)
+            .unwrap();
+        let (fa, fb) = fib_pair(n);
+        check_gcd_and_ext(&fa, &fb, &UBig::ONE);
+        check_partial_euclid_fibonacci(n, &[n - 1, n - 2, n / 2, 4]);
+    }
+}
+
+/// The GCD family at the entry size of the half reduction (8,192 words at
+/// the default thresholds, `DASHU_THRESHOLD_HALF_GCD_ENTRY`), where the
+/// recursion runs. Operands of twice the entry size share a planted gcd of
+/// nearly their size, so their sequence is the gcd times a backward-built
+/// sequence of small coprime operands, exact at every remainder: the
+/// recursion runs twice (the second step follows the first one that halved
+/// the operands) and meets full-size balanced pairs whose remainders keep
+/// their size through every small quotient and drop abruptly at the end of
+/// the sequence, the step that crosses the rule of every level. A consecutive
+/// Fibonacci pair just above the entry size (every quotient is 1, so the
+/// matrices of every level grow as large as the operands) is then checked
+/// against its closed form.
+#[test]
+fn test_gcd_half_reduction_entry() {
+    let one = UBig::ONE;
+    let words = 2 * 8_192 + 52;
+    // the planted gcd sets the size of the operands; the recursion needs the
+    // smaller operand above the low half of the larger one
+    let g = pattern_number(words, 0x1234_5678);
+    let full = mixed_sequence(512, 32, 5, 0x9abc_def0, &one);
+    let coprime = suffix_from(&full, 512, None);
+    let planted: Vec<UBig> = coprime.iter().map(|r| r * &g).collect();
+    let (a, b) = (&planted[0], &planted[1]);
+    assert!(a.as_words().len() > 2 * 8_192);
+    assert!(b.as_words().len() > a.as_words().len() / 2);
+    check_gcd_family(a, b, &g, &planted);
+    // a bound below the gcd: the sequence runs to its end
+    let (prev, curr) = a.partial_euclid(b, &(&g - &one));
+    assert_eq!((&prev, &curr), (&g, &UBig::ZERO));
+
+    // The Fibonacci pair: every quotient is 1, so the matrices of every level
+    // grow as large as the operands, and the coefficient updates of the
+    // extended gcd multiply full-size columns. One call per driver (one step
+    // of the recursion, then the Lehmer rounds down from half size).
+    let n = (8_192 + 52) * WORD_BITS * 10_000 / 6942;
+    let (fa, fb) = fib_pair(n);
+    assert!(fa.as_words().len() > 8_192 && fb.as_words().len() > fa.as_words().len() / 2);
+    assert_eq!(&(&fa).gcd(&fb), &one);
+    let (g, x, y) = (&fa).gcd_ext(&fb);
+    assert_eq!(g, one, "gcd_ext of the Fibonacci pair");
+    assert_eq!(x * &fa + y * &fb, IBig::from(one), "Bezout identity of the Fibonacci pair");
+    // the bound at the remainder of half size
+    let (fk1, fk) = fib_pair(n / 2);
+    let (prev, curr) = (&fa).partial_euclid(&fb, &fk);
+    assert_eq!((&prev, &curr), (&fk1, &fk), "bound F({})", n / 2);
+}
+
+/// `partial_euclid` on large operands against the backward-built oracle:
+/// the bounds of [`helpers::oracle_bounds`], at a half-size remainder (the
+/// shape Cornacchia's method inspects), between consecutive remainders, at
+/// the last remainders, and at zero. The crossing is pinned down exactly
+/// through the recursive half reduction and the certified margins of the
+/// Lehmer rounds alike.
+#[test]
+fn test_partial_euclid_large_backward_oracle() {
+    let one = UBig::ONE;
+    for bits in [4096usize, 16384, 32768].map(|bits| bits.min(1024 * WORD_BITS)) {
+        let full = [
+            mixed_sequence(bits, 32, 5, 0x1234_5678, &one),
+            mixed_sequence(bits, 60, 7, 0x0f1e_2d3c, &one),
+            mixed_sequence(bits, 2, 0, 0x55aa_55aa, &one),
+        ];
+        for full in &full {
+            let sequence = suffix_from(full, bits, None);
+            assert!(sequence[0].bit_len() > bits / 2, "{} bits", sequence[0].bit_len());
+            check_against_sequence(sequence, &oracle_bounds(sequence));
+        }
+    }
+    // the Cornacchia shape on pseudo-random operands: the bound sits at the
+    // square root of the larger operand, against the naive reference walk
+    for bits in [4096usize, 16384] {
+        let a = pattern_bits(bits, 0xdead_beef);
+        let b = &pattern_bits(bits, 0xc0ff_ee11) % &a;
+        check_partial_euclid(&a, &b, &a.sqrt());
+        check_partial_euclid(&a, &b, &(&a.sqrt() + UBig::ONE));
+    }
 }

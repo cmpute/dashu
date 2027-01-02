@@ -6,8 +6,42 @@
 - `UBig::bit_len()` / `IBig::bit_len()` as inherent `const` methods (the `BitTest` trait
   counterpart can not be `const`). `dashu-float` uses the bit length for the const digit-count
   check of `FBig::from_repr_const`.
+- A criterion bench for the GCD family (`cargo bench -p dashu-int --features rand --bench gcd`):
+  `gcd` and `gcd_ext` on random, Fibonacci and unbalanced operands, and `partial_euclid`
+  in the Cornacchia shape, from 256 bits to one million bits.
+- (tuning feature) The `crossover_half_gcd` entry of the tuning bench times the Lehmer
+  rounds against the recursive half reduction of the GCD family over the leaf cutoffs
+  and the entry sizes, and checks that their results agree bit for bit;
+  `DASHU_THRESHOLD_HALF_GCD` overrides the leaf cutoff of the recursion in words
+  (default 64, clamped up to 2) and `DASHU_THRESHOLD_HALF_GCD_ENTRY` its entry size
+  (default 8,192 words, clamped up to twice the leaf cutoff).
 
 ### Change
+- The three multi-word GCD kernels — `gcd`, `gcd_ext` and the
+  bound-stopping `partial_euclid` — advance the Euclid sequence with a recursive half
+  reduction once the larger operand has at least 8,192 words (512k bits on a 64-bit
+  target): a child level reduces the top half of the pair to a 2x2 matrix, which is
+  applied to the full pair through the multiplication kernels, so the descent costs
+  O(M(n) log n) instead of quadratic time. A level of the recursion runs the Lehmer
+  rounds below 128 words, and below the entry size the drivers run them as before, so
+  nothing changes for smaller operands; a pair whose smaller operand has at most half
+  the size takes one exact division step first, so unbalanced pairs enter the recursion
+  from twice the size. Every level carries a certified stop rule (`floor`, `mult`) that
+  keeps the composed remainders above the bound of `partial_euclid`, so the exact first
+  crossing pair and the Bézout conventions of `gcd_ext` are preserved; the results are
+  identical to the Lehmer rounds bit for bit. The word-sized matrices of the Lehmer
+  rounds of a level accumulate in a small pending matrix and are composed into the
+  matrix of the level in bulk, so a round costs about its own step again. The scratch
+  block of the drivers grows from about 9 words per operand word (22 for the extended
+  gcd) to 28 (32) when the operands reach the entry size and the pair is balanced
+  enough to recurse; the allocation counts are unchanged. Measured against the Lehmer
+  rounds on a Ryzen 5 7535U: at 512k bits `gcd` 62.6 ms → 43.1 ms, `gcd_ext` 138 ms →
+  101 ms and the Cornacchia-shaped `partial_euclid` 55.0 ms → 27.4 ms; at one million
+  bits `gcd` 243 ms → 130 ms (Fibonacci operands 246 ms → 134 ms, unbalanced
+  operands 69.5 ms → 49.9 ms), `gcd_ext` 525 ms → 329 ms and `partial_euclid`
+  216 ms → 73 ms. The recursion already wins at 256k bits on this machine, but an
+  Apple Silicon machine still measured it behind the Lehmer rounds there, so the
+  default entry sits one doubling above. Resolves [#213].
 - **(breaking)** Remove the deprecated inherent `UBig::nth_root` / `IBig::nth_root`
   (deprecated in 0.6.5); use the `NthRoot` trait from `dashu_base`.
 - **(breaking)** `UBig::nth_root_with_exact` is renamed to `nth_root`, and `IBig` gains the
@@ -16,6 +50,17 @@
   (which returns the root only) in method-call position; call the trait explicitly for the
   plain root. `NthRootRem::nth_root_rem` is unchanged, and the rule is documented in the
   guide.
+
+### Fix
+- The Lehmer rounds certified the second sub-step of a round against the error bound of
+  the wrong remainder (`xbar - c` instead of `xbar - b`), which admitted a sub-step whose
+  true quotient differed from the simulated one whenever `c < b`. The gcd results were
+  not affected (the drivers re-order the pair and the stop margin of the partial gcd was
+  checked separately), but the composed pair was then not an adjacent pair of the Euclid
+  sequence; a brute force over 6-bit truncated operands with 3-bit errors finds 652 such
+  cases out of 182,784, none with the corrected bound.
+
+[#213]: https://github.com/cmpute/dashu/issues/213
 
 ## 0.6.5
 

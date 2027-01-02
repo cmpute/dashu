@@ -8,7 +8,7 @@ use dashu_base::{Abs, BitTest, NthRoot};
 use dashu_int::fast_div::ConstDivisor;
 use dashu_int::monty::{Montgomery, MontgomeryRepr};
 use dashu_int::ops::PartialEuclid;
-use dashu_int::{UBig, Word};
+use dashu_int::{IBig, UBig, Word};
 use proptest::prelude::*;
 
 pub const WORD_BITS: usize = Word::BITS as usize;
@@ -131,6 +131,124 @@ pub fn check_partial_euclid(a: &UBig, b: &UBig, bound: &UBig) {
         b,
         bound
     );
+}
+
+/// A number of `words` words from a deterministic walk seeded with `seed`, with
+/// a nonzero top word: an arbitrary limb pattern for the large fixed cases.
+pub fn pattern_number(words: usize, seed: u64) -> UBig {
+    let mut x = seed | 1;
+    let limbs: Vec<Word> = (0..words)
+        .map(|i| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            if i + 1 == words {
+                x as Word | (1 << (Word::BITS - 1))
+            } else {
+                x as Word
+            }
+        })
+        .collect();
+    UBig::from_words(&limbs)
+}
+
+/// The consecutive Fibonacci pair `(F(n+1), F(n))` by fast doubling.
+pub fn fib_pair(n: usize) -> (UBig, UBig) {
+    let (mut fa, mut fb) = (UBig::ZERO, UBig::ONE); // F(0), F(1)
+    for bit in (0..usize::BITS - n.leading_zeros()).rev() {
+        // (F(2k), F(2k+1)) = (F(k)*(2*F(k+1) - F(k)), F(k)^2 + F(k+1)^2)
+        let t = &fb * 2u8 - &fa;
+        let c = &fa * &t;
+        let d = fa.sqr() + fb.sqr();
+        if (n >> bit) & 1 == 0 {
+            fa = c;
+            fb = d;
+        } else {
+            fa = d.clone();
+            fb = c + d;
+        }
+    }
+    (fb, fa)
+}
+
+/// A Euclid sequence built backwards from its last pair `last = (p, q)` with
+/// `p > q > 0`: the quotients are listed in the order the sequence divides
+/// with them, and every one is at least 1. The result holds the remainders
+/// `r_0 > r_1 > ... > r_k > r_{k+1}` with `(r_0, r_1)` the operands of the
+/// sequence, `(r_k, r_{k+1}) = (p, q)`, and `r_(i-1) = qs[i-1] * r_i + r_(i+1)`
+/// throughout; in particular the forward Euclid sequence of `(r_0, r_1)`
+/// reproduces the remainders and quotients exactly, and
+/// `gcd(r_0, r_1) = gcd(p, q)`.
+pub fn euclid_backwards(quotients: &[UBig], last: (u64, u64)) -> Vec<UBig> {
+    assert!(last.0 > last.1 && last.1 > 0);
+    // the remainders from the last pair up to the first
+    let mut reversed = vec![UBig::from(last.1), UBig::from(last.0)];
+    for q in quotients.iter().rev() {
+        assert!(*q > UBig::ZERO, "a zero quotient does not give a Euclid sequence");
+        let next = &reversed[reversed.len() - 1] * q + &reversed[reversed.len() - 2];
+        reversed.push(next);
+    }
+    reversed.reverse();
+    reversed
+}
+
+/// The first adjacent pair `(prev, curr)` of the Euclid sequence of
+/// `sequence[0], sequence[1]` with `curr <= bound`, knowing the remainders
+/// already listed and continuing the sequence with exact steps when the pair
+/// lies beyond them. `sequence` is a prefix of the sequence, strictly
+/// decreasing, with at least two positive entries.
+pub fn first_crossing(sequence: &[UBig], bound: &UBig) -> (UBig, UBig) {
+    // the listed prefix is searched by reference: only the matching pair is cloned
+    if let Some(pair) = sequence.windows(2).find(|pair| &pair[1] <= bound) {
+        return (pair[0].clone(), pair[1].clone());
+    }
+    // beyond the prefix, the walk continues from its last two remainders
+    let last = sequence.len() - 1;
+    partial_euclid_ref(&sequence[last - 1], &sequence[last], bound)
+}
+
+/// The bounds a generated sequence is tested against: the pair of the half size (the shape
+/// of Cornacchia's method), the last pairs (the word-sized steps), one unit around each, and
+/// a value between two consecutive remainders (crossed one pair later).
+pub fn oracle_bounds(sequence: &[UBig]) -> Vec<UBig> {
+    let bits = sequence[0].bit_len();
+    let half = sequence
+        .iter()
+        .position(|r| r.bit_len() <= bits / 2)
+        .unwrap();
+    let last = sequence.len() - 1;
+    vec![
+        UBig::ZERO,
+        sequence[half].clone(),
+        &sequence[half] + UBig::ONE,
+        &sequence[half] - UBig::ONE,
+        &sequence[half - 1] - UBig::ONE,
+        (&sequence[half] + &sequence[half + 1]) >> 1,
+        sequence[last].clone(),
+        sequence[last - 1].clone(),
+        &sequence[last - 1] - UBig::ONE,
+        &sequence[last - 2] - UBig::ONE,
+    ]
+}
+
+/// Check `partial_euclid` on an ordered pair whose remainders are listed (a prefix of its
+/// sequence) against the first crossing of every bound, through `UBig` and `IBig`.
+pub fn check_against_sequence(sequence: &[UBig], bounds: &[UBig]) {
+    let (a, b) = (&sequence[0], &sequence[1]);
+    let (ia, ib) = (IBig::from(a.clone()), IBig::from(b.clone()));
+    for bound in bounds {
+        let (prev, curr) = a.clone().partial_euclid(b.clone(), bound);
+        let (expected_prev, expected_curr) = first_crossing(sequence, bound);
+        assert_eq!(
+            (&prev, &curr),
+            (&expected_prev, &expected_curr),
+            "partial_euclid with bound {bound:?} for sequence {:?}",
+            &sequence[..4]
+        );
+        assert!(prev > *bound && curr <= *bound);
+        let (signed_prev, signed_curr) = (&ia).partial_euclid(&ib, bound);
+        assert_eq!((&signed_prev, &signed_curr), (&prev, &curr));
+    }
 }
 
 /// Shared proptest configuration: `base_cases` is calibrated per block;

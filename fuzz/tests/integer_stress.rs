@@ -14,6 +14,10 @@ use dashu::integer::{UBig, fast_div::ConstDivisor};
 use proptest::prelude::*;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
+fn u_to_rug(x: &UBig) -> rug::Integer {
+    x.to_string().parse::<rug::Integer>().unwrap()
+}
+
 proptest! {
     #![proptest_config(fuzz::fuzz_config())]
 
@@ -80,6 +84,71 @@ proptest! {
     }
 }
 
+
+// The bound-stopping partial Euclid algorithm on large operands against an exact
+// reference: the sequence is walked with `rug` down to the bound, which costs
+// quadratic time and keeps the sizes at 16k and 64k bits. The bounds sit at the
+// square root of the larger operand (the shape Cornacchia's method inspects) and
+// at a half, a quarter and an eighth of it.
+proptest! {
+    #![proptest_config(fuzz::fuzz_config())]
+
+    #[test]
+    #[ignore]
+    fn large_partial_euclid(seed in any::<u64>()) {
+        use dashu::base::{PartialEuclid, SquareRoot};
+
+        let mut rng = StdRng::seed_from_u64(seed);
+        for bits in [16_000usize, 64_000] {
+            let mut pairs = Vec::new();
+            let a = fuzz::random_ubig_bits(&mut rng, bits);
+            let b = fuzz::random_ubig_bits(&mut rng, bits) % &a;
+            pairs.push((a, b));
+            let g = fuzz::random_ubig_bits(&mut rng, bits / 16) | UBig::ONE;
+            let (u, v) = (
+                fuzz::random_ubig_bits(&mut rng, bits - bits / 16),
+                fuzz::random_ubig_bits(&mut rng, bits - bits / 16),
+            );
+            let (a, b) = (&g * &u, &g * &v);
+            pairs.push(if a > b { (a, b) } else { (b, a) });
+            let (mut fa, mut fb) = (UBig::from(2u8), UBig::ONE);
+            while fa.bit_len() < bits {
+                let next = &fa + &fb;
+                fb = fa.clone();
+                fa = next;
+            }
+            pairs.push((fa, fb));
+
+            for (a, b) in pairs {
+                let a = a.clone();
+                let b = b.clone();
+                let half = &a >> (bits / 2);
+                let bounds = [
+                    half.clone(),
+                    &half + UBig::ONE,
+                    &half - UBig::ONE,
+                    &a >> (bits / 4),
+                    &a >> (bits / 8),
+                    a.sqrt(),
+                ];
+                for bound in bounds {
+                    // the reference walk
+                    let (mut prev, mut curr, mut next) =
+                        (u_to_rug(&a), u_to_rug(&b), rug::Integer::new());
+                    let bound_rug = u_to_rug(&bound);
+                    while curr > bound_rug {
+                        rug::Assign::assign(&mut next, &prev % &curr);
+                        std::mem::swap(&mut prev, &mut curr);
+                        std::mem::swap(&mut curr, &mut next);
+                    }
+                    let (d_prev, d_curr) = (&a).partial_euclid(&b, &bound);
+                    assert_eq!(d_prev.to_string(), prev.to_string(), "{bits} bits, bound {bound:?}");
+                    assert_eq!(d_curr.to_string(), curr.to_string(), "{bits} bits, bound {bound:?}");
+                }
+            }
+        }
+    }
+}
 
 /// Operands beyond the largest transform of the word size: with 32-bit words a single
 /// convolution takes operands of at most 2^26 + 1 words in total, so two operands of

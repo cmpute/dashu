@@ -53,6 +53,7 @@ Note: always `--exclude dashu-python` when running workspace-wide commands, sinc
 - Every crate supports `no_std` via `#![cfg_attr(not(feature = "std"), no_std)]` — avoid using `std` APIs in default code paths
 - Doc comments use `# Examples` sections with runnable code — every public function on primitive number types must include a usage example
 - Modules are organized by operation (add, div, mul, cmp, convert, etc.)
+- Inline single-expression functions: a function whose body is one expression, that carries no attribute (`#[inline]`, `#[must_use]`, a lint allowance, …) and that has fewer than four call sites is written out at its call sites instead; when the expression needs a name to be clear, say it in a short comment at the call site. A name is worth the indirection only when it is used often enough.
 - Third-party trait implementations go in a `third_party/` module per crate, feature-gated
 - When borrowing an algorithm idea from GMP (or any other library), do **not** reference its function names in our docstrings or comments. Describe the algorithm in our own terms and use our own function names (e.g. write `add_mul_dword_same_len_in_place`, never `addmul_2` / `mpn_addmul_2`). External function names must not appear anywhere in the repo.
 - Organize tests by validation scope and cost as described in [Test organization](#test-organization).

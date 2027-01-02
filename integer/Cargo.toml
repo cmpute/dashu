@@ -118,6 +118,11 @@ required-features = ["rand"]
 harness = false
 
 [[bench]]
+name = "gcd"
+required-features = ["rand"]
+harness = false
+
+[[bench]]
 name = "tuning"
 required-features = ["tuning"]
 harness = false
