@@ -334,6 +334,10 @@ impl<R: ErrorBounds> Context<R> {
         let lower = Mag::from_repr_lower(x).sub_down(&residual);
         let denom = lower.mul_down(&Mag::from_repr_lower(&order));
         y.rad = y.mag().mul(&residual).div(&denom);
+
+        // TODO: Near a rounding boundary, retrying at higher precision can be
+        // cheaper than taking an exact root of an n * (p + 1) digit integer.
+        // Benchmark a retry policy based on n and the estimated cost of both paths.
         crate::ziv::ziv_retries_reset();
         let result = self.ziv_once(guard, y.to_value_radius(&Context::new(target)))?;
 
