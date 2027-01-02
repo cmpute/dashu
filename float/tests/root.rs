@@ -789,7 +789,7 @@ fn test_nth_root_fast_path_exact() {
 fn test_nth_root_fast_path_midpoint() {
     fn check<const B: Word>(p: usize, n: usize) {
         // The midpoint m = 1 + (B/2) B^-p and its two neighbors.
-        // Perturb m^n by ±B^(-2p) to force a retry on each side of the tie.
+        // Perturb m^n by ±B^(-2p) to exercise exact fallback near the tie.
         let base = Repr::<B>::BASE;
         let m_pow = (base.pow(p) + B / 2).pow(n);
         let delta = base.pow((n - 2) * p);

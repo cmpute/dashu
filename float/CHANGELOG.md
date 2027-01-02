@@ -4,8 +4,8 @@
 
 ### Change
 - **(breaking)** `nth_root` and `cbrt` on `Context`, `FBig` and `CachedFBig` now require
-  `R: ErrorBounds`. High-order binary and decimal roots use Newton iteration and the shared
-  Ziv rounding loop, with an exact integer fallback for ambiguous results.
+  `R: ErrorBounds`. High-order binary and decimal roots use Newton iteration and one
+  Ziv rounding check. Ambiguous results fall back directly to the exact integer root.
 - **(breaking) `from_repr_const` takes the precision as a parameter**:
   `from_repr_const(repr, precision)` builds the float at the given precision (`0` means
   unlimited) instead of always setting unlimited precision. The digit count of the `Repr` is

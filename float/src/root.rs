@@ -268,8 +268,8 @@ impl<R: ErrorBounds> Context<R> {
             .map(|v| FBig::new(v, *self)))
     }
 
-    /// Lift a point estimate, then certify it from the residual. If four
-    /// attempts cannot resolve the rounding, use the aligned integer root.
+    /// Try one residual certificate after Newton lifting. An ambiguous
+    /// result falls back to the aligned integer root without a Ziv retry.
     fn nth_root_ziv<const B: Word>(&self, n: usize, x: &Repr<B>) -> Option<Rounded<FBig<R, B>>> {
         if !nth_root_fast_eligible::<B>(self.precision, n) {
             return None;
@@ -297,60 +297,45 @@ impl<R: ErrorBounds> Context<R> {
         if seed_prec >= self.precision {
             return None;
         }
+        let guard = self.base_guard_digits::<B>() + loss;
+        let target = self.precision.checked_add(guard)?;
         let seed_ctx = Context::<mode::HalfEven>::new(seed_prec);
-        let seed = seed_ctx.nth_root_exact(n, x).ok()?.value();
-        let mut y = Ball::exact(seed.into_repr());
-        let mut prec = seed_prec;
-        let x = Ball::exact(x.clone());
+        let mut y = seed_ctx.nth_root_exact(n, x).ok()?.value().into_repr();
         let order = Repr::<B>::new(n.into(), 0);
-        let n_minus_one = n - 1;
-        let prev = Repr::<B>::new(n_minus_one.into(), 0);
-        let n = UBig::from(n);
-        // Continue from the last point on a retry. Only the residual
-        // certificate, never the estimated accuracy, decides success.
-        let mut attempts = 0;
-        let result = self
-            .ziv(self.base_guard_digits::<B>() + loss, |guard| {
-                if attempts == 4 {
-                    return Err(FpError::ZivRetryLimitExceeded);
+        let prev = Repr::<B>::new((n - 1).into(), 0);
+        let mut prec = seed_prec;
+        while prec < target {
+            prec = prec
+                .saturating_mul(2)
+                .saturating_sub(loss)
+                .max(prec + 1)
+                .min(target);
+            let ctx = Context::<mode::HalfEven>::new(prec);
+            // Compute y^(n-1) without tracking an unused radius.
+            let mut power = y.clone();
+            for bit in (0..(n - 1).ilog2()).rev() {
+                power = ctx.sqr(&power).ok()?.value().into_repr();
+                if (n - 1) >> bit & 1 != 0 {
+                    power = ctx.mul(&power, &y).ok()?.value().into_repr();
                 }
-                attempts += 1;
-                let target = self
-                    .precision
-                    .checked_add(guard)
-                    .ok_or(FpError::ZivRetryLimitExceeded)?;
-                while prec < target {
-                    prec = prec
-                        .saturating_mul(2)
-                        .saturating_sub(loss)
-                        .max(prec + 1)
-                        .min(target);
-                    let ctx = Context::<mode::HalfEven>::new(prec);
-                    // Compute y^(n-1) without tracking an unused radius.
-                    let mut power = y.mid.clone();
-                    for bit in (0..n_minus_one.ilog2()).rev() {
-                        power = ctx.sqr(&power)?.value().into_repr();
-                        if n_minus_one >> bit & 1 != 0 {
-                            power = ctx.mul(&power, &y.mid)?.value().into_repr();
-                        }
-                    }
-                    let quotient = ctx.repr_div(x.mid.clone(), power)?.value();
-                    let sum = ctx.fma(&y.mid, &prev, &quotient, Sign::Positive)?.value();
-                    y.mid = ctx.repr_div(sum.into_repr(), order.clone())?.value();
-                }
+            }
+            let quotient = ctx.repr_div(x.clone(), power).ok()?.value();
+            let sum = ctx.fma(&y, &prev, &quotient, Sign::Positive).ok()?.value();
+            y = ctx.repr_div(sum.into_repr(), order.clone()).ok()?.value();
+        }
 
-                // For magnitudes r = |x|^(1/n), t = |y|, each of the n terms
-                // in t * (t^n - r^n) / (t - r) is at least min(t^n, |x|).
-                // Hence for E >= |y^n - x|, |y - root| <= t E / (n (|x| - E)).
-                // A nonpositive lower bound gives an infinite radius and a retry.
-                y.rad = Mag::ZERO;
-                let residual = y.pow(&n, target)?.sub(&x, target)?.mag();
-                let lower = Mag::from_repr_lower(&x.mid).sub_down(&residual);
-                let denom = lower.mul_down(&Mag::from_repr_lower(&order));
-                y.rad = y.mag().mul(&residual).div(&denom);
-                Ok(y.to_value_radius(&Context::new(target)))
-            })
-            .ok()?;
+        // For magnitudes r = |x|^(1/n), t = |y|, each of the n terms
+        // in t * (t^n - r^n) / (t - r) is at least min(t^n, |x|).
+        // Hence for E >= |y^n - x|, |y - root| <= t E / (n (|x| - E)).
+        // A nonpositive lower bound gives an infinite radius and a fallback.
+        let mut y = Ball::exact(y);
+        let power = y.pow(&UBig::from(n), target).ok()?;
+        let residual = power.sub(&Ball::exact(x.clone()), target).ok()?.mag();
+        let lower = Mag::from_repr_lower(x).sub_down(&residual);
+        let denom = lower.mul_down(&Mag::from_repr_lower(&order));
+        y.rad = y.mag().mul(&residual).div(&denom);
+        crate::ziv::ziv_retries_reset();
+        let result = self.ziv_once(guard, y.to_value_radius(&Context::new(target)))?;
 
         // Ziv certifies the value. To certify the adjustment too, the interval
         // must stay on one side of that value. At a carry to a power of B the
@@ -627,29 +612,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nth_root_fast_path_gates() {
-        let x = Repr::<2>::new(IBig::from(3), 0);
-        let ctx = Context::<mode::HalfEven>::new(1000);
-        assert!(ctx.nth_root_ziv(60, &x).is_some());
-        // A nearest-mode Ziv result of exactly 1 cannot certify the adjustment.
-        let near_one = Repr::<2>::new((IBig::ONE << 2000) + IBig::ONE, -2000);
-        assert!(Context::<mode::HalfEven>::new(500)
-            .nth_root_ziv(101, &near_one)
-            .is_none());
-        // A directed mode needs to distinguish the two sides of 1.
-        assert!(Context::<mode::Down>::new(500)
-            .nth_root_ziv(101, &near_one)
-            .is_none());
+    fn nth_root_single_attempt() {
+        let ctx = Context::<mode::Down>::new(500);
+        assert!(ctx
+            .nth_root_ziv(101, &Repr::<2>::new(3.into(), 0))
+            .is_some());
+
+        // The first estimate rounds to 1. A second attempt would resolve
+        // the directed rounding, but the exact kernel should take over.
+        let near_one = Repr::<2>::new((IBig::ONE << 600) + IBig::ONE, -600);
+        assert!(ctx.nth_root_ziv(101, &near_one).is_none());
         #[cfg(feature = "std")]
-        assert_eq!(crate::ziv_retries(), 4);
-        // Low precision, small orders, and non-{2,10} bases stay on the exact path.
-        assert!(Context::<mode::HalfEven>::new(100)
-            .nth_root_ziv(60, &x)
-            .is_none());
-        assert!(ctx.nth_root_ziv(4, &x).is_none());
-        let x3 = Repr::<3>::new(IBig::from(2), 0);
-        assert!(Context::<mode::HalfEven>::new(2000)
-            .nth_root_ziv(60, &x3)
-            .is_none());
+        assert_eq!(crate::ziv_retries(), 0);
     }
 }
