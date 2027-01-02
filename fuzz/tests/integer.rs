@@ -130,7 +130,7 @@ proptest! {
         prop_assert_eq!((&a).gcd(&b), expected.clone());
         let (g, x, y) = (&a).gcd_ext(&b);
         prop_assert_eq!(g.clone(), expected);
-        prop_assert_eq!(IBig::from(a) * x + IBig::from(b) * y, IBig::from(g));
+        prop_assert_eq!(a * x + b * y, IBig::from(g));
     }
 
     #[test]
