@@ -219,41 +219,21 @@ pub fn random_ubig_bits(rng: &mut impl rand::Rng, bits: usize) -> UBig {
     UBig::from_le_bytes(&bytes)
 }
 
-/// A positive base-10 `DBig` at unlimited precision (significand ≥ 1), for the ln/sqrt/powf domains.
-pub fn pos_dbig_strategy(
+/// Positive binary or decimal input at unlimited precision.
+pub fn pos_fbig_strategy<const B: Word>(
     exp_range: std::ops::RangeInclusive<isize>,
-) -> impl Strategy<Value = FBig<HalfAway, 10>> {
-    (prop::collection::vec(any::<Word>(), 1..5), exp_range).prop_map(|(mut words, exp)| {
-        while words.last() == Some(&0) {
-            words.pop();
-        }
-        if words.is_empty() {
-            words.push(1);
-        }
-        FBig::from_repr(
-            Repr::<10>::new(IBig::from(UBig::from_words(&words)), exp),
-            Context::<HalfAway>::new(0),
-        )
+) -> impl Strategy<Value = FBig<HalfAway, B>> {
+    (prop::collection::vec(any::<Word>(), 1..5), exp_range).prop_map(|(words, exp)| {
+        let sig = UBig::from_words(&words).max(UBig::ONE);
+        FBig::from_repr(Repr::new(sig.into(), exp), Context::new(0))
     })
 }
 
-/// A positive base-2 `FBig` at unlimited precision (significand ≥ 1), for binary
-/// `nth_root` fast-path domains.
-pub fn pos_fbig_strategy(
+/// Positive decimal inputs for the ln/sqrt/powf domains.
+pub fn pos_dbig_strategy(
     exp_range: std::ops::RangeInclusive<isize>,
-) -> impl Strategy<Value = FBig<HalfAway, 2>> {
-    (prop::collection::vec(any::<Word>(), 1..5), exp_range).prop_map(|(mut words, exp)| {
-        while words.last() == Some(&0) {
-            words.pop();
-        }
-        if words.is_empty() {
-            words.push(1);
-        }
-        FBig::from_repr(
-            Repr::<2>::new(IBig::from(UBig::from_words(&words)), exp),
-            Context::<HalfAway>::new(0),
-        )
-    })
+) -> impl Strategy<Value = DBig> {
+    pos_fbig_strategy::<10>(exp_range)
 }
 
 /// A base-10 `DBig` in `[-1, 1]` (as `n/1000`), for the real `asin`/`acos`/`atanh`/`ln_1p` domains.

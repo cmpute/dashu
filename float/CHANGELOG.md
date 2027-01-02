@@ -3,19 +3,9 @@
 ## Unreleased
 
 ### Change
-- `Context::nth_root` / `FBig::nth_root` gain a Newton-lifting fast path for binary and decimal
-  bases with a sufficiently large precision/order product (`n >= 5`; binary needs at least 128
-  bits, decimal at least 100 digits, and `precision * n`, discounted for even/multiples of 3 or
-  5 orders, must reach the gate): a low-precision correctly-rounded seed is lifted by
-  precision-doubling Newton iterations, an a-posteriori residual bound certifies the final
-  rounding (retrying with a larger guard or falling back to the exact aligned integer-root path
-  when the rounding interval is not certified). Small precisions and orders (notably `n = 3/4`,
-  where the exact path's cube/square-root decomposition is faster) stay on the exact path,
-  avoiding the regressions the fast path showed in a precision × order sweep. The residual
-  denominator bound uses `Mag::from_int` so the fast path stays effective on narrow-word
-  targets where `usize` is wider than `Word`. On binary `nth_root(1.37)`, p=30720 bits drops
-  from ~21.5 ms to ~0.82 ms at n=70 (and from ~1.1 ms to ~0.59 ms at n=7); p=3840 bits at n=7
-  drops from ~0.040 ms to ~0.030 ms and at n=70 from ~1.0 ms to ~0.05 ms.
+- **(breaking)** `nth_root` and `cbrt` on `Context`, `FBig` and `CachedFBig` now require
+  `R: ErrorBounds`. High-order binary and decimal roots use Newton iteration and the shared
+  Ziv rounding loop, with an exact integer fallback for ambiguous results.
 - **(breaking) `from_repr_const` takes the precision as a parameter**:
   `from_repr_const(repr, precision)` builds the float at the given precision (`0` means
   unlimited) instead of always setting unlimited precision. The digit count of the `Repr` is

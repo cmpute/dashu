@@ -424,7 +424,7 @@ impl<R: ErrorBounds, const B: Word> SquareRoot for CachedFBig<R, B> {
     }
 }
 
-impl<R: Round, const B: Word> CubicRoot for CachedFBig<R, B> {
+impl<R: ErrorBounds, const B: Word> CubicRoot for CachedFBig<R, B> {
     type Output = Self;
     #[inline]
     fn cbrt(&self) -> Self::Output {
@@ -432,7 +432,7 @@ impl<R: Round, const B: Word> CubicRoot for CachedFBig<R, B> {
     }
 }
 
-impl<R: Round, const B: Word> NthRoot for CachedFBig<R, B> {
+impl<R: ErrorBounds, const B: Word> NthRoot for CachedFBig<R, B> {
     type Output = Self;
     #[inline]
     fn nth_root(&self, n: usize) -> Self::Output {
@@ -699,7 +699,6 @@ impl<R: Round, const B: Word> CachedFBig<R, B> {
     forward_to_fbig!(ceil);
     forward_to_fbig!(floor);
     forward_to_fbig!(fract);
-    forward_to_fbig!(nth_root(n: usize));
 
     /// Round to the nearest multiple of `BASE^exp` (see [`FBig::quantize`]).
     pub fn quantize(&self, exp: isize) -> Rounded<Self> {
@@ -736,6 +735,7 @@ impl<R: Round, const B: Word> CachedFBig<R, B> {
 // `R: ErrorBounds` for their correctness guarantee.
 impl<R: ErrorBounds, const B: Word> CachedFBig<R, B> {
     forward_to_fbig!(sqrt);
+    forward_to_fbig!(nth_root(n: usize));
     forward_to_fbig!(powi(exp: dashu_int::IBig));
     forward_to_context!(ln);
     forward_to_context!(ln_1p);

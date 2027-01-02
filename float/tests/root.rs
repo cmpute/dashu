@@ -1,12 +1,12 @@
 use dashu_base::Approximation::*;
 use dashu_base::Sign;
 use dashu_float::round::mode;
-use dashu_float::round::{ErrorBounds, Round, Rounding::*};
+use dashu_float::round::{ErrorBounds, Rounding::*};
 use dashu_float::{
     ops::{CubicRoot, NthRoot},
     Context, DBig, FBig, Repr,
 };
-use dashu_int::{IBig, UBig};
+use dashu_int::{IBig, Word};
 
 mod helpers;
 
@@ -326,10 +326,10 @@ fn test_nth_root_rounding_binary() {
     }
 }
 
-/// For nearest rounding (the decimal DBig default), the correctly rounded nth
+/// For nearest rounding, the correctly rounded nth
 /// root `r` lies within one ulp of the true root, so
 /// `(r - ulp)^n < x < (r + ulp)^n`.
-fn assert_root_within_ulp_dec(x: DBig, n: usize) {
+fn assert_root_within_ulp<R: ErrorBounds, const B: Word>(x: FBig<R, B>, n: usize) {
     let r = x.nth_root(n);
     let ulp = r.ulp();
     let r = r.with_precision(0).value();
@@ -357,7 +357,7 @@ fn test_nth_root_rounding_decimal() {
     ];
     for x in &inputs {
         for n in [2usize, 3, 5, 7] {
-            assert_root_within_ulp_dec(x.clone(), n);
+            assert_root_within_ulp(x.clone(), n);
         }
     }
 }
@@ -724,56 +724,6 @@ fn test_nth_root_fast_path_decimal() {
         Ok(Inexact(v, NoOp)) => assert_eq!(v.repr(), &expected),
         other => panic!("decimal p=100, n=251 fast-path anchor mismatch: {other:?}"),
     }
-
-    // Fast-path exactness shortcut for an exact decimal root at the same gate.
-    fn assert_exact<R: Round>(x: &Repr<10>, n: usize, expected: &Repr<10>) {
-        let r = Context::<R>::new(100).nth_root(n, x).unwrap();
-        assert!(matches!(r, Exact(_)));
-        assert_eq!(r.value().repr(), expected);
-    }
-    let three = dbig!(3).repr().clone();
-    let neg_three = dbig!(-3).repr().clone();
-    let x_exact = Repr::<10>::new(IBig::from(UBig::from(3u8).pow(251)), 0);
-    let neg_x_exact = Repr::<10>::new(-IBig::from(UBig::from(3u8).pow(251)), 0);
-    assert_exact::<mode::HalfEven>(&x_exact, 251, &three);
-    assert_exact::<mode::HalfAway>(&x_exact, 251, &three);
-    assert_exact::<mode::Zero>(&x_exact, 251, &three);
-    assert_exact::<mode::Up>(&x_exact, 251, &three);
-    assert_exact::<mode::Down>(&x_exact, 251, &three);
-    assert_exact::<mode::HalfEven>(&neg_x_exact, 251, &neg_three);
-
-    // Decimal midpoint at p=100 digits: m = 1 + 5e-100 lies between the p-digit
-    // neighbours 1 and 1 + 1e-99. x = m^251 +/- 10^(249*100) / 10^(251*100)
-    // puts the true root just above / below the midpoint, forcing guard growth.
-    let p = 100usize;
-    let n = 251usize;
-    let m_num = UBig::from(10u8).pow(p) + UBig::from(5u8);
-    let m_pow = m_num.pow(n);
-    let delta = UBig::from(10u8).pow((n - 2) * p);
-    let lower = dbig!(1).repr().clone();
-    let upper =
-        Repr::<10>::new(IBig::from(UBig::from(10u8).pow(p - 1) + UBig::ONE), -((p - 1) as isize));
-
-    let above = Repr::<10>::new(IBig::from(&m_pow + &delta), -((n * p) as isize));
-    let below = Repr::<10>::new(IBig::from(&m_pow - &delta), -((n * p) as isize));
-    let r_above = Context::<mode::HalfEven>::new(p)
-        .nth_root::<10>(n, &above)
-        .unwrap();
-    assert!(matches!(r_above, Inexact(..)));
-    assert_eq!(r_above.value().repr(), &upper);
-    let r_below = Context::<mode::HalfEven>::new(p)
-        .nth_root::<10>(n, &below)
-        .unwrap();
-    assert!(matches!(r_below, Inexact(..)));
-    assert_eq!(r_below.value().repr(), &lower);
-    let r_up = Context::<mode::Up>::new(p)
-        .nth_root::<10>(n, &below)
-        .unwrap();
-    assert_eq!(r_up.value().repr(), &upper);
-    let r_down = Context::<mode::Down>::new(p)
-        .nth_root::<10>(n, &above)
-        .unwrap();
-    assert_eq!(r_down.value().repr(), &lower);
 }
 
 #[test]
@@ -799,21 +749,10 @@ fn test_nth_root_decimal_extra_digit_rounding() {
 #[test]
 fn test_nth_root_fast_path_precision_sweep() {
     let x3 = fbig!(0x3).repr().clone();
-    // Exercise the four mandated precision settings; p = 500 bits, n = 70 stays
-    // on the exact path, while p = 500 bits, n = 101 engages the Newton/Ziv fast
-    // path (checked below with a fixed anchor and its rounding flag).
-    for p in [20usize, 50, 100, 500] {
-        for n in [3usize, 7, 70] {
-            let x =
-                FBig::<mode::HalfEven>::from_repr(x3.clone(), Context::<mode::HalfEven>::new(p));
-            let r = x.nth_root(n);
-            let ulp = r.ulp();
-            let r0 = r.with_precision(0).value();
-            let ulp0 = ulp.with_precision(0).value();
-            let x0 = x.with_precision(0).value();
-            let lower = (r0.clone() - ulp0.clone()).powi(IBig::from(n));
-            let upper = (r0 + ulp0).powi(IBig::from(n));
-            assert!(lower < x0 && x0 < upper, "nth_root({n}) @ p={p} bracketing failed");
+    for p in [20, 50, 100, 500] {
+        for n in [3, 7, 70, 101] {
+            let x = FBig::from_repr(x3.clone(), Context::<mode::HalfEven>::new(p));
+            assert_root_within_ulp(x, n);
         }
     }
 
@@ -826,60 +765,68 @@ fn test_nth_root_fast_path_precision_sweep() {
 }
 
 #[test]
-fn test_nth_root_fast_path_exact_and_retry_binary() {
-    fn assert_exact<R: Round>(x: &Repr<2>, n: usize, expected: &Repr<2>) {
-        let r = Context::<R>::new(1000).nth_root(n, x).unwrap();
-        assert!(matches!(r, Exact(_)));
-        assert_eq!(r.value().repr(), expected);
+fn test_nth_root_fast_path_exact() {
+    fn check<R: ErrorBounds, const B: Word>(p: usize, n: usize, root: &Repr<B>) {
+        let x = Repr::new(root.significand().pow(n), root.exponent() * n as isize);
+        let result = Context::<R>::new(p).nth_root(n, &x).unwrap();
+        assert_eq!(result.map(FBig::into_repr), Exact(root.clone()));
     }
-    // Fast-path exactness shortcut: 3^60 (even order) and (-3)^63 (odd order).
-    let x60 = Repr::<2>::new(IBig::from(UBig::from(3u8).pow(60)), 0);
-    let x63 = Repr::<2>::new(-IBig::from(UBig::from(3u8).pow(63)), 0);
-    let three = fbig!(0x3).repr().clone();
-    let neg_three = fbig!(-0x3).repr().clone();
-    assert_exact::<mode::HalfEven>(&x60, 60, &three);
-    assert_exact::<mode::HalfAway>(&x60, 60, &three);
-    assert_exact::<mode::Zero>(&x60, 60, &three);
-    assert_exact::<mode::Away>(&x60, 60, &three);
-    assert_exact::<mode::Up>(&x60, 60, &three);
-    assert_exact::<mode::Down>(&x60, 60, &three);
-    assert_exact::<mode::HalfEven>(&x63, 63, &neg_three);
+    fn all_modes<const B: Word>(p: usize, n: usize, root: &Repr<B>) {
+        check::<mode::HalfEven, B>(p, n, root);
+        check::<mode::HalfAway, B>(p, n, root);
+        check::<mode::Zero, B>(p, n, root);
+        check::<mode::Away, B>(p, n, root);
+        check::<mode::Up, B>(p, n, root);
+        check::<mode::Down, B>(p, n, root);
+    }
+    all_modes(1000, 60, fbig!(0x3).repr());
+    all_modes(1000, 63, fbig!(-0x3).repr());
+    all_modes(100, 251, dbig!(3).repr());
+    all_modes(100, 251, dbig!(-3).repr());
+}
 
-    // Midpoint at p bits: m = 1 + 2^-p lies between the p-bit neighbours
-    // 1 and 1 + 2^-(p-1). x = m^7 +/- 2^((7-2)p) / 2^(7p) puts the true root
-    // just above / below the midpoint, forcing the Ziv-style guard to grow.
-    let p = 3600usize;
-    let n = 7usize;
-    let m_num = (UBig::ONE << p) + UBig::ONE;
-    let m_pow = m_num.pow(n);
-    let delta = UBig::ONE << ((n - 2) * p);
-    let lower = fbig!(0x1).repr().clone();
-    let upper = Repr::<2>::new(IBig::from((UBig::ONE << (p - 1)) + UBig::ONE), -((p - 1) as isize));
+#[test]
+fn test_nth_root_fast_path_midpoint() {
+    fn check<const B: Word>(p: usize, n: usize) {
+        // The midpoint m = 1 + (B/2) B^-p and its two neighbors.
+        // Perturb m^n by ±B^(-2p) to force a retry on each side of the tie.
+        let base = Repr::<B>::BASE;
+        let m_pow = (base.pow(p) + B / 2).pow(n);
+        let delta = base.pow((n - 2) * p);
+        let exp = -((n * p) as isize);
+        let above = Repr::new((&m_pow + &delta).into(), exp);
+        let below = Repr::new((&m_pow - &delta).into(), exp);
+        let tie = Repr::new(m_pow.into(), exp);
+        let lower = Repr::<B>::one();
+        let upper = Repr::new((base.pow(p - 1) + 1u8).into(), 1 - p as isize);
+        let even = Context::<mode::HalfEven>::new(p);
+        let away = Context::<mode::HalfAway>::new(p);
+        let up = Context::<mode::Up>::new(p);
+        let down = Context::<mode::Down>::new(p);
+        let lo = Inexact(lower, NoOp);
+        let hi = Inexact(upper, AddOne);
+        assert_eq!(even.nth_root(n, &above).unwrap().map(FBig::into_repr), hi);
+        assert_eq!(even.nth_root(n, &below).unwrap().map(FBig::into_repr), lo);
+        assert_eq!(up.nth_root(n, &below).unwrap().map(FBig::into_repr), hi);
+        assert_eq!(down.nth_root(n, &above).unwrap().map(FBig::into_repr), lo);
+        assert_eq!(even.nth_root(n, &tie).unwrap().map(FBig::into_repr), lo);
+        assert_eq!(away.nth_root(n, &tie).unwrap().map(FBig::into_repr), hi);
+    }
+    check::<2>(3600, 7);
+    check::<10>(100, 251);
+}
 
-    let above = Repr::<2>::new(IBig::from(&m_pow + &delta), -((n * p) as isize));
-    let below = Repr::<2>::new(IBig::from(&m_pow - &delta), -((n * p) as isize));
-    let r_above = Context::<mode::HalfEven>::new(p)
-        .nth_root(n, &above)
-        .unwrap();
-    assert!(matches!(r_above, Inexact(..)));
-    assert_eq!(r_above.value().repr(), &upper);
-    let r_below = Context::<mode::HalfEven>::new(p)
-        .nth_root(n, &below)
-        .unwrap();
-    assert!(matches!(r_below, Inexact(..)));
-    assert_eq!(r_below.value().repr(), &lower);
-    let r_up = Context::<mode::Up>::new(p).nth_root(n, &below).unwrap();
-    assert_eq!(r_up.value().repr(), &upper);
-    let r_down = Context::<mode::Down>::new(p).nth_root(n, &above).unwrap();
-    assert_eq!(r_down.value().repr(), &lower);
-
-    // Exact root exactly on the midpoint with p+1 significand bits: the fast
-    // path declines (root wider than p digits) and the exact path resolves the tie.
-    let tie = Repr::<2>::new(IBig::from(m_pow), -((n * p) as isize));
-    let r_even = Context::<mode::HalfEven>::new(p).nth_root(n, &tie).unwrap();
-    assert!(matches!(r_even, Inexact(..)));
-    assert_eq!(r_even.value().repr(), &lower);
-    let r_away = Context::<mode::HalfAway>::new(p).nth_root(n, &tie).unwrap();
-    assert!(matches!(r_away, Inexact(..)));
-    assert_eq!(r_away.value().repr(), &upper);
+#[test]
+fn test_nth_root_near_one_adjustment() {
+    // Both roots round to 1, with different adjustments on the two sides.
+    let ctx = Context::<mode::HalfEven>::new(500);
+    let one = fbig!(0x1).into_repr();
+    let scale = IBig::ONE << 2000;
+    let above = Repr::<2>::new(&scale + IBig::ONE, -2000);
+    let below = Repr::<2>::new(&scale - IBig::ONE, -2000);
+    assert_eq!(
+        ctx.nth_root(101, &above).unwrap().map(FBig::into_repr),
+        Inexact(one.clone(), NoOp)
+    );
+    assert_eq!(ctx.nth_root(101, &below).unwrap().map(FBig::into_repr), Inexact(one, AddOne));
 }
